@@ -1064,6 +1064,11 @@ async function runTests() {
       false,
       'TEST-9999 must NOT be inserted into serverState.tickets'
     );
+    const pollTest9999 = await (await fetch(`${baseUrl}/api/print-agent/poll?station=juice&pc=DESKTOP-FNAF4RJ&printer=POS-80&hello=1`)).json();
+    assert.strictEqual(pollTest9999.ticketId, 'TEST-9999', 'Juice Bar receives TEST-9999 slip once');
+    await fetch(`${baseUrl}/api/print-agent/ack`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ jobId: pollTest9999.jobId, ticketId: pollTest9999.ticketId, station: 'juice', pcName: 'DESKTOP-FNAF4RJ', success: true }) });
+    const pollTest9999Again = await (await fetch(`${baseUrl}/api/print-agent/poll?station=juice&pc=DESKTOP-FNAF4RJ&printer=POS-80&hello=1`)).json();
+    assert.strictEqual(pollTest9999Again.jobId, null, 'Juice Bar must NOT receive TEST-9999 twice');
 
     // 28. Unpaid Bill ESC/POS buffer has huge English top banner, Invoice No, KOT No, Order Taker, and ZERO Urdu
     const printerHelper = require(path.join(__dirname, '..', 'printerHelper.js'));
@@ -1089,7 +1094,99 @@ async function runTests() {
     assert.ok(unpaidAscii.includes('KOT NO    : #104'), 'Unpaid ESC/POS slip includes KOT NO: #104');
     assert.ok(unpaidAscii.includes('TAKER     : Ahsan (Order Taker)'), 'Unpaid ESC/POS slip includes Order Taker name');
 
-    console.log('ALL 28 MULTI-FLOOR SYNC, ZERO DOUBLE-PRINT/ORDER, UNPAID SLIP, UNIFIED ORDER/INV/KOT & ACK TESTS PASSED!');
+    // 29. SIMULTANEOUS DUAL-CASHIER TEST: Ground (.169) & Rooftop (.194) punch KOT at EXACT same millisecond with SAME provisional ID!
+    // BOTH must succeed with distinct sequential numbers (#105 & #106), ZERO dropped orders, and STRICTLY 1 print each on Kitchen & Juice Bar!
+    const groundTk = {
+      id: 'KOT-105',
+      tableId: 't-gf-2',
+      tableName: 'GF-02',
+      server: 'Sharjeel (Cashier)',
+      orderTakenBy: 'Sharjeel (Cashier)',
+      invoiceNumber: 'INV-105',
+      unifiedOrderSeq: 105,
+      roundNumber: 1,
+      timePlaced: Date.now(),
+      status: 'pending',
+      items: [
+        { id: 'dish-karahi', name: 'Chicken Karahi', price: 1800, qty: 1, station: 'main' },
+        { id: 'drink-mint', name: 'Mint Margarita', price: 399, qty: 1, station: 'juice' },
+      ],
+    };
+    const rooftopTk = {
+      id: 'KOT-105', // Intentionally colliding provisional ID from simultaneous Rooftop cashier!
+      tableId: 't-roof-5',
+      tableName: 'R-05',
+      server: 'Tanveer (Cashier)',
+      orderTakenBy: 'Tanveer (Cashier)',
+      invoiceNumber: 'INV-105',
+      unifiedOrderSeq: 105,
+      roundNumber: 1,
+      timePlaced: Date.now(),
+      status: 'pending',
+      items: [
+        { id: 'dish-mandi', name: 'Lahm Mandi', price: 2400, qty: 1, station: 'main' },
+        { id: 'drink-lime', name: 'Fresh Lime', price: 250, qty: 2, station: 'juice' },
+      ],
+    };
+    const [gfRes, rtRes] = await Promise.all([
+      fetch(`${baseUrl}/api/pos/send-kot`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          clientRequestId: 'kotreq_dual_ground_105',
+          ownerKey: 't-gf-2',
+          requestedSeq: 105,
+          tableId: 't-gf-2',
+          cartOrders: groundTk.items,
+          subTotal: 2199,
+          ticket: groundTk,
+        }),
+      }).then((r) => r.json()),
+      fetch(`${baseUrl}/api/pos/send-kot`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          clientRequestId: 'kotreq_dual_rooftop_105',
+          ownerKey: 't-roof-5',
+          requestedSeq: 105,
+          tableId: 't-roof-5',
+          cartOrders: rooftopTk.items,
+          subTotal: 2900,
+          ticket: rooftopTk,
+        }),
+      }).then((r) => r.json()),
+    ]);
+    assert.strictEqual(gfRes.success, true, 'Ground simultaneous KOT succeeds');
+    assert.strictEqual(rtRes.success, true, 'Rooftop simultaneous KOT succeeds');
+    assert.notStrictEqual(gfRes.orderSeq, rtRes.orderSeq, 'Ground & Rooftop simultaneous KOTs MUST get distinct sequential orderSeqs');
+    assert.notStrictEqual(gfRes.ticket.id, rtRes.ticket.id, 'Ground & Rooftop simultaneous KOTs MUST get distinct ticket IDs');
+    assert.deepStrictEqual([gfRes.orderSeq, rtRes.orderSeq].sort((a, b) => a - b), [105, 106], 'Simultaneous orders get #105 and #106');
+
+    // Verify Kitchen Print Agent receives STRICTLY 2 jobs (one for GF-02 and one for R-05), then NULL (zero duplicates!)
+    const kJobs = [];
+    for (let k = 0; k < 4; k++) {
+      const p = await (await fetch(`${baseUrl}/api/print-agent/poll?station=main&pc=DESKTOP-FOH32OM&printer=POS-80&hello=1`)).json();
+      if (!p.jobId) break;
+      kJobs.push(p);
+      await fetch(`${baseUrl}/api/print-agent/ack`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ jobId: p.jobId, ticketId: p.ticketId, station: 'main', pcName: 'DESKTOP-FOH32OM', success: true }) });
+    }
+    assert.strictEqual(kJobs.length, 2, 'Kitchen prints strictly 1 copy for Ground + 1 copy for Rooftop (2 total, zero double prints)');
+    assert.ok(kJobs.some((j) => j.plainText.includes('Chicken Karahi') && !j.plainText.includes('Mint Margarita')), 'Kitchen slip #1 has ONLY Ground kitchen dish');
+    assert.ok(kJobs.some((j) => j.plainText.includes('Lahm Mandi') && !j.plainText.includes('Fresh Lime')), 'Kitchen slip #2 has ONLY Rooftop kitchen dish');
+
+    // Verify Juice Bar Print Agent receives STRICTLY 2 jobs (one for GF-02 and one for R-05), then NULL (zero duplicates!)
+    const jJobs = [];
+    for (let j = 0; j < 4; j++) {
+      const p = await (await fetch(`${baseUrl}/api/print-agent/poll?station=juice&pc=DESKTOP-FNAF4RJ&printer=POS-80&hello=1`)).json();
+      if (!p.jobId) break;
+      jJobs.push(p);
+      await fetch(`${baseUrl}/api/print-agent/ack`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ jobId: p.jobId, ticketId: p.ticketId, station: 'juice', pcName: 'DESKTOP-FNAF4RJ', success: true }) });
+    }
+    assert.strictEqual(jJobs.length, 2, 'Juice Bar prints strictly 1 copy for Ground + 1 copy for Rooftop (2 total, zero double prints)');
+    assert.ok(jJobs.some((j) => j.plainText.includes('Mint Margarita') && !j.plainText.includes('Chicken Karahi')), 'Juice slip #1 has ONLY Ground drink');
+    assert.ok(jJobs.some((j) => j.plainText.includes('Fresh Lime') && !j.plainText.includes('Lahm Mandi')), 'Juice slip #2 has ONLY Rooftop drink');
+
+    console.log('ALL 29 MULTI-FLOOR SYNC, DUAL-CASHIER SIMULTANEOUS KOT, ZERO DOUBLE-PRINT/ORDER & ACK TESTS PASSED!');
   } finally {
     try { if (wsKds) wsKds.close(); } catch (_) { }
     try { srvProc.kill('SIGKILL'); } catch (_) { }

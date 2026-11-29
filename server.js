@@ -4265,9 +4265,12 @@ function getEffectiveOperationalDayStartAt() {
   return Math.max(startOfToday, explicitDay);
 }
 
+const recentPendingAllocations = new Map(); // ownerKey -> { seq, at }
+
 function sanitizeServerPendingByTableMap(rawPending, dayStartAt) {
   const clean = {};
   if (!rawPending || typeof rawPending !== 'object') return clean;
+  const nowSan = Date.now();
 
   const settledPaidSeqs = new Set();
   for (const inv of (Array.isArray(serverState.invoices) ? serverState.invoices : [])) {
@@ -4300,7 +4303,16 @@ function sanitizeServerPendingByTableMap(rawPending, dayStartAt) {
     if (!key || !(n > 0 && n < 10000)) continue;
     if (settledPaidSeqs.has(n)) continue; // Never resurrect an already-settled paid invoice number!
 
-    if (tableMap.has(key)) {
+    const recentAlloc = recentPendingAllocations.get(key);
+    const tblForFresh = tableMap.get(key);
+    const settledAfterAlloc = Boolean(tblForFresh && recentAlloc && Number(tblForFresh.lastSettledAt || 0) >= recentAlloc.at);
+    const isFreshReservation = Boolean(
+      recentAlloc && nowSan - recentAlloc.at < 120000 && recentAlloc.seq === n && !settledAfterAlloc
+    );
+
+    if (isFreshReservation) {
+      clean[key] = n;
+    } else if (tableMap.has(key)) {
       const tbl = tableMap.get(key);
       if ((tbl && tbl.status !== 'available') || activeTicketTables.has(key)) {
         clean[key] = n;
@@ -4385,7 +4397,7 @@ function allocateServerUnifiedOrderSeq(opts = {}) {
     requestedSeq < 10000 &&
     !settledPaidSeqs.has(requestedSeq) &&
     !usedByOtherActiveOwner(requestedSeq) &&
-    requestedSeq >= highWater
+    requestedSeq > highWater
   ) {
     chosenSeq = requestedSeq;
   } else {
@@ -4396,8 +4408,10 @@ function allocateServerUnifiedOrderSeq(opts = {}) {
     if (ownerKey && pendingMap[ownerKey]) {
       delete pendingMap[ownerKey];
     }
+    if (ownerKey) recentPendingAllocations.delete(ownerKey);
   } else if (ownerKey && ownerKey !== 'takeaway' && ownerKey !== 'delivery') {
     pendingMap[ownerKey] = chosenSeq;
+    recentPendingAllocations.set(ownerKey, { seq: chosenSeq, at: Date.now() });
   }
 
   const nextHigh = Math.max(highWater, chosenSeq);
@@ -6762,7 +6776,7 @@ async function handleRequest(req, res) {
       const ua = String(req.headers['user-agent'] || '');
       const isAndroidClient = /android|okhttp|dalvik/i.test(ua);
       const clientWebVer = Number(url.searchParams.get('webVer') || '0');
-      const targetWebVer = 70;
+      const targetWebVer = 71;
       const targetApkVer = 45;
       const reportedApkVersion = !isAndroidClient && clientWebVer < targetWebVer ? targetWebVer : targetApkVer;
 
@@ -8077,12 +8091,14 @@ async function handleRequest(req, res) {
       const orderSeq = allocated.seq;
 
       let finalTicket = null;
+      const originalRawTicketId = rawTicket?.id ? String(rawTicket.id) : '';
       if (rawTicket && rawTicket.id) {
         const roundNum = Number(rawTicket.roundNumber || 1);
         const tblId = String(rawTicket.tableId || '');
         const existingIdx = serverState.tickets.findIndex((t) => {
           if (!t || t.isSettled) return false;
-          if (t.id === rawTicket.id) return true;
+          // Match same ticket ID ONLY if it belongs to the SAME table/takeaway owner (prevents dual-cashier simultaneous KOT-XX collision!)
+          if (t.id === rawTicket.id && String(t.tableId || '') === tblId) return true;
           if (
             tblId &&
             tblId !== 'takeaway' &&
@@ -8100,9 +8116,25 @@ async function handleRequest(req, res) {
           finalTicket = serverState.tickets[existingIdx];
           queueAutoPrintTicket(finalTicket, 'auto');
         } else {
+          const idTakenByOther = serverState.tickets.some((t) => t && t.id === rawTicket.id) ||
+            (Array.isArray(serverState.deletedTicketIds) && serverState.deletedTicketIds.includes(rawTicket.id));
+          let resolvedTicketId = String(rawTicket.id);
+          if (idTakenByOther || (Number(rawTicket.unifiedOrderSeq || 0) > 0 && Number(rawTicket.unifiedOrderSeq) !== orderSeq)) {
+            resolvedTicketId = roundNum > 1 ? `KOT-${orderSeq}-R${roundNum}` : `KOT-${orderSeq}`;
+            let bump = 1;
+            while (
+              serverState.tickets.some((t) => t && t.id === resolvedTicketId) ||
+              (Array.isArray(serverState.deletedTicketIds) && serverState.deletedTicketIds.includes(resolvedTicketId))
+            ) {
+              resolvedTicketId = `KOT-${orderSeq}-R${roundNum}-${bump++}`;
+            }
+          }
           finalTicket = {
             ...rawTicket,
+            id: resolvedTicketId,
             unifiedOrderSeq: orderSeq,
+            kitchenKotSeq: undefined,
+            juiceKotSeq: undefined,
             invoiceNumber: `INV-${orderSeq}`,
             timePlaced: Number(rawTicket.timePlaced || now),
             kotDelivery: { serverAckAt: now },
@@ -8262,12 +8294,13 @@ async function handleRequest(req, res) {
             ...(Array.isArray(existingTw?.ticketIds) ? existingTw.ticketIds : []),
             ...(Array.isArray(twEntry.ticketIds) ? twEntry.ticketIds : []),
             ...(finalTicket?.id ? [finalTicket.id] : []),
-          ]));
+          ].filter((id) => id && !(originalRawTicketId && finalTicket?.id && originalRawTicketId !== finalTicket.id && id === originalRawTicketId))));
           const nextTw = {
             ...(existingTw || {}),
             ...twEntry,
             id: twId,
             orderSeq,
+            pendingBillId: `INV-${orderSeq}`,
             hasKotSent: true,
             ticketIds: mergedTicketIds,
             createdAt: Number(existingTw?.createdAt || twEntry.createdAt || now),
@@ -8581,9 +8614,14 @@ async function handleRequest(req, res) {
         if (serverState.invoiceSequenceState?.pendingByTableId?.[pendingTakeawayId]) {
           delete serverState.invoiceSequenceState.pendingByTableId[pendingTakeawayId];
         }
+        recentPendingAllocations.delete(pendingTakeawayId);
       }
 
       if (tableId) {
+        if (serverState.invoiceSequenceState?.pendingByTableId?.[tableId]) {
+          delete serverState.invoiceSequenceState.pendingByTableId[tableId];
+        }
+        recentPendingAllocations.delete(tableId);
         const cutoff = Number(body.settleBeforeMs || now) + 2000;
         if (Array.isArray(serverState.tickets)) {
           serverState.tickets = serverState.tickets.map((tk) => {

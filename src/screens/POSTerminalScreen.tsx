@@ -1783,6 +1783,36 @@ export default function POSTerminalScreen({
     } catch { }
   };
 
+  const requestServerUnifiedOrderSeq = async (ownerKey?: string): Promise<number | undefined> => {
+    try {
+      const base = getActiveServerHttpUrl().replace(/\/+$/, '');
+      if (!base) return undefined;
+      const ctrl = new AbortController();
+      const tmr = setTimeout(() => ctrl.abort(), 600);
+      const res = await fetch(`${base}/api/pos/allocate-order-seq`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          ownerKey: ownerKey || '',
+          isFinalSettlement: false,
+        }),
+        signal: ctrl.signal,
+      });
+      clearTimeout(tmr);
+      if (res.ok) {
+        const data = await res.json();
+        const s = Number(data?.seq || 0);
+        if (s > 0 && s < 10000) {
+          if (data?.invoiceSequenceState) {
+            useRestaurantStore.setState({ invoiceSequenceState: data.invoiceSequenceState });
+          }
+          return s;
+        }
+      }
+    } catch { }
+    return undefined;
+  };
+
   const flushPosKotOutbox = async () => {
     if (isFlushingKotOutboxRef.current) return;
     const queue = readPosKotOutbox();
@@ -1812,12 +1842,14 @@ export default function POSTerminalScreen({
               const authSeq = Number(resp.orderSeq || 0);
               const tId = job.ticket?.id;
               if (tId) {
-                useRestaurantStore.setState((s) => ({
-                  tickets: (s.tickets || []).map((tk) =>
+                const authTicketId = resp.ticket?.id || tId;
+                useRestaurantStore.setState((s) => {
+                  const mapped = (s.tickets || []).map((tk) =>
                     tk && tk.id === tId
                       ? {
                         ...tk,
                         ...(resp.ticket ? resp.ticket : {}),
+                        id: authTicketId,
                         unifiedOrderSeq: authSeq || tk.unifiedOrderSeq,
                         kotDelivery: {
                           ...(tk.kotDelivery || {}),
@@ -1826,9 +1858,18 @@ export default function POSTerminalScreen({
                         },
                       }
                       : tk
-                  ),
-                  ...(resp.invoiceSequenceState ? { invoiceSequenceState: resp.invoiceSequenceState } : {}),
-                }));
+                  );
+                  const seen = new Set<string>();
+                  const deduped = mapped.filter((tk) => {
+                    if (!tk || !tk.id || seen.has(tk.id)) return false;
+                    seen.add(tk.id);
+                    return true;
+                  });
+                  return {
+                    tickets: deduped,
+                    ...(resp.invoiceSequenceState ? { invoiceSequenceState: resp.invoiceSequenceState } : {}),
+                  };
+                });
               }
               continue; // Successfully ACKed by Master Server -> remove from outbox!
             }
@@ -2120,7 +2161,7 @@ export default function POSTerminalScreen({
     }
   };
 
-  const sendToKitchen = () => {
+  const sendToKitchen = async () => {
     if (!requirePosPerm('posCanSendKot', 'dispatch KOT tickets to Kitchen')) return;
     if (cart.length === 0 && loadedCart.length === 0) return;
     if (isSendingKotRef.current) return; // Prevent rapid double-tap duplicate KOTs
@@ -2176,14 +2217,16 @@ export default function POSTerminalScreen({
     isSendingKotRef.current = true;
     setTimeout(() => {
       isSendingKotRef.current = false;
-    }, 600);
+    }, 800);
 
-    // Unified Order / Invoice / KOT Sequence: matches the exact Invoice # that will settle later!
+    // Unified Atomic Order / Invoice / KOT Sequence (fast ~3ms LAN call prevents dual-cashier collision; instant offline fallback)
+    const serverAuthSeq = await requestServerUnifiedOrderSeq(ownerKey || undefined);
     const allocatedKotSeq = useRestaurantStore.getState().allocateNextInvoiceSeq({
       tableId: ownerKey || undefined,
       isKot: true,
+      preferredSeq: serverAuthSeq,
     });
-    const unifiedSeq = allocatedKotSeq.seq;
+    const unifiedSeq = serverAuthSeq || allocatedKotSeq.seq;
 
     const cleanOrderTakerName = selectedServer
       ? formatStaffWithExactRole(selectedServer, 'Order Taker')
@@ -2762,7 +2805,7 @@ export default function POSTerminalScreen({
     }
   };
 
-  const handlePrintUnpaidBill = () => {
+  const handlePrintUnpaidBill = async () => {
     if (!requirePosPerm('posCanPrintUnpaidBill', 'print provisional unpaid bills')) return;
     if (cart.length === 0 && loadedCart.length === 0) return;
     if (orderType === 'dine-in' && !selectedTableId) {
@@ -2800,9 +2843,11 @@ export default function POSTerminalScreen({
 
     const seqOwnerKey =
       selectedTableId || (orderType === 'takeaway' && takeawayId ? takeawayId : (deliveryKey || undefined));
+    const serverPendingSeq = await requestServerUnifiedOrderSeq(seqOwnerKey);
     const pendingSeq = useRestaurantStore.getState().allocateNextInvoiceSeq({
       tableId: seqOwnerKey,
       isPendingBill: true,
+      preferredSeq: serverPendingSeq,
     });
 
     const resolvedCustomer =
