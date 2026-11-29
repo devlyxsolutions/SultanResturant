@@ -2753,6 +2753,35 @@ const INITIAL_STATE = {
   },
 };
 
+const LEGACY_DUMMY_TABLE_IDS = new Set([
+  '1','2','3','4','5',
+  't1791104164902','t1791106748755','t1791106748755_g02','t1791106748756','tGF04','tGF05','tGF06','t1791106748757','tGF08','tGF09','tGF10',
+  't1791106748758','tF102','tF103','tF104','t1791106748759','tF106','tF107','tF108','t1791106748760','tF110',
+  'tF201','tF202','tF203','t1791106748761','tF205','tF206','tF207','t1791106748762',
+  'tF301','tF302','tF303','t1791106748763','tF305','tF306',
+  'f1-t1','f1-t2','f1-c1','f1-c2','f1-m1','f1-m2','f1-m3','f1-m4',
+  'f2-t1','f2-c1','f2-m1','f3-t1','f3-c1','f3-m1',
+  'rt-1','rt-2','rt-3',
+  't1795334746673','t1795334778313','t1795334856073','t1795334998297',
+  't1795158237847','t1795159429043-2t7b6','t1795159429046-z2vez',
+  't-1795517837788-0-terq','t-1795517837788-1-tikf','t-1795517837788-2-caho','t-1795517837788-3-l21n','t-1795517837788-4-hhqq','t-1795517837788-5-myy6','t-1795517837788-6-19k3'
+]);
+const LEGACY_DUMMY_FLOOR_IDS = new Set(['fl-1f', 'fl-2f', 'fl-3f']);
+const LEGACY_DUMMY_FLOOR_NAMES = new Set(['1st floor', '2nd floor', '3rd floor']);
+function isLegacyDummyFloor(f) {
+  if (!f) return true;
+  if (f.id && LEGACY_DUMMY_FLOOR_IDS.has(String(f.id).trim())) return true;
+  const nm = String(f.name || f || '').trim().toLowerCase();
+  return LEGACY_DUMMY_FLOOR_NAMES.has(nm);
+}
+function isLegacyDummyTable(t) {
+  if (!t || !t.id) return true;
+  if (LEGACY_DUMMY_TABLE_IDS.has(String(t.id).trim())) return true;
+  const fl = String(t.floor || t.zone || '').trim().toLowerCase();
+  if (LEGACY_DUMMY_FLOOR_NAMES.has(fl)) return true;
+  return false;
+}
+
 const LEGACY_DUMMY_IDS = new Set([
   'm1', 'm2', 'm3', 'm4', 'm5', 'm6', 'm7', 'm8', 'm9', 'm10',
   'm11', 'm12', 'm13', 'm14', 'm15', 'm16', 'm17', 'm18', 'm19',
@@ -3074,11 +3103,20 @@ try {
     if (!Array.isArray(serverState.deletedTableIds)) serverState.deletedTableIds = [];
     if (!Array.isArray(serverState.deletedFloorIds)) serverState.deletedFloorIds = [];
     if (!Array.isArray(serverState.tables)) {
-      serverState.tables = [];
-    } else if (serverState.deletedTableIds.length > 0) {
+      serverState.tables = INITIAL_STATE.tables;
+    } else {
       const delTblSet = new Set(serverState.deletedTableIds);
-      serverState.tables = serverState.tables.filter(t => t && t.id && !delTblSet.has(t.id));
+      serverState.tables = serverState.tables.filter(t => t && t.id && !delTblSet.has(t.id) && !isLegacyDummyTable(t));
+      if (serverState.tables.length === 0) serverState.tables = INITIAL_STATE.tables;
     }
+    if (!Array.isArray(serverState.floors) || serverState.floors.length === 0) {
+      serverState.floors = INITIAL_STATE.floors;
+    } else {
+      const delFlSet = new Set(serverState.deletedFloorIds);
+      serverState.floors = serverState.floors.filter(f => f && f.id && !delFlSet.has(f.id) && !isLegacyDummyFloor(f));
+      if (serverState.floors.length === 0) serverState.floors = INITIAL_STATE.floors;
+    }
+    serverState.zones = serverState.floors.map(f => f.name).filter(Boolean);
     const LEGACY_DUMMY_STAFF_SET = new Set(['st1', 'st2', 'st3', 'st4', 'st5', 'st6', 'st7', 'st-ot1', 'st-ot2', 'st-ot3', 'st-ot4', 'st-fm1', 'st-fm2', 'st-c1', 'st-c2', 'st1794730033364']);
     const LEGACY_DUMMY_STAFF_NAMES = new Set(['junaid ahsan', 'ali khan', 'chef omar', 'order taker 1', 'order taker 2', 'order taker 3', 'order taker 4', 'sara ahmed', 'hamza malik', 'ali raza', 'tariq juice master', 'rashid mehmood', 'tariq javed', 'usman tariq', 'bilal hassan', 'rohan ali']);
     const isDummyStaffServer = (s) => {
@@ -10734,11 +10772,11 @@ function applyStateUpdate(partialState, senderId, originWs = null, options = {})
         modified = true;
       } else if (key === 'tables') {
         const incomingTables = (Array.isArray(partialState.tables) ? partialState.tables : []).filter(
-          t => t && t.id && !deletedTableSet.has(t.id)
+          t => t && t.id && !deletedTableSet.has(t.id) && !isLegacyDummyTable(t)
         );
         if (incomingTables.length > 0 || (Array.isArray(partialState.tables) && partialState.tables.length === 0 && deletedTableSet.size > 0)) {
           const currentTables = (Array.isArray(serverState.tables) ? serverState.tables : []).filter(
-            t => t && t.id && !deletedTableSet.has(t.id)
+            t => t && t.id && !deletedTableSet.has(t.id) && !isLegacyDummyTable(t)
           );
           const incomingMap = new Map(incomingTables.map(t => [t.id, t]));
           const activeTickets = (Array.isArray(serverState.tickets) ? serverState.tickets : []).filter(
@@ -11073,15 +11111,15 @@ function applyStateUpdate(partialState, senderId, originWs = null, options = {})
           modified = true;
         }
       } else if (key === 'floors') {
-        const incFloors = Array.isArray(partialState.floors) ? partialState.floors : [];
-        const currFloors = Array.isArray(serverState.floors) ? serverState.floors : [];
+        const incFloors = (Array.isArray(partialState.floors) ? partialState.floors : []).filter(f => !isLegacyDummyFloor(f));
+        const currFloors = (Array.isArray(serverState.floors) ? serverState.floors : []).filter(f => !isLegacyDummyFloor(f));
         if (incFloors.length > 0 || (currFloors.length > 0 && deletedFloorSet.size > 0)) {
           const fMap = new Map();
           for (const c of currFloors) {
-            if (c && c.id && !deletedFloorSet.has(c.id)) fMap.set(c.id, c);
+            if (c && c.id && !deletedFloorSet.has(c.id) && !isLegacyDummyFloor(c)) fMap.set(c.id, c);
           }
           for (const inc of incFloors) {
-            if (!inc || !inc.id || deletedFloorSet.has(inc.id)) continue;
+            if (!inc || !inc.id || deletedFloorSet.has(inc.id) || isLegacyDummyFloor(inc)) continue;
             const prev = fMap.get(inc.id);
             if (!prev || (Number(inc.updatedAt) || 0) >= (Number(prev.updatedAt) || 0)) {
               fMap.set(inc.id, { ...(prev || {}), ...inc });

@@ -920,6 +920,37 @@ const INITIAL_CUSTOMERS: Customer[] = [];
 
 const INITIAL_FEEDBACKS: InvoiceFeedback[] = [];
 
+export const LEGACY_DUMMY_TABLE_IDS = new Set<string>([
+  '1','2','3','4','5',
+  't1791104164902','t1791106748755','t1791106748755_g02','t1791106748756','tGF04','tGF05','tGF06','t1791106748757','tGF08','tGF09','tGF10',
+  't1791106748758','tF102','tF103','tF104','t1791106748759','tF106','tF107','tF108','t1791106748760','tF110',
+  'tF201','tF202','tF203','t1791106748761','tF205','tF206','tF207','t1791106748762',
+  'tF301','tF302','tF303','t1791106748763','tF305','tF306',
+  'f1-t1','f1-t2','f1-c1','f1-c2','f1-m1','f1-m2','f1-m3','f1-m4',
+  'f2-t1','f2-c1','f2-m1','f3-t1','f3-c1','f3-m1',
+  'rt-1','rt-2','rt-3',
+  't1795334746673','t1795334778313','t1795334856073','t1795334998297',
+  't1795158237847','t1795159429043-2t7b6','t1795159429046-z2vez',
+  't-1795517837788-0-terq','t-1795517837788-1-tikf','t-1795517837788-2-caho','t-1795517837788-3-l21n','t-1795517837788-4-hhqq','t-1795517837788-5-myy6','t-1795517837788-6-19k3'
+]);
+export const LEGACY_DUMMY_FLOOR_IDS = new Set<string>(['fl-1f', 'fl-2f', 'fl-3f']);
+export const LEGACY_DUMMY_FLOOR_NAMES = new Set<string>(['1st floor', '2nd floor', '3rd floor']);
+
+export function isLegacyDummyFloor(f: any): boolean {
+  if (!f) return true;
+  if (f.id && LEGACY_DUMMY_FLOOR_IDS.has(String(f.id).trim())) return true;
+  const nm = String(f.name || f || '').trim().toLowerCase();
+  return LEGACY_DUMMY_FLOOR_NAMES.has(nm);
+}
+
+export function isLegacyDummyTable(t: any): boolean {
+  if (!t || !t.id) return true;
+  if (LEGACY_DUMMY_TABLE_IDS.has(String(t.id).trim())) return true;
+  const fl = String(t.floor || t.zone || '').trim().toLowerCase();
+  if (LEGACY_DUMMY_FLOOR_NAMES.has(fl)) return true;
+  return false;
+}
+
 const LEGACY_DUMMY_CUSTOMER_IDS = new Set(['c1', 'c2', 'c3', 'c4', 'c5']);
 const LEGACY_DUMMY_FEEDBACK_IDS = new Set(['fb-1', 'fb-2']);
 const LEGACY_DUMMY_RESERVATION_IDS = new Set(['res-1']);
@@ -1137,9 +1168,9 @@ export function reconcileTablesWithTickets(
     }
   }
 
-  // Guarantee every table has a unique ID across the application
+  // Guarantee every table has a unique ID across the application and strip any legacy dummy seed tables
   const seenIds = new Map<string, number>();
-  const sanitizedTables = tables.map((t, idx) => {
+  const sanitizedTables = tables.filter((t) => t && !isLegacyDummyTable(t)).map((t, idx) => {
     const rawId = t.id || `t_${idx}`;
     const count = seenIds.get(rawId) || 0;
     seenIds.set(rawId, count + 1);
@@ -5496,7 +5527,7 @@ export const useRestaurantStore = create<RestaurantState>()(
                 floors: (() => {
                   const byName = new Map<string, Floor>();
                   for (const rf of remoteState.floors) {
-                    if (!rf || !rf.id || deletedFloorSet.has(rf.id)) continue;
+                    if (!rf || !rf.id || deletedFloorSet.has(rf.id) || isLegacyDummyFloor(rf)) continue;
                     const nmKey = String(rf.name || '').trim().toLowerCase();
                     if (!nmKey) continue;
                     byName.set(nmKey, rf);
@@ -5926,9 +5957,13 @@ export const useRestaurantStore = create<RestaurantState>()(
             } catch { }
           }
           state.tables = reconcileTablesWithTickets(state.tables, state.tickets, state.operationalDayStartAt || 0, state.invoices || []);
-          if (!Array.isArray(state.floors)) {
+          if (!Array.isArray(state.floors) || state.floors.length === 0) {
             state.floors = INITIAL_FLOORS;
+          } else {
+            state.floors = state.floors.filter((f) => f && !isLegacyDummyFloor(f));
+            if (state.floors.length === 0) state.floors = INITIAL_FLOORS;
           }
+          state.zones = state.floors.map((f) => f.name).filter(Boolean);
           if (!Array.isArray(state.attendance)) {
             state.attendance = [];
           }
