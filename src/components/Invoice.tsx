@@ -578,7 +578,7 @@ export async function printInvoiceReceipt(invoice: Invoice, precomputedQrCode?: 
           </div>
         ` : `
           <div class="meta-row">
-            <span>Order Taken:</span>
+            <span>Order Taken By:</span>
             <span class="meta-bold">${orderCreator}</span>
           </div>
           <div class="meta-row">

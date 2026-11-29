@@ -22,6 +22,7 @@ import FullscreenButton from '../components/FullscreenButton';
 import InvoiceComponent, { formatStaffWithExactRole, printInvoiceReceipt } from '../components/Invoice';
 import MoveTableModal from '../components/MoveTableModal';
 import PermissionDeniedScreen from '../components/PermissionDeniedScreen';
+import RoyalDropdown from '../components/RoyalDropdown';
 import SeatingTypeIcon from '../components/SeatingTypeIcon';
 import SultanLogo from '../components/SultanLogo';
 import { TouchNumericKeypad } from '../components/TouchNumericKeypad';
@@ -762,9 +763,12 @@ export default function POSTerminalScreen({
 
     const { targetTable, tableTickets, combinedItems } = computeTableBaseline(tId);
 
-    const foundWaiter =
+    const foundWaiterRaw =
       targetTable?.server || tableTickets.find((t) => t.server && !t.server.toLowerCase().includes('pos'))?.server;
-    setSelectedServer(foundWaiter || '');
+    const foundWaiterClean = foundWaiterRaw
+      ? String(foundWaiterRaw).replace(/\s*\((order taker|waiter|cashier|admin|manager|floor manager|pos|staff)\)\s*$/i, '').trim()
+      : '';
+    setSelectedServer(foundWaiterClean);
 
     if (combinedItems.length > 0) {
       setCart(combinedItems);
@@ -969,6 +973,53 @@ export default function POSTerminalScreen({
     () => (activeTakeawayPendingId ? activePendingTakeaways.find((p) => p.id === activeTakeawayPendingId) || null : null),
     [activeTakeawayPendingId, activePendingTakeaways]
   );
+
+  const orderTakerDropdownOptions = useMemo(() => {
+    const opts: { label: string; value: string; sublabel?: string; badge?: string }[] = [
+      {
+        label: 'Cashier / Self (No Order Taker)',
+        value: '',
+        sublabel: user?.name || 'Counter Billing',
+      },
+    ];
+    const seen = new Set<string>();
+    (staff || []).forEach((s) => {
+      if (!s || !s.name || s.status === 'Inactive') return;
+      const roleStr = String(s.role || '').toLowerCase();
+      const customStr = String(s.customRoleId || '').toLowerCase();
+      const isOrderTakerRole =
+        roleStr.includes('waiter') ||
+        roleStr.includes('order') ||
+        roleStr.includes('taker') ||
+        roleStr.includes('server') ||
+        roleStr.includes('floor') ||
+        customStr.includes('waiter') ||
+        customStr.includes('order') ||
+        customStr.includes('floor');
+      if (!isOrderTakerRole) return;
+      const cleanName = String(s.name).trim();
+      const key = cleanName.toLowerCase();
+      if (!key || seen.has(key)) return;
+      seen.add(key);
+      opts.push({
+        label: cleanName,
+        value: cleanName,
+        badge: roleStr.includes('floor') ? 'Floor Mgr' : 'Order Taker',
+      });
+    });
+
+    const curClean = String(selectedServer || '')
+      .replace(/\s*\((order taker|waiter|cashier|admin|manager|floor manager|pos|staff)\)\s*$/i, '')
+      .trim();
+    if (curClean && !seen.has(curClean.toLowerCase())) {
+      opts.push({
+        label: curClean,
+        value: curClean,
+        badge: 'Assigned',
+      });
+    }
+    return opts;
+  }, [staff, selectedServer, user?.name]);
 
   const handleSetFullPayment = () => {
     const exact = Math.round(total);
@@ -1422,6 +1473,7 @@ export default function POSTerminalScreen({
     setActiveTakeawayPendingId(null);
     setTakeawayCustomerName('');
     setTakeawayNameError(false);
+    setSelectedServer('');
   };
 
   const handleSaveNewCustomer = () => {
@@ -1906,11 +1958,13 @@ export default function POSTerminalScreen({
       return;
     }
 
-    const serverLabel = takeawayName
-      ? `${user?.name || 'POS'} • ${takeawayName}`
-      : selectedCustomerObj?.name
-        ? `${user?.name || 'POS'} • ${selectedCustomerObj.name}`
-        : `${user?.name || 'Staff'} (POS)`;
+    const serverLabel = selectedServer
+      ? formatStaffWithExactRole(selectedServer, 'Order Taker')
+      : takeawayName
+        ? `${user?.name || 'POS'} • ${takeawayName}`
+        : selectedCustomerObj?.name
+          ? `${user?.name || 'POS'} • ${selectedCustomerObj.name}`
+          : `${user?.name || 'Staff'} (POS)`;
 
     const changedItems = [...addedKotItems, ...minusKotItems];
     const hasMain = changedItems.some((k) => (k.item.station || 'main') === 'main');
@@ -1942,7 +1996,7 @@ export default function POSTerminalScreen({
         serviceCharge: serviceCharge > 0 ? serviceCharge : undefined,
         total,
         notes: orderNotes.trim() || undefined,
-        server: formatStaffWithExactRole(user?.name, 'Cashier'),
+        server: selectedServer ? formatStaffWithExactRole(selectedServer, 'Order Taker') : formatStaffWithExactRole(user?.name, 'Cashier'),
         cashier: formatStaffWithExactRole(user?.name, 'Cashier'),
         status: existingTw?.isBillPrinted ? 'billed' : 'kot_pending',
         hasKotSent: true,
@@ -2295,6 +2349,7 @@ export default function POSTerminalScreen({
     setCheckoutModalVisible(false);
     setSelectedCustomerId('');
     setSelectedTableId('');
+    setSelectedServer('');
 
     printInvoiceReceipt(invoice);
   };
@@ -2423,7 +2478,7 @@ export default function POSTerminalScreen({
         serviceCharge: serviceCharge > 0 ? serviceCharge : undefined,
         total,
         notes: orderNotes.trim() || undefined,
-        server: formatStaffWithExactRole(user?.name, 'Cashier'),
+        server: selectedServer ? formatStaffWithExactRole(selectedServer, 'Order Taker') : formatStaffWithExactRole(user?.name, 'Cashier'),
         cashier: formatStaffWithExactRole(user?.name, 'Cashier'),
         status: 'billed',
         hasKotSent: Boolean(existingTw?.hasKotSent || loadedCart.length > 0),
@@ -3438,8 +3493,8 @@ export default function POSTerminalScreen({
               {/* LEFT SIDE OF FULL-PAGE CART: Table/Customer Context + Large Cart Item Rows + Cooking Comments */}
               <View style={{ flex: 1.4, borderRightWidth: !isLandscape ? 0 : 1, borderRightColor: '#E2E8F0', display: 'flex', flexDirection: 'column' }}>
 
-                {/* 1. Order Context Header (Table or Customer Selector) */}
-                <View style={styles.ticketContextCard}>
+                {/* 1. Order Context Header (Table or Customer Selector + Order Taker Dropdown) */}
+                <View style={[styles.ticketContextCard, { zIndex: 50, overflow: 'visible' }]}>
                   {orderType === 'dine-in' ? (
                     <View style={styles.contextRow}>
                       <TouchableOpacity
@@ -3728,6 +3783,32 @@ export default function POSTerminalScreen({
                       </View>
                     </TouchableOpacity>
                   )}
+
+                  {/* Order Taker Dropdown (Select Order Taker for Bill & KOT Print) */}
+                  <View style={{ marginTop: 8, zIndex: 60 }}>
+                    <RoyalDropdown
+                      options={orderTakerDropdownOptions}
+                      value={
+                        String(selectedServer || '')
+                          .replace(/\s*\((order taker|waiter|cashier|admin|manager|floor manager|pos|staff)\)\s*$/i, '')
+                          .trim()
+                      }
+                      onSelect={(val) => setSelectedServer(val)}
+                      placeholder="Select Order Taker (Optional)..."
+                      prefix="Order Taker:"
+                      icon="person-outline"
+                      searchable={true}
+                      searchPlaceholder="Search Order Taker name..."
+                      maxHeight={220}
+                      triggerStyle={{
+                        minHeight: 38,
+                        paddingVertical: 6,
+                        paddingHorizontal: 10,
+                        backgroundColor: selectedServer ? '#FFFBEB' : '#F8FAFC',
+                        borderColor: selectedServer ? '#F59E0B' : '#CBD5E1',
+                      }}
+                    />
+                  </View>
                 </View>
 
                 {/* 2. Cart Header Bar */}
@@ -5247,7 +5328,8 @@ export default function POSTerminalScreen({
                 <Text style={styles.modalSub}>
                   {orderType.toUpperCase()}{' '}
                   {selectedTableObj ? `• ${selectedTableObj.name}` : ''}{' '}
-                  {selectedCustomerObj ? `• ${selectedCustomerObj.name}` : ''}
+                  {selectedCustomerObj ? `• ${selectedCustomerObj.name}` : ''}{' '}
+                  {selectedServer ? `• Order Taker: ${selectedServer}` : ''}
                 </Text>
               </View>
               <TouchableOpacity style={styles.modalCloseBtn} onPress={() => setCheckoutModalVisible(false)}>
