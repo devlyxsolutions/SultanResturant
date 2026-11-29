@@ -5729,14 +5729,29 @@ async function handleRequest(req, res) {
       return;
     }
 
-    // If our exact sessionId is not in active list, check if another device replaced this EXACT staffId
-    if (qStaffId) {
+    // Resolve this staff member's effective concurrent device limit BEFORE deciding whether another session is a kick
+    const staffRecord = qStaffId
+      ? (serverState.staff || []).find((s) => s && String(s.id || '').toLowerCase().trim() === qStaffId)
+      : null;
+    const globalDefaultMax = Math.max(1, Number(serverState.systemSettings?.defaultMaxDevicesPerStaff || 1));
+    const userOverrideMax =
+      staffRecord && Number(staffRecord.maxConcurrentDevices) > 0
+        ? Number(staffRecord.maxConcurrentDevices)
+        : 0;
+    const effectiveMaxDevices = Math.max(1, userOverrideMax || globalDefaultMax);
+
+    // If our exact sessionId is not in active list, ONLY treat another device's session as a replacement
+    // when this account is restricted to a SINGLE device (effectiveMaxDevices <= 1) AND the other login is
+    // STRICTLY NEWER than this session's loginTime (>15s grace for clock skew). Never kick on stale/older sessions
+    // or on multi-device accounts (e.g. maxConcurrentDevices > 1)!
+    if (qStaffId && effectiveMaxDevices <= 1) {
       const replacement = active.find(
         (s) =>
           s &&
           String(s.staffId || '').toLowerCase().trim() === qStaffId &&
           s.sessionId !== qSessionId &&
-          (!qDeviceId || s.deviceId !== qDeviceId)
+          (!qDeviceId || s.deviceId !== qDeviceId) &&
+          Number(s.loginTime || 0) > (qLoginTime > 0 ? qLoginTime + 15000 : Date.now() - 60000)
       );
       if (replacement) {
         res.writeHead(200, { 'Content-Type': 'application/json' });
@@ -5750,6 +5765,43 @@ async function handleRequest(req, res) {
           })
         );
         return;
+      }
+    }
+
+    // Self-heal: If this session is NOT revoked, NOT kicked by forceLogoutAll, and allowed under effectiveMaxDevices
+    // (for example, initial login POST timed out on slow Wi-Fi or server restarted before persist), restore it cleanly
+    // into serverState.activeStaffSessions without disturbing any other device.
+    if (qStaffId && qDeviceId) {
+      const nowHeal = Date.now();
+      const sameAccountOtherDevices = active.filter(
+        (s) =>
+          s &&
+          String(s.staffId || '').toLowerCase().trim() === qStaffId &&
+          s.deviceId !== qDeviceId
+      );
+      if (sameAccountOtherDevices.length < effectiveMaxDevices) {
+        const qStaffName = (url.searchParams.get('staffName') || staffRecord?.name || qStaffId).trim();
+        const qUsername = (url.searchParams.get('username') || staffRecord?.username || '').trim();
+        const qRole = (url.searchParams.get('role') || staffRecord?.role || 'staff').trim();
+        const qDeviceName = (url.searchParams.get('deviceName') || 'Terminal').trim();
+        const qPlatform = (url.searchParams.get('platform') || 'web').trim();
+        const restoredSession = {
+          sessionId: qSessionId,
+          staffId: staffRecord?.id || url.searchParams.get('staffId') || qStaffId,
+          username: qUsername || undefined,
+          staffName: qStaffName,
+          role: qRole,
+          deviceId: qDeviceId,
+          deviceName: qDeviceName,
+          platform: qPlatform,
+          loginTime: qLoginTime > 0 ? Math.min(qLoginTime, nowHeal) : nowHeal,
+          lastActiveTime: nowHeal,
+        };
+        serverState.activeStaffSessions = [
+          ...active.filter((s) => s && s.sessionId !== qSessionId && s.deviceId !== qDeviceId),
+          restoredSession,
+        ];
+        persistState();
       }
     }
 
@@ -6776,7 +6828,7 @@ async function handleRequest(req, res) {
       const ua = String(req.headers['user-agent'] || '');
       const isAndroidClient = /android|okhttp|dalvik/i.test(ua);
       const clientWebVer = Number(url.searchParams.get('webVer') || '0');
-      const targetWebVer = 71;
+      const targetWebVer = 72;
       const targetApkVer = 45;
       const reportedApkVersion = !isAndroidClient && clientWebVer < targetWebVer ? targetWebVer : targetApkVer;
 
@@ -10008,6 +10060,7 @@ function applyStateUpdate(partialState, senderId, originWs = null, options = {})
 
   // Merge state keys safely (shifts/activeShiftId BEFORE tickets so shift open resets KOT sequence first!)
   let modified = false;
+  let hasNewSessionRevocation = false;
   const allowedKeys = ['deletedTicketIds', 'deletedTableIds', 'deletedFloorIds', 'floors', 'inventoryResetEpoch', 'deletedInventoryIds', 'deletedStorageZoneIds', 'deletedInventoryCategories', 'deletedRecordIds', 'operationalDayStartAt', 'invoiceSequenceState', 'shifts', 'activeShiftId', 'tableMoveLogs', 'lastTableMoveAlert', 'tickets', 'pendingTakeaways', 'tables', 'onlineOrders', 'pendingFloorOrderAlert', 'appUsers', 'appUserLogs', 'invoices', 'menuItems', 'categories', 'regions', 'zones', 'staff', 'attendance', 'salaryPayments', 'feedbacks', 'salesReturns', 'customers', 'reservations', 'lastBillPaidAlert', 'lastFoodReadyAlert', 'cancelledOrderLogs', 'lastOrderCancelledAlert', 'serviceRequests', 'playlandTickets', 'playlandRides', 'inventory', 'storageZones', 'inventoryCategories', 'assetCategories', 'expenseCategories', 'stockMovements', 'chillerHandovers', 'expenses', 'feedback', 'unavailableItemIds', 'suppliers', 'purchaseOrders', 'supplierPayments', 'recipes', 'kitchenSessions', 'kitchenConsumption', 'kitchenManualUsage', 'kitchenCash', 'kitchenSettings', 'assets', 'damageRecords', 'roles', 'systemSettings', 'activeStaffSessions', 'revokedDeviceIds'];
   if (partialState.operationalDayStartAt !== undefined) {
     const incDayStart = Number(partialState.operationalDayStartAt || 0);
@@ -10980,8 +11033,19 @@ function applyStateUpdate(partialState, senderId, originWs = null, options = {})
       } else if (key === 'revokedSessions') {
         if (partialState.revokedSessions && typeof partialState.revokedSessions === 'object') {
           const nowR = Date.now();
+          const prevRev = serverState.revokedSessions || {};
+          for (const k of Object.keys(partialState.revokedSessions)) {
+            const incRec = partialState.revokedSessions[k];
+            if (
+              incRec &&
+              nowR - (incRec.timestamp || 0) <= 60 * 60 * 1000 &&
+              (!prevRev[k] || Number(incRec.timestamp || 0) > Number(prevRev[k]?.timestamp || 0))
+            ) {
+              hasNewSessionRevocation = true;
+            }
+          }
           const mergedRev = {
-            ...(serverState.revokedSessions || {}),
+            ...prevRev,
             ...partialState.revokedSessions,
           };
           for (const k of Object.keys(mergedRev)) {
@@ -11000,10 +11064,30 @@ function applyStateUpdate(partialState, senderId, originWs = null, options = {})
         }
       } else if (key === 'revokedDeviceIds') {
         if (partialState.revokedDeviceIds && typeof partialState.revokedDeviceIds === 'object') {
-          serverState.revokedDeviceIds = {
-            ...(serverState.revokedDeviceIds || {}),
+          const nowD = Date.now();
+          const prevDevRev = serverState.revokedDeviceIds || {};
+          for (const d of Object.keys(partialState.revokedDeviceIds)) {
+            const incRec = partialState.revokedDeviceIds[d];
+            if (
+              incRec &&
+              nowD - (incRec.timestamp || 0) <= 60 * 60 * 1000 &&
+              (!prevDevRev[d] ||
+                prevDevRev[d]?.sessionId !== incRec.sessionId ||
+                Number(incRec.timestamp || 0) > Number(prevDevRev[d]?.timestamp || 0))
+            ) {
+              hasNewSessionRevocation = true;
+            }
+          }
+          const mergedDevRev = {
+            ...prevDevRev,
             ...partialState.revokedDeviceIds,
           };
+          for (const d of Object.keys(mergedDevRev)) {
+            if (nowD - (mergedDevRev[d]?.timestamp || 0) > 60 * 60 * 1000) {
+              delete mergedDevRev[d];
+            }
+          }
+          serverState.revokedDeviceIds = mergedDevRev;
           modified = true;
         }
       } else if (key === 'activeStaffSessions') {
@@ -11349,10 +11433,7 @@ function applyStateUpdate(partialState, senderId, originWs = null, options = {})
     serverState.lastUpdated = Date.now();
     persistState();
     console.log(`[Sultan Hub] Synced state update from ${senderId || 'CLIENT'} (tickets: ${(serverState.tickets || []).length}, active ws: ${wss.clients.size})`);
-    if (
-      (partialState.revokedSessions && Object.keys(partialState.revokedSessions).length > 0) ||
-      (partialState.revokedDeviceIds && Object.keys(partialState.revokedDeviceIds).length > 0)
-    ) {
+    if (hasNewSessionRevocation) {
       broadcastToClients({
         type: 'FORCE_LOGOUT_DEVICE',
         revokedSessions: serverState.revokedSessions || {},

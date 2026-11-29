@@ -1186,7 +1186,141 @@ async function runTests() {
     assert.ok(jJobs.some((j) => j.plainText.includes('Mint Margarita') && !j.plainText.includes('Chicken Karahi')), 'Juice slip #1 has ONLY Ground drink');
     assert.ok(jJobs.some((j) => j.plainText.includes('Fresh Lime') && !j.plainText.includes('Lahm Mandi')), 'Juice slip #2 has ONLY Rooftop drink');
 
-    console.log('ALL 29 MULTI-FLOOR SYNC, DUAL-CASHIER SIMULTANEOUS KOT, ZERO DOUBLE-PRINT/ORDER & ACK TESTS PASSED!');
+    // ------------------------------------------------------------------
+    // 30. Multi-device staff (e.g. tanveerroof maxConcurrentDevices=999) MUST NEVER be
+    //     force-logged out by /api/auth/staff-session/verify when older sessions exist
+    //     or when login POST timed out over slow Wi-Fi (and must self-heal cleanly!)
+    // ------------------------------------------------------------------
+    const staffSeed = await fetch(`${baseUrl}/api/sync`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        senderId: 'ADMIN_TEST_SEED',
+        timestamp: Date.now(),
+        state: {
+          staff: [
+            {
+              id: 'st-emp-f25',
+              username: 'tanveerroof',
+              name: 'Tanveer',
+              role: 'Cashier',
+              status: 'Active',
+              hasSystemAccess: true,
+              maxConcurrentDevices: 999,
+            },
+            {
+              id: 'st-emp-single',
+              username: 'singlecashier',
+              name: 'Single Cashier',
+              role: 'Cashier',
+              status: 'Active',
+              hasSystemAccess: true,
+              maxConcurrentDevices: 1,
+            },
+          ],
+        },
+      }),
+    });
+    assert.strictEqual(staffSeed.status, 200, 'Staff seed sync succeeds');
+
+    // Register an OLD Tanveer session on another tab/device (simulating stale tab from yesterday)
+    const oldTanveerLogin = await (await fetch(`${baseUrl}/api/auth/staff-session/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        sessionId: 'sess_tanveer_old_tab',
+        staffId: 'st-emp-f25',
+        username: 'tanveerroof',
+        staffName: 'Tanveer',
+        role: 'manager',
+        deviceId: 'dev_web_rooftop_old_tab',
+        deviceName: 'Chrome on Windows',
+        platform: 'web',
+        maxConcurrentDevices: 999,
+      }),
+    })).json();
+    assert.strictEqual(oldTanveerLogin.success, true, 'Old Tanveer session registered');
+
+    // Now simulate Rooftop PC logging in when Wi-Fi timed out (session NOT in server activeStaffSessions yet!)
+    // and calling /api/auth/staff-session/verify 5s later (even with 5s slower client clock)
+    const verifyTanveer = await (await fetch(
+      `${baseUrl}/api/auth/staff-session/verify?sessionId=sess_tanveer_new_wifi&staffId=st-emp-f25&deviceId=dev_web_rooftop_live&loginTime=${Date.now() - 5000}&staffName=Tanveer&username=tanveerroof&role=manager&deviceName=Chrome`
+    )).json();
+    assert.strictEqual(verifyTanveer.valid, true, 'Multi-device Tanveer session MUST NOT be revoked when older session exists');
+    assert.ok(!verifyTanveer.revoked, 'Multi-device Tanveer must NOT get revoked=true');
+
+    // Confirm self-heal restored sess_tanveer_new_wifi into serverState.activeStaffSessions
+    const syncAfterHeal = await (await fetch(`${baseUrl}/api/sync`)).json();
+    const activeAfterHeal = syncAfterHeal.activeStaffSessions || [];
+    assert.ok(activeAfterHeal.some((s) => s.sessionId === 'sess_tanveer_new_wifi'), 'Self-heal restores unsynced live Tanveer session');
+
+    // ------------------------------------------------------------------
+    // 31. Explicit Admin Kick & Real Single-Device Second-Device Login STILL work!
+    // ------------------------------------------------------------------
+    const kickRes = await (await fetch(`${baseUrl}/api/auth/staff-session/kick`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ sessionId: 'sess_tanveer_new_wifi', reason: 'Admin test kick' }),
+    })).json();
+    assert.strictEqual(kickRes.success, true, 'Admin kick succeeds');
+    const verifyAfterKick = await (await fetch(
+      `${baseUrl}/api/auth/staff-session/verify?sessionId=sess_tanveer_new_wifi&staffId=st-emp-f25&deviceId=dev_web_rooftop_live&loginTime=${Date.now()}`
+    )).json();
+    assert.strictEqual(verifyAfterKick.valid, false, 'Admin-kicked session MUST still be rejected');
+    assert.strictEqual(verifyAfterKick.revoked, true, 'Admin-kicked session MUST have revoked=true');
+
+    // Single-device user: Login on Device A, then Login on Device B -> Device A MUST be revoked!
+    const devALogin = await (await fetch(`${baseUrl}/api/auth/staff-session/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        sessionId: 'sess_single_devA',
+        staffId: 'st-emp-single',
+        username: 'singlecashier',
+        staffName: 'Single Cashier',
+        role: 'manager',
+        deviceId: 'dev_single_A',
+        deviceName: 'Cashier PC A',
+        platform: 'web',
+        maxConcurrentDevices: 1,
+        autoKickPreviousDevice: true,
+      }),
+    })).json();
+    assert.strictEqual(devALogin.success, true, 'Single-device Device A login succeeds');
+
+    // Simulate single-device user with unsynced Device C whose loginTime is NEWER than Device A -> Device A (older) MUST NOT kick Device C!
+    const verifyNewerUnsynced = await (await fetch(
+      `${baseUrl}/api/auth/staff-session/verify?sessionId=sess_single_devC_newer&staffId=st-emp-single&deviceId=dev_single_C&loginTime=${Date.now() + 2000}`
+    )).json();
+    assert.strictEqual(verifyNewerUnsynced.valid, true, 'Older single-device session MUST NOT falsely kick a newer unsynced session');
+
+    // Now Device B actually logs in -> MUST revoke Device A via revokedSessions!
+    const devBLogin = await (await fetch(`${baseUrl}/api/auth/staff-session/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        sessionId: 'sess_single_devB',
+        staffId: 'st-emp-single',
+        username: 'singlecashier',
+        staffName: 'Single Cashier',
+        role: 'manager',
+        deviceId: 'dev_single_B',
+        deviceName: 'Cashier PC B',
+        platform: 'web',
+        maxConcurrentDevices: 1,
+        autoKickPreviousDevice: true,
+      }),
+    })).json();
+    assert.strictEqual(devBLogin.success, true, 'Single-device Device B login succeeds');
+    assert.strictEqual(devBLogin.kickedCount, 1, 'Device B login auto-kicks Device A');
+
+    const verifyDevA = await (await fetch(
+      `${baseUrl}/api/auth/staff-session/verify?sessionId=sess_single_devA&staffId=st-emp-single&deviceId=dev_single_A&loginTime=${devALogin.session.loginTime}`
+    )).json();
+    assert.strictEqual(verifyDevA.valid, false, 'Kicked Device A MUST be rejected by /verify');
+    assert.strictEqual(verifyDevA.revoked, true, 'Kicked Device A MUST have revoked=true');
+
+    console.log('ALL 31 MULTI-FLOOR SYNC, DUAL-CASHIER SIMULTANEOUS KOT, SESSION PERSISTENCE & ACK TESTS PASSED!');
   } finally {
     try { if (wsKds) wsKds.close(); } catch (_) { }
     try { srvProc.kill('SIGKILL'); } catch (_) { }

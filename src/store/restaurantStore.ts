@@ -5540,7 +5540,38 @@ export const useRestaurantStore = create<RestaurantState>()(
             ...(remoteState.lastBeverageOrderAlert !== undefined ? { lastBeverageOrderAlert: remoteState.lastBeverageOrderAlert } : {}),
             ...(remoteState.salesReturns ? { salesReturns: remoteState.salesReturns } : {}),
             ...(remoteState.feedbacks ? { feedbacks: remoteState.feedbacks } : {}),
-            ...(Array.isArray(remoteState.activeStaffSessions) ? { activeStaffSessions: remoteState.activeStaffSessions } : {}),
+            ...(Array.isArray(remoteState.activeStaffSessions) ? {
+              activeStaffSessions: (() => {
+                const incoming = remoteState.activeStaffSessions as StaffSession[];
+                try {
+                  // eslint-disable-next-line @typescript-eslint/no-require-imports
+                  const { useAuthStore } = require('./authStore');
+                  const currentUser = useAuthStore?.getState?.()?.user;
+                  const mySid = currentUser?.sessionId;
+                  if (mySid && !incoming.some((s) => s && s.sessionId === mySid)) {
+                    const mergedRev = {
+                      ...(state.revokedSessions || {}),
+                      ...(remoteState.revokedSessions || {}),
+                    };
+                    const fla = remoteState.forceLogoutAll || state.forceLogoutAll;
+                    const kickedByFla = Boolean(
+                      fla &&
+                      fla.timestamp &&
+                      Date.now() - fla.timestamp < 24 * 60 * 60 * 1000 &&
+                      fla.exceptSessionId !== mySid &&
+                      (!currentUser.loginTime || currentUser.loginTime <= fla.timestamp)
+                    );
+                    if (!mergedRev[mySid] && !kickedByFla) {
+                      const localMine = (state.activeStaffSessions || []).find((s) => s && s.sessionId === mySid);
+                      if (localMine) {
+                        return [...incoming, localMine];
+                      }
+                    }
+                  }
+                } catch {}
+                return incoming;
+              })(),
+            } : {}),
             ...(remoteState.revokedSessions ? {
               revokedSessions: {
                 ...(state.revokedSessions || {}),

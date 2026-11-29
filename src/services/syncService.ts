@@ -993,30 +993,55 @@ function openVerifiedWebSocket(wsUrl: string) {
             useSystemLogStore?.getState()?.pushLogs(data.logs);
           } catch { }
         } else if (data.type === 'FORCE_LOGOUT_DEVICE') {
-          useRestaurantStore.setState((s) => ({
-            ...(Array.isArray(data.activeStaffSessions) ? { activeStaffSessions: data.activeStaffSessions } : {}),
-            ...(data.revokedSessions && typeof data.revokedSessions === 'object'
-              ? {
-                revokedSessions: {
-                  ...(s.revokedSessions || {}),
-                  ...data.revokedSessions,
-                },
-              }
-              : {}),
-            ...(data.revokedDeviceIds && typeof data.revokedDeviceIds === 'object'
-              ? {
-                revokedDeviceIds: {
-                  ...(s.revokedDeviceIds || {}),
-                  ...data.revokedDeviceIds,
-                },
-              }
-              : {}),
-            ...(data.forceLogoutAll && typeof data.forceLogoutAll === 'object'
-              ? {
-                forceLogoutAll: data.forceLogoutAll,
-              }
-              : {}),
-          }));
+          useRestaurantStore.setState((s) => {
+            const mergedRevSessions = data.revokedSessions && typeof data.revokedSessions === 'object'
+              ? { ...(s.revokedSessions || {}), ...data.revokedSessions }
+              : (s.revokedSessions || {});
+            const nextFla = data.forceLogoutAll && typeof data.forceLogoutAll === 'object'
+              ? data.forceLogoutAll
+              : s.forceLogoutAll;
+            let nextActiveSessions = Array.isArray(data.activeStaffSessions) ? data.activeStaffSessions : undefined;
+            if (nextActiveSessions) {
+              try {
+                // eslint-disable-next-line @typescript-eslint/no-require-imports
+                const { useAuthStore } = require('../store/authStore');
+                const currentUser = useAuthStore?.getState?.()?.user;
+                const mySid = currentUser?.sessionId;
+                if (mySid && !nextActiveSessions.some((sess: any) => sess && sess.sessionId === mySid)) {
+                  const kickedByFla = Boolean(
+                    nextFla &&
+                    nextFla.timestamp &&
+                    Date.now() - nextFla.timestamp < 24 * 60 * 60 * 1000 &&
+                    nextFla.exceptSessionId !== mySid &&
+                    (!currentUser.loginTime || currentUser.loginTime <= nextFla.timestamp)
+                  );
+                  if (!mergedRevSessions[mySid] && !kickedByFla) {
+                    const localMine = (s.activeStaffSessions || []).find((sess) => sess && sess.sessionId === mySid);
+                    if (localMine) {
+                      nextActiveSessions = [...nextActiveSessions, localMine];
+                    }
+                  }
+                }
+              } catch {}
+            }
+            return {
+              ...(nextActiveSessions ? { activeStaffSessions: nextActiveSessions } : {}),
+              ...(data.revokedSessions && typeof data.revokedSessions === 'object'
+                ? { revokedSessions: mergedRevSessions }
+                : {}),
+              ...(data.revokedDeviceIds && typeof data.revokedDeviceIds === 'object'
+                ? {
+                  revokedDeviceIds: {
+                    ...(s.revokedDeviceIds || {}),
+                    ...data.revokedDeviceIds,
+                  },
+                }
+                : {}),
+              ...(data.forceLogoutAll && typeof data.forceLogoutAll === 'object'
+                ? { forceLogoutAll: data.forceLogoutAll }
+                : {}),
+            };
+          });
         } else if (data.type === 'INIT_STATE' || data.type === 'SERVER_BROADCAST') {
           if (data.state) {
             isLanConnected = true;

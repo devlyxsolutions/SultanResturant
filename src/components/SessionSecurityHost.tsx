@@ -12,7 +12,8 @@ import { Ionicons } from '@expo/vector-icons';
 import { useRouter, usePathname } from 'expo-router';
 import { useAuthStore } from '../store/authStore';
 import { useRestaurantStore } from '../store/restaurantStore';
-import { DEVICE_ID, getActiveServerHttpUrl } from '../services/syncService';
+import { useSettingsStore } from '../store/settingsStore';
+import { DEVICE_ID, getActiveServerHttpUrl, getDeviceFriendlyName } from '../services/syncService';
 
 const BRAND = {
   burgundy: '#52171B',
@@ -40,6 +41,8 @@ export default function SessionSecurityHost() {
   const revokedDeviceIds = useRestaurantStore((s) => s.revokedDeviceIds);
   const activeStaffSessions = useRestaurantStore((s) => s.activeStaffSessions);
   const forceLogoutAll = useRestaurantStore((s) => s.forceLogoutAll);
+  const staffList = useRestaurantStore((s) => s.staff);
+  const defaultMaxDevicesPerStaff = useSettingsStore((s) => s.settings?.defaultMaxDevicesPerStaff);
 
   const [kickModalVisible, setKickModalVisible] = useState(false);
   const [kickDetails, setKickDetails] = useState<{
@@ -53,6 +56,7 @@ export default function SessionSecurityHost() {
   });
 
   const hasHandledKickRef = useRef(false);
+  const hasSeenMySessionIdRef = useRef<string | null>(null);
 
   const triggerForcedLogout = (staffName: string, reason: string, timestamp?: number) => {
     if (hasHandledKickRef.current) return;
@@ -136,22 +140,45 @@ export default function SessionSecurityHost() {
     }
   }, [revokedSessions, revokedDeviceIds, forceLogoutAll, isAuthenticated, user, silentLogout]);
 
-  // 2. Active-Sessions Eviction Check (STRICTLY scoped to exact same staffId + newer login — NEVER cross-account!)
+  // 2. Active-Sessions Eviction Check (STRICTLY for single-device accounts only, after session was seen active, with >15s clock-skew margin)
   useEffect(() => {
-    if (!isAuthenticated || !user || !user.sessionId) return;
+    if (!isAuthenticated || !user || !user.sessionId) {
+      hasSeenMySessionIdRef.current = null;
+      return;
+    }
     if (!activeStaffSessions || activeStaffSessions.length === 0) return;
-
-    // Brief 2.5s grace window right after login so a stale pre-login sync packet can never kick a fresh login
-    if (user.loginTime && Date.now() - user.loginTime < 2500) return;
-
-    const normStaffId = (user.staffId || user.id || '').toLowerCase().trim();
-    if (!normStaffId) return;
 
     const mySessionStillActive = activeStaffSessions.some(
       (s) => s.sessionId === user.sessionId
     );
+    if (mySessionStillActive) {
+      hasSeenMySessionIdRef.current = user.sessionId;
+      return;
+    }
 
-    // Must be a NEWER login on a DIFFERENT device for the EXACT SAME staffId
+    // Never evict via heuristic before this session has actually been observed in activeStaffSessions
+    // (protects fresh logins over slow Wi-Fi or pre-login stale sync broadcasts)
+    if (hasSeenMySessionIdRef.current !== user.sessionId) return;
+
+    // Brief 5s grace window right after login
+    if (user.loginTime && Date.now() - user.loginTime < 5000) return;
+
+    const normStaffId = (user.staffId || user.id || '').toLowerCase().trim();
+    if (!normStaffId) return;
+
+    // Respect per-staff maxConcurrentDevices (e.g. multi-device accounts like 999 can NEVER be kicked by another device existing!)
+    const staffRec = (staffList || []).find(
+      (st) => st && String(st.id || '').toLowerCase().trim() === normStaffId
+    );
+    const globalDefaultMax = Math.max(1, Number(defaultMaxDevicesPerStaff || 1));
+    const userOverrideMax =
+      staffRec && Number(staffRec.maxConcurrentDevices) > 0
+        ? Number(staffRec.maxConcurrentDevices)
+        : 0;
+    const effectiveMaxDevices = Math.max(1, userOverrideMax || globalDefaultMax);
+    if (effectiveMaxDevices > 1) return;
+
+    // Must be a STRICTLY NEWER login (>15s margin for clock skew) on a DIFFERENT device for the EXACT SAME staffId
     const myLoginTs = user.loginTime || 0;
     const otherSessForExactSameAccount = activeStaffSessions.find(
       (s) =>
@@ -159,17 +186,17 @@ export default function SessionSecurityHost() {
         s.deviceId !== DEVICE_ID &&
         s.staffId &&
         s.staffId.toLowerCase().trim() === normStaffId &&
-        (s.loginTime || 0) >= myLoginTs
+        (s.loginTime || 0) > myLoginTs + 15000
     );
 
-    if (!mySessionStillActive && otherSessForExactSameAccount && !hasHandledKickRef.current) {
+    if (otherSessForExactSameAccount && !hasHandledKickRef.current) {
       triggerForcedLogout(
         user.name,
         `New login on ${otherSessForExactSameAccount.deviceName || 'another device'}`,
         otherSessForExactSameAccount.loginTime
       );
     }
-  }, [activeStaffSessions, isAuthenticated, user, silentLogout]);
+  }, [activeStaffSessions, isAuthenticated, user, silentLogout, staffList, defaultMaxDevicesPerStaff]);
 
   // 3. Authoritative Server Heartbeat Verification (Safety net if WebSocket briefly drops)
   useEffect(() => {
@@ -178,17 +205,24 @@ export default function SessionSecurityHost() {
 
     const verifyWithServer = async () => {
       if (cancelled || hasHandledKickRef.current) return;
-      if (user.loginTime && Date.now() - user.loginTime < 2500) return;
+      if (user.loginTime && Date.now() - user.loginTime < 3500) return;
       try {
         const baseUrl = getActiveServerHttpUrl();
         if (!baseUrl) return;
         const myStaffId = (user.staffId || user.id || '').toLowerCase().trim();
-        const staffId = encodeURIComponent(user.staffId || user.id || '');
-        const sessionId = encodeURIComponent(user.sessionId || '');
-        const deviceId = encodeURIComponent(DEVICE_ID);
-        const loginTime = encodeURIComponent(String(user.loginTime || 0));
+        const params = new URLSearchParams({
+          sessionId: user.sessionId || '',
+          staffId: user.staffId || user.id || '',
+          deviceId: DEVICE_ID,
+          loginTime: String(user.loginTime || 0),
+          staffName: user.name || '',
+          username: user.username || '',
+          role: String(user.role || ''),
+          deviceName: getDeviceFriendlyName(),
+          platform: Platform.OS,
+        });
         const res = await fetch(
-          `${baseUrl}/api/auth/staff-session/verify?sessionId=${sessionId}&staffId=${staffId}&deviceId=${deviceId}&loginTime=${loginTime}`
+          `${baseUrl}/api/auth/staff-session/verify?${params.toString()}`
         );
         if (!res.ok || cancelled) return;
         const data = await res.json();
@@ -211,7 +245,7 @@ export default function SessionSecurityHost() {
       cancelled = true;
       clearInterval(interval);
     };
-  }, [isAuthenticated, user?.sessionId, user?.staffId, user?.id, user?.name, user?.loginTime]);
+  }, [isAuthenticated, user?.sessionId, user?.staffId, user?.id, user?.name, user?.username, user?.role, user?.loginTime]);
 
   const handleDismiss = () => {
     setKickModalVisible(false);

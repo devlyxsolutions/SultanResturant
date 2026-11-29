@@ -246,10 +246,11 @@ export default function WelcomeScreen({ forceLogin = false }: { forceLogin?: boo
     try {
       // 1. Authoritative server-side session registration (atomically kicks ONLY this user's earlier device)
       let handledByServer = false;
+      let serverLoginTime = 0;
       const baseUrl = getActiveServerHttpUrl();
       if (baseUrl) {
         const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
-        const timer = controller ? setTimeout(() => controller.abort(), 2500) : null;
+        const timer = controller ? setTimeout(() => controller.abort(), 7000) : null;
         try {
           const res = await fetch(`${baseUrl}/api/auth/staff-session/login`, {
             method: 'POST',
@@ -279,6 +280,9 @@ export default function WelcomeScreen({ forceLogin = false }: { forceLogin?: boo
           }
           if (res.ok && data?.success) {
             handledByServer = true;
+            if (data?.session?.loginTime) {
+              serverLoginTime = Number(data.session.loginTime);
+            }
             markApplyingRemoteUpdate(350);
             useRestaurantStore.setState((s) => ({
               ...(Array.isArray(data.activeStaffSessions)
@@ -341,7 +345,7 @@ export default function WelcomeScreen({ forceLogin = false }: { forceLogin?: boo
         assignedZone: opts.assignedZone,
         assignedZones: opts.assignedZones,
         sessionId,
-        loginTime: Date.now(),
+        loginTime: serverLoginTime > 0 ? serverLoginTime : Date.now(),
       });
       router.replace(opts.dest as Href);
     } finally {
