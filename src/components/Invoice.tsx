@@ -101,6 +101,14 @@ export function formatInvoiceKotDisplay(invoice?: Partial<Invoice> | null): stri
   if (typeof invoice.kotNumber === 'string' && invoice.kotNumber.trim()) {
     return invoice.kotNumber.trim();
   }
+  if (invoice.invoiceSeq && Number(invoice.invoiceSeq) > 0) {
+    return `#${Number(invoice.invoiceSeq)}`;
+  }
+  const rawNum = String(invoice.dailyInvoiceNumber || invoice.id || '').trim();
+  const m = /^(?:INV|PND|KOT)-?(\d+)$/i.exec(rawNum);
+  if (m && m[1]) {
+    return `#${m[1]}`;
+  }
   return '';
 }
 
@@ -199,19 +207,34 @@ export function formatStaffWithExactRole(
  *   with high-impact 130px logo, spacious 14.5px typography, and clean wide itemized rows!
  * - Includes scannable QR Code linking to customer item-wise feedback portal.
  */
+let lastPrintedInvoiceSig = '';
+let lastPrintedInvoiceAt = 0;
+
 export async function printInvoiceReceipt(invoice: Invoice, precomputedQrCode?: string) {
+  const printSig = `${invoice.id}|${invoice.isUnpaidBill || invoice.status === 'unpaid' ? 'U' : 'P'}|${invoice.total}|${(invoice.items || []).length}`;
+  const nowPrintTs = Date.now();
+  if (printSig === lastPrintedInvoiceSig && nowPrintTs - lastPrintedInvoiceAt < 1200) {
+    return;
+  }
+  lastPrintedInvoiceSig = printSig;
+  lastPrintedInvoiceAt = nowPrintTs;
+
+  const isUnpaidBill = Boolean(invoice.isUnpaidBill || invoice.status === 'unpaid');
+  const cleanTextForSlip = (val: string) =>
+    isUnpaidBill ? val.replace(/[\u0600-\u06FF\u0750-\u077F\uFB50-\uFDFF\uFE70-\uFEFF]+/g, '').trim() : val;
   const sysSettings = useSettingsStore.getState().settings;
-  const brandName = (sysSettings.restaurantName || 'SULTAN RESTAURANT').trim();
-  const brandTagline = (sysSettings.tagline || 'LUXURY DINING & BANQUET').trim();
-  const brandAddress = (sysSettings.address || 'Food Street, Culinary District, Lahore').trim();
+  const brandName = cleanTextForSlip((sysSettings.restaurantName || 'SULTAN RESTAURANT').trim()) || 'SULTAN RESTAURANT';
+  const brandTagline = cleanTextForSlip((sysSettings.tagline || 'LUXURY DINING & BANQUET').trim());
+  const brandAddress = cleanTextForSlip((sysSettings.address || 'Food Street, Culinary District, Lahore').trim());
   const brandPhone = (sysSettings.phone || '0300-1234567').trim();
   const rawNtn = (sysSettings.ntnOrTaxId || '').trim();
   const brandNtn = rawNtn === '8943120-4' ? '' : rawNtn;
-  const brandFooter = (sysSettings.footerMessage || 'Thank you for dining with Sultan!').trim();
+  const brandFooter = cleanTextForSlip((sysSettings.footerMessage || 'Thank you for dining with Sultan!').trim()) || 'Thank you for dining with Sultan!';
   const taxLabel = sysSettings.taxLabel || 'GST Tax';
   const taxRate = sysSettings.taxEnabled ? sysSettings.taxRatePercent : 0;
   const currency = sysSettings.currencySymbol || 'Rs.';
   const showFeedbackQr =
+    !isUnpaidBill &&
     sysSettings.showQrOnReceipt !== false &&
     sysSettings.enableCustomerFeedbackQr !== false;
 
@@ -241,28 +264,28 @@ export async function printInvoiceReceipt(invoice: Invoice, precomputedQrCode?: 
     const cashierName = formatStaffWithExactRole(rawCashier, 'Cashier');
     const orderCreator = rawCreator ? formatStaffWithExactRole(rawCreator, 'Order Taker') : cashierName;
     
-    const isUnpaidBill = invoice.isUnpaidBill || invoice.status === 'unpaid';
-    
     let text = `================================\n`;
+    if (isUnpaidBill) {
+      text += `         UNPAID BILL            \n`;
+      text += `KINDLY TAKE YOUR PAID SLIP FROM \n`;
+      text += `     COUNTER / ORDER TAKER      \n`;
+      text += `================================\n`;
+    }
     text += `       ${brandName}       \n`;
     text += `    ${brandTagline}    \n`;
     if (brandAddress) text += `${brandAddress}\n`;
     text += ` Tel: ${brandPhone}${brandNtn ? ` • NTN: ${brandNtn}` : ''}\n`;
     text += `--------------------------------\n`;
-    if (isUnpaidBill) {
-      text += `*** TEMPORARY / PENDING BILL ***\n`;
-      text += `*** (عارضی بل / ادائیگی باقی ہے) ***\n`;
-      text += `--------------------------------\n`;
-    }
     const kotDisplay = formatInvoiceKotDisplay(invoice);
-    text += `INV #: ${invoice.dailyInvoiceNumber || invoice.id}\n`;
-    if (kotDisplay) text += `KOT #: ${kotDisplay}\n`;
+    const invLabelText = String(invoice.dailyInvoiceNumber || invoice.id || '');
+    text += `INVOICE NO: ${invLabelText}\n`;
+    if (kotDisplay) text += `KOT NO: ${kotDisplay}\n`;
+    text += `ORDER TAKER: ${orderCreator}\n`;
+    if (orderCreator !== cashierName) {
+      text += `BILLED BY: ${cashierName}\n`;
+    }
     text += `Date: ${dateStr}\n`;
     text += `Type: ${invoice.orderType.toUpperCase()}${invoice.tableName ? ` • Table: ${invoice.tableName}` : ''}\n`;
-    if (orderCreator && orderCreator !== cashierName) {
-      text += `Order Taken By: ${orderCreator}\n`;
-    }
-    text += `Billed By: ${cashierName}\n`;
     text += `--------------------------------\n`;
     text += `Item             Qty  Price   Total\n`;
     text += `--------------------------------\n`;
@@ -288,18 +311,12 @@ export async function printInvoiceReceipt(invoice: Invoice, precomputedQrCode?: 
       text += `Notes: ${[invoice.notes, invoice.packagingNotes].filter(Boolean).join(' | ')}\n`;
     }
     text += `================================\n`;
-    if (isUnpaidBill) {
-      text += `*** TOTAL UNPAID DUE: ${currency} ${(invoice.total || 0).toLocaleString()} ***\n`;
-      text += `*** PAYMENT PENDING AT CASHIER ***\n`;
-      text += `*** براۓ مہربانی کیش کاؤنٹر پر ادائیگی فرمائیں ***\n`;
-    } else {
-      text += `NET PAYABLE: ${currency} ${(invoice.total || 0).toLocaleString()}\n`;
-      text += `================================\n`;
-      if (invoice.payments && invoice.payments.length > 0) {
-        invoice.payments.forEach(p => {
-          text += `Paid via ${p.type.toUpperCase()}: ${currency} ${(p.amount || 0).toLocaleString()}\n`;
-        });
-      }
+    text += `NET PAYABLE: ${currency} ${(invoice.total || 0).toLocaleString()}\n`;
+    text += `================================\n`;
+    if (!isUnpaidBill && invoice.payments && invoice.payments.length > 0) {
+      invoice.payments.forEach(p => {
+        text += `Paid via ${p.type.toUpperCase()}: ${currency} ${(p.amount || 0).toLocaleString()}\n`;
+      });
     }
     if (showFeedbackQr) {
       text += `\nRate Each Dish & Give Feedback:\n${feedbackUrl}\n`;
@@ -315,7 +332,6 @@ export async function printInvoiceReceipt(invoice: Invoice, precomputedQrCode?: 
   }
 
   // Web Printing Implementation via Isolated IFrame
-  const isUnpaidBill = invoice.isUnpaidBill || invoice.status === 'unpaid';
   const dateStr = new Date(invoice.timeSettled || invoice.timePlaced).toLocaleDateString();
   const timeStr = new Date(invoice.timeSettled || invoice.timePlaced).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 
@@ -325,6 +341,7 @@ export async function printInvoiceReceipt(invoice: Invoice, precomputedQrCode?: 
   const orderCreator = rawCreator ? formatStaffWithExactRole(rawCreator, 'Order Taker') : cashierName;
   const isSameStaff = orderCreator === cashierName;
   const kotDisplayHtml = formatInvoiceKotDisplay(invoice);
+  const invNumberDisplay = String(invoice.dailyInvoiceNumber || invoice.id || '').trim();
 
   const itemsHtml = invoice.items.map(item => `
     <tr>
@@ -339,19 +356,7 @@ export async function printInvoiceReceipt(invoice: Invoice, precomputedQrCode?: 
     </tr>
   `).join('');
 
-  const paymentsHtml = isUnpaidBill ? `
-    <div style="border: 2px dashed #b91c1c; background-color: #fef2f2; padding: 7px; margin: 8px 0; text-align: center;">
-      <div style="font-size: 13.5px; font-weight: 900; color: #b91c1c; letter-spacing: 0.5px;">
-        *** TEMPORARY / PENDING BILL (ادائیگی باقی ہے) ***
-      </div>
-      <div style="font-size: 12px; font-weight: 800; color: #1e293b; margin-top: 3px;">
-        TOTAL UNPAID DUE: Rs. ${(invoice.total || 0).toLocaleString()}
-      </div>
-      <div style="font-size: 10px; font-weight: bold; color: #4b5563; margin-top: 3px;">
-        براۓ مہربانی کیش کاؤنٹر پر بل ادا فرمائیں
-      </div>
-    </div>
-  ` : (invoice.payments && invoice.payments.length > 0)
+  const paymentsHtml = isUnpaidBill ? '' : (invoice.payments && invoice.payments.length > 0)
     ? invoice.payments.map(p => `
       <div class="summary-row">
         <span>Paid via ${p.type.toUpperCase()}:</span>
@@ -614,9 +619,20 @@ export async function printInvoiceReceipt(invoice: Invoice, precomputedQrCode?: 
     </head>
     <body>
       <div class="receipt-container">
+        ${isUnpaidBill ? `
+          <div style="border: 3px solid #000000; padding: 8px 6px; margin-bottom: 7px; text-align: center; background: #ffffff;">
+            <div style="font-size: 23px; font-weight: 900; letter-spacing: 1px; color: #000000; line-height: 1.1;">
+              UNPAID BILL
+            </div>
+            <div style="border-top: 2px solid #000000; margin: 5px 0;"></div>
+            <div style="font-size: 15.5px; font-weight: 900; color: #000000; line-height: 1.22; text-transform: uppercase;">
+              KINDLY TAKE YOUR PAID SLIP FROM COUNTER / ORDER TAKER
+            </div>
+          </div>
+        ` : ''}
         <div class="header">
           ${sysSettings.showLogoOnReceipt !== false ? `<img src="${SULTAN_LOGO_BASE64}" alt="Logo" class="logo-img" />` : ''}
-          <div class="urdu-slogan">جہاں ہر مہمان ہے سلطان</div>
+          ${!isUnpaidBill ? `<div class="urdu-slogan">جہاں ہر مہمان ہے سلطان</div>` : `<div style="font-size: 15px; font-weight: 900; color: #000000; letter-spacing: 0.5px;">${brandName}</div>`}
           ${brandTagline ? `<div class="brand-sub">${brandTagline}</div>` : ''}
           ${brandAddress ? `<div class="contact">${brandAddress}</div>` : ''}
           ${(brandPhone || brandNtn) ? `<div class="contact">${brandPhone ? `Tel: ${brandPhone}` : ''}${brandPhone && brandNtn ? ' • ' : ''}${brandNtn ? `NTN: ${brandNtn}` : ''}</div>` : ''}
@@ -624,48 +640,29 @@ export async function printInvoiceReceipt(invoice: Invoice, precomputedQrCode?: 
 
         <div class="dashed-line"></div>
 
-        <div class="meta-row">
-          <span>INV: #${invoice.dailyInvoiceNumber || invoice.id}</span>
-          <span>${timeStr}</span>
+        <div class="meta-row" style="font-size: 13px; font-weight: 900;">
+          <span>INVOICE NO: ${invNumberDisplay}</span>
+          <span>${kotDisplayHtml ? `KOT NO: ${kotDisplayHtml}` : timeStr}</span>
         </div>
-        <div class="meta-row">
-          <span>Type: ${invoice.orderType.toUpperCase()}</span>
-          <span>Date: ${dateStr}</span>
+        <div class="meta-row" style="font-size: 12px; font-weight: 800;">
+          <span>ORDER TAKER:</span>
+          <span class="meta-bold">${orderCreator}</span>
         </div>
-        ${invoice.tableName ? `<div class="meta-row"><span>Table: ${invoice.tableName}</span></div>` : ''}
-        ${kotDisplayHtml ? `<div class="meta-row"><span>KOT #:</span><span class="meta-bold">${kotDisplayHtml}</span></div>` : ''}
-
-        ${isSameStaff ? `
+        ${!isSameStaff ? `
           <div class="meta-row">
             <span>Billed By:</span>
             <span class="meta-bold">${cashierName}</span>
           </div>
-        ` : `
-          <div class="meta-row">
-            <span>Order Taken By:</span>
-            <span class="meta-bold">${orderCreator}</span>
-          </div>
-          <div class="meta-row">
-            <span>Billed By:</span>
-            <span class="meta-bold">${cashierName}</span>
-          </div>
-        `}
+        ` : ''}
+        <div class="meta-row">
+          <span>Type: ${invoice.orderType.toUpperCase()}${invoice.tableName ? ` • ${invoice.tableName}` : ''}</span>
+          <span>${dateStr} ${timeStr}</span>
+        </div>
 
         ${invoice.customer ? `
           <div class="meta-row"><span>Guest: ${invoice.customer.name}</span></div>
-          <div class="meta-row"><span>Phone: ${invoice.customer.phone}</span></div>
+          ${invoice.customer.phone ? `<div class="meta-row"><span>Phone: ${invoice.customer.phone}</span></div>` : ''}
           ${invoice.customer.address ? `<div class="meta-row"><span>Address: ${invoice.customer.address}</span></div>` : ''}
-        ` : ''}
-
-        ${isUnpaidBill ? `
-          <div style="border: 1.5px dashed #000; padding: 4px; margin: 4px 0; text-align: center;">
-            <div style="font-size: 13px; font-weight: 900; color: #000;">
-              *** UNPAID BILL (کچا بل) ***
-            </div>
-            <div style="font-size: 9.5px; font-weight: 800; color: #000; margin-top: 2px;">
-              PROVISIONAL ESTIMATE • PAYMENT PENDING
-            </div>
-          </div>
         ` : ''}
 
         ${invoice.status === 'voided' ? `
@@ -742,9 +739,7 @@ export async function printInvoiceReceipt(invoice: Invoice, precomputedQrCode?: 
 
         <div class="double-line"></div>
 
-        ${paymentsHtml}
-
-        <div class="dashed-line"></div>
+        ${paymentsHtml ? `${paymentsHtml}<div class="dashed-line"></div>` : ''}
 
         ${showFeedbackQr ? `
         <div class="qr-section">
@@ -832,6 +827,7 @@ export default function InvoiceComponent({ invoice, onClose }: InvoiceProps) {
 
   const sysSettings = useSettingsStore((state) => state.settings);
   const showFeedbackQr =
+    !isUnpaidBill &&
     sysSettings.showQrOnReceipt !== false &&
     sysSettings.enableCustomerFeedbackQr !== false;
   const showLogo = sysSettings.showLogoOnReceipt !== false;
@@ -913,6 +909,18 @@ export default function InvoiceComponent({ invoice, onClose }: InvoiceProps) {
     <View style={styles.outerWrapper}>
       {/* RESTAURANT RECEIPT SLIP */}
       <View nativeID="standard-invoice-receipt" style={styles.container}>
+        {isUnpaidBill && (
+          <View style={{ marginBottom: 10, paddingVertical: 10, paddingHorizontal: 8, backgroundColor: '#FFFFFF', borderWidth: 2.5, borderColor: '#000000', borderRadius: 6, alignItems: 'center' }}>
+            <Text style={{ color: '#000000', fontWeight: '900', fontSize: 20, letterSpacing: 1 }}>
+              UNPAID BILL
+            </Text>
+            <View style={{ height: 2, backgroundColor: '#000000', alignSelf: 'stretch', marginVertical: 5 }} />
+            <Text style={{ color: '#000000', fontWeight: '900', fontSize: 14, textAlign: 'center', lineHeight: 19 }}>
+              KINDLY TAKE YOUR PAID SLIP FROM COUNTER / ORDER TAKER
+            </Text>
+          </View>
+        )}
+
         {/* Header with Big Logo */}
         <View style={styles.header}>
           {showLogo && (
@@ -922,7 +930,11 @@ export default function InvoiceComponent({ invoice, onClose }: InvoiceProps) {
               resizeMode="contain"
             />
           )}
-          <Text style={styles.brandUrduSlogan}>جہاں ہر مہمان ہے سلطان</Text>
+          {!isUnpaidBill ? (
+            <Text style={styles.brandUrduSlogan}>جہاں ہر مہمان ہے سلطان</Text>
+          ) : (
+            <Text style={[styles.brandSub, { fontSize: 15, fontWeight: '900', color: '#000' }]}>{brandName}</Text>
+          )}
           {Boolean(brandTagline) && <Text style={styles.brandSub}>{brandTagline}</Text>}
           {Boolean(brandAddress) && <Text style={styles.contactText}>{brandAddress}</Text>}
           {(Boolean(brandPhone) || Boolean(brandNtn)) && (
@@ -936,65 +948,31 @@ export default function InvoiceComponent({ invoice, onClose }: InvoiceProps) {
 
         {/* Meta Info */}
         <View style={styles.metaRow}>
-          <Text style={styles.metaText}>INV: #{invoice.dailyInvoiceNumber || invoice.id}</Text>
-          <Text style={styles.metaText}>{timeStr}</Text>
+          <Text style={[styles.metaText, styles.boldText]}>INVOICE NO: {invoice.dailyInvoiceNumber || invoice.id}</Text>
+          <Text style={[styles.metaText, styles.boldText]}>{kotDisplayHtml ? `KOT NO: ${kotDisplayHtml}` : timeStr}</Text>
         </View>
         <View style={styles.metaRow}>
-          <Text style={styles.metaText}>Type: {invoice.orderType.toUpperCase()}</Text>
-          <Text style={styles.metaText}>Date: {dateStr}</Text>
+          <Text style={[styles.metaText, styles.boldText]}>ORDER TAKER:</Text>
+          <Text style={[styles.metaText, styles.boldText]}>{orderCreator}</Text>
         </View>
-        {invoice.tableName ? (
-          <View style={styles.metaRow}>
-            <Text style={styles.metaText}>Table: {invoice.tableName}</Text>
-          </View>
-        ) : null}
-        {kotDisplayHtml ? (
-          <View style={styles.metaRow}>
-            <Text style={styles.metaText}>KOT #:</Text>
-            <Text style={[styles.metaText, styles.boldText]}>{kotDisplayHtml}</Text>
-          </View>
-        ) : null}
-
-        {/* Order Creator & Cashier Details */}
-        {isSameStaff ? (
+        {!isSameStaff && (
           <View style={styles.metaRow}>
             <Text style={styles.metaText}>Billed By:</Text>
             <Text style={[styles.metaText, styles.boldText]}>{cashierName}</Text>
           </View>
-        ) : (
-          <>
-            <View style={styles.metaRow}>
-              <Text style={styles.metaText}>Order Taken By:</Text>
-              <Text style={[styles.metaText, styles.boldText]}>{orderCreator}</Text>
-            </View>
-            <View style={styles.metaRow}>
-              <Text style={styles.metaText}>Billed By:</Text>
-              <Text style={[styles.metaText, styles.boldText]}>{cashierName}</Text>
-            </View>
-          </>
         )}
+        <View style={styles.metaRow}>
+          <Text style={styles.metaText}>Type: {invoice.orderType.toUpperCase()}{invoice.tableName ? ` • ${invoice.tableName}` : ''}</Text>
+          <Text style={styles.metaText}>{dateStr} {timeStr}</Text>
+        </View>
 
         {invoice.customer && (
           <View style={{ marginTop: 2 }}>
             <Text style={styles.metaText}>Guest: {invoice.customer.name}</Text>
-            <Text style={styles.metaText}>Phone: {invoice.customer.phone}</Text>
+            {invoice.customer.phone ? <Text style={styles.metaText}>Phone: {invoice.customer.phone}</Text> : null}
             {invoice.customer.address ? (
               <Text style={styles.metaText}>Address: {invoice.customer.address}</Text>
             ) : null}
-          </View>
-        )}
-
-        {isUnpaidBill && (
-          <View style={{ marginVertical: 8, padding: 8, backgroundColor: 'rgba(239, 68, 68, 0.08)', borderWidth: 1.5, borderColor: '#EF4444', borderStyle: 'dashed', borderRadius: 8, alignItems: 'center' }}>
-            <Text style={{ color: '#EF4444', fontWeight: '900', fontSize: 13, letterSpacing: 0.8 }}>
-              *** UNPAID BILL (غیر ادا شدہ بل) ***
-            </Text>
-            <Text style={{ color: '#1F2937', fontWeight: '700', fontSize: 11, marginTop: 2 }}>
-              PROVISIONAL CHECK / ESTIMATE
-            </Text>
-            <Text style={{ color: '#6B7280', fontSize: 10, marginTop: 1 }}>
-              Payment Pending at Cashier • براۓ مہربانی کیش کاؤنٹر پر ادائیگی فرمائیں
-            </Text>
           </View>
         )}
 
@@ -1078,16 +1056,7 @@ export default function InvoiceComponent({ invoice, onClose }: InvoiceProps) {
 
         <Text style={styles.dashedLine}>================================</Text>
 
-        {isUnpaidBill ? (
-          <View style={{ marginVertical: 6, paddingVertical: 8, paddingHorizontal: 10, backgroundColor: 'rgba(239, 68, 68, 0.08)', borderWidth: 1, borderColor: '#EF4444', borderRadius: 8, alignItems: 'center' }}>
-            <Text style={{ color: '#EF4444', fontWeight: '900', fontSize: 13, letterSpacing: 0.5 }}>
-              TOTAL UNPAID DUE: {currency} {(invoice.total || 0).toLocaleString()}
-            </Text>
-            <Text style={{ color: '#4B5563', fontSize: 10.5, fontWeight: '700', marginTop: 3 }}>
-              براۓ مہربانی کیش کاؤنٹر پر ادائیگی فرمائیں
-            </Text>
-          </View>
-        ) : invoice.payments && invoice.payments.length > 0 ? (
+        {!isUnpaidBill && invoice.payments && invoice.payments.length > 0 ? (
           invoice.payments.map((p, idx) => (
             <React.Fragment key={idx}>
               <View style={styles.summaryRow}>

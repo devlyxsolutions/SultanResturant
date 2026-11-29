@@ -1540,14 +1540,24 @@ export default function POSTerminalScreen({
     const ticketTotal = systemSettings.roundTotals ? Math.round(rawTicketTotal) : rawTicketTotal;
 
     const ticketKotNumbers = extractKotNumbersFromTickets([ticket]);
+    const ticketSeq = Number(ticket.unifiedOrderSeq || ticket.kitchenKotSeq || ticket.juiceKotSeq || 0);
+    const resolvedInvId =
+      ticket.invoiceNumber ||
+      (ticketSeq > 0 ? `INV-${ticketSeq}` : `INV-${ticket.id.replace(/^KOT-/, '')}`);
+    const resolvedKotNumbers =
+      ticketKotNumbers.length > 0
+        ? ticketKotNumbers
+        : [`#${ticketSeq > 0 ? ticketSeq : ticket.id.replace(/^KOT-/, '')}`];
     const pendingInvoice: Invoice = {
-      id: `PND-${ticket.id.replace(/^KOT-/, '')}`,
-      kotNumbers: ticketKotNumbers.length > 0 ? ticketKotNumbers : undefined,
+      id: resolvedInvId,
+      invoiceSeq: ticketSeq > 0 ? ticketSeq : undefined,
+      dailyInvoiceNumber: resolvedInvId,
+      kotNumbers: resolvedKotNumbers,
       orderType: derivedOrderType,
       tableId: isTable ? ticket.tableId : undefined,
       tableName: targetTableName,
       server: ticket.server ? formatStaffWithExactRole(ticket.server, 'Order Taker') : formatStaffWithExactRole(user?.name, 'Cashier'),
-      orderTakenBy: ticket.server ? formatStaffWithExactRole(ticket.server, 'Order Taker') : formatStaffWithExactRole(user?.name, 'Cashier'),
+      orderTakenBy: (ticket.orderTakenBy || ticket.server) ? formatStaffWithExactRole(ticket.orderTakenBy || ticket.server, 'Order Taker') : formatStaffWithExactRole(user?.name, 'Cashier'),
       cashier: formatStaffWithExactRole(user?.name, 'Cashier'),
       timePlaced: ticket.timePlaced || Date.now(),
       timeSettled: Date.now(),
@@ -1560,7 +1570,7 @@ export default function POSTerminalScreen({
       payments: [],
       status: 'unpaid',
       isUnpaidBill: true,
-      notes: `Pending Order Slip • KOT #${ticket.id}`,
+      notes: ticket.notes || undefined,
     };
 
     printInvoiceReceipt(pendingInvoice);
@@ -1819,7 +1829,8 @@ export default function POSTerminalScreen({
           targetId,
           cart,
           subTotal,
-          minusKotItems.map((m) => ({ id: m.item.id, name: m.item.name, qty: m.qty }))
+          minusKotItems.map((m) => ({ id: m.item.id, name: m.item.name, qty: m.qty })),
+          { skipSync: true }
         );
       }
       if (canSendKds) {
@@ -1864,15 +1875,14 @@ export default function POSTerminalScreen({
           unifiedOrderSeq,
           orderTakenBy: cleanOrderTakerName,
           invoiceNumber: invoiceNumberLabel,
+          exactTableOrders: isTableTarget ? cart : undefined,
+          exactTableSubTotal: isTableTarget ? subTotal : undefined,
+          skipSync: true,
         }
       );
       const latestTicket = useRestaurantStore.getState().tickets?.[0];
       if (latestTicket) {
         createdTicket = latestTicket;
-      }
-      // Keep table.orders & billTotal aligned with exact POS cart (prevents doubling if Pending/Temp Bill was printed before Send KOT)
-      if (isTableTarget) {
-        reconcileTableCartItems(targetId, cart, subTotal, []);
       }
     }
 
@@ -1973,11 +1983,13 @@ export default function POSTerminalScreen({
       (tk) => tk && !tk.isSettled && (tk.tableId === tw.id || (tw.ticketIds || []).includes(tk.id))
     );
     const twKotNumbers = extractKotNumbersFromTickets(twLinkedTickets);
+    const resolvedTwKotNumbers =
+      twKotNumbers.length > 0 ? twKotNumbers : [`#${tw.orderSeq || pendingSeq.seq}`];
     const unpaidInvoice: Invoice = {
       id: billId,
-      invoiceSeq: pendingSeq.seq,
+      invoiceSeq: tw.orderSeq || pendingSeq.seq,
       dailyInvoiceNumber: billId,
-      kotNumbers: twKotNumbers.length > 0 ? twKotNumbers : undefined,
+      kotNumbers: resolvedTwKotNumbers,
       orderType: 'takeaway',
       tableName: `Takeaway • ${tw.customerName}`,
       customer: {
@@ -2003,7 +2015,7 @@ export default function POSTerminalScreen({
       payments: [],
       status: 'unpaid',
       isUnpaidBill: true,
-      notes: `Takeaway Pending Bill • ${tw.customerName}`,
+      notes: tw.notes || undefined,
     };
     const updatedRec: PendingTakeawayOrder = {
       ...tw,
@@ -2141,6 +2153,9 @@ export default function POSTerminalScreen({
       cleanOrderTakerName
     );
 
+    const shouldAutoPrintCustomerUnpaidSlip =
+      !hidePrices && cart.length > 0 && (role === 'admin' || can('posCanPrintUnpaidBill'));
+
     let pendingRecord: PendingTakeawayOrder | undefined;
     if (orderType === 'takeaway' && takeawayId && takeawayName) {
       if (cart.length === 0 && minusKotItems.length > 0) {
@@ -2168,19 +2183,19 @@ export default function POSTerminalScreen({
           notes: orderNotes.trim() || undefined,
           server: cleanOrderTakerName,
           cashier: formatStaffWithExactRole(user?.name, 'Cashier'),
-          status: existingTw?.isBillPrinted ? 'billed' : 'kot_pending',
+          status: (existingTw?.isBillPrinted || shouldAutoPrintCustomerUnpaidSlip) ? 'billed' : 'kot_pending',
           hasKotSent: true,
-          isBillPrinted: Boolean(existingTw?.isBillPrinted),
+          isBillPrinted: Boolean(existingTw?.isBillPrinted || shouldAutoPrintCustomerUnpaidSlip),
           pendingBillId: existingTw?.pendingBillId || `INV-${unifiedSeq}`,
           ticketIds: nextTicketIds,
           createdAt: existingTw?.createdAt || Date.now(),
           updatedAt: Date.now(),
         };
-        upsertPendingTakeaway(pendingRecord);
+        upsertPendingTakeaway(pendingRecord, { skipSync: true });
       }
     }
 
-    // Queue atomic idempotent KOT dispatch in non-blocking durable outbox (zero UI freeze, guaranteed delivery!)
+    // Queue atomic idempotent KOT dispatch in non-blocking durable outbox (zero UI freeze, guaranteed single delivery!)
     const outboxJob = {
       clientRequestId: `kotreq_${createdTicketId || cancelTicketPayload?.id || Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
       ownerKey,
@@ -2199,6 +2214,49 @@ export default function POSTerminalScreen({
 
     // Sync loadedCart baseline immediately without wiping cart (so customer bill/collection remains intact)
     setLoadedCart(JSON.parse(JSON.stringify(cart)));
+
+    // Print 1 Customer Unpaid Slip at the Cashier printer whenever Send KOT (F8) is pressed on POS
+    if (shouldAutoPrintCustomerUnpaidSlip) {
+      const resolvedKotCustomer =
+        selectedCustomerObj ||
+        (orderType === 'takeaway' && takeawayName
+          ? {
+            id: takeawayId || `tw-${Date.now()}`,
+            name: takeawayName,
+            phone: '',
+            totalOrders: 0,
+            totalSpent: 0,
+          }
+          : undefined);
+      const kotUnpaidInvoice: Invoice = {
+        id: allocatedKotSeq.dailyInvoiceNumber,
+        invoiceSeq: unifiedSeq,
+        dailyInvoiceNumber: allocatedKotSeq.dailyInvoiceNumber,
+        kotNumbers: [`#${unifiedSeq}`],
+        orderType: orderType === 'dine-in' ? 'dine-in' : (orderType as any),
+        tableId: selectedTableId || undefined,
+        tableName: targetTableName,
+        customer: resolvedKotCustomer,
+        server: cleanOrderTakerName,
+        orderTakenBy: cleanOrderTakerName,
+        cashier: formatStaffWithExactRole(user?.name, 'Cashier'),
+        timePlaced: Date.now(),
+        timeSettled: Date.now(),
+        items: cart.map((i) => ({ ...i })),
+        subTotal,
+        discount: discountVal,
+        extraCharge: extraChargeVal > 0 ? extraChargeVal : undefined,
+        extraChargeReason: extraChargeVal > 0 ? (extraChargeReason.trim() || 'Extra Portion / Manual Charge') : undefined,
+        tax,
+        serviceCharge: serviceCharge > 0 ? serviceCharge : undefined,
+        total,
+        payments: [],
+        status: 'unpaid',
+        isUnpaidBill: true,
+        notes: orderNotes.trim() || undefined,
+      };
+      printInvoiceReceipt(kotUnpaidInvoice);
+    }
 
     const deltaSummaryParts = [];
     if (addedKotItems.length > 0) {
@@ -2602,12 +2660,14 @@ export default function POSTerminalScreen({
       }
     }
     const unpaidKotNumbers = extractKotNumbersFromTickets(linkedTicketsForUnpaid);
+    const resolvedUnpaidKotNumbers =
+      unpaidKotNumbers.length > 0 ? unpaidKotNumbers : [`#${pendingSeq.seq}`];
 
     const unpaidInvoice: Invoice = {
       id: pendingSeq.dailyInvoiceNumber,
       invoiceSeq: pendingSeq.seq,
       dailyInvoiceNumber: pendingSeq.dailyInvoiceNumber,
-      kotNumbers: unpaidKotNumbers.length > 0 ? unpaidKotNumbers : undefined,
+      kotNumbers: resolvedUnpaidKotNumbers,
       orderType: orderType === 'dine-in' ? 'dine-in' : (orderType as any),
       tableId: selectedTableId || undefined,
       tableName: targetTableName,
@@ -2628,9 +2688,7 @@ export default function POSTerminalScreen({
       payments: [],
       status: 'unpaid',
       isUnpaidBill: true,
-      notes: orderType === 'takeaway' && takeawayName
-        ? `Takeaway Pending Bill • ${takeawayName}`
-        : 'Temporary / Pending Bill (Payment Due at Cashier)',
+      notes: orderNotes.trim() || undefined,
     };
 
     if (selectedTableId) {

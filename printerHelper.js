@@ -479,7 +479,7 @@ function buildEscPosBillBuffer(invoice) {
   const esc = '\x1b';
   const gs = '\x1d';
   const parts = [];
-  const isUnpaid = invoice.isUnpaidBill || invoice.status === 'unpaid';
+  const isUnpaid = Boolean(invoice.isUnpaidBill || invoice.status === 'unpaid');
   const items = Array.isArray(invoice.items) ? invoice.items : [];
   const dateStr = new Date(invoice.timeSettled || invoice.timePlaced || Date.now()).toLocaleString('en-PK', {
     hour: '2-digit',
@@ -488,34 +488,56 @@ function buildEscPosBillBuffer(invoice) {
     month: 'short',
   });
 
+  const invDisplay = String(invoice.dailyInvoiceNumber || invoice.id || '').trim();
+  const seqFallbackMatch = /^(?:INV|PND|KOT)-?(\d+)$/i.exec(invDisplay);
+  const kotListStr = Array.isArray(invoice.kotNumbers) && invoice.kotNumbers.length > 0
+    ? invoice.kotNumbers.filter(Boolean).join(', ')
+    : invoice.kotNumber && String(invoice.kotNumber).trim()
+      ? String(invoice.kotNumber).trim()
+      : Number(invoice.invoiceSeq || 0) > 0
+        ? `#${Number(invoice.invoiceSeq)}`
+        : seqFallbackMatch && seqFallbackMatch[1]
+          ? `#${seqFallbackMatch[1]}`
+          : '';
+  const billedByText = String(invoice.cashier || invoice.server || 'Cashier').replace(/\(Manager\)/i, '(Cashier)');
+  const orderTakerText = String(invoice.orderTakenBy || invoice.server || billedByText).replace(/\(Manager\)/i, '(Cashier)');
+
   parts.push(Buffer.from(esc + '@', 'ascii'));
+  parts.push(Buffer.from(esc + 'M\x00', 'ascii'));
+  parts.push(Buffer.from(esc + 'E\x01', 'ascii'));
+  parts.push(Buffer.from(esc + 'G\x01', 'ascii'));
   parts.push(Buffer.from(gs + 'L\x00\x00', 'ascii'));
   parts.push(Buffer.from(gs + 'W\x00\x02', 'ascii'));
 
   parts.push(Buffer.from(esc + 'a\x01', 'ascii'));
-  parts.push(Buffer.from(esc + '!\x00', 'ascii'));
-  parts.push(Buffer.from('LUXURY DINING & BANQUET\n', 'ascii'));
   if (isUnpaid) {
+    parts.push(Buffer.from('====================================\n', 'ascii'));
+    parts.push(Buffer.from(esc + '!\x38', 'ascii'));
+    parts.push(Buffer.from('UNPAID BILL\n', 'ascii'));
+    parts.push(Buffer.from(esc + '!\x18', 'ascii'));
+    parts.push(Buffer.from('KINDLY TAKE YOUR PAID\n', 'ascii'));
+    parts.push(Buffer.from('SLIP FROM COUNTER /\n', 'ascii'));
+    parts.push(Buffer.from('ORDER TAKER\n', 'ascii'));
     parts.push(Buffer.from(esc + '!\x08', 'ascii'));
-    parts.push(Buffer.from('*** TEMPORARY / PENDING BILL ***\n', 'ascii'));
-    parts.push(Buffer.from(esc + '!\x00', 'ascii'));
+    parts.push(Buffer.from('====================================\n', 'ascii'));
   }
+  parts.push(Buffer.from(esc + '!\x18', 'ascii'));
+  parts.push(Buffer.from('SULTAN RESTAURANT\n', 'ascii'));
+  parts.push(Buffer.from(esc + '!\x08', 'ascii'));
+  parts.push(Buffer.from('LUXURY DINING & BANQUET\n', 'ascii'));
   parts.push(Buffer.from('------------------------------------\n', 'ascii'));
 
   parts.push(Buffer.from(esc + 'a\x00', 'ascii'));
-  parts.push(Buffer.from(`INV: #${String(invoice.dailyInvoiceNumber || invoice.id || '').substring(0, 14)}`.padEnd(20) + `${dateStr}\n`, 'ascii'));
-  parts.push(Buffer.from(`Type: ${String(invoice.orderType || 'DINE-IN').toUpperCase()}`.padEnd(20) + `${invoice.tableName ? String(invoice.tableName).substring(0, 15) : ''}\n`, 'ascii'));
-  const kotListStr = Array.isArray(invoice.kotNumbers) && invoice.kotNumbers.length > 0
-    ? invoice.kotNumbers.filter(Boolean).join(', ')
-    : (invoice.kotNumber ? String(invoice.kotNumber).trim() : '');
+  parts.push(Buffer.from(`INVOICE NO: ${invDisplay.substring(0, 22)}\n`, 'ascii'));
   if (kotListStr) {
-    parts.push(Buffer.from(`KOT #: ${kotListStr.substring(0, 28)}\n`, 'ascii'));
+    parts.push(Buffer.from(`KOT NO    : ${kotListStr.substring(0, 22)}\n`, 'ascii'));
   }
-  const billedByText = String(invoice.cashier || invoice.server || 'Cashier').replace(/\(Manager\)/i, '(Cashier)');
-  if (invoice.orderTakenBy && invoice.orderTakenBy !== invoice.cashier) {
-    parts.push(Buffer.from(`Order Taken: ${String(invoice.orderTakenBy).substring(0, 22)}\n`, 'ascii'));
+  parts.push(Buffer.from(`TAKER     : ${orderTakerText.substring(0, 24)}\n`, 'ascii'));
+  if (orderTakerText !== billedByText) {
+    parts.push(Buffer.from(`BILLED BY : ${billedByText.substring(0, 24)}\n`, 'ascii'));
   }
-  parts.push(Buffer.from(`Billed By: ${billedByText.substring(0, 24)}\n`, 'ascii'));
+  parts.push(Buffer.from(`Type: ${String(invoice.orderType || 'DINE-IN').toUpperCase()}`.padEnd(18) + `${invoice.tableName ? String(invoice.tableName).substring(0, 17) : dateStr}\n`, 'ascii'));
+  parts.push(Buffer.from(`Date: ${dateStr}\n`, 'ascii'));
   parts.push(Buffer.from('====================================\n', 'ascii'));
   parts.push(Buffer.from('ITEM             QTY  PRICE    TOTAL\n', 'ascii'));
   parts.push(Buffer.from('------------------------------------\n', 'ascii'));

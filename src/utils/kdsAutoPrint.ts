@@ -64,6 +64,9 @@ function buildTicketPrintKeys(station: KdsStation, ticket: Ticket): string[] {
   if (ticket.id) {
     keys.push(`${station}:id:${ticket.id}`);
   }
+  if (ticket.unifiedOrderSeq && Number(ticket.unifiedOrderSeq) > 0 && !ticket.isMinusKot) {
+    keys.push(`${station}:useq:${ticket.unifiedOrderSeq}:r${ticket.roundNumber || 1}:tbl:${ticket.tableId || 'order'}`);
+  }
   if (ticket.orderId) {
     keys.push(`${station}:oid:${ticket.orderId}:r${ticket.roundNumber || 1}`);
   } else if (ticket.orderNumber) {
@@ -169,6 +172,7 @@ function processNextPrintJob() {
             ticket: next.ticket,
             station: next.station,
             forceReprint: !!next.forceReprint,
+            autoPrint: !next.forceReprint,
           }),
         });
         if (res.ok) {
@@ -229,6 +233,17 @@ export function enqueueKdsAutoPrint(
   if (stationItems.length === 0) return false;
 
   if (!options?.forceReprint && isKdsTicketPrinted(station, ticket)) {
+    return false;
+  }
+
+  // If Central Hub already queued or printed this KOT via SultanPrintAgent, mark printed locally & skip duplicate HTTP dispatch
+  const hubStationStatus = ticket.kotDelivery?.[station]?.status;
+  if (
+    !options?.forceReprint &&
+    (hubStationStatus === 'queued' || hubStationStatus === 'sent_to_agent' || hubStationStatus === 'printed')
+  ) {
+    markKdsTicketPrinted(station, ticket);
+    options?.onPrinted?.(ticket.id);
     return false;
   }
 

@@ -672,10 +672,18 @@ type RestaurantState = {
     serverId?: string,
     orderNotes?: string,
     customTableName?: string,
-    options?: { explicitTicketId?: string; unifiedOrderSeq?: number; orderTakenBy?: string; invoiceNumber?: string }
+    options?: {
+      explicitTicketId?: string;
+      unifiedOrderSeq?: number;
+      orderTakenBy?: string;
+      invoiceNumber?: string;
+      exactTableOrders?: OrderItem[];
+      exactTableSubTotal?: number;
+      skipSync?: boolean;
+    }
   ) => void;
   pendingTakeaways: PendingTakeawayOrder[];
-  upsertPendingTakeaway: (entry: PendingTakeawayOrder) => void;
+  upsertPendingTakeaway: (entry: PendingTakeawayOrder, options?: { skipSync?: boolean }) => void;
   settlePendingTakeaway: (id: string, invoiceId?: string) => void;
   cancelPendingTakeaway: (id: string) => void;
   startCookingTicket: (ticketId: string, station?: 'main' | 'juice') => void;
@@ -697,7 +705,8 @@ type RestaurantState = {
     tableId: string,
     finalCart: OrderItem[],
     finalSubTotal: number,
-    minusItems?: { id: string; name: string; qty: number }[]
+    minusItems?: { id: string; name: string; qty: number }[],
+    options?: { skipSync?: boolean }
   ) => void;
   recordWaiterPaymentCollection: (payload: Omit<WaiterPaymentCollection, 'id' | 'collectedAt' | 'status'>) => void;
   cancelWaiterPaymentCollection: (tableId: string) => void;
@@ -1858,6 +1867,23 @@ export const useRestaurantStore = create<RestaurantState>()(
             tables: table
               ? state.tables.map(t => {
                 if (t.id !== tableId) return t;
+                if (Array.isArray(options?.exactTableOrders)) {
+                  const exactOrders = options!.exactTableOrders!.map(o => ({ ...o }));
+                  const exactTotal = typeof options?.exactTableSubTotal === 'number'
+                    ? options!.exactTableSubTotal!
+                    : exactOrders.reduce((s, it) => s + (it.price * it.qty), 0);
+                  return {
+                    ...t,
+                    status: t.status === 'billed' ? 'billed' : 'occupied',
+                    occupiedSince: Math.max(t.occupiedSince || 0, (t.lastSettledAt || 0) + 1000, Date.now()),
+                    ordersUpdatedAt: safeOrderTs,
+                    isPaid: false,
+                    server: serverName,
+                    serverId: finalServerId,
+                    billTotal: exactTotal,
+                    orders: exactOrders,
+                  };
+                }
                 const existingOrders = t.orders || [];
                 const mergedOrders = existingOrders.map(o => ({ ...o }));
                 orderItems.forEach(oi => {
@@ -1896,7 +1922,9 @@ export const useRestaurantStore = create<RestaurantState>()(
               : state.tables
           };
         });
-        notifySync();
+        if (!options?.skipSync) {
+          notifySync();
+        }
       },
 
       startCookingTicket: (ticketId, station) => set((state) => {
@@ -2569,7 +2597,7 @@ export const useRestaurantStore = create<RestaurantState>()(
         };
       }),
 
-      reconcileTableCartItems: (tableId, finalCart, finalSubTotal, minusItems) => set((state) => {
+      reconcileTableCartItems: (tableId, finalCart, finalSubTotal, minusItems, options) => set((state) => {
         markLocalTableMutated(tableId);
         const now = Date.now();
         const remainingMinus = new Map<string, { id: string; name: string; qty: number }>();
@@ -2650,7 +2678,9 @@ export const useRestaurantStore = create<RestaurantState>()(
           };
         });
 
-        notifySync();
+        if (!options?.skipSync) {
+          notifySync();
+        }
         return {
           tables: updatedTables,
           tickets: updatedTickets,
@@ -2742,7 +2772,7 @@ export const useRestaurantStore = create<RestaurantState>()(
         return { lastFoodReadyAlert: nextLast, foodReadyAlerts: nextList };
       }),
 
-      upsertPendingTakeaway: (entry) => set((state) => {
+      upsertPendingTakeaway: (entry, options) => set((state) => {
         if (!entry || !entry.id) return state;
         const now = Date.now();
         const existingList = Array.isArray(state.pendingTakeaways) ? state.pendingTakeaways : [];
@@ -2771,7 +2801,9 @@ export const useRestaurantStore = create<RestaurantState>()(
           .filter((p) => p.status === 'settled' || p.status === 'cancelled')
           .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))
           .slice(0, 80);
-        notifySync();
+        if (!options?.skipSync) {
+          notifySync();
+        }
         return {
           pendingTakeaways: [...active, ...archived],
         };

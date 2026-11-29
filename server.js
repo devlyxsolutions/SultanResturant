@@ -3632,7 +3632,7 @@ if (!connectedPrintAgents.main && initJuiceAgent && String(initJuiceAgent.pcName
 }
 
 const REMOTE_JOB_TTL_MS = 2 * 60 * 60 * 1000; // 2 hours durable queue retention across router outages
-const REMOTE_JOB_LEASE_MS = 30 * 1000; // 30s in-flight lease before auto-retrying un-ACKed print packet
+const REMOTE_JOB_LEASE_MS = 60 * 1000; // 60s in-flight lease (covers USB spooler wake + WMI scan without premature retry)
 const AGENT_ONLINE_TIMEOUT_MS = 180 * 1000; // 3 minutes tolerance for long-poll + WMI printer scan + network jitter
 
 const remotePrintQueues = { main: [], juice: [] };
@@ -3647,6 +3647,68 @@ if (serverState.pendingPrintJobs && typeof serverState.pendingPrintJobs === 'obj
 }
 const longPollWaiters = { main: [], juice: [] };
 const pendingAgentAcks = new Map(); // jobId -> { resolve, timer }
+
+// Synchronous in-memory lock claimed at T=0ms before async queue/spool so dual sync + KDS auto-print NEVER double-print
+const enqueuedStationKotKeys = new Set(serverAutoPrintedTicketIds);
+for (const st of ['main', 'juice']) {
+  for (const j of (remotePrintQueues[st] || [])) {
+    if (j && !j.isReprint && j.dedupKey) enqueuedStationKotKeys.add(j.dedupKey);
+  }
+}
+
+function buildStationKotDedupKeys(station, ticketOrId) {
+  const keys = [];
+  if (!ticketOrId) return keys;
+  if (typeof ticketOrId === 'string') {
+    keys.push(`${station}:${ticketOrId}`);
+    return keys;
+  }
+  const tk = ticketOrId;
+  const tId = String(tk.id || '').trim();
+  if (tId) keys.push(`${station}:${tId}`);
+
+  const isMinus = Boolean(
+    tk.isMinusKot ||
+    tk.kotType === 'MINUS' ||
+    tId.toUpperCase().startsWith('MINUS') ||
+    tId.toUpperCase().startsWith('CANCEL')
+  );
+  const isTest =
+    tId.toUpperCase().startsWith('TEST-') ||
+    String(tk.tableId || '').toUpperCase() === 'TEST' ||
+    String(tk.tableName || '').toUpperCase().includes('PRINTER TEST');
+
+  if (!isMinus && !isTest) {
+    const uSeq = Number(tk.unifiedOrderSeq || 0);
+    const roundNum = Number(tk.roundNumber || 1);
+    const tblKey = String(tk.tableId || 'order').trim();
+    if (uSeq > 0) {
+      keys.push(`${station}:useq:${uSeq}:r:${roundNum}:tbl:${tblKey}`);
+    }
+    if (tk.orderId) {
+      keys.push(`${station}:oid:${tk.orderId}:r:${roundNum}`);
+    }
+  }
+  return keys;
+}
+
+function claimStationKotPrintLock(station, ticketOrId) {
+  for (const k of buildStationKotDedupKeys(station, ticketOrId)) {
+    enqueuedStationKotKeys.add(k);
+    if (enqueuedStationKotKeys.size > 5000) {
+      const oldest = enqueuedStationKotKeys.values().next().value;
+      if (oldest) enqueuedStationKotKeys.delete(oldest);
+    }
+  }
+}
+
+function releaseStationKotPrintLock(station, ticketOrId) {
+  for (const k of buildStationKotDedupKeys(station, ticketOrId)) {
+    if (!serverAutoPrintedTicketIds.has(k)) {
+      enqueuedStationKotKeys.delete(k);
+    }
+  }
+}
 
 function syncPendingPrintJobsToState() {
   serverState.pendingPrintJobs = {
@@ -3686,12 +3748,18 @@ function updateTicketKotDelivery(ticketId, station, patch) {
   return updatedDelivery;
 }
 
-function hasStationKotAlreadyQueuedOrPrinted(station, ticketId) {
-  if (!ticketId) return false;
-  const dedupKey = `${station}:${String(ticketId)}`;
-  if (serverAutoPrintedTicketIds.has(dedupKey)) return true;
+function hasStationKotAlreadyQueuedOrPrinted(station, ticketOrId) {
+  const keys = buildStationKotDedupKeys(station, ticketOrId);
+  if (keys.length === 0) return false;
+  for (const k of keys) {
+    if (enqueuedStationKotKeys.has(k) || serverAutoPrintedTicketIds.has(k)) return true;
+  }
+  const tId = typeof ticketOrId === 'string' ? ticketOrId : String(ticketOrId?.id || '');
+  if (tId && serverPrintQueue.some((q) => q && q.station === station && String(q.ticket?.id) === tId)) {
+    return true;
+  }
   const q = remotePrintQueues[station] || [];
-  return q.some((j) => j && j.dedupKey === dedupKey);
+  return q.some((j) => j && !j.isReprint && keys.includes(j.dedupKey));
 }
 
 function touchPrintAgentHeartbeat(station) {
@@ -3794,12 +3862,15 @@ function enqueueRemoteAgentPrintJob(station, ticket, buffer, overridePrinterName
   const dedupKey = isForceReprint ? `reprint_${station}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}` : `${station}:${tIdStr}`;
 
   if (!isForceReprint) {
-    const existingQueued = (remotePrintQueues[station] || []).find((j) => j && j.dedupKey === dedupKey);
+    const semKeys = buildStationKotDedupKeys(station, ticket);
+    const existingQueued = (remotePrintQueues[station] || []).find(
+      (j) => j && !j.isReprint && (j.dedupKey === dedupKey || semKeys.includes(j.dedupKey) || (Array.isArray(j.semKeys) && j.semKeys.some((sk) => semKeys.includes(sk))))
+    );
     if (existingQueued) {
       deliverNextRemoteJobToWaiter(station);
       return existingQueued;
     }
-    if (serverAutoPrintedTicketIds.has(dedupKey)) {
+    if (semKeys.some((k) => serverAutoPrintedTicketIds.has(k))) {
       return {
         jobId: `already_${dedupKey}`,
         dedupKey,
@@ -3808,6 +3879,7 @@ function enqueueRemoteAgentPrintJob(station, ticket, buffer, overridePrinterName
         station,
       };
     }
+    claimStationKotPrintLock(station, ticket);
   }
 
   const jobPrefix = isForceReprint ? 'reprint' : 'job';
@@ -3818,6 +3890,7 @@ function enqueueRemoteAgentPrintJob(station, ticket, buffer, overridePrinterName
   const job = {
     jobId,
     dedupKey,
+    semKeys: isForceReprint ? [] : buildStationKotDedupKeys(station, ticket),
     isReprint: Boolean(isForceReprint),
     ticketId: tIdStr,
     orderSeq: Number(ticket.unifiedOrderSeq || 0) || undefined,
@@ -4004,8 +4077,9 @@ function queueAutoPrintTicket(ticket, requestedStation = 'auto') {
 
   const tId = String(ticket.id);
   for (const st of stationsToPrint) {
-    if (hasStationKotAlreadyQueuedOrPrinted(st, tId)) continue;
+    if (hasStationKotAlreadyQueuedOrPrinted(st, ticket)) continue;
     if (serverPrintQueue.some((q) => q.station === st && String(q.ticket?.id) === tId)) continue;
+    claimStationKotPrintLock(st, ticket);
     serverPrintQueue.push({ ticket, station: st });
   }
 
@@ -4039,11 +4113,13 @@ function processServerPrintQueue() {
           timestamp: Date.now(),
         });
       } else {
+        releaseStationKotPrintLock(job.station, job.ticket);
         updateKotLedgerEntry(job.ticket.id, job.station, { printStatus: 'failed', printError: (result && result.error) || 'Print failed' });
       }
       persistState();
     })
     .catch((err) => {
+      releaseStationKotPrintLock(job.station, job.ticket);
       console.warn(`[Sultan Hub Auto-Print] Print error for ${job.station.toUpperCase()} #${job.ticket.id}:`, err.message);
       updateKotLedgerEntry(job.ticket.id, job.station, { printStatus: 'failed', printError: err.message });
       persistState();
@@ -4375,7 +4451,14 @@ function assignStationKotSequences(ticket) {
     ticket.tableId && ticket.tableId !== 'takeaway' && ticket.tableId !== 'delivery'
       ? String(ticket.tableId)
       : '';
-  if (!ticket.unifiedOrderSeq) {
+  if (!existingTicket) {
+    const unified = allocateServerUnifiedOrderSeq({
+      ownerKey,
+      requestedSeq: Number(ticket.unifiedOrderSeq || ticket.kitchenKotSeq || ticket.juiceKotSeq || 0),
+      isFinalSettlement: false,
+    });
+    ticket.unifiedOrderSeq = unified.seq;
+  } else if (!ticket.unifiedOrderSeq) {
     const unified = allocateServerUnifiedOrderSeq({
       ownerKey,
       requestedSeq: Number(ticket.kitchenKotSeq || ticket.juiceKotSeq || 0),
@@ -4384,6 +4467,9 @@ function assignStationKotSequences(ticket) {
     ticket.unifiedOrderSeq = unified.seq;
   }
   const unifiedSeq = Number(ticket.unifiedOrderSeq);
+  if (!ticket.invoiceNumber && unifiedSeq > 0) {
+    ticket.invoiceNumber = `INV-${unifiedSeq}`;
+  }
 
   if (!ticket.stationStatuses || typeof ticket.stationStatuses !== 'object') {
     ticket.stationStatuses = {};
@@ -4402,50 +4488,54 @@ function assignStationKotSequences(ticket) {
   }
 
   let assignedNew = false;
-  if (hasMain && !ticket.kitchenKotSeq) {
-    ticket.kitchenKotSeq = unifiedSeq;
-    seqState.kitchenSeq = Math.max(Number(seqState.kitchenSeq || 0), unifiedSeq);
-    assignedNew = true;
-    seqState.ledger.main.push({
-      seq: ticket.kitchenKotSeq,
-      ticketId: ticket.id,
-      tableId: ticket.tableId || '',
-      tableName: ticket.tableName || 'Takeaway',
-      server: ticket.server || 'Staff',
-      isAddOn: Boolean(ticket.isAddOn),
-      roundNumber: ticket.roundNumber || 1,
-      timePlaced: Number(ticket.timePlaced || Date.now()),
-      itemCount: mainItems.reduce((s, it) => s + (Number(it?.qty) || 1), 0),
-      itemsSummary: mainItems.map((it) => `${it?.qty || 1}x ${it?.name || ''}`).join(', ').slice(0, 180),
-      status: ticket.stationStatuses.main || ticket.status || 'pending',
-      printStatus: 'queued',
-      printError: null,
-      stationAckAt: null,
-    });
-    if (seqState.ledger.main.length > 400) seqState.ledger.main = seqState.ledger.main.slice(-400);
+  if (hasMain) {
+    ticket.kitchenKotSeq = existingMainLedger ? existingMainLedger.seq : unifiedSeq;
+    seqState.kitchenSeq = Math.max(Number(seqState.kitchenSeq || 0), Number(ticket.kitchenKotSeq || 0));
+    if (!existingMainLedger) {
+      assignedNew = true;
+      seqState.ledger.main.push({
+        seq: ticket.kitchenKotSeq,
+        ticketId: ticket.id,
+        tableId: ticket.tableId || '',
+        tableName: ticket.tableName || 'Takeaway',
+        server: ticket.server || 'Staff',
+        isAddOn: Boolean(ticket.isAddOn),
+        roundNumber: ticket.roundNumber || 1,
+        timePlaced: Number(ticket.timePlaced || Date.now()),
+        itemCount: mainItems.reduce((s, it) => s + (Number(it?.qty) || 1), 0),
+        itemsSummary: mainItems.map((it) => `${it?.qty || 1}x ${it?.name || ''}`).join(', ').slice(0, 180),
+        status: ticket.stationStatuses.main || ticket.status || 'pending',
+        printStatus: 'queued',
+        printError: null,
+        stationAckAt: null,
+      });
+      if (seqState.ledger.main.length > 400) seqState.ledger.main = seqState.ledger.main.slice(-400);
+    }
   }
 
-  if (hasJuice && !ticket.juiceKotSeq) {
-    ticket.juiceKotSeq = unifiedSeq;
-    seqState.juiceSeq = Math.max(Number(seqState.juiceSeq || 0), unifiedSeq);
-    assignedNew = true;
-    seqState.ledger.juice.push({
-      seq: ticket.juiceKotSeq,
-      ticketId: ticket.id,
-      tableId: ticket.tableId || '',
-      tableName: ticket.tableName || 'Takeaway',
-      server: ticket.server || 'Staff',
-      isAddOn: Boolean(ticket.isAddOn),
-      roundNumber: ticket.roundNumber || 1,
-      timePlaced: Number(ticket.timePlaced || Date.now()),
-      itemCount: juiceItems.reduce((s, it) => s + (Number(it?.qty) || 1), 0),
-      itemsSummary: juiceItems.map((it) => `${it?.qty || 1}x ${it?.name || ''}`).join(', ').slice(0, 180),
-      status: ticket.stationStatuses.juice || ticket.status || 'pending',
-      printStatus: 'queued',
-      printError: null,
-      stationAckAt: null,
-    });
-    if (seqState.ledger.juice.length > 400) seqState.ledger.juice = seqState.ledger.juice.slice(-400);
+  if (hasJuice) {
+    ticket.juiceKotSeq = existingJuiceLedger ? existingJuiceLedger.seq : unifiedSeq;
+    seqState.juiceSeq = Math.max(Number(seqState.juiceSeq || 0), Number(ticket.juiceKotSeq || 0));
+    if (!existingJuiceLedger) {
+      assignedNew = true;
+      seqState.ledger.juice.push({
+        seq: ticket.juiceKotSeq,
+        ticketId: ticket.id,
+        tableId: ticket.tableId || '',
+        tableName: ticket.tableName || 'Takeaway',
+        server: ticket.server || 'Staff',
+        isAddOn: Boolean(ticket.isAddOn),
+        roundNumber: ticket.roundNumber || 1,
+        timePlaced: Number(ticket.timePlaced || Date.now()),
+        itemCount: juiceItems.reduce((s, it) => s + (Number(it?.qty) || 1), 0),
+        itemsSummary: juiceItems.map((it) => `${it?.qty || 1}x ${it?.name || ''}`).join(', ').slice(0, 180),
+        status: ticket.stationStatuses.juice || ticket.status || 'pending',
+        printStatus: 'queued',
+        printError: null,
+        stationAckAt: null,
+      });
+      if (seqState.ledger.juice.length > 400) seqState.ledger.juice = seqState.ledger.juice.slice(-400);
+    }
   }
 
   return { hasMain, hasJuice, assigned: assignedNew, unifiedOrderSeq: unifiedSeq };
@@ -6656,7 +6746,7 @@ async function handleRequest(req, res) {
       const ua = String(req.headers['user-agent'] || '');
       const isAndroidClient = /android|okhttp|dalvik/i.test(ua);
       const clientWebVer = Number(url.searchParams.get('webVer') || '0');
-      const targetWebVer = 68;
+      const targetWebVer = 69;
       const targetApkVer = 45;
       const reportedApkVersion = !isAndroidClient && clientWebVer < targetWebVer ? targetWebVer : targetApkVer;
 
@@ -7972,13 +8062,32 @@ async function handleRequest(req, res) {
 
       let finalTicket = null;
       if (rawTicket && rawTicket.id) {
-        const existingIdx = serverState.tickets.findIndex((t) => t && t.id === rawTicket.id);
+        const roundNum = Number(rawTicket.roundNumber || 1);
+        const tblId = String(rawTicket.tableId || '');
+        const existingIdx = serverState.tickets.findIndex((t) => {
+          if (!t || t.isSettled) return false;
+          if (t.id === rawTicket.id) return true;
+          if (
+            tblId &&
+            tblId !== 'takeaway' &&
+            tblId !== 'delivery' &&
+            t.tableId === tblId &&
+            !isCancelOrMinusTicket(t) &&
+            Number(t.roundNumber || 1) === roundNum &&
+            Math.abs(now - Number(t.timePlaced || 0)) < 30000
+          ) {
+            return true;
+          }
+          return false;
+        });
         if (existingIdx >= 0) {
           finalTicket = serverState.tickets[existingIdx];
+          queueAutoPrintTicket(finalTicket, 'auto');
         } else {
           finalTicket = {
             ...rawTicket,
             unifiedOrderSeq: orderSeq,
+            invoiceNumber: `INV-${orderSeq}`,
             timePlaced: Number(rawTicket.timePlaced || now),
             kotDelivery: { serverAckAt: now },
           };
@@ -8535,8 +8644,13 @@ async function handleRequest(req, res) {
       const tId = String(data.ticket.id || (data.ticket.orderId ? `ord-${data.ticket.orderId}` : '') || '');
       const isForceReprint = !!data.forceReprint;
       const requestedStation = data.station === 'juice' ? 'juice' : (data.station === 'all' ? 'all' : 'main');
+      const isPrinterTestTicket =
+        tId.toUpperCase().startsWith('TEST-') ||
+        String(data.ticket?.tableId || '').toUpperCase() === 'TEST' ||
+        String(data.ticket?.tableName || '').toUpperCase().includes('PRINTER TEST');
 
-      if (!isCancelOrMinusTicket(data.ticket)) {
+      // NEVER insert test slips or manual reprints into serverState.tickets (prevents NEW_ORDER_ALERT double-printing!)
+      if (!isCancelOrMinusTicket(data.ticket) && !isPrinterTestTicket && !isForceReprint) {
         assignStationKotSequences(data.ticket);
         if (tId) {
           if (!Array.isArray(serverState.tickets)) serverState.tickets = [];
@@ -8594,10 +8708,13 @@ async function handleRequest(req, res) {
       const results = [];
 
       for (const st of stations) {
-        if (!isForceReprint && tId && hasStationKotAlreadyQueuedOrPrinted(st, tId)) {
+        if (!isForceReprint && tId && hasStationKotAlreadyQueuedOrPrinted(st, data.ticket)) {
           console.log(`[Sultan Hub] Direct ${st.toUpperCase()} KOT print skipped for #${tId} (already queued/printed).`);
           results.push({ success: true, skipped: true, reason: 'Already queued or printed', station: st, ticketId: tId });
           continue;
+        }
+        if (!isForceReprint) {
+          claimStationKotPrintLock(st, data.ticket);
         }
 
         console.log(`[Sultan Hub] ${isForceReprint ? '[Manual Reprint]' : '[KDS Print]'} HTTP POST /api/print/kot for ticket #${tId} (station: ${st})`);
@@ -8931,8 +9048,22 @@ async function handleRequest(req, res) {
       return;
     }
 
+    // Evict any stale half-open long-poll waiter on this station before registering the fresh socket
+    if (Array.isArray(longPollWaiters[station]) && longPollWaiters[station].length > 0) {
+      while (longPollWaiters[station].length > 0) {
+        const stale = longPollWaiters[station].shift();
+        if (stale) {
+          clearTimeout(stale.timer);
+          try {
+            stale.res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+            stale.res.end(JSON.stringify({ ok: true, configuredPrinter: cfg.printerName || 'AUTO', jobId: null }));
+          } catch (_) { }
+        }
+      }
+    }
+
     // Hold long-poll open for up to 12 seconds for <10ms instant push when an order arrives
-    const waiter = { res, timer: null };
+    const waiter = { res, timer: null, pcName };
     waiter.timer = setTimeout(() => {
       const list = longPollWaiters[station] || [];
       const idx = list.indexOf(waiter);
@@ -8976,8 +9107,11 @@ async function handleRequest(req, res) {
       if (success) {
         if (matchedJob) {
           remotePrintQueues[station] = stationQueue.filter((j) => j && j.jobId !== matchedJob.jobId);
-          if (!matchedJob.isReprint && matchedJob.dedupKey) {
-            recordPrintedKotDedupKey(matchedJob.dedupKey);
+          if (!matchedJob.isReprint) {
+            if (matchedJob.dedupKey) recordPrintedKotDedupKey(matchedJob.dedupKey);
+            if (Array.isArray(matchedJob.semKeys)) {
+              for (const sk of matchedJob.semKeys) recordPrintedKotDedupKey(sk);
+            }
           }
         } else if (ticketId && !jobId.startsWith('reprint_')) {
           recordPrintedKotDedupKey(`${station}:${ticketId}`);
@@ -10217,8 +10351,9 @@ function applyStateUpdate(partialState, senderId, originWs = null, options = {})
           }
         }
 
-        // Deduplicate tickets by order key to prevent duplicate KOT cards across client-server sync
+        // Deduplicate tickets by order key AND active (tableId, roundNumber) to prevent duplicate KOT cards across client-server sync
         const seenMergedOrders = new Set();
+        const seenActiveTableRounds = new Map();
         const deduplicatedMerged = [];
         for (const t of mergedList) {
           const orderKey = t.orderId ? `ord_${t.orderId}` : (t.orderNumber ? `num_${t.orderNumber}` : null);
@@ -10227,6 +10362,23 @@ function applyStateUpdate(partialState, senderId, originWs = null, options = {})
               continue;
             }
             seenMergedOrders.add(orderKey);
+          }
+          if (
+            !t.isSettled &&
+            !isCancelOrMinusTicket(t) &&
+            t.tableId &&
+            t.tableId !== 'takeaway' &&
+            t.tableId !== 'delivery' &&
+            t.tableId !== 'SETTLED-HISTORY' &&
+            t.tableId !== 'SETTLED-ORDER'
+          ) {
+            const roundKey = `${t.tableId}::r${Number(t.roundNumber || 1)}`;
+            const prevTime = seenActiveTableRounds.get(roundKey);
+            const curTime = Number(t.timePlaced || 0);
+            if (prevTime !== undefined && Math.abs(curTime - prevTime) < 30000) {
+              continue;
+            }
+            seenActiveTableRounds.set(roundKey, curTime);
           }
           deduplicatedMerged.push(t);
         }
@@ -10501,23 +10653,35 @@ function applyStateUpdate(partialState, senderId, originWs = null, options = {})
 
             // If table has active unbilled tickets on the server, never allow an out-of-sync client to revert it to 'available'
             if (tableTickets.length > 0 && inc.status !== 'billed') {
-              const ticketTotal = tableTickets.reduce(
-                (sum, tk) => sum + (tk.items || []).reduce((s, it) => s + ((it.price || 0) * (it.qty || 1)), 0),
-                0
-              );
-              const ticketOrders = tableTickets.flatMap(tk => (tk.items || []).map(i => ({ ...i })));
+              const ticketOrderMap = new Map();
+              for (const tk of tableTickets) {
+                for (const it of (tk.items || [])) {
+                  if (!it) continue;
+                  const k = String(it.id || it.name || '').trim().toLowerCase();
+                  const prev = ticketOrderMap.get(k);
+                  if (prev) {
+                    prev.qty = Number(prev.qty || 1) + Number(it.qty || 1);
+                  } else {
+                    ticketOrderMap.set(k, { ...it, qty: Number(it.qty || 1) });
+                  }
+                }
+              }
+              const ticketOrders = Array.from(ticketOrderMap.values());
+              const ticketTotal = ticketOrders.reduce((sum, it) => sum + ((it.price || 0) * (it.qty || 1)), 0);
               const base = (inc.status === 'occupied' && (inc.occupiedSince || 0) >= (curr.occupiedSince || 0))
                 ? { ...curr, ...inc }
                 : { ...inc, ...curr };
-              const useNewerOrders = incOrdersAt > currOrdersAt && Array.isArray(inc.orders);
+              const useNewerOrders = incOrdersAt >= currOrdersAt && incOrdersAt > 0 && Array.isArray(inc.orders);
               const bestOrders = useNewerOrders
                 ? inc.orders
-                : Array.isArray(base.orders) && base.orders.length >= ticketOrders.length && base.orders.length > 0
+                : Array.isArray(base.orders) && base.orders.length > 0 && currOrdersAt > 0
                   ? base.orders
                   : ticketOrders;
               const resolvedBill = useNewerOrders && typeof inc.billTotal === 'number'
                 ? inc.billTotal
-                : Math.max(curr.billTotal || 0, inc.billTotal || 0, ticketTotal);
+                : (Array.isArray(bestOrders) && bestOrders.length > 0
+                  ? bestOrders.reduce((sum, it) => sum + ((Number(it?.price) || 0) * (Number(it?.qty) || 1)), 0)
+                  : ticketTotal);
               return {
                 ...base,
                 status: 'occupied',

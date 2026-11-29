@@ -375,10 +375,18 @@ export default function FloorManagerScreen() {
     const tax = Math.round(subTotal * 0.16);
     const total = Math.round(subTotal + tax);
 
+    const pendingSeq = useRestaurantStore.getState().allocateNextInvoiceSeq({
+      tableId: targetTable.id,
+      isPendingBill: true,
+    });
     const fmKotNumbers = extractKotNumbersFromTickets(tableTickets);
+    const resolvedFmKotNumbers =
+      fmKotNumbers.length > 0 ? fmKotNumbers : [`#${pendingSeq.seq}`];
     const unpaidInvoice: Invoice = {
-      id: `CHK-${targetTable.name.replace(/\s+/g, '')}-${Date.now().toString().slice(-4)}`,
-      kotNumbers: fmKotNumbers.length > 0 ? fmKotNumbers : undefined,
+      id: pendingSeq.dailyInvoiceNumber,
+      invoiceSeq: pendingSeq.seq,
+      dailyInvoiceNumber: pendingSeq.dailyInvoiceNumber,
+      kotNumbers: resolvedFmKotNumbers,
       orderType: 'dine-in',
       tableId: targetTable.id,
       tableName: targetTable.name,
@@ -395,14 +403,13 @@ export default function FloorManagerScreen() {
       payments: [],
       status: 'unpaid',
       isUnpaidBill: true,
-      notes: `Provisional check (Unpaid bill) printed by Floor Manager (${user?.name || 'Manager'})`,
     };
 
     markTableBilled(targetTable.id, unpaidInvoice.id);
     broadcastImmediately();
     printInvoiceReceipt(unpaidInvoice);
 
-    const alertMsg = `Unpaid Bill (غیر ادا شدہ بل) printed for ${targetTable.name}!\nTable marked as BILLED / PAYING.`;
+    const alertMsg = `Unpaid Bill (${unpaidInvoice.id}) printed for ${targetTable.name}!\nTable marked as BILLED / PAYING.`;
     if (Platform.OS === 'web') window.alert(alertMsg);
     else Alert.alert("Bill Printed", alertMsg);
   };

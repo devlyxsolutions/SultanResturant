@@ -976,8 +976,120 @@ async function runTests() {
     assert.ok(cancelPollJ.plainText.includes('ITEM CANCELLED'), 'Juice cancel slip prints ITEM CANCELLED banner');
     assert.ok(cancelPollJ.plainText.includes('-1x   Mint Margarita'), 'Juice cancel slip prints -1x Mint Margarita');
     assert.ok(!cancelPollJ.plainText.includes('Chicken Karahi'), 'Juice cancel slip excludes Chicken Karahi');
+    await fetch(`${baseUrl}/api/print-agent/ack`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ jobId: cancelPollM.jobId, ticketId: cancelPollM.ticketId, station: 'main', pcName: 'DESKTOP-FOH32OM', success: true }) });
+    await fetch(`${baseUrl}/api/print-agent/ack`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ jobId: cancelPollJ.jobId, ticketId: cancelPollJ.ticketId, station: 'juice', pcName: 'DESKTOP-FNAF4RJ', success: true }) });
 
-    console.log('ALL 25 MULTI-FLOOR SYNC, UNIFIED ORDER/INV/KOT, ADD/CANCEL SLIPS, STATION ISOLATION & ACK TESTS PASSED!');
+    // 26. Simultaneous /api/pos/send-kot + KDS /api/print/kot (autoPrint) + /api/sync -> strictly 1 ticket & 1 print per station!
+    const tk104 = {
+      id: 'KOT-104',
+      tableId: 't-gf-1',
+      tableName: 'GF-01',
+      server: 'Ahsan (Order Taker)',
+      orderTakenBy: 'Ahsan (Order Taker)',
+      invoiceNumber: 'INV-104',
+      roundNumber: 1,
+      timePlaced: Date.now(),
+      status: 'pending',
+      items: [
+        { id: 'dish-karahi', name: 'Chicken Karahi', price: 1800, qty: 1, station: 'main' },
+        { id: 'drink-mint', name: 'Mint Margarita', price: 399, qty: 1, station: 'juice' },
+      ],
+    };
+    const [send104, kdsPrintMain104, kdsPrintJuice104] = await Promise.all([
+      fetch(`${baseUrl}/api/pos/send-kot`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          clientRequestId: 'kotreq_test_104_race',
+          ownerKey: 't-gf-1',
+          tableId: 't-gf-1',
+          cartOrders: tk104.items,
+          subTotal: 2199,
+          ticket: tk104,
+        }),
+      }).then((r) => r.json()),
+      fetch(`${baseUrl}/api/print/kot`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ticket: tk104, station: 'main', forceReprint: false, autoPrint: true }),
+      }).then((r) => r.json()),
+      fetch(`${baseUrl}/api/print/kot`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ticket: tk104, station: 'juice', forceReprint: false, autoPrint: true }),
+      }).then((r) => r.json()),
+    ]);
+    assert.strictEqual(send104.success, true, 'Concurrent /api/pos/send-kot succeeds');
+    assert.ok(kdsPrintMain104.success, 'Concurrent KDS main print returns cleanly');
+    assert.ok(kdsPrintJuice104.success, 'Concurrent KDS juice print returns cleanly');
+
+    await new Promise((r) => setTimeout(r, 80));
+    const poll104M1 = await (await fetch(`${baseUrl}/api/print-agent/poll?station=main&pc=DESKTOP-FOH32OM&printer=POS-80&hello=1`)).json();
+    assert.strictEqual(poll104M1.ticketId, 'KOT-104', 'Kitchen gets KOT-104 exactly once');
+    await fetch(`${baseUrl}/api/print-agent/ack`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ jobId: poll104M1.jobId, ticketId: poll104M1.ticketId, station: 'main', pcName: 'DESKTOP-FOH32OM', success: true }) });
+    const poll104M2 = await (await fetch(`${baseUrl}/api/print-agent/poll?station=main&pc=DESKTOP-FOH32OM&printer=POS-80&hello=1`)).json();
+    assert.strictEqual(poll104M2.jobId, null, 'Kitchen must NOT receive a second duplicate print for KOT-104');
+
+    const poll104J1 = await (await fetch(`${baseUrl}/api/print-agent/poll?station=juice&pc=DESKTOP-FNAF4RJ&printer=POS-80&hello=1`)).json();
+    assert.strictEqual(poll104J1.ticketId, 'KOT-104', 'Juice Bar gets KOT-104 exactly once');
+    await fetch(`${baseUrl}/api/print-agent/ack`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ jobId: poll104J1.jobId, ticketId: poll104J1.ticketId, station: 'juice', pcName: 'DESKTOP-FNAF4RJ', success: true }) });
+    const poll104J2 = await (await fetch(`${baseUrl}/api/print-agent/poll?station=juice&pc=DESKTOP-FNAF4RJ&printer=POS-80&hello=1`)).json();
+    assert.strictEqual(poll104J2.jobId, null, 'Juice Bar must NOT receive a second duplicate print for KOT-104');
+
+    const syncAfter104 = await (await fetch(`${baseUrl}/api/sync`)).json();
+    const gf1ActiveTickets = (syncAfter104.tickets || []).filter((t) => t && !t.isSettled && t.tableId === 't-gf-1');
+    assert.strictEqual(gf1ActiveTickets.length, 1, 'GF-01 must have strictly 1 active ticket (zero order doubling)');
+
+    // 27. TEST-* forceReprint slip must NEVER be inserted into serverState.tickets (prevents double-print on KDS test button)
+    await fetch(`${baseUrl}/api/print/kot`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        station: 'juice',
+        forceReprint: true,
+        ticket: {
+          id: 'TEST-9999',
+          tableId: 'TEST',
+          tableName: 'JUICE BAR PRINTER TEST',
+          server: 'KDS Auto-Print Check',
+          status: 'pending',
+          timePlaced: Date.now(),
+          items: [{ id: 'test-1', name: 'Mint Margarita (Test)', qty: 1, price: 0, station: 'juice' }],
+        },
+      }),
+    });
+    const syncAfterTestPrint = await (await fetch(`${baseUrl}/api/sync`)).json();
+    assert.strictEqual(
+      (syncAfterTestPrint.tickets || []).some((t) => t && t.id === 'TEST-9999'),
+      false,
+      'TEST-9999 must NOT be inserted into serverState.tickets'
+    );
+
+    // 28. Unpaid Bill ESC/POS buffer has huge English top banner, Invoice No, KOT No, Order Taker, and ZERO Urdu
+    const printerHelper = require(path.join(__dirname, '..', 'printerHelper.js'));
+    const unpaidBuf = printerHelper.buildEscPosBillBuffer({
+      id: 'INV-104',
+      dailyInvoiceNumber: 'INV-104',
+      invoiceSeq: 104,
+      kotNumbers: ['#104'],
+      orderType: 'dine-in',
+      tableName: 'GF-01',
+      orderTakenBy: 'Ahsan (Order Taker)',
+      cashier: 'Sharjeel (Cashier)',
+      items: [{ id: 'dish-karahi', name: 'Chicken Karahi', qty: 1, price: 1800 }],
+      subTotal: 1800,
+      total: 1800,
+      status: 'unpaid',
+      isUnpaidBill: true,
+    });
+    const unpaidAscii = unpaidBuf.toString('ascii');
+    assert.ok(unpaidAscii.includes('UNPAID BILL'), 'Unpaid ESC/POS slip includes UNPAID BILL at top');
+    assert.ok(unpaidAscii.includes('KINDLY TAKE YOUR PAID'), 'Unpaid ESC/POS slip includes paid-slip counter notice');
+    assert.ok(unpaidAscii.includes('INVOICE NO: INV-104'), 'Unpaid ESC/POS slip includes INVOICE NO: INV-104');
+    assert.ok(unpaidAscii.includes('KOT NO    : #104'), 'Unpaid ESC/POS slip includes KOT NO: #104');
+    assert.ok(unpaidAscii.includes('TAKER     : Ahsan (Order Taker)'), 'Unpaid ESC/POS slip includes Order Taker name');
+
+    console.log('ALL 28 MULTI-FLOOR SYNC, ZERO DOUBLE-PRINT/ORDER, UNPAID SLIP, UNIFIED ORDER/INV/KOT & ACK TESTS PASSED!');
   } finally {
     try { if (wsKds) wsKds.close(); } catch (_) { }
     try { srvProc.kill('SIGKILL'); } catch (_) { }
