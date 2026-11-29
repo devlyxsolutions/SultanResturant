@@ -1081,12 +1081,15 @@ export const INITIAL_STAFF: StaffMember[] = [
   { id: 'st-emp-f22', hasSystemAccess: true, username: 'madhia', name: 'Madhia', phone: '', role: 'Waiter', customRoleId: 'role-waiter', pin: '1109', status: 'Active', shift: 'Evening', joinedDate: '2026-01-01', assignedZone: 'All Floors', assignedZones: ['All Floors'], designation: 'GRO - (F)' },
   { id: 'st-emp-f23', hasSystemAccess: true, username: 'tahir', name: 'Tahir', phone: '', role: 'Waiter', customRoleId: 'role-waiter', pin: '1110', status: 'Active', shift: 'Morning', joinedDate: '2026-01-01', assignedZone: 'All Floors', assignedZones: ['All Floors'], designation: 'Houseman' },
   { id: 'st-emp-f24', hasSystemAccess: true, username: 'zahid', name: 'Zahid', phone: '', role: 'Manager', customRoleId: 'role-manager', pin: '1111', status: 'Active', shift: 'Morning', joinedDate: '2026-01-01', designation: 'Store Keeper' },
-  { id: 'st-emp-f25', hasSystemAccess: true, username: 'tanveer', name: 'Tanveer', phone: '', role: 'Cashier', customRoleId: 'role-cashier', pin: '1112', status: 'Active', shift: 'Evening', joinedDate: '2026-01-01', designation: 'Cashier' },
+  { id: 'st-emp-f25', hasSystemAccess: true, username: 'tanveerroof', name: 'Tanveer', phone: '', role: 'Cashier', customRoleId: 'role-cashier', pin: '1112', status: 'Active', shift: 'Evening', joinedDate: '2026-01-01', designation: 'Cashier' },
   { id: 'st-emp-f26', hasSystemAccess: false, name: 'Shameer', phone: '', role: 'Waiter', customRoleId: 'role-waiter', pin: '', status: 'Active', shift: 'Evening', joinedDate: '2026-01-01', assignedZone: 'All Floors', assignedZones: ['All Floors'], designation: 'Waiter' },
   { id: 'st-emp-f27', hasSystemAccess: false, name: 'Bilal', phone: '', role: 'Waiter', customRoleId: 'role-waiter', pin: '', status: 'Active', shift: 'Evening', joinedDate: '2026-01-01', assignedZone: 'All Floors', assignedZones: ['All Floors'], designation: 'Waiter' },
   { id: 'st-emp-f28', hasSystemAccess: false, name: 'Mohson', phone: '', role: 'Waiter', customRoleId: 'role-waiter', pin: '', status: 'Active', shift: 'Evening', joinedDate: '2026-01-01', assignedZone: 'All Floors', assignedZones: ['All Floors'], designation: 'Waiter' },
   { id: 'st-emp-f29', hasSystemAccess: false, name: 'Ali Abid', phone: '', role: 'Waiter', customRoleId: 'role-waiter', pin: '', status: 'Active', shift: 'Evening', joinedDate: '2026-01-01', assignedZone: 'All Floors', assignedZones: ['All Floors'], designation: 'Food Helper' },
   { id: 'st-emp-f30', hasSystemAccess: false, name: 'Umar', phone: '', role: 'Waiter', customRoleId: 'role-waiter', pin: '', status: 'Active', shift: 'Evening', joinedDate: '2026-01-01', assignedZone: 'All Floors', assignedZones: ['All Floors'], designation: 'Waiter' },
+  { id: 'st_mwyvrzf5_75ao', hasSystemAccess: true, username: 'asim1', name: 'asim1', phone: '', role: 'Order Taker', customRoleId: 'role-waiter', pin: '1149', status: 'Active', shift: 'Morning', joinedDate: '2026-11-27', assignedZone: 'All Floors', assignedZones: ['All Floors'], monthlySalary: 30000, hourlyRate: 150 },
+  { id: 'st_mwzt2c0t_d2gp', hasSystemAccess: true, username: 'cashier2', name: 'cashier 2', phone: '', role: 'Cashier', customRoleId: 'role-cashier', pin: '4830', status: 'Active', shift: 'Morning', joinedDate: '2026-11-28', designation: 'cashier 2', monthlySalary: 30000, hourlyRate: 150, maxConcurrentDevices: 1 },
+  { id: 'st_mwz27g8m_l5qs', hasSystemAccess: true, username: 'order1', name: 'order1', phone: '', role: 'Order Taker', customRoleId: 'role-waiter', pin: '1475', status: 'Active', shift: 'Morning', joinedDate: '2026-11-27', assignedZone: 'All Floors', assignedZones: ['All Floors'], monthlySalary: 30000, hourlyRate: 150 },
 ];
 
 const INITIAL_ATTENDANCE: AttendanceRecord[] = [];
@@ -1109,9 +1112,30 @@ export function isWaiterPaymentPending(
   return (t?.lastSettledAt || 0) < (col.collectedAt || 0);
 }
 
-export function reconcileTablesWithTickets(tables: Table[], tickets: Ticket[], operationalDayStartAt = 0): Table[] {
+export function reconcileTablesWithTickets(
+  tables: Table[],
+  tickets: Ticket[],
+  operationalDayStartAt = 0,
+  invoices: Invoice[] = []
+): Table[] {
   if (!tables || !Array.isArray(tables)) return [];
   const safeTickets = Array.isArray(tickets) ? tickets : [];
+  const safeInvoices = Array.isArray(invoices) ? invoices : [];
+
+  const paidInvoiceById = new Map<string, Invoice>();
+  const latestPaidTsByTableId = new Map<string, number>();
+  for (const inv of safeInvoices) {
+    if (!inv || inv.isUnpaidBill || inv.status === 'unpaid' || inv.status === 'voided') continue;
+    const invTs = Number(inv.timeSettled || inv.timePlaced || 0);
+    if (inv.id) paidInvoiceById.set(String(inv.id), inv);
+    if (inv.tableId) {
+      const prevTs = latestPaidTsByTableId.get(inv.tableId) || 0;
+      if (invTs > prevTs) latestPaidTsByTableId.set(inv.tableId, invTs);
+      if (inv.dailyInvoiceNumber) {
+        paidInvoiceById.set(`${inv.tableId}::${inv.dailyInvoiceNumber}`, inv);
+      }
+    }
+  }
 
   // Guarantee every table has a unique ID across the application
   const seenIds = new Map<string, number>();
@@ -1126,9 +1150,6 @@ export function reconcileTablesWithTickets(tables: Table[], tickets: Ticket[], o
   });
 
   return sanitizedTables.map(table => {
-    // If table is already marked billed, preserve billed state until settled
-    if (table.status === 'billed') return table;
-
     const tableTickets = safeTickets.filter(
       t =>
         t &&
@@ -1142,6 +1163,38 @@ export function reconcileTablesWithTickets(tables: Table[], tickets: Ticket[], o
         t.tableId !== 'SETTLED-HISTORY' &&
         t.tableId !== 'SETTLED-ORDER'
     );
+
+    // If table is marked 'billed' (Pending Bill), verify it is NOT already in Paid Invoices!
+    if (table.status === 'billed') {
+      if (tableTickets.length === 0) {
+        const billAnchorTs = Math.max(Number(table.billedAt || 0), Number(table.occupiedSince || 0));
+        const lastPaidTs = latestPaidTsByTableId.get(table.id) || 0;
+        const invRef = table.lastInvoiceId ? String(table.lastInvoiceId).trim() : '';
+        const matchedInv = invRef ? (paidInvoiceById.get(invRef) || paidInvoiceById.get(`${table.id}::${invRef}`)) : undefined;
+        const isAlreadyPaid =
+          (billAnchorTs > 0 && lastPaidTs >= billAnchorTs) ||
+          Boolean(matchedInv && (!billAnchorTs || Math.abs(Number(matchedInv.timeSettled || matchedInv.timePlaced || 0) - billAnchorTs) < 12 * 3600 * 1000));
+        if (isAlreadyPaid) {
+          return {
+            ...table,
+            status: 'available',
+            billTotal: 0,
+            orders: [],
+            extraCharge: undefined,
+            extraChargeReason: undefined,
+            server: undefined,
+            serverId: undefined,
+            isPaid: false,
+            lastInvoiceId: undefined,
+            occupiedSince: undefined,
+            billedAt: undefined,
+            ordersUpdatedAt: undefined,
+            lastSettledAt: Math.max(Number(table.lastSettledAt || 0), lastPaidTs, billAnchorTs + 1, Date.now()),
+          };
+        }
+      }
+      return table;
+    }
     const activeCookingOrReady = tableTickets.filter(t => t.status === 'pending' || t.status === 'cooking' || t.status === 'ready');
     const hasUnbilledTickets = tableTickets.some(t => t.status === 'pending' || t.status === 'cooking' || t.status === 'ready' || t.status === 'served');
 
@@ -2945,7 +2998,15 @@ export const useRestaurantStore = create<RestaurantState>()(
               isPaid: false,
               lastInvoiceId: undefined,
               occupiedSince: undefined,
-              lastSettledAt: now,
+              billedAt: undefined,
+              ordersUpdatedAt: undefined,
+              lastSettledAt: Math.max(
+                now,
+                Number(t.lastSettledAt || 0) + 1,
+                Number(t.billedAt || 0) + 1,
+                Number(t.ordersUpdatedAt || 0) + 1,
+                Number(t.occupiedSince || 0) + 1
+              ),
               mergedInto: undefined,
               reservationId: undefined,
               waiterPaymentCollection: null,
@@ -5329,7 +5390,16 @@ export const useRestaurantStore = create<RestaurantState>()(
           }
 
           const finalTickets = mergedTickets || state.tickets || [];
-          const reconciledTables = reconcileTablesWithTickets(rawTables, finalTickets, nextOperationalDayStart);
+          const combinedInvoicesForReconcile = [
+            ...(Array.isArray(remoteState.invoices) ? remoteState.invoices : []),
+            ...(state.invoices || []),
+          ];
+          const reconciledTables = reconcileTablesWithTickets(
+            rawTables,
+            finalTickets,
+            nextOperationalDayStart,
+            combinedInvoicesForReconcile
+          );
 
           return {
             ...state,
@@ -5437,20 +5507,25 @@ export const useRestaurantStore = create<RestaurantState>()(
               : {}),
             ...(remoteState.staff ? {
               staff: (() => {
-                const nowMs = Date.now();
-                const cleanRemote = (Array.isArray(remoteState.staff) ? remoteState.staff : []).filter(
-                  (s) => s && s.id && !isLegacyDummyStaff(s)
+                const deletedRecSet = new Set<string>(
+                  Array.isArray((remoteState as any).deletedRecordIds) ? (remoteState as any).deletedRecordIds : []
                 );
-                const localMap = new Map<string, StaffMember>((state.staff || []).filter(s => s && s.id).map(s => [s.id, s]));
+                const cleanRemote = (Array.isArray(remoteState.staff) ? remoteState.staff : []).filter(
+                  (s) => s && s.id && !isLegacyDummyStaff(s) && !deletedRecSet.has(s.id)
+                );
+                const localMap = new Map<string, StaffMember>(
+                  (state.staff || []).filter(s => s && s.id && !isLegacyDummyStaff(s) && !deletedRecSet.has(s.id)).map(s => [s.id, s])
+                );
                 const sMap = new Map<string, StaffMember>();
                 for (const initS of INITIAL_STAFF) {
-                  sMap.set(initS.id, { ...initS });
+                  if (!deletedRecSet.has(initS.id)) {
+                    sMap.set(initS.id, { ...initS });
+                  }
                 }
                 for (const rem of cleanRemote) {
                   const base = sMap.get(rem.id);
                   const local = localMap.get(rem.id);
-                  // Preserve very recent (<12s) local staff edits so an in-flight server echo never reverts a name/username/role change!
-                  if (local && (local.updatedAt || 0) > (rem.updatedAt || 0) && nowMs - (local.updatedAt || 0) < 12000) {
+                  if (local && (local.updatedAt || 0) > (rem.updatedAt || 0)) {
                     sMap.set(rem.id, { ...(base || {}), ...rem, ...local });
                     continue;
                   }
@@ -5458,6 +5533,9 @@ export const useRestaurantStore = create<RestaurantState>()(
                     ...(base || {}),
                     ...rem,
                   };
+                  if (rem.id === 'st-emp-f25' && (!rem.username || rem.username === 'tanveer') && (local?.username === 'tanveerroof' || base?.username === 'tanveerroof')) {
+                    merged.username = 'tanveerroof';
+                  }
                   if (base?.hasSystemAccess && rem.hasSystemAccess !== false && !rem.pin) {
                     merged.hasSystemAccess = true;
                     merged.username = rem.username || base.username;
@@ -5465,9 +5543,9 @@ export const useRestaurantStore = create<RestaurantState>()(
                   }
                   sMap.set(rem.id, merged);
                 }
-                // Also preserve any newly added local staff (<12s old) not yet in remote snapshot
+                // Permanent additive union: preserve any local non-deleted staff not yet present in remote snapshot
                 for (const loc of localMap.values()) {
-                  if (!sMap.has(loc.id) && (loc.updatedAt || 0) > 0 && nowMs - (loc.updatedAt || 0) < 12000) {
+                  if (!sMap.has(loc.id)) {
                     sMap.set(loc.id, loc);
                   }
                 }
@@ -5847,7 +5925,7 @@ export const useRestaurantStore = create<RestaurantState>()(
               }
             } catch { }
           }
-          state.tables = reconcileTablesWithTickets(state.tables, state.tickets);
+          state.tables = reconcileTablesWithTickets(state.tables, state.tickets, state.operationalDayStartAt || 0, state.invoices || []);
           if (!Array.isArray(state.floors)) {
             state.floors = INITIAL_FLOORS;
           }

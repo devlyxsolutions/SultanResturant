@@ -165,7 +165,8 @@ export const useShiftStore = create<ShiftState>()(
       dummyPurgeVersion: 1,
 
       openShift: (params) => {
-        const id = `SH-${new Date().toISOString().slice(0, 10).replace(/-/g, '')}-${String(
+        const pktDateStr = new Date(Date.now() + 5 * 60 * 60 * 1000).toISOString().slice(0, 10).replace(/-/g, '');
+        const id = `SH-${pktDateStr}-${String(
           get().shifts.length + 1
         ).padStart(2, '0')}`;
 
@@ -309,6 +310,7 @@ export const useShiftStore = create<ShiftState>()(
                   actualCountedCash: undefined,
                   cashVariance: undefined,
                   varianceType: undefined,
+                  updatedAt: Date.now(),
                 }
               : s
           ),
@@ -349,14 +351,13 @@ export const useShiftStore = create<ShiftState>()(
             updatedShifts = Array.from(sMap.values()).sort((a, b) => (b.openedAt || 0) - (a.openedAt || 0));
           }
 
-          if (remote.activeShiftId !== undefined) {
-            updatedActiveId =
-              remote.activeShiftId && updatedShifts.some((s) => s.id === remote.activeShiftId && s.status === 'open')
-                ? remote.activeShiftId
-                : null;
+          const currentOpen = updatedShifts.find((s) => s.status === 'open');
+          if (remote.activeShiftId && updatedShifts.some((s) => s.id === remote.activeShiftId && s.status === 'open')) {
+            updatedActiveId = remote.activeShiftId;
+          } else if (currentOpen) {
+            updatedActiveId = currentOpen.id;
           } else {
-            const currentOpen = updatedShifts.find((s) => s.status === 'open');
-            updatedActiveId = currentOpen ? currentOpen.id : null;
+            updatedActiveId = null;
           }
 
           return {

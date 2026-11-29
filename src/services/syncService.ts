@@ -1343,7 +1343,7 @@ function broadcastLocalState(force = false) {
   // 3. Cloud Firebase (Fallback only when LAN is disconnected / offline)
   // When connected to local LAN Server, clients do NOT send writes or attach listeners to Firebase,
   // because the local server authoritatively manages all clients and syncs to Firebase periodically.
-  if (isFirebaseConfigured && !isLanConnected) {
+  if (isFirebaseConfigured && !isLanConnected && (!isPublicCloudHost() || hasReceivedInitialSync)) {
     // Abort any older in-flight HTTP PUT so an older packet can never finish after a newer packet
     if (activePutAbortController) {
       try {
@@ -1524,7 +1524,7 @@ export async function initSyncService() {
 }
 
 export async function forceSyncNow(): Promise<boolean> {
-  if (hasUnsyncedLocalChanges) {
+  if (hasUnsyncedLocalChanges && hasReceivedInitialSync && !isPublicCloudHost()) {
     broadcastLocalState(true);
   }
   // 1. Always try Local LAN Central Hub first (works 100% offline & online)
