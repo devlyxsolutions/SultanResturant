@@ -6345,7 +6345,7 @@ async function handleRequest(req, res) {
       const ua = String(req.headers['user-agent'] || '');
       const isAndroidClient = /android|okhttp|dalvik/i.test(ua);
       const clientWebVer = Number(url.searchParams.get('webVer') || '0');
-      const targetWebVer = 63;
+      const targetWebVer = 64;
       const targetApkVer = 45;
       const reportedApkVersion = !isAndroidClient && clientWebVer < targetWebVer ? targetWebVer : targetApkVer;
 
@@ -10178,6 +10178,24 @@ function applyStateUpdate(partialState, senderId, originWs = null, options = {})
           serverState.activeShiftId = nextShiftObj ? sanitized : null;
           if (serverState.activeShiftId && serverState.activeShiftId !== prevShiftId) {
             ensureKotSequenceForActiveShift(serverState.activeShiftId, nextShiftObj?.openedAt || Date.now());
+          }
+        } else if (key === 'shifts') {
+          const incShifts = Array.isArray(sanitized) ? sanitized : [];
+          const currShifts = Array.isArray(serverState.shifts) ? serverState.shifts : [];
+          if (incShifts.length > 0) {
+            const getShiftVerTs = (sh) => Math.max(Number(sh?.updatedAt || 0), Number(sh?.closedAt || 0), Number(sh?.openedAt || 0));
+            const sMap = new Map();
+            for (const c of currShifts) {
+              if (c && c.id) sMap.set(c.id, c);
+            }
+            for (const inc of incShifts) {
+              if (!inc || !inc.id) continue;
+              const prev = sMap.get(inc.id);
+              if (!prev || getShiftVerTs(inc) >= getShiftVerTs(prev)) {
+                sMap.set(inc.id, inc);
+              }
+            }
+            serverState.shifts = Array.from(sMap.values()).sort((a, b) => Number(b.openedAt || 0) - Number(a.openedAt || 0));
           }
         } else if (key === 'staff') {
           const incStaff = Array.isArray(sanitized) ? sanitized : [];

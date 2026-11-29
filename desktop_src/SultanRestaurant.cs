@@ -17,8 +17,8 @@ using System.Windows.Forms;
 using Microsoft.Win32;
 
 [assembly: AssemblyTitle("Sultan Restaurant POS & Central Hub")]
-[assembly: AssemblyVersion("1.0.51.0")]
-[assembly: AssemblyFileVersion("1.0.51.0")]
+[assembly: AssemblyVersion("1.0.64.0")]
+[assembly: AssemblyFileVersion("1.0.64.0")]
 
 namespace SultanRestaurantDesktop
 {
@@ -988,16 +988,33 @@ namespace SultanRestaurantDesktop
 
         private void UpdateHubStatusUI()
         {
-            bool online = ProcessHelper.IsPortListening("127.0.0.1", 5050, 300);
-            if (online)
+            bool localOnline = ProcessHelper.IsPortListening("127.0.0.1", 5050, 300);
+            if (localOnline)
             {
                 lblHubIndicator.ForeColor = Color.FromArgb(34, 197, 94);
                 lblHubStatus.Text = "Central Hub Status: 🟢 ACTIVE (Port 5050 Ready)";
+                return;
+            }
+            bool lanOnline = false;
+            string remoteUrl = (config != null && !string.IsNullOrEmpty(config.serverUrl)) ? config.serverUrl : "http://192.168.1.10:5050";
+            try
+            {
+                Uri u = new Uri(remoteUrl);
+                if (!u.Host.Equals("127.0.0.1", StringComparison.OrdinalIgnoreCase) && !u.Host.Equals("localhost", StringComparison.OrdinalIgnoreCase))
+                {
+                    lanOnline = ProcessHelper.IsPortListening(u.Host, u.Port > 0 ? u.Port : 5050, 600);
+                }
+            }
+            catch { }
+            if (lanOnline)
+            {
+                lblHubIndicator.ForeColor = Color.FromArgb(34, 197, 94);
+                lblHubStatus.Text = "Master Server Status: 🟢 ONLINE (" + remoteUrl + ")";
             }
             else
             {
                 lblHubIndicator.ForeColor = Color.FromArgb(239, 68, 68);
-                lblHubStatus.Text = "Central Hub Status: 🔴 NOT RUNNING LOCALLY (Use 'Restart Hub' or connect to LAN Server)";
+                lblHubStatus.Text = "Central Hub Status: 🔴 OFFLINE (Check Master Server at " + remoteUrl + ")";
             }
         }
 

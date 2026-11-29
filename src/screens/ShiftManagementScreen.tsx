@@ -70,8 +70,33 @@ export default function ShiftManagementScreen() {
 
   // Cashier Privacy is strictly enforced for Cashier, Manager, and Staff (Blind Cash Audit)
   const isCashierPrivacy = user?.role !== 'admin' || !canViewRevenue || adminPrivacyPreview;
+  const isAdminUser = user?.role === 'admin';
   const closeShiftBlind = useShiftStore((s) => s.closeShiftBlind);
   const auditShift = useShiftStore((s) => s.auditShift);
+  const updateShiftOpeningFloat = useShiftStore((s) => s.updateShiftOpeningFloat);
+
+  // Admin Edit Opening Float Modal State
+  const [editingFloatShift, setEditingFloatShift] = useState<ShiftRecord | null>(null);
+  const [editFloatInput, setEditFloatInput] = useState('');
+  const [editFloatReason, setEditFloatReason] = useState('');
+
+  const handleOpenEditFloatModal = (shift: ShiftRecord) => {
+    if (!isAdminUser) return;
+    setEditingFloatShift(shift);
+    setEditFloatInput(String(shift.openingFloat || 0));
+    setEditFloatReason(shift.openingFloatEditReason || '');
+  };
+
+  const handleSaveEditedFloat = () => {
+    if (!isAdminUser || !editingFloatShift) return;
+    const parsed = Math.max(0, Math.round(Number(editFloatInput) || 0));
+    const actor = user?.name ? `${user.name} (Admin)` : 'Master Admin';
+    updateShiftOpeningFloat(editingFloatShift.id, parsed, actor, editFloatReason);
+    broadcastImmediately();
+    setEditingFloatShift(null);
+    setEditFloatInput('');
+    setEditFloatReason('');
+  };
 
   const [activeTab, setActiveTab] = useState<'active' | 'history'>('active');
   const [selectedShiftForDetail, setSelectedShiftForDetail] = useState<ShiftRecord | null>(null);
@@ -725,16 +750,33 @@ export default function ShiftManagementScreen() {
                       </Text>
                     </View>
 
-                    {!isCashierPrivacy && (
-                      <TouchableOpacity
-                        style={styles.heroReportBtn}
-                        onPress={() => openReport('X-Report', activeShift)}
-                        activeOpacity={0.8}
-                      >
-                        <Ionicons name="receipt-outline" size={16} color="#D5A943" />
-                        <Text style={styles.heroReportBtnText}>Mid-Shift X-Report</Text>
-                      </TouchableOpacity>
-                    )}
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                      {isAdminUser && (
+                        <TouchableOpacity
+                          style={[
+                            styles.heroReportBtn,
+                            { backgroundColor: 'rgba(213, 169, 67, 0.22)', borderColor: '#F3D179' },
+                          ]}
+                          onPress={() => handleOpenEditFloatModal(activeShift)}
+                          activeOpacity={0.8}
+                        >
+                          <Ionicons name="create-outline" size={16} color="#F3D179" />
+                          <Text style={[styles.heroReportBtnText, { color: '#F3D179' }]}>
+                            Edit Opening Balance
+                          </Text>
+                        </TouchableOpacity>
+                      )}
+                      {!isCashierPrivacy && (
+                        <TouchableOpacity
+                          style={styles.heroReportBtn}
+                          onPress={() => openReport('X-Report', activeShift)}
+                          activeOpacity={0.8}
+                        >
+                          <Ionicons name="receipt-outline" size={16} color="#D5A943" />
+                          <Text style={styles.heroReportBtnText}>Mid-Shift X-Report</Text>
+                        </TouchableOpacity>
+                      )}
+                    </View>
                   </View>
                 </View>
 
@@ -1066,14 +1108,26 @@ export default function ShiftManagementScreen() {
                         </Text>
                       </View>
 
-                      <TouchableOpacity
-                        style={styles.viewSlipBtn}
-                        onPress={() => openReport('Z-Report', s)}
-                        activeOpacity={0.8}
-                      >
-                        <Ionicons name="document-text" size={14} color="#52171B" />
-                        <Text style={styles.viewSlipBtnText}>Z-Report</Text>
-                      </TouchableOpacity>
+                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                        {isAdminUser && (
+                          <TouchableOpacity
+                            style={[styles.viewSlipBtn, { backgroundColor: '#FFFBEB', borderColor: '#F59E0B' }]}
+                            onPress={() => handleOpenEditFloatModal(s)}
+                            activeOpacity={0.8}
+                          >
+                            <Ionicons name="create-outline" size={14} color="#B45309" />
+                            <Text style={[styles.viewSlipBtnText, { color: '#B45309' }]}>Edit Float</Text>
+                          </TouchableOpacity>
+                        )}
+                        <TouchableOpacity
+                          style={styles.viewSlipBtn}
+                          onPress={() => openReport('Z-Report', s)}
+                          activeOpacity={0.8}
+                        >
+                          <Ionicons name="document-text" size={14} color="#52171B" />
+                          <Text style={styles.viewSlipBtnText}>Z-Report</Text>
+                        </TouchableOpacity>
+                      </View>
                     </View>
 
                     {/* Financial Row */}
@@ -1102,6 +1156,147 @@ export default function ShiftManagementScreen() {
           </View>
         )}
       </ScrollView>
+
+      {/* ======================================================== */}
+      {/* ADMIN: EDIT OPENING SHIFT DRAWER BALANCE MODAL           */}
+      {/* ======================================================== */}
+      <Modal
+        visible={Boolean(editingFloatShift)}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setEditingFloatShift(null)}
+      >
+        <View style={styles.modalOverlay}>
+          <View
+            style={{
+              width: '92%',
+              maxWidth: 440,
+              backgroundColor: '#FFFFFF',
+              borderRadius: 16,
+              padding: 20,
+              gap: 14,
+              borderWidth: 1.5,
+              borderColor: '#D5A943',
+            }}
+          >
+            <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
+              <View style={{ flex: 1 }}>
+                <Text style={{ fontSize: 17, fontWeight: '900', color: '#3A0F12' }}>
+                  Edit Opening Shift Balance (Admin)
+                </Text>
+                {editingFloatShift && (
+                  <Text style={{ fontSize: 12, fontWeight: '600', color: '#64748B', marginTop: 2 }}>
+                    {editingFloatShift.id} • {editingFloatShift.cashierName} ({editingFloatShift.shiftType})
+                  </Text>
+                )}
+              </View>
+              <TouchableOpacity onPress={() => setEditingFloatShift(null)} style={{ padding: 4 }}>
+                <Ionicons name="close" size={22} color="#64748B" />
+              </TouchableOpacity>
+            </View>
+
+            <View style={{ gap: 6 }}>
+              <Text style={{ fontSize: 12.5, fontWeight: '800', color: '#334155' }}>
+                New Opening Drawer Balance (Rs.)
+              </Text>
+              <TextInput
+                style={{
+                  borderWidth: 1.5,
+                  borderColor: '#D5A943',
+                  borderRadius: 10,
+                  paddingHorizontal: 14,
+                  paddingVertical: 11,
+                  fontSize: 20,
+                  fontWeight: '900',
+                  color: '#0F172A',
+                  backgroundColor: '#FFFDF7',
+                }}
+                keyboardType="numeric"
+                placeholder="0"
+                placeholderTextColor="#94A3B8"
+                value={editFloatInput}
+                onChangeText={(t) => setEditFloatInput(t.replace(/[^0-9]/g, ''))}
+              />
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 2 }}>
+                {[0, 5000, 10000, 20000, 50000].map((amt) => (
+                  <TouchableOpacity
+                    key={amt}
+                    onPress={() => setEditFloatInput(String(amt))}
+                    style={{
+                      paddingHorizontal: 10,
+                      paddingVertical: 5,
+                      borderRadius: 8,
+                      backgroundColor: '#FFFBEB',
+                      borderWidth: 1,
+                      borderColor: '#FCD34D',
+                    }}
+                  >
+                    <Text style={{ fontSize: 11.5, fontWeight: '800', color: '#92400E' }}>
+                      Rs. {amt.toLocaleString()}
+                    </Text>
+                  </TouchableOpacity>
+                ))}
+              </View>
+            </View>
+
+            <View style={{ gap: 6 }}>
+              <Text style={{ fontSize: 12.5, fontWeight: '800', color: '#334155' }}>
+                Reason / Note (Optional)
+              </Text>
+              <TextInput
+                style={{
+                  borderWidth: 1,
+                  borderColor: '#CBD5E1',
+                  borderRadius: 10,
+                  paddingHorizontal: 12,
+                  paddingVertical: 9,
+                  fontSize: 13.5,
+                  fontWeight: '600',
+                  color: '#0F172A',
+                  backgroundColor: '#F8FAFC',
+                }}
+                placeholder="e.g. Wrong float entered at shift start"
+                placeholderTextColor="#94A3B8"
+                value={editFloatReason}
+                onChangeText={setEditFloatReason}
+              />
+            </View>
+
+            <View style={{ flexDirection: 'row', gap: 10, marginTop: 4 }}>
+              <TouchableOpacity
+                onPress={() => setEditingFloatShift(null)}
+                style={{
+                  flex: 1,
+                  paddingVertical: 12,
+                  borderRadius: 10,
+                  borderWidth: 1,
+                  borderColor: '#CBD5E1',
+                  alignItems: 'center',
+                  backgroundColor: '#F8FAFC',
+                }}
+              >
+                <Text style={{ fontSize: 13.5, fontWeight: '800', color: '#475569' }}>Cancel</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                onPress={handleSaveEditedFloat}
+                style={{
+                  flex: 1.4,
+                  paddingVertical: 12,
+                  borderRadius: 10,
+                  alignItems: 'center',
+                  backgroundColor: '#52171B',
+                  borderWidth: 1,
+                  borderColor: '#D5A943',
+                }}
+              >
+                <Text style={{ fontSize: 13.5, fontWeight: '900', color: '#F3D179' }}>
+                  Save Opening Balance
+                </Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      </Modal>
 
       {/* ======================================================== */}
       {/* THERMAL Z-REPORT / X-REPORT MODAL                        */}

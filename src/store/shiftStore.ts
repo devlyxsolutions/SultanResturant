@@ -26,6 +26,10 @@ export interface ShiftRecord {
   openedBy: string;
   openingFloat: number;
   openingNotes?: string;
+  openingFloatEditedBy?: string;
+  openingFloatEditedAt?: number;
+  openingFloatEditReason?: string;
+  updatedAt?: number;
   status: ShiftStatus;
 
   // Blind Cashier Closing Fields (Only entered by Cashier without seeing system totals)
@@ -140,6 +144,13 @@ interface ShiftState {
     }
   ) => void;
 
+  updateShiftOpeningFloat: (
+    shiftId: string,
+    newOpeningFloat: number,
+    editedBy: string,
+    reason?: string
+  ) => ShiftRecord | null;
+
   reopenShift: (shiftId: string, reopenedBy: string) => void;
   setActiveShiftId: (shiftId: string | null) => void;
   getActiveShift: () => ShiftRecord | null;
@@ -241,10 +252,50 @@ export const useShiftStore = create<ShiftState>()(
                   auditedAt: Date.now(),
                   auditNotes: params.auditNotes,
                   isApproved: params.isApproved,
+                  updatedAt: Date.now(),
                 }
               : s
           ),
         }));
+      },
+
+      updateShiftOpeningFloat: (shiftId, newOpeningFloat, editedBy, reason) => {
+        const safeFloat = Math.max(0, Math.round(Number(newOpeningFloat) || 0));
+        const now = Date.now();
+        let updated: ShiftRecord | null = null;
+        set((state) => ({
+          shifts: state.shifts.map((s) => {
+            if (s.id !== shiftId) return s;
+            const prevFloat = Number(s.openingFloat || 0);
+            const editNote = `Opening balance edited by ${editedBy}: Rs. ${prevFloat.toLocaleString()} → Rs. ${safeFloat.toLocaleString()}${reason?.trim() ? ` (${reason.trim()})` : ''}`;
+            const nextNotes = s.openingNotes ? `${s.openingNotes} | ${editNote}` : editNote;
+            let nextExpected = s.expectedCashInDrawer;
+            let nextVariance = s.cashVariance;
+            let nextVarianceType = s.varianceType;
+            if (s.status !== 'open' && typeof s.systemCashSales === 'number') {
+              nextExpected = safeFloat + (s.systemCashSales || 0) - (s.cashPayouts || 0);
+              if (typeof s.actualCountedCash === 'number') {
+                nextVariance = s.actualCountedCash - nextExpected;
+                nextVarianceType =
+                  nextVariance === 0 ? 'balanced' : nextVariance > 0 ? 'overage' : 'shortage';
+              }
+            }
+            updated = {
+              ...s,
+              openingFloat: safeFloat,
+              openingNotes: nextNotes,
+              openingFloatEditedBy: editedBy,
+              openingFloatEditedAt: now,
+              openingFloatEditReason: reason?.trim() || undefined,
+              updatedAt: now,
+              expectedCashInDrawer: nextExpected,
+              cashVariance: nextVariance,
+              varianceType: nextVarianceType,
+            };
+            return updated;
+          }),
+        }));
+        return updated;
       },
 
       reopenShift: (shiftId, _reopenedBy) => {
@@ -282,9 +333,20 @@ export const useShiftStore = create<ShiftState>()(
           let updatedActiveId = state.activeShiftId;
 
           if (Array.isArray(remote.shifts)) {
-            updatedShifts = remote.shifts
-              .filter((r) => !isLegacyDummyShift(r))
-              .sort((a, b) => (b.openedAt || 0) - (a.openedAt || 0));
+            const getShiftVerTs = (sh: ShiftRecord) =>
+              Math.max(Number(sh.updatedAt || 0), Number(sh.closedAt || 0), Number(sh.openedAt || 0));
+            const sMap = new Map<string, ShiftRecord>();
+            for (const loc of state.shifts || []) {
+              if (loc && loc.id && !isLegacyDummyShift(loc)) sMap.set(loc.id, loc);
+            }
+            for (const rem of remote.shifts) {
+              if (!rem || !rem.id || isLegacyDummyShift(rem)) continue;
+              const prev = sMap.get(rem.id);
+              if (!prev || getShiftVerTs(rem) >= getShiftVerTs(prev)) {
+                sMap.set(rem.id, rem);
+              }
+            }
+            updatedShifts = Array.from(sMap.values()).sort((a, b) => (b.openedAt || 0) - (a.openedAt || 0));
           }
 
           if (remote.activeShiftId !== undefined) {
