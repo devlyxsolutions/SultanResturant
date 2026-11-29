@@ -19,7 +19,7 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import FullscreenButton from '../components/FullscreenButton';
-import InvoiceComponent, { formatStaffWithExactRole, printInvoiceReceipt } from '../components/Invoice';
+import InvoiceComponent, { extractKotNumbersFromTickets, formatStaffWithExactRole, printInvoiceReceipt } from '../components/Invoice';
 import MoveTableModal from '../components/MoveTableModal';
 import PermissionDeniedScreen from '../components/PermissionDeniedScreen';
 import RoyalDropdown from '../components/RoyalDropdown';
@@ -1530,8 +1530,10 @@ export default function POSTerminalScreen({
     const rawTicketTotal = ticketSub + ticketTax + ticketService;
     const ticketTotal = systemSettings.roundTotals ? Math.round(rawTicketTotal) : rawTicketTotal;
 
+    const ticketKotNumbers = extractKotNumbersFromTickets([ticket]);
     const pendingInvoice: Invoice = {
       id: `PND-${ticket.id.replace(/^KOT-/, '')}`,
+      kotNumbers: ticketKotNumbers.length > 0 ? ticketKotNumbers : undefined,
       orderType: derivedOrderType,
       tableId: isTable ? ticket.tableId : undefined,
       tableName: targetTableName,
@@ -1844,10 +1846,15 @@ export default function POSTerminalScreen({
       isPendingBill: true,
     });
     const billId = tw.pendingBillId || pendingSeq.dailyInvoiceNumber;
+    const twLinkedTickets = tickets.filter(
+      (tk) => tk && !tk.isSettled && (tk.tableId === tw.id || (tw.ticketIds || []).includes(tk.id))
+    );
+    const twKotNumbers = extractKotNumbersFromTickets(twLinkedTickets);
     const unpaidInvoice: Invoice = {
       id: billId,
       invoiceSeq: pendingSeq.seq,
       dailyInvoiceNumber: billId,
+      kotNumbers: twKotNumbers.length > 0 ? twKotNumbers : undefined,
       orderType: 'takeaway',
       tableName: `Takeaway • ${tw.customerName}`,
       customer: {
@@ -2182,8 +2189,33 @@ export default function POSTerminalScreen({
     const resolvedInvoiceTableName =
       selectedTableObj?.name || (orderType === 'takeaway' && twGuestName ? `Takeaway • ${twGuestName}` : undefined);
 
+    const settledPendingTwId = orderType === 'takeaway' ? activeTakeawayPendingId : null;
+    const settledPendingTwObj = settledPendingTwId
+      ? pendingTakeaways.find((p) => p && p.id === settledPendingTwId)
+      : undefined;
+
+    const linkedTicketsForInvoice: typeof tickets = [];
+    if (targetTableId) {
+      linkedTicketsForInvoice.push(...computeTableBaseline(targetTableId).tableTickets);
+    }
+    if (settledPendingTwId) {
+      tickets.forEach((tk) => {
+        if (tk && !tk.isSettled && (tk.tableId === settledPendingTwId || (settledPendingTwObj?.ticketIds || []).includes(tk.id))) {
+          if (!linkedTicketsForInvoice.some((x) => x.id === tk.id)) linkedTicketsForInvoice.push(tk);
+        }
+      });
+    }
+    if (loadedTicketId) {
+      const loadedTk = tickets.find((tk) => tk && tk.id === loadedTicketId);
+      if (loadedTk && !linkedTicketsForInvoice.some((x) => x.id === loadedTk.id)) {
+        linkedTicketsForInvoice.push(loadedTk);
+      }
+    }
+    const invoiceKotNumbers = extractKotNumbersFromTickets(linkedTicketsForInvoice);
+
     const invoice = createInvoicePayload({
       orderType,
+      kotNumbers: invoiceKotNumbers.length > 0 ? invoiceKotNumbers : undefined,
       server: orderCreator,
       orderTakenBy: orderCreator,
       cashier: cashierName,
@@ -2202,11 +2234,6 @@ export default function POSTerminalScreen({
       tenderedAmount: totalCollected,
       changeReturned: changeDueAmount,
     });
-
-    const settledPendingTwId = orderType === 'takeaway' ? activeTakeawayPendingId : null;
-    const settledPendingTwObj = settledPendingTwId
-      ? pendingTakeaways.find((p) => p && p.id === settledPendingTwId)
-      : undefined;
 
     // Clear prior table / pending takeaway tickets on bill settlement.
     // STRICT RULE: KOTs are ONLY dispatched when the user explicitly clicks "Send KOT (F8)" — NEVER on Pending/Temp Bill or Collect Payment.
@@ -2366,10 +2393,30 @@ export default function POSTerminalScreen({
         }
         : undefined);
 
+    const linkedTicketsForUnpaid: typeof tickets = [];
+    if (selectedTableId) {
+      linkedTicketsForUnpaid.push(...computeTableBaseline(selectedTableId).tableTickets);
+    } else if (orderType === 'takeaway' && takeawayId) {
+      const twMatch = pendingTakeaways.find((p) => p && p.id === takeawayId);
+      tickets.forEach((tk) => {
+        if (tk && !tk.isSettled && (tk.tableId === takeawayId || (twMatch?.ticketIds || []).includes(tk.id))) {
+          if (!linkedTicketsForUnpaid.some((x) => x.id === tk.id)) linkedTicketsForUnpaid.push(tk);
+        }
+      });
+    }
+    if (loadedTicketId) {
+      const loadedTk = tickets.find((tk) => tk && tk.id === loadedTicketId);
+      if (loadedTk && !linkedTicketsForUnpaid.some((x) => x.id === loadedTk.id)) {
+        linkedTicketsForUnpaid.push(loadedTk);
+      }
+    }
+    const unpaidKotNumbers = extractKotNumbersFromTickets(linkedTicketsForUnpaid);
+
     const unpaidInvoice: Invoice = {
       id: pendingSeq.dailyInvoiceNumber,
       invoiceSeq: pendingSeq.seq,
       dailyInvoiceNumber: pendingSeq.dailyInvoiceNumber,
+      kotNumbers: unpaidKotNumbers.length > 0 ? unpaidKotNumbers : undefined,
       orderType: orderType === 'dine-in' ? 'dine-in' : (orderType as any),
       tableId: selectedTableId || undefined,
       tableName: targetTableName,
@@ -2542,8 +2589,10 @@ export default function POSTerminalScreen({
     const cashierName = user?.name ? `${user.name} (Cashier)` : 'POS Cashier';
     const payType = col.paymentMethod === 'card' ? 'card' : col.paymentMethod === 'online' ? 'online' : 'cash';
 
+    const handoverKotNumbers = extractKotNumbersFromTickets(computeTableBaseline(targetTable.id).tableTickets);
     const invoice = createInvoicePayload({
       orderType: 'dine-in',
+      kotNumbers: handoverKotNumbers.length > 0 ? handoverKotNumbers : undefined,
       server: col.collectedByWaiter || targetTable.server || 'Order Taker',
       orderTakenBy: col.collectedByWaiter || targetTable.server || 'Order Taker',
       cashier: cashierName,

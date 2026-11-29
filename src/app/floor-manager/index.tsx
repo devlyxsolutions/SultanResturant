@@ -13,7 +13,7 @@ import {
   useWindowDimensions,
   View,
 } from 'react-native';
-import { printInvoiceReceipt } from '../../components/Invoice';
+import { extractKotNumbersFromTickets, printInvoiceReceipt } from '../../components/Invoice';
 import SyncStatusBadge from '../../components/SyncStatusBadge';
 import { broadcastImmediately } from '../../services/syncService';
 import { useAuthStore } from '../../store/authStore';
@@ -375,8 +375,10 @@ export default function FloorManagerScreen() {
     const tax = Math.round(subTotal * 0.16);
     const total = Math.round(subTotal + tax);
 
+    const fmKotNumbers = extractKotNumbersFromTickets(tableTickets);
     const unpaidInvoice: Invoice = {
       id: `CHK-${targetTable.name.replace(/\s+/g, '')}-${Date.now().toString().slice(-4)}`,
+      kotNumbers: fmKotNumbers.length > 0 ? fmKotNumbers : undefined,
       orderType: 'dine-in',
       tableId: targetTable.id,
       tableName: targetTable.name,

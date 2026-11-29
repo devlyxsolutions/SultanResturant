@@ -16,7 +16,7 @@ import {
   View,
   ViewStyle,
 } from 'react-native';
-import { formatStaffWithExactRole, printInvoiceReceipt } from '../components/Invoice';
+import { formatInvoiceKotDisplay, formatStaffWithExactRole, printInvoiceReceipt } from '../components/Invoice';
 import { SULTAN_LOGO_BASE64 } from '../constants/logoBase64';
 import PaginationControl from '../components/PaginationControl';
 import PermissionDeniedScreen from '../components/PermissionDeniedScreen';
@@ -397,6 +397,10 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
     const rawCashier = inv.cashier || inv.server || 'Cashier';
     const cashierName = formatStaffWithExactRole(rawCashier, 'Cashier');
     const orderCreator = rawCreator ? formatStaffWithExactRole(rawCreator, 'Order Taker') : cashierName;
+    const invKotDisplay = formatInvoiceKotDisplay(inv);
+    if (invKotDisplay) {
+      text += `KOT #: ${invKotDisplay}\n`;
+    }
     if (orderCreator === cashierName) {
       text += `Billed By: ${cashierName}\n`;
     } else {
@@ -1373,6 +1377,12 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
                             <Text style={styles.metaDetailVal}>{selectedInvoice.tableName}</Text>
                           </View>
                         )}
+                        {formatInvoiceKotDisplay(selectedInvoice) ? (
+                          <View style={styles.metaDetailRow}>
+                            <Text style={styles.metaDetailKey}>KOT #</Text>
+                            <Text style={styles.metaDetailVal}>{formatInvoiceKotDisplay(selectedInvoice)}</Text>
+                          </View>
+                        ) : null}
                         <View style={styles.metaDetailRow}>
                           <Text style={styles.metaDetailKey}>Order Taken By</Text>
                           <Text style={styles.metaDetailVal}>
@@ -1557,6 +1567,14 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
                             <Text style={[styles.thermalMetaText, isSmallMobile && { fontSize: 10 }]}>Table: {selectedInvoice.tableName}</Text>
                           </View>
                         )}
+                        {formatInvoiceKotDisplay(selectedInvoice) ? (
+                          <View style={styles.thermalMetaRow}>
+                            <Text style={[styles.thermalMetaText, isSmallMobile && { fontSize: 10 }]}>KOT #:</Text>
+                            <Text style={[styles.thermalMetaText, { fontWeight: 'bold' }, isSmallMobile && { fontSize: 10 }]}>
+                              {formatInvoiceKotDisplay(selectedInvoice)}
+                            </Text>
+                          </View>
+                        ) : null}
 
                         {/* Order Creator & Cashier Display */}
                         {(() => {

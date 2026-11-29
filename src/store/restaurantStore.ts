@@ -439,6 +439,8 @@ export type Invoice = {
   id: string;
   invoiceSeq?: number;
   dailyInvoiceNumber?: string;
+  kotNumbers?: string[];
+  kotNumber?: string;
   orderType: 'dine-in' | 'takeaway' | 'delivery';
   tableId?: string;
   tableName?: string;

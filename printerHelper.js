@@ -415,8 +415,14 @@ function buildEscPosBillBuffer(invoice) {
   parts.push(Buffer.from('------------------------------------\n', 'ascii'));
 
   parts.push(Buffer.from(esc + 'a\x00', 'ascii'));
-  parts.push(Buffer.from(`INV: #${String(invoice.id || '').substring(0, 14)}`.padEnd(20) + `${dateStr}\n`, 'ascii'));
+  parts.push(Buffer.from(`INV: #${String(invoice.dailyInvoiceNumber || invoice.id || '').substring(0, 14)}`.padEnd(20) + `${dateStr}\n`, 'ascii'));
   parts.push(Buffer.from(`Type: ${String(invoice.orderType || 'DINE-IN').toUpperCase()}`.padEnd(20) + `${invoice.tableName ? String(invoice.tableName).substring(0, 15) : ''}\n`, 'ascii'));
+  const kotListStr = Array.isArray(invoice.kotNumbers) && invoice.kotNumbers.length > 0
+    ? invoice.kotNumbers.filter(Boolean).join(', ')
+    : (invoice.kotNumber ? String(invoice.kotNumber).trim() : '');
+  if (kotListStr) {
+    parts.push(Buffer.from(`KOT #: ${kotListStr.substring(0, 28)}\n`, 'ascii'));
+  }
   const billedByText = String(invoice.cashier || invoice.server || 'Cashier').replace(/\(Manager\)/i, '(Cashier)');
   if (invoice.orderTakenBy && invoice.orderTakenBy !== invoice.cashier) {
     parts.push(Buffer.from(`Order Taken: ${String(invoice.orderTakenBy).substring(0, 22)}\n`, 'ascii'));

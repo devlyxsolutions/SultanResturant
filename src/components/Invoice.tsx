@@ -44,6 +44,60 @@ const KNOWN_STAFF_EXACT_ROLES: Record<string, string> = {
   master: 'Admin',
 };
 
+export function extractKotNumbersFromTickets(
+  ticketList: Array<{
+    id?: string;
+    kitchenKotSeq?: number;
+    juiceKotSeq?: number;
+    isMinusKot?: boolean;
+    kotType?: string;
+    timePlaced?: number;
+  }> = []
+): string[] {
+  const sorted = [...ticketList]
+    .filter(
+      (t) =>
+        t &&
+        !t.isMinusKot &&
+        t.kotType !== 'MINUS' &&
+        !String(t.id || '').toUpperCase().startsWith('MINUS') &&
+        !String(t.id || '').toUpperCase().startsWith('CANCEL')
+    )
+    .sort((a, b) => Number(a.timePlaced || 0) - Number(b.timePlaced || 0));
+
+  const labels: string[] = [];
+  const seen = new Set<string>();
+  const pushUnique = (val: string) => {
+    const clean = val.trim();
+    if (!clean || seen.has(clean)) return;
+    seen.add(clean);
+    labels.push(clean);
+  };
+
+  for (const tk of sorted) {
+    const kSeq = Number(tk.kitchenKotSeq || 0);
+    const jSeq = Number(tk.juiceKotSeq || 0);
+    if (kSeq > 0) pushUnique(`#${kSeq}`);
+    if (jSeq > 0) pushUnique(`SOT #${jSeq}`);
+    if (kSeq <= 0 && jSeq <= 0 && tk.id) {
+      const cleanId = String(tk.id).replace(/^KOT-?/i, '').trim();
+      if (cleanId) pushUnique(`#${cleanId}`);
+    }
+  }
+  return labels;
+}
+
+export function formatInvoiceKotDisplay(invoice?: Partial<Invoice> | null): string {
+  if (!invoice) return '';
+  if (Array.isArray(invoice.kotNumbers) && invoice.kotNumbers.length > 0) {
+    return invoice.kotNumbers.filter(Boolean).join(', ');
+  }
+  if (typeof invoice.kotNumber === 'string' && invoice.kotNumber.trim()) {
+    return invoice.kotNumber.trim();
+  }
+  return '';
+}
+
 export function formatStaffWithExactRole(
   rawNameOrLabel: string | undefined | null,
   fallbackRoleLabel: string = 'Cashier'
@@ -194,7 +248,9 @@ export async function printInvoiceReceipt(invoice: Invoice, precomputedQrCode?: 
       text += `*** (عارضی بل / ادائیگی باقی ہے) ***\n`;
       text += `--------------------------------\n`;
     }
+    const kotDisplay = formatInvoiceKotDisplay(invoice);
     text += `INV #: ${invoice.dailyInvoiceNumber || invoice.id}\n`;
+    if (kotDisplay) text += `KOT #: ${kotDisplay}\n`;
     text += `Date: ${dateStr}\n`;
     text += `Type: ${invoice.orderType.toUpperCase()}${invoice.tableName ? ` • Table: ${invoice.tableName}` : ''}\n`;
     if (orderCreator && orderCreator !== cashierName) {
@@ -262,6 +318,7 @@ export async function printInvoiceReceipt(invoice: Invoice, precomputedQrCode?: 
   const cashierName = formatStaffWithExactRole(rawCashier, 'Cashier');
   const orderCreator = rawCreator ? formatStaffWithExactRole(rawCreator, 'Order Taker') : cashierName;
   const isSameStaff = orderCreator === cashierName;
+  const kotDisplayHtml = formatInvoiceKotDisplay(invoice);
 
   const itemsHtml = invoice.items.map(item => `
     <tr>
@@ -570,6 +627,7 @@ export async function printInvoiceReceipt(invoice: Invoice, precomputedQrCode?: 
           <span>Date: ${dateStr}</span>
         </div>
         ${invoice.tableName ? `<div class="meta-row"><span>Table: ${invoice.tableName}</span></div>` : ''}
+        ${kotDisplayHtml ? `<div class="meta-row"><span>KOT #:</span><span class="meta-bold">${kotDisplayHtml}</span></div>` : ''}
 
         ${isSameStaff ? `
           <div class="meta-row">
@@ -826,6 +884,7 @@ export default function InvoiceComponent({ invoice, onClose }: InvoiceProps) {
   const cashierName = formatStaffWithExactRole(rawCashier, 'Cashier');
   const orderCreator = rawCreator ? formatStaffWithExactRole(rawCreator, 'Order Taker') : cashierName;
   const isSameStaff = orderCreator === cashierName;
+  const kotDisplayHtml = formatInvoiceKotDisplay(invoice);
 
   const handleSaveDomain = () => {
     if (customDomainInput.trim()) {
@@ -881,6 +940,12 @@ export default function InvoiceComponent({ invoice, onClose }: InvoiceProps) {
         {invoice.tableName ? (
           <View style={styles.metaRow}>
             <Text style={styles.metaText}>Table: {invoice.tableName}</Text>
+          </View>
+        ) : null}
+        {kotDisplayHtml ? (
+          <View style={styles.metaRow}>
+            <Text style={styles.metaText}>KOT #:</Text>
+            <Text style={[styles.metaText, styles.boldText]}>{kotDisplayHtml}</Text>
           </View>
         ) : null}
 
