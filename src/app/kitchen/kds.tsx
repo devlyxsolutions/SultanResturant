@@ -408,6 +408,12 @@ export default function KitchenDisplayScreen() {
                 return t;
               });
               useRestaurantStore.getState().syncFromServer({ tickets: updated });
+            } else if (msg.type === 'KOT_DELIVERY_UPDATE' && msg.ticketId && msg.kotDelivery) {
+              const currentTickets = useRestaurantStore.getState().tickets || [];
+              const updated = currentTickets.map((t: Ticket) =>
+                t && t.id === msg.ticketId ? { ...t, kotDelivery: msg.kotDelivery } : t
+              );
+              useRestaurantStore.getState().syncFromServer({ tickets: updated });
             } else if (msg.type === 'TICKET_AUTO_PRINTED' && msg.ticketId && (!msg.station || msg.station === 'main' || msg.station === 'all')) {
               setLastAutoPrintedTicket(msg.ticketId);
               seenTicketIdsRef.current.add(msg.ticketId);
@@ -830,10 +836,17 @@ export default function KitchenDisplayScreen() {
           <View style={{ flex: 1 }}>
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
               <Text style={styles.ticketId}>{formatStationTicketCode(item, stationFilter)}</Text>
-              {getTicketStationSeq(item, stationFilter) > 0 && (
-                <Text style={{ fontSize: 10.5, fontWeight: '700', color: 'rgba(255,255,255,0.75)' }}>
-                  ({item.id})
-                </Text>
+              {(item.invoiceNumber || item.unifiedOrderSeq) && (
+                <View style={{ backgroundColor: 'rgba(0,0,0,0.28)', paddingHorizontal: 6, paddingVertical: 2, borderRadius: 5 }}>
+                  <Text style={{ fontSize: 10.5, fontWeight: '900', color: '#FEF3C7' }}>
+                    {item.invoiceNumber || `INV-${item.unifiedOrderSeq}`}
+                  </Text>
+                </View>
+              )}
+              {item.kotDelivery?.main?.status === 'printed' && (
+                <View style={{ backgroundColor: '#14532D', paddingHorizontal: 6, paddingVertical: 2, borderRadius: 5 }}>
+                  <Text style={{ fontSize: 9.5, fontWeight: '900', color: '#86EFAC' }}>PRINTED</Text>
+                </View>
               )}
               {isPending && (
                 <View style={[styles.addOnTag, { backgroundColor: '#78350F' }]}>
@@ -846,7 +859,7 @@ export default function KitchenDisplayScreen() {
               {isAddOn && (
                 <View style={styles.addOnTag}>
                   <Ionicons name="flash" size={11} color="#000" />
-                  <Text style={styles.addOnTagText}>ROUND #{item.roundNumber || 2}</Text>
+                  <Text style={styles.addOnTagText}>+ ITEM ADDED (R#{item.roundNumber || 2})</Text>
                 </View>
               )}
               {isReady && (
@@ -867,7 +880,7 @@ export default function KitchenDisplayScreen() {
               TABLE: {item.tableName}
             </Text>
             <Text style={{ fontSize: 12.5, fontWeight: '800', color: 'rgba(0,0,0,0.75)', marginTop: 1 }} numberOfLines={1}>
-              Server: {item.server}
+              Order Taker: {item.orderTakenBy || item.server}
             </Text>
           </View>
           <View style={{ alignItems: 'flex-end', gap: 6 }}>

@@ -211,6 +211,53 @@ function estimateOrderPrepTime(
   };
 }
 
+type HeldPosBill = {
+  id: string;
+  heldAt: number;
+  label: string;
+  orderType: 'takeaway' | 'dine-in' | 'delivery';
+  selectedTableId: string;
+  tableName?: string;
+  takeawayCustomerName: string;
+  activeTakeawayPendingId: string | null;
+  activeDeliverySessionId: string | null;
+  selectedCustomerId: string;
+  selectedServer: string;
+  cart: OrderItem[];
+  loadedCart: OrderItem[];
+  loadedTicketId: string | null;
+  discountAmount: string;
+  extraChargeAmount: string;
+  extraChargeReason: string;
+  orderNotes: string;
+  subTotal: number;
+  total: number;
+  heldBy: string;
+};
+
+const POS_HELD_BILLS_KEY = '@sultan_pos_held_bills_v1';
+
+const readHeldPosBills = (): HeldPosBill[] => {
+  if (Platform.OS !== 'web' || typeof window === 'undefined' || !window.localStorage) return [];
+  try {
+    const raw = window.localStorage.getItem(POS_HELD_BILLS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    const cutoff = Date.now() - 24 * 60 * 60 * 1000;
+    return parsed.filter((b) => b && b.id && Array.isArray(b.cart) && b.cart.length > 0 && Number(b.heldAt || 0) >= cutoff);
+  } catch {
+    return [];
+  }
+};
+
+const writeHeldPosBills = (list: HeldPosBill[]) => {
+  if (Platform.OS !== 'web' || typeof window === 'undefined' || !window.localStorage) return;
+  try {
+    window.localStorage.setItem(POS_HELD_BILLS_KEY, JSON.stringify((list || []).slice(0, 30)));
+  } catch { }
+};
+
 interface POSTerminalScreenProps {
   role?: 'admin' | 'manager' | 'floor_manager';
   backRoute?: string;
@@ -435,6 +482,8 @@ export default function POSTerminalScreen({
   const [checkoutModalVisible, setCheckoutModalVisible] = useState(false);
   const [pendingOrdersModalVisible, setPendingOrdersModalVisible] = useState(false);
   const [takeawayPendingModalVisible, setTakeawayPendingModalVisible] = useState(false);
+  const [heldBills, setHeldBills] = useState<HeldPosBill[]>(() => readHeldPosBills());
+  const [heldBillsModalVisible, setHeldBillsModalVisible] = useState(false);
   const [takeawayPendingSearch, setTakeawayPendingSearch] = useState('');
   const [takeawayCustomerName, setTakeawayCustomerName] = useState('');
   const [activeTakeawayPendingId, setActiveTakeawayPendingId] = useState<string | null>(null);
@@ -1174,6 +1223,7 @@ export default function POSTerminalScreen({
       }
       if (e.key === 'Escape') {
         if (shortcutsModalVisible) return setShortcutsModalVisible(false);
+        if (heldBillsModalVisible) return setHeldBillsModalVisible(false);
         if (checkoutModalVisible) return setCheckoutModalVisible(false);
         if (pendingOrdersModalVisible) return setPendingOrdersModalVisible(false);
         if (tableModalVisible) return setTableModalVisible(false);
@@ -1215,6 +1265,10 @@ export default function POSTerminalScreen({
         e.preventDefault();
         if (!requirePosPerm('canApplyCustomDiscount', 'apply custom discounts')) return;
         setDiscountModalVisible(true);
+      } else if (e.altKey && (e.key === 'h' || e.key === 'H')) {
+        e.preventDefault();
+        if (cart.length > 0) handleHoldCurrentBill();
+        else if (heldBills.length > 0) setHeldBillsModalVisible(true);
       } else if (e.key === 'F8' || (e.ctrlKey && (e.key === 'h' || e.key === 'H'))) {
         e.preventDefault();
         if (cart.length > 0 || loadedCart.length > 0) sendToKitchen();
@@ -2587,6 +2641,127 @@ export default function POSTerminalScreen({
     setPayments(newP);
   };
 
+  const updateHeldBills = (updater: (prev: HeldPosBill[]) => HeldPosBill[]) => {
+    setHeldBills((prev) => {
+      const next = updater(prev).slice(0, 30);
+      writeHeldPosBills(next);
+      return next;
+    });
+  };
+
+  const buildCurrentHeldSnapshot = (existingCount: number): HeldPosBill => {
+    const tblObj = selectedTableId ? tables.find((t) => t.id === selectedTableId) : null;
+    const custName = takeawayCustomerName.trim() || selectedCustomerObj?.name?.trim() || '';
+    const autoLabel = tblObj
+      ? `${tblObj.name}${tblObj.floor ? ` (${tblObj.floor})` : ''}`
+      : custName
+        ? `${orderType === 'delivery' ? 'Delivery' : 'Takeaway'} • ${custName}`
+        : `${orderType === 'delivery' ? 'Delivery' : orderType === 'dine-in' ? 'Dine-In' : 'Walk-in'} Hold #${existingCount + 1}`;
+    return {
+      id: `HOLD-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+      heldAt: Date.now(),
+      label: autoLabel,
+      orderType,
+      selectedTableId,
+      tableName: tblObj?.name,
+      takeawayCustomerName,
+      activeTakeawayPendingId,
+      activeDeliverySessionId,
+      selectedCustomerId,
+      selectedServer,
+      cart: cart.map((i) => ({ ...i })),
+      loadedCart: loadedCart.map((i) => ({ ...i })),
+      loadedTicketId,
+      discountAmount,
+      extraChargeAmount,
+      extraChargeReason,
+      orderNotes,
+      subTotal,
+      total,
+      heldBy: user?.name || 'Cashier',
+    };
+  };
+
+  const resetActiveCartForNextBill = () => {
+    setCart([]);
+    setLoadedCart([]);
+    setOrderNotes('');
+    setSelectedCustomerId('');
+    setSelectedTableId('');
+    setSelectedEventCampaign(null);
+    setDiscountAmount('0');
+    setExtraChargeAmount('0');
+    setExtraChargeReason('');
+    setExtraChargeExpanded(false);
+    setActiveTakeawayPendingId(null);
+    setActiveDeliverySessionId(null);
+    setTakeawayCustomerName('');
+    setTakeawayNameError(false);
+    setSelectedServer('');
+    setLoadedTicketId(null);
+  };
+
+  const handleHoldCurrentBill = () => {
+    if (cart.length === 0) return;
+    const snapshot = buildCurrentHeldSnapshot(heldBills.length);
+    updateHeldBills((prev) => [snapshot, ...prev]);
+    resetActiveCartForNextBill();
+    setMobileTab('menu');
+    showKdsToast(
+      `Bill Held (${snapshot.label} • Rs. ${Math.round(snapshot.total || 0).toLocaleString()}) — Ready for next bill!`
+    );
+  };
+
+  const handleResumeHeldBill = (held: HeldPosBill) => {
+    // If cashier already started punching another bill, auto-hold it instead of losing it!
+    const swapSnapshot = cart.length > 0 ? buildCurrentHeldSnapshot(heldBills.length) : null;
+    updateHeldBills((prev) => {
+      const remaining = prev.filter((b) => b.id !== held.id);
+      return swapSnapshot ? [swapSnapshot, ...remaining] : remaining;
+    });
+
+    setOrderType(held.orderType || 'takeaway');
+    setSelectedTableId(held.selectedTableId || '');
+    setTakeawayCustomerName(held.takeawayCustomerName || '');
+    setActiveTakeawayPendingId(held.activeTakeawayPendingId || null);
+    setActiveDeliverySessionId(held.activeDeliverySessionId || null);
+    setSelectedCustomerId(held.selectedCustomerId || '');
+    setSelectedServer(held.selectedServer || '');
+    setCart((held.cart || []).map((i) => ({ ...i })));
+    setLoadedCart((held.loadedCart || []).map((i) => ({ ...i })));
+    setLoadedTicketId(held.loadedTicketId || null);
+    setSelectedEventCampaign(null);
+    setDiscountAmount(held.discountAmount || '0');
+    setExtraChargeAmount(held.extraChargeAmount || '0');
+    setExtraChargeReason(held.extraChargeReason || '');
+    setExtraChargeExpanded(false);
+    setOrderNotes(held.orderNotes || '');
+    setTakeawayNameError(false);
+    setHeldBillsModalVisible(false);
+    setMobileTab('cart');
+    showKdsToast(
+      swapSnapshot
+        ? `Resumed "${held.label}" (previous bill auto-held as "${swapSnapshot.label}")`
+        : `Resumed Held Bill: ${held.label}`
+    );
+  };
+
+  const handleDeleteHeldBill = (held: HeldPosBill) => {
+    const confirmMsg = `Remove held bill "${held.label}" (Rs. ${Math.round(held.total || 0).toLocaleString()})?`;
+    const doRemove = () => {
+      updateHeldBills((prev) => prev.filter((b) => b.id !== held.id));
+      showKdsToast(`Removed held bill: ${held.label}`);
+    };
+    if (Platform.OS === 'web') {
+      if (window.confirm(confirmMsg)) doRemove();
+    } else {
+      Alert.alert('Remove Held Bill', confirmMsg, [
+        { text: 'Keep', style: 'cancel' },
+        { text: 'Remove', style: 'destructive', onPress: doRemove },
+      ]);
+    }
+  };
+
   const handlePrintUnpaidBill = () => {
     if (!requirePosPerm('posCanPrintUnpaidBill', 'print provisional unpaid bills')) return;
     if (cart.length === 0 && loadedCart.length === 0) return;
@@ -3021,6 +3196,42 @@ export default function POSTerminalScreen({
               )}
             </TouchableOpacity>
           )}
+          {/* Held Bills Quick Switcher */}
+          {!hidePrices && (
+            <TouchableOpacity
+              style={[
+                styles.topActionBtn,
+                heldBills.length > 0 && {
+                  backgroundColor: 'rgba(99, 102, 241, 0.32)',
+                  borderColor: '#818CF8',
+                },
+              ]}
+              onPress={() => setHeldBillsModalVisible(true)}
+            >
+              <Ionicons
+                name="pause-circle"
+                size={15}
+                color={heldBills.length > 0 ? '#C7D2FE' : '#F3D179'}
+              />
+              {!isMobile && <Text style={styles.topActionText}>Held</Text>}
+              <View
+                style={[
+                  styles.topCountBadge,
+                  heldBills.length > 0 && { backgroundColor: '#6366F1' },
+                ]}
+              >
+                <Text
+                  style={[
+                    styles.topCountBadgeText,
+                    heldBills.length > 0 && { color: '#FFFFFF' },
+                  ]}
+                >
+                  {heldBills.length}
+                </Text>
+              </View>
+            </TouchableOpacity>
+          )}
+
           {/* Takeaway Pending Bills & KOTs (Always 1-Tap Accessible) */}
           <TouchableOpacity
             style={[
@@ -4572,6 +4783,23 @@ export default function POSTerminalScreen({
                           <Text style={styles.secActionSlipText}>Pending / Temp Bill</Text>
                         </TouchableOpacity>
                       )}
+
+                      <TouchableOpacity
+                        style={[
+                          styles.secActionBtn,
+                          {
+                            flex: 0.72,
+                            backgroundColor: '#EEF2FF',
+                            borderColor: '#A5B4FC',
+                          },
+                          cart.length === 0 && { opacity: 0.5 },
+                        ]}
+                        onPress={handleHoldCurrentBill}
+                        disabled={cart.length === 0}
+                      >
+                        <Ionicons name="pause-circle-outline" size={15} color="#4338CA" />
+                        <Text style={[styles.secActionSlipText, { color: '#3730A3' }]}>Hold</Text>
+                      </TouchableOpacity>
                     </View>
 
                     {/* Primary Checkout Button */}
@@ -6315,7 +6543,8 @@ export default function POSTerminalScreen({
                 ['F4', 'Switch to Delivery'],
                 ['F6', 'Open Running Kitchen Orders'],
                 ['F7', 'Apply Discount / Promotion'],
-                ['F8', 'Send KOT to Kitchen & Print Pending Slip'],
+                ['F8', 'Send KOT to Kitchen & Print Unpaid Slip'],
+                ['Alt+H', 'Hold Current Bill (Start Next Bill)'],
                 ['F9 / Ctrl+Enter', 'Collect Payment & Checkout'],
                 ['F10', 'Recent 8 Invoices (Quick Reprint)'],
                 ['F12', 'Clear Current Order Cart'],
@@ -6328,6 +6557,123 @@ export default function POSTerminalScreen({
                 </View>
               ))}
             </View>
+          </View>
+        </View>
+      </Modal>
+
+      {/* ========================================================
+          MODAL 9B: HELD BILLS (RESUME / SWAP / DELETE)
+          ======================================================== */}
+      <Modal visible={heldBillsModalVisible} transparent animationType="fade">
+        <View style={styles.modalBackdrop}>
+          <View style={[styles.modalCard, { maxWidth: 620, maxHeight: '85%' }]}>
+            <View style={styles.modalHeader}>
+              <View>
+                <Text style={styles.modalTitle}>Held Bills ({heldBills.length})</Text>
+                <Text style={styles.modalSub}>
+                  Tap Resume to load a held bill back into the cart (any active cart is auto-held safely)
+                </Text>
+              </View>
+              <TouchableOpacity style={styles.modalCloseBtn} onPress={() => setHeldBillsModalVisible(false)}>
+                <Ionicons name="close" size={20} color="#475569" />
+              </TouchableOpacity>
+            </View>
+
+            <ScrollView style={{ maxHeight: 480 }} contentContainerStyle={{ padding: 16, gap: 10 }}>
+              {heldBills.map((hb) => {
+                const itemQty = (hb.cart || []).reduce((s, it) => s + (it.qty || 0), 0);
+                const heldClock = formatOrderClockTime(hb.heldAt);
+                return (
+                  <View
+                    key={hb.id}
+                    style={{
+                      backgroundColor: '#F8FAFC',
+                      borderWidth: 1.5,
+                      borderColor: '#C7D2FE',
+                      borderRadius: 12,
+                      padding: 12,
+                      gap: 8,
+                    }}
+                  >
+                    <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                      <View style={{ flex: 1, minWidth: 180 }}>
+                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                          <Ionicons name="pause-circle" size={16} color="#4338CA" />
+                          <Text style={{ fontSize: 15, fontWeight: '900', color: '#0F172A' }}>
+                            {hb.label}
+                          </Text>
+                          <View style={{ backgroundColor: '#EEF2FF', paddingHorizontal: 7, paddingVertical: 2, borderRadius: 6 }}>
+                            <Text style={{ fontSize: 10.5, fontWeight: '800', color: '#3730A3' }}>
+                              {hb.orderType.toUpperCase()} • {itemQty} items
+                            </Text>
+                          </View>
+                        </View>
+                        <Text style={{ fontSize: 11.5, fontWeight: '700', color: '#64748B', marginTop: 2 }}>
+                          Held at {heldClock} by {hb.heldBy}
+                          {hb.selectedServer ? ` • Order Taker: ${hb.selectedServer}` : ''}
+                        </Text>
+                      </View>
+
+                      <Text style={{ fontSize: 17, fontWeight: '900', color: '#52141C' }}>
+                        Rs. {Math.round(hb.total || 0).toLocaleString()}
+                      </Text>
+                    </View>
+
+                    <Text style={{ fontSize: 12.5, fontWeight: '700', color: '#334155' }} numberOfLines={2}>
+                      {(hb.cart || []).map((it) => `${it.qty}x ${it.name}`).join(', ')}
+                    </Text>
+
+                    <View style={{ flexDirection: 'row', justifyContent: 'flex-end', gap: 8 }}>
+                      <TouchableOpacity
+                        style={{
+                          flexDirection: 'row',
+                          alignItems: 'center',
+                          gap: 4,
+                          backgroundColor: '#FEF2F2',
+                          borderWidth: 1,
+                          borderColor: '#FCA5A5',
+                          paddingHorizontal: 11,
+                          paddingVertical: 7,
+                          borderRadius: 8,
+                        }}
+                        onPress={() => handleDeleteHeldBill(hb)}
+                      >
+                        <Ionicons name="trash-outline" size={14} color="#DC2626" />
+                        <Text style={{ fontSize: 12, fontWeight: '800', color: '#DC2626' }}>Remove</Text>
+                      </TouchableOpacity>
+
+                      <TouchableOpacity
+                        style={{
+                          flexDirection: 'row',
+                          alignItems: 'center',
+                          gap: 5,
+                          backgroundColor: '#4338CA',
+                          paddingHorizontal: 14,
+                          paddingVertical: 7,
+                          borderRadius: 8,
+                        }}
+                        onPress={() => handleResumeHeldBill(hb)}
+                      >
+                        <Ionicons name="play-circle-outline" size={15} color="#FFFFFF" />
+                        <Text style={{ fontSize: 12.5, fontWeight: '900', color: '#FFFFFF' }}>Resume Bill</Text>
+                      </TouchableOpacity>
+                    </View>
+                  </View>
+                );
+              })}
+
+              {heldBills.length === 0 && (
+                <View style={{ alignItems: 'center', paddingVertical: 32, gap: 8 }}>
+                  <Ionicons name="pause-circle-outline" size={44} color="#CBD5E1" />
+                  <Text style={{ fontSize: 15, fontWeight: '800', color: '#475569' }}>
+                    No Bills on Hold
+                  </Text>
+                  <Text style={{ fontSize: 12.5, color: '#94A3B8', textAlign: 'center' }}>
+                    Click the "Hold" button in the cart (or press Alt+H) to pause any bill and start the next customer immediately.
+                  </Text>
+                </View>
+              )}
+            </ScrollView>
           </View>
         </View>
       </Modal>

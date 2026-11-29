@@ -4080,7 +4080,23 @@ function queueAutoPrintTicket(ticket, requestedStation = 'auto') {
     if (hasStationKotAlreadyQueuedOrPrinted(st, ticket)) continue;
     if (serverPrintQueue.some((q) => q.station === st && String(q.ticket?.id) === tId)) continue;
     claimStationKotPrintLock(st, ticket);
-    serverPrintQueue.push({ ticket, station: st });
+    const cfg = getStationPrinterConfig(st);
+    if (cfg.mode === 'agent') {
+      // Non-blocking immediate agent enqueue so BOTH main & juice get kotDelivery[st].status='queued'
+      // synchronously BEFORE NEW_ORDER_ALERT is broadcast (eliminating any KDS browser duplicate race!)
+      dispatchStationPrint(ticket, st, { waitForAck: false })
+        .then((result) => {
+          if (result && result.skipped) {
+            updateKotLedgerEntry(ticket.id, st, { printStatus: 'skipped', printError: result.reason || null });
+          } else if (result && result.queued) {
+            updateKotLedgerEntry(ticket.id, st, { printStatus: 'queued_agent', printError: null });
+          }
+          persistState();
+        })
+        .catch(() => { });
+    } else {
+      serverPrintQueue.push({ ticket, station: st });
+    }
   }
 
   processServerPrintQueue();
@@ -6746,7 +6762,7 @@ async function handleRequest(req, res) {
       const ua = String(req.headers['user-agent'] || '');
       const isAndroidClient = /android|okhttp|dalvik/i.test(ua);
       const clientWebVer = Number(url.searchParams.get('webVer') || '0');
-      const targetWebVer = 69;
+      const targetWebVer = 70;
       const targetApkVer = 45;
       const reportedApkVersion = !isAndroidClient && clientWebVer < targetWebVer ? targetWebVer : targetApkVer;
 
@@ -8708,6 +8724,21 @@ async function handleRequest(req, res) {
       const results = [];
 
       for (const st of stations) {
+        const stCfg = getStationPrinterConfig(st);
+        const alreadyKnownOnServer = Boolean(
+          tId && Array.isArray(serverState.tickets) && serverState.tickets.some((tk) => tk && tk.id === tId)
+        );
+        if (
+          !isForceReprint &&
+          data.autoPrint &&
+          stCfg.mode === 'agent' &&
+          alreadyKnownOnServer &&
+          hasStationKotAlreadyQueuedOrPrinted(st, data.ticket)
+        ) {
+          console.log(`[Sultan Hub] KDS autoPrint skipped for ${st.toUpperCase()} #${tId} (already queued/printed by Central Hub).`);
+          results.push({ success: true, skipped: true, reason: 'Already auto-queued by Central Hub', station: st, ticketId: tId });
+          continue;
+        }
         if (!isForceReprint && tId && hasStationKotAlreadyQueuedOrPrinted(st, data.ticket)) {
           console.log(`[Sultan Hub] Direct ${st.toUpperCase()} KOT print skipped for #${tId} (already queued/printed).`);
           results.push({ success: true, skipped: true, reason: 'Already queued or printed', station: st, ticketId: tId });
