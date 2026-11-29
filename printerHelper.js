@@ -161,6 +161,37 @@ function filterItemsForStation(items, station = 'all') {
  * Format a ticket into ESC/POS binary buffer for 80mm thermal printers.
  * Returns null if there are ZERO items matching the requested station (prevents cross-station slip leaks).
  */
+function wrapThermalText(text, maxChars = 36) {
+  const clean = String(text || '').replace(/\s+/g, ' ').trim();
+  if (!clean) return [''];
+  if (clean.length <= maxChars) return [clean];
+  const words = clean.split(' ');
+  const lines = [];
+  let cur = '';
+  for (const w of words) {
+    if (!cur) {
+      cur = w.length > maxChars ? w.slice(0, maxChars) : w;
+    } else if (cur.length + 1 + w.length <= maxChars) {
+      cur += ' ' + w;
+    } else {
+      lines.push(cur);
+      cur = w.length > maxChars ? w.slice(0, maxChars) : w;
+    }
+  }
+  if (cur) lines.push(cur);
+  return lines;
+}
+
+function cleanOrderTakerDisplayName(ticket) {
+  const raw = String(ticket?.orderTakenBy || ticket?.server || 'Staff').trim();
+  // Strip any accidental customer suffix like "Sharjeel • Ali" while keeping clean staff name
+  const beforeBullet = raw.includes('•') ? raw.split('•')[0].trim() : raw;
+  return beforeBullet
+    .replace(/\s*\((pos|staff)\)\s*$/i, '')
+    .trim()
+    .substring(0, 24) || 'Staff';
+}
+
 function buildEscPosKotBuffer(ticket, station = 'all') {
   const items = Array.isArray(ticket?.items) ? ticket.items : [];
   const activeItems = filterItemsForStation(items, station);
@@ -174,10 +205,14 @@ function buildEscPosKotBuffer(ticket, station = 'all') {
   const gs = '\x1d';
   const parts = [];
 
-  // Init printer & explicitly set zero left margin + safe 512-dot printable width (prevents right-side cutoff on POS-80)
+  // Init printer: crisp native Font A (12x24), zero left margin, 512-dot printable width,
+  // and Emphasized + Double-Strike ON for dark, razor-sharp, zero-blur output in busy kitchens!
   parts.push(Buffer.from(esc + '@', 'ascii'));
+  parts.push(Buffer.from(esc + 'M\x00', 'ascii')); // Font A (12x24 crisp bitmap)
   parts.push(Buffer.from(gs + 'L\x00\x00', 'ascii'));
   parts.push(Buffer.from(gs + 'W\x00\x02', 'ascii'));
+  parts.push(Buffer.from(esc + 'E\x01', 'ascii')); // Emphasized ON
+  parts.push(Buffer.from(esc + 'G\x01', 'ascii')); // Double-strike ON
 
   const isMinus = !!(
     ticket.isMinusKot ||
@@ -187,108 +222,146 @@ function buildEscPosKotBuffer(ticket, station = 'all') {
   );
   const isAdd = !isMinus && !!(ticket.isAddOn || ticket.kotType === 'ADD');
 
-  // Center: Header (Sultan Restaurant word removed per user request)
+  const kotId = String(ticket.id || 'N/A').toUpperCase().substring(0, 14);
+  const stationSeq = station === 'juice' ? Number(ticket.juiceKotSeq || 0) : Number(ticket.kitchenKotSeq || 0);
+  const unifiedSeq = Number(ticket.unifiedOrderSeq || stationSeq || 0);
+  const seqToken = unifiedSeq > 0 ? `${unifiedSeq}` : kotId.replace(/^(KOT|MINUS|CANCEL)-?/i, '');
+  const invoiceLabel = ticket.invoiceNumber
+    ? String(ticket.invoiceNumber)
+    : (unifiedSeq > 0 ? `INV-${unifiedSeq}` : `INV-${seqToken}`);
+  const kotHeading = isMinus
+    ? `CANCEL KOT #${seqToken}`
+    : isAdd
+      ? `ADD KOT #${seqToken}`
+      : `KOT #${seqToken}`;
+
+  const tableText = String(ticket.tableName || ticket.tableId || 'Takeaway')
+    .replace(/\s*\(Add-on\s*#\d+\)\s*/i, '')
+    .toUpperCase()
+    .substring(0, 28);
+  const orderTakerName = cleanOrderTakerDisplayName(ticket);
+  const totalQty = activeItems.reduce((sum, it) => sum + (it?.qty || 1), 0);
+
+  // Center: Station Title
   parts.push(Buffer.from(esc + 'a\x01', 'ascii')); // Align center
-  parts.push(Buffer.from(esc + '!\x18', 'ascii')); // Double height + bold
+  parts.push(Buffer.from(esc + '!\x18', 'ascii')); // Double-height + Bold
   let stationTitle = 'KITCHEN KOT';
   if (station === 'juice') stationTitle = 'JUICE BAR KOT';
   else if (station === 'main') stationTitle = 'MAIN KITCHEN KOT';
   parts.push(Buffer.from(stationTitle + '\n', 'ascii'));
 
-  parts.push(Buffer.from(esc + '!\x00', 'ascii')); // Normal
+  // Prominent High-Contrast Action Banner for ITEM ADDED / ITEM CANCELLED
   if (isMinus) {
+    parts.push(Buffer.from(gs + 'B\x01', 'ascii')); // White-on-Black Reverse Print ON
+    parts.push(Buffer.from(esc + '!\x38', 'ascii')); // Double-Width + Double-Height + Bold
+    parts.push(Buffer.from(' ITEM CANCELLED \n', 'ascii'));
+    parts.push(Buffer.from(gs + 'B\x00', 'ascii')); // Reverse Print OFF
     parts.push(Buffer.from(esc + '!\x18', 'ascii'));
-    parts.push(Buffer.from('*** [ - CANCELLED / MINUS ITEM ] ***\n', 'ascii'));
-    parts.push(Buffer.from(esc + '!\x08', 'ascii'));
-    parts.push(Buffer.from('*** CANCEL - DO NOT PREPARE ***\n', 'ascii'));
-    parts.push(Buffer.from(esc + '!\x00', 'ascii'));
+    parts.push(Buffer.from('*** DO NOT PREPARE ***\n', 'ascii'));
   } else if (isAdd) {
-    parts.push(Buffer.from(`*** [ + ADD-ON ITEM / ROUND #${ticket.roundNumber || 2} ] ***\n`, 'ascii'));
+    parts.push(Buffer.from(gs + 'B\x01', 'ascii')); // White-on-Black Reverse Print ON
+    parts.push(Buffer.from(esc + '!\x38', 'ascii')); // Double-Width + Double-Height + Bold
+    parts.push(Buffer.from(' + ITEM ADDED + \n', 'ascii'));
+    parts.push(Buffer.from(gs + 'B\x00', 'ascii')); // Reverse Print OFF
+    parts.push(Buffer.from(esc + '!\x18', 'ascii'));
+    parts.push(Buffer.from(`ROUND #${ticket.roundNumber || 2} (ADD-ON ORDER)\n`, 'ascii'));
   } else {
+    parts.push(Buffer.from(esc + '!\x08', 'ascii'));
     parts.push(Buffer.from('--- NEW ORDER ---\n', 'ascii'));
   }
 
-  parts.push(Buffer.from('------------------------------------\n', 'ascii'));
+  parts.push(Buffer.from(esc + '!\x08', 'ascii'));
+  parts.push(Buffer.from('========================================\n', 'ascii'));
 
-  const kotId = String(ticket.id || 'N/A').toUpperCase().substring(0, 14);
-  const stationSeq = station === 'juice' ? Number(ticket.juiceKotSeq || 0) : Number(ticket.kitchenKotSeq || 0);
-  const unifiedSeq = Number(ticket.unifiedOrderSeq || stationSeq || 0);
-  const kotHeading = isMinus
-    ? `CANCEL #${unifiedSeq > 0 ? unifiedSeq : kotId.replace(/^(KOT|MINUS|CANCEL)-?/i, '')}`
-    : unifiedSeq > 0
-      ? (isAdd ? `KOT #${unifiedSeq} (R${ticket.roundNumber || 2})` : `KOT #${unifiedSeq}`)
-      : kotId.startsWith('KOT')
-        ? `KOT #${kotId.replace(/^KOT-?/i, '')}`
-        : `KOT #${kotId}`;
-  const tableText = String(ticket.tableName || ticket.tableId || 'Takeaway').toUpperCase().substring(0, 28);
-
-  // 1. Large Prominent Unified Order / Invoice / KOT Number at the Top
+  // 1. BARA SA (HUGE): KOT Number (Double-Width + Double-Height + Bold)
   parts.push(Buffer.from(esc + '!\x38', 'ascii'));
   parts.push(Buffer.from(`${kotHeading}\n`, 'ascii'));
 
-  // 2. Large Prominent Table Number directly below KOT Number (Double-height + Bold)
+  // 2. LARGE: Table / Takeaway Name (Double-Height + Bold)
   parts.push(Buffer.from(esc + '!\x18', 'ascii'));
   parts.push(Buffer.from(`TABLE: ${tableText}\n`, 'ascii'));
 
-  parts.push(Buffer.from(esc + '!\x00', 'ascii')); // Normal
-  parts.push(Buffer.from('------------------------------------\n', 'ascii'));
+  parts.push(Buffer.from(esc + '!\x08', 'ascii'));
+  parts.push(Buffer.from('----------------------------------------\n', 'ascii'));
 
-  // Meta: Left aligned
+  // 3. MEDIUM PROMINENT: Invoice No & Order Taker (Left-aligned, Double-Height + Bold so chefs read in 0.5s!)
   parts.push(Buffer.from(esc + 'a\x00', 'ascii')); // Align left
+  parts.push(Buffer.from(esc + '!\x18', 'ascii')); // Medium-Large Double-Height + Bold
+  parts.push(Buffer.from(`INVOICE : ${invoiceLabel}\n`, 'ascii'));
+  parts.push(Buffer.from(`TAKER   : ${orderTakerName}\n`, 'ascii'));
+  if (isAdd) {
+    parts.push(Buffer.from(`TYPE    : + ITEM ADDED\n`, 'ascii'));
+  } else if (isMinus) {
+    parts.push(Buffer.from(`TYPE    : X ITEM CANCELLED\n`, 'ascii'));
+  }
+
   const dateStr = new Date(ticket.timePlaced || Date.now()).toLocaleString('en-PK', {
     hour: '2-digit',
     minute: '2-digit',
     day: '2-digit',
     month: 'short',
   });
+  parts.push(Buffer.from(esc + '!\x08', 'ascii')); // Crisp Bold Font A
+  parts.push(Buffer.from(`Time: ${dateStr}`.padEnd(26) + `Qty: ${isMinus ? '-' : isAdd ? '+' : ''}${totalQty}\n`, 'ascii'));
 
-  const serverName = String(ticket.server || ticket.orderTakenBy || 'Staff').substring(0, 14);
-  const totalQty = activeItems.reduce((sum, it) => sum + (it?.qty || 1), 0);
-
-  parts.push(Buffer.from(`Time: ${dateStr}`.padEnd(22) + `Qty: ${isMinus ? '-' : isAdd ? '+' : ''}${totalQty}\n`, 'ascii'));
-  parts.push(Buffer.from(`Staff: ${serverName}`.padEnd(20) + (unifiedSeq > 0 ? `INV/ORD: #${unifiedSeq}\n` : '\n'), 'ascii'));
   if (ticket.notes && String(ticket.notes).trim()) {
-    parts.push(Buffer.from('------------------------------------\n', 'ascii'));
-    parts.push(Buffer.from(esc + '!\x08', 'ascii')); // Bold
-    parts.push(Buffer.from(`ORDER NOTE: ${String(ticket.notes).trim().substring(0, 120)}\n`, 'ascii'));
-    parts.push(Buffer.from(esc + '!\x00', 'ascii'));
+    parts.push(Buffer.from('----------------------------------------\n', 'ascii'));
+    parts.push(Buffer.from(esc + '!\x18', 'ascii'));
+    const noteLines = wrapThermalText(`NOTE: ${String(ticket.notes).trim()}`, 38);
+    for (const nl of noteLines) {
+      parts.push(Buffer.from(`${nl}\n`, 'ascii'));
+    }
+    parts.push(Buffer.from(esc + '!\x08', 'ascii'));
   }
-  parts.push(Buffer.from('====================================\n', 'ascii'));
+  parts.push(Buffer.from('========================================\n', 'ascii'));
+  parts.push(Buffer.from('QTY   ITEM DESCRIPTION\n', 'ascii'));
+  parts.push(Buffer.from('----------------------------------------\n', 'ascii'));
 
-  // Items List
-  parts.push(Buffer.from('QTY  ITEM DESCRIPTION\n', 'ascii'));
-  parts.push(Buffer.from('------------------------------------\n', 'ascii'));
-
+  // 4. CRISP LARGE ITEMS LIST (Full word-wrap so Half/Full/Variant is NEVER cut off!)
   for (const item of activeItems) {
     const qtyPrefix = isMinus ? `-${item.qty || 1}x` : isAdd ? `+${item.qty || 1}x` : `${item.qty || 1}x`;
     const qtyStr = qtyPrefix.padEnd(6);
     const stationBadge = (station === 'all' && item.station === 'juice') ? ' [J]' : '';
-    const opBadge = isMinus ? ' [CANCEL]' : isAdd ? ' [ADD-ON]' : '';
-    const nameStr = ((item.name || '') + opBadge + stationBadge).substring(0, 30);
+    const fullItemTitle = `${item.name || ''}${stationBadge}`;
+    const wrappedName = wrapThermalText(fullItemTitle, 32);
 
-    // Print item with double height/bold
-    parts.push(Buffer.from(esc + '!\x18', 'ascii')); // Double height + bold
-    parts.push(Buffer.from(`${qtyStr}${nameStr}\n`, 'ascii'));
-    parts.push(Buffer.from(esc + '!\x00', 'ascii')); // Normal
+    parts.push(Buffer.from(esc + '!\x18', 'ascii')); // Double-Height + Bold
+    parts.push(Buffer.from(`${qtyStr}${wrappedName[0]}\n`, 'ascii'));
+    for (let wi = 1; wi < wrappedName.length; wi++) {
+      parts.push(Buffer.from(`      ${wrappedName[wi]}\n`, 'ascii'));
+    }
 
-    if (item.notes) {
-      parts.push(Buffer.from(`     * ${String(item.notes).substring(0, 64)}\n`, 'ascii'));
+    if (isAdd) {
+      parts.push(Buffer.from(esc + '!\x08', 'ascii'));
+      parts.push(Buffer.from('      >>> [ + ITEM ADDED ] <<<\n', 'ascii'));
+    } else if (isMinus) {
+      parts.push(Buffer.from(esc + '!\x08', 'ascii'));
+      parts.push(Buffer.from('      >>> [ X ITEM CANCELLED ] <<<\n', 'ascii'));
+    }
+
+    if (item.notes && String(item.notes).trim()) {
+      parts.push(Buffer.from(esc + '!\x08', 'ascii'));
+      const itemNoteLines = wrapThermalText(`* ${String(item.notes).trim()}`, 34);
+      for (const inl of itemNoteLines) {
+        parts.push(Buffer.from(`      ${inl}\n`, 'ascii'));
+      }
     }
   }
 
-  parts.push(Buffer.from('====================================\n', 'ascii'));
+  parts.push(Buffer.from(esc + '!\x08', 'ascii'));
+  parts.push(Buffer.from('========================================\n', 'ascii'));
 
-  // Footer: Centered
-  parts.push(Buffer.from(esc + 'a\x01', 'ascii')); // Align center
-  parts.push(Buffer.from(esc + '!\x01', 'ascii')); // Bold
+  // Footer: Centered & Bold (NOTE: \x08 is Bold in Font A — never \x01 which switched to tiny blurry Font B!)
+  parts.push(Buffer.from(esc + 'a\x01', 'ascii'));
+  parts.push(Buffer.from(esc + '!\x18', 'ascii'));
   const totalLabel = isMinus
-    ? `TOTAL CANCELLED ITEMS: -${totalQty}`
+    ? `CANCELLED QTY: -${totalQty}`
     : isAdd
-      ? `TOTAL ADD-ON ITEMS: +${totalQty}`
-      : `TOTAL ITEMS: ${totalQty}`;
+      ? `ADDED QTY: +${totalQty}`
+      : `TOTAL QTY: ${totalQty}`;
   parts.push(Buffer.from(`${totalLabel}\n`, 'ascii'));
-  parts.push(Buffer.from(esc + '!\x00', 'ascii'));
-  parts.push(Buffer.from('Powered & Designed by Nizaam Digital Solution\n', 'ascii'));
+  parts.push(Buffer.from(esc + '!\x08', 'ascii'));
+  parts.push(Buffer.from('Sultan Restaurant POS\n', 'ascii'));
 
   // Feed 4 lines & cut
   parts.push(Buffer.from('\n\n\n\n', 'ascii'));
@@ -321,7 +394,9 @@ function buildPlainTextKot(ticket, station = 'all') {
   );
   const isAdd = !isMinus && !!(ticket.isAddOn || ticket.kotType === 'ADD');
 
-  const tableText = String(ticket.tableName || ticket.tableId || 'Takeaway').toUpperCase();
+  const tableText = String(ticket.tableName || ticket.tableId || 'Takeaway')
+    .replace(/\s*\(Add-on\s*#\d+\)\s*/i, '')
+    .toUpperCase();
   const dateStr = new Date(ticket.timePlaced || Date.now()).toLocaleString('en-PK', {
     hour: '2-digit',
     minute: '2-digit',
@@ -331,35 +406,39 @@ function buildPlainTextKot(ticket, station = 'all') {
   const kotId = String(ticket.id || 'N/A').toUpperCase().substring(0, 14);
   const stationSeq = station === 'juice' ? Number(ticket.juiceKotSeq || 0) : Number(ticket.kitchenKotSeq || 0);
   const unifiedSeq = Number(ticket.unifiedOrderSeq || stationSeq || 0);
+  const seqToken = unifiedSeq > 0 ? `${unifiedSeq}` : kotId.replace(/^(KOT|MINUS|CANCEL)-?/i, '');
+  const invoiceLabel = ticket.invoiceNumber
+    ? String(ticket.invoiceNumber)
+    : (unifiedSeq > 0 ? `INV-${unifiedSeq}` : `INV-${seqToken}`);
   const kotHeading = isMinus
-    ? `CANCEL #${unifiedSeq > 0 ? unifiedSeq : kotId.replace(/^(KOT|MINUS|CANCEL)-?/i, '')}`
-    : unifiedSeq > 0
-      ? (isAdd ? `KOT #${unifiedSeq} (R${ticket.roundNumber || 2})` : `KOT #${unifiedSeq}`)
-      : kotId.startsWith('KOT')
-        ? `KOT #${kotId.replace(/^KOT-?/i, '')}`
-        : `KOT #${kotId}`;
-  const serverName = ticket.server || ticket.orderTakenBy || 'Staff';
+    ? `CANCEL KOT #${seqToken}`
+    : isAdd
+      ? `ADD KOT #${seqToken}`
+      : `KOT #${seqToken}`;
+  const orderTakerName = cleanOrderTakerDisplayName(ticket);
   const totalQty = activeItems.reduce((sum, it) => sum + (it?.qty || 1), 0);
 
   const lines = [
     stationTitle,
     isMinus
-      ? '*** [ - CANCELLED / MINUS ITEM ] ***'
+      ? '*** [ ITEM CANCELLED ] ***'
       : isAdd
-        ? `*** [ + ADD-ON ITEM / ROUND #${ticket.roundNumber || 2} ] ***`
+        ? '*** [ + ITEM ADDED + ] ***'
         : '--- NEW ORDER ---',
-    ...(isMinus ? ['*** CANCEL - DO NOT PREPARE ***'] : []),
-    '------------------------------------',
+    ...(isMinus ? ['*** DO NOT PREPARE ***'] : isAdd ? [`ROUND #${ticket.roundNumber || 2} (ADD-ON ORDER)`] : []),
+    '====================================',
     kotHeading,
     `TABLE: ${tableText.substring(0, 28)}`,
     '------------------------------------',
+    `INVOICE : ${invoiceLabel}`,
+    `TAKER   : ${orderTakerName}`,
+    ...(isAdd ? ['TYPE    : + ITEM ADDED'] : isMinus ? ['TYPE    : X ITEM CANCELLED'] : []),
     `Time: ${dateStr}  Qty: ${isMinus ? '-' : isAdd ? '+' : ''}${totalQty}`,
-    `Staff: ${String(serverName).substring(0, 16)}${unifiedSeq > 0 ? `  INV/ORD: #${unifiedSeq}` : ''}`,
     ...(ticket.notes && String(ticket.notes).trim()
-      ? ['------------------------------------', `ORDER NOTE: ${String(ticket.notes).trim().substring(0, 120)}`]
+      ? ['------------------------------------', `NOTE: ${String(ticket.notes).trim().substring(0, 120)}`]
       : []),
     '====================================',
-    'QTY  ITEM DESCRIPTION',
+    'QTY   ITEM DESCRIPTION',
     '------------------------------------',
   ];
 
@@ -367,23 +446,30 @@ function buildPlainTextKot(ticket, station = 'all') {
     const qtyPrefix = isMinus ? `-${item.qty || 1}x` : isAdd ? `+${item.qty || 1}x` : `${item.qty || 1}x`;
     const qtyStr = qtyPrefix.padEnd(6);
     const stationBadge = (station === 'all' && item.station === 'juice') ? ' [J]' : '';
-    const opBadge = isMinus ? ' [CANCEL]' : isAdd ? ' [ADD-ON]' : '';
-    const nameStr = ((item.name || '') + opBadge + stationBadge).substring(0, 30);
-    lines.push(`${qtyStr}${nameStr}`);
-    if (item.notes) {
-      lines.push(`     * ${String(item.notes).substring(0, 64)}`);
+    const wrapped = wrapThermalText(`${item.name || ''}${stationBadge}`, 28);
+    lines.push(`${qtyStr}${wrapped[0]}`);
+    for (let wi = 1; wi < wrapped.length; wi++) {
+      lines.push(`      ${wrapped[wi]}`);
+    }
+    if (isAdd) {
+      lines.push('      >>> [ + ITEM ADDED ] <<<');
+    } else if (isMinus) {
+      lines.push('      >>> [ X ITEM CANCELLED ] <<<');
+    }
+    if (item.notes && String(item.notes).trim()) {
+      lines.push(`      * ${String(item.notes).trim().substring(0, 64)}`);
     }
   }
 
   lines.push('====================================');
   lines.push(
     isMinus
-      ? `TOTAL CANCELLED ITEMS: -${totalQty}`
+      ? `CANCELLED QTY: -${totalQty}`
       : isAdd
-        ? `TOTAL ADD-ON ITEMS: +${totalQty}`
-        : `TOTAL ITEMS: ${totalQty}`
+        ? `ADDED QTY: +${totalQty}`
+        : `TOTAL QTY: ${totalQty}`
   );
-  lines.push('Powered & Designed by Nizaam Digital Solution');
+  lines.push('Sultan Restaurant POS');
 
   return lines.join('\n');
 }

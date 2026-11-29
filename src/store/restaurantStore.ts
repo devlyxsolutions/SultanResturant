@@ -303,6 +303,8 @@ export type Ticket = {
   tableName: string;
   server: string;
   serverId?: string;
+  orderTakenBy?: string;
+  invoiceNumber?: string;
   timePlaced: number;
   cookingStartedAt?: number;
   readyAt?: number;
@@ -670,7 +672,7 @@ type RestaurantState = {
     serverId?: string,
     orderNotes?: string,
     customTableName?: string,
-    options?: { explicitTicketId?: string; unifiedOrderSeq?: number }
+    options?: { explicitTicketId?: string; unifiedOrderSeq?: number; orderTakenBy?: string; invoiceNumber?: string }
   ) => void;
   pendingTakeaways: PendingTakeawayOrder[];
   upsertPendingTakeaway: (entry: PendingTakeawayOrder) => void;
@@ -1713,6 +1715,8 @@ export const useRestaurantStore = create<RestaurantState>()(
               : (isActuallyAddOn ? `${customNonTableLabel} (Add-on #${roundNumber})` : customNonTableLabel),
             server: serverName,
             serverId: finalServerId,
+            orderTakenBy: options?.orderTakenBy || serverName,
+            invoiceNumber: options?.invoiceNumber || (uSeq > 0 ? `INV-${uSeq}` : undefined),
             timePlaced: safeOrderTs,
             cookingStartedAt: undefined,
             estimatedPrepTime: maxPrepTime,
@@ -5062,6 +5066,12 @@ export const useRestaurantStore = create<RestaurantState>()(
                 }
                 if (rt.kotShiftId || local?.kotShiftId) {
                   finalTicket.kotShiftId = rt.kotShiftId || local?.kotShiftId;
+                }
+                if (rt.orderTakenBy || local?.orderTakenBy) {
+                  finalTicket.orderTakenBy = rt.orderTakenBy || local?.orderTakenBy;
+                }
+                if (rt.invoiceNumber || local?.invoiceNumber) {
+                  finalTicket.invoiceNumber = rt.invoiceNumber || local?.invoiceNumber;
                 }
                 if (rt.kotDelivery || local?.kotDelivery) {
                   const ld = local?.kotDelivery || {};

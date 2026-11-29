@@ -863,7 +863,121 @@ async function runTests() {
     assert.strictEqual(ackedTicket.kotDelivery.main.status, 'printed', 'Ticket records Kitchen print ACK');
     assert.strictEqual(ackedTicket.kotDelivery.juice.status, 'printed', 'Ticket records Juice Bar print ACK');
 
-    console.log('ALL 23 MULTI-FLOOR SYNC, UNIFIED ORDER/INV/KOT, STATION ISOLATION & ACK DELIVERY TESTS PASSED!');
+    // 24. Verify Round 2 ADD-ON KOT slip prints "ADD KOT #102", "INVOICE : INV-102", "TAKER :", and "+ ITEM ADDED" ONLY on Kitchen
+    await new Promise((r) => setTimeout(r, 80));
+    const addonPollMain = await (await fetch(`${baseUrl}/api/print-agent/poll?station=main&pc=DESKTOP-FOH32OM&printer=POS-80&hello=1`)).json();
+    assert.strictEqual(addonPollMain.ticketId, 'KOT-UNIFIED-TEST-1-R2', 'Kitchen agent receives Add-on Round 2 job');
+    assert.ok(addonPollMain.plainText.includes('ADD KOT #102'), 'Add-on slip prints prominent ADD KOT #102');
+    assert.ok(addonPollMain.plainText.includes('INVOICE : INV-102'), 'Add-on slip prints INVOICE : INV-102');
+    assert.ok(addonPollMain.plainText.includes('TAKER   : Sharjeel (Cashier)'), 'Add-on slip prints Order Taker');
+    assert.ok(addonPollMain.plainText.includes('ITEM ADDED'), 'Add-on slip prints ITEM ADDED banner');
+    await fetch(`${baseUrl}/api/print-agent/ack`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ jobId: addonPollMain.jobId, ticketId: addonPollMain.ticketId, station: 'main', pcName: 'DESKTOP-FOH32OM', success: true }),
+    });
+
+    // 25. Continuous sequential flow (#103) + Re-open & CANCEL items -> reconciles server tickets AND prints isolated CANCEL KOT #103 slips!
+    await fetch(`${baseUrl}/api/pos/settle-bill`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ tableId: 't-roof-2', settleBeforeMs: Date.now() + 1000 }),
+    });
+    const order103Res = await (await fetch(`${baseUrl}/api/pos/send-kot`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        clientRequestId: 'kotreq_test_103_initial',
+        ownerKey: 't-roof-2',
+        tableId: 't-roof-2',
+        cartOrders: [
+          { id: 'dish-karahi', name: 'Chicken Karahi', price: 1800, qty: 2, station: 'main' },
+          { id: 'drink-mint', name: 'Mint Margarita', price: 399, qty: 2, station: 'juice' },
+        ],
+        subTotal: 4398,
+        ticket: {
+          id: 'KOT-103',
+          tableId: 't-roof-2',
+          tableName: 'R-02',
+          server: 'Bilal (Order Taker)',
+          orderTakenBy: 'Bilal (Order Taker)',
+          invoiceNumber: 'INV-103',
+          timePlaced: Date.now(),
+          status: 'pending',
+          items: [
+            { id: 'dish-karahi', name: 'Chicken Karahi', price: 1800, qty: 2, station: 'main' },
+            { id: 'drink-mint', name: 'Mint Margarita', price: 399, qty: 2, station: 'juice' },
+          ],
+        },
+      }),
+    })).json();
+    assert.strictEqual(order103Res.orderSeq, 103, 'Next order continues unbroken sequence #103');
+
+    // Drain initial #103 jobs from main & juice
+    await new Promise((r) => setTimeout(r, 80));
+    const p103M = await (await fetch(`${baseUrl}/api/print-agent/poll?station=main&pc=DESKTOP-FOH32OM&printer=POS-80&hello=1`)).json();
+    assert.ok(p103M.plainText.includes('KOT #103') && p103M.plainText.includes('INVOICE : INV-103') && p103M.plainText.includes('TAKER   : Bilal (Order Taker)'), 'Initial #103 Kitchen slip has KOT #103, INV-103 & Bilal');
+    await fetch(`${baseUrl}/api/print-agent/ack`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ jobId: p103M.jobId, ticketId: p103M.ticketId, station: 'main', pcName: 'DESKTOP-FOH32OM', success: true }) });
+    const p103J = await (await fetch(`${baseUrl}/api/print-agent/poll?station=juice&pc=DESKTOP-FNAF4RJ&printer=POS-80`)).json();
+    assert.ok(p103J.plainText.includes('KOT #103') && p103J.plainText.includes('INVOICE : INV-103'), 'Initial #103 Juice slip has KOT #103 & INV-103');
+    await fetch(`${baseUrl}/api/print-agent/ack`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ jobId: p103J.jobId, ticketId: p103J.ticketId, station: 'juice', pcName: 'DESKTOP-FNAF4RJ', success: true }) });
+
+    // Now Cashier re-opens R-02 and cancels 1x Chicken Karahi + 1x Mint Margarita
+    const cancel103Res = await (await fetch(`${baseUrl}/api/pos/send-kot`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        clientRequestId: 'kotreq_test_103_cancel',
+        ownerKey: 't-roof-2',
+        tableId: 't-roof-2',
+        cartOrders: [
+          { id: 'dish-karahi', name: 'Chicken Karahi', price: 1800, qty: 1, station: 'main' },
+          { id: 'drink-mint', name: 'Mint Margarita', price: 399, qty: 1, station: 'juice' },
+        ],
+        subTotal: 2199,
+        minusTicket: {
+          id: 'CANCEL-103-1',
+          tableId: 't-roof-2',
+          tableName: 'R-02',
+          server: 'Bilal (Order Taker)',
+          orderTakenBy: 'Bilal (Order Taker)',
+          invoiceNumber: 'INV-103',
+          timePlaced: Date.now(),
+          status: 'pending',
+          isMinusKot: true,
+          kotType: 'MINUS',
+          items: [
+            { id: 'dish-karahi', name: 'Chicken Karahi', price: 1800, qty: 1, station: 'main' },
+            { id: 'drink-mint', name: 'Mint Margarita', price: 399, qty: 1, station: 'juice' },
+          ],
+        },
+      }),
+    })).json();
+    assert.strictEqual(cancel103Res.orderSeq, 103, 'Cancel KOT keeps unified #103');
+
+    // Verify serverState.tickets reduced quantities from 2 -> 1 so cancelled items NEVER bounce back!
+    const afterCancelSync = await (await fetch(`${baseUrl}/api/sync`)).json();
+    const tk103 = (afterCancelSync.tickets || []).find((t) => t && t.id === 'KOT-103');
+    assert.strictEqual(tk103.items.find((i) => i.id === 'dish-karahi').qty, 1, 'Server ticket Chicken Karahi reduced from 2x to 1x');
+    assert.strictEqual(tk103.items.find((i) => i.id === 'drink-mint').qty, 1, 'Server ticket Mint Margarita reduced from 2x to 1x');
+
+    // Verify Kitchen receives CANCEL KOT #103 with ONLY Chicken Karahi, and Juice Bar receives CANCEL KOT #103 with ONLY Mint Margarita!
+    await new Promise((r) => setTimeout(r, 80));
+    const cancelPollM = await (await fetch(`${baseUrl}/api/print-agent/poll?station=main&pc=DESKTOP-FOH32OM&printer=POS-80&hello=1`)).json();
+    assert.ok(cancelPollM.plainText.includes('CANCEL KOT #103'), 'Kitchen cancel slip prints CANCEL KOT #103');
+    assert.ok(cancelPollM.plainText.includes('ITEM CANCELLED'), 'Kitchen cancel slip prints ITEM CANCELLED banner');
+    assert.ok(cancelPollM.plainText.includes('INVOICE : INV-103'), 'Kitchen cancel slip prints INVOICE : INV-103');
+    assert.ok(cancelPollM.plainText.includes('TAKER   : Bilal (Order Taker)'), 'Kitchen cancel slip prints TAKER : Bilal');
+    assert.ok(cancelPollM.plainText.includes('-1x   Chicken Karahi'), 'Kitchen cancel slip prints -1x Chicken Karahi');
+    assert.ok(!cancelPollM.plainText.includes('Mint Margarita'), 'Kitchen cancel slip excludes Mint Margarita');
+
+    const cancelPollJ = await (await fetch(`${baseUrl}/api/print-agent/poll?station=juice&pc=DESKTOP-FNAF4RJ&printer=POS-80`)).json();
+    assert.ok(cancelPollJ.plainText.includes('CANCEL KOT #103'), 'Juice cancel slip prints CANCEL KOT #103');
+    assert.ok(cancelPollJ.plainText.includes('ITEM CANCELLED'), 'Juice cancel slip prints ITEM CANCELLED banner');
+    assert.ok(cancelPollJ.plainText.includes('-1x   Mint Margarita'), 'Juice cancel slip prints -1x Mint Margarita');
+    assert.ok(!cancelPollJ.plainText.includes('Chicken Karahi'), 'Juice cancel slip excludes Chicken Karahi');
+
+    console.log('ALL 25 MULTI-FLOOR SYNC, UNIFIED ORDER/INV/KOT, ADD/CANCEL SLIPS, STATION ISOLATION & ACK TESTS PASSED!');
   } finally {
     try { if (wsKds) wsKds.close(); } catch (_) { }
     try { srvProc.kill('SIGKILL'); } catch (_) { }

@@ -1217,7 +1217,7 @@ export default function POSTerminalScreen({
         setDiscountModalVisible(true);
       } else if (e.key === 'F8' || (e.ctrlKey && (e.key === 'h' || e.key === 'H'))) {
         e.preventDefault();
-        if (cart.length > 0) sendToKitchen();
+        if (cart.length > 0 || loadedCart.length > 0) sendToKitchen();
       } else if (e.key === 'F9' || (e.ctrlKey && e.key === 'Enter')) {
         e.preventDefault();
         if (cart.length > 0) openCheckout();
@@ -1803,15 +1803,18 @@ export default function POSTerminalScreen({
     targetId: string,
     targetName: string,
     serverLabel: string,
-    unifiedOrderSeq: number
+    unifiedOrderSeq: number,
+    cleanOrderTakerName: string
   ) => {
     const { addedKotItems, minusKotItems, hasPriorSentOrder } = buildCartDeltas();
     const isTableTarget = Boolean(targetId && targetId !== 'takeaway' && targetId !== 'delivery' && !targetId.startsWith('TW-') && !targetId.startsWith('ORD-'));
+    const canReconcileTickets = Boolean(targetId && targetId !== 'takeaway' && targetId !== 'delivery');
     const canSendKds = systemSettings.autoSendKdsOnOrder !== false && systemSettings.enableKdsModule !== false;
+    const invoiceNumberLabel = unifiedOrderSeq > 0 ? `INV-${unifiedOrderSeq}` : undefined;
 
     let cancelTicketPayload: any = null;
     if (minusKotItems.length > 0) {
-      if (isTableTarget) {
+      if (canReconcileTickets) {
         reconcileTableCartItems(
           targetId,
           cart,
@@ -1825,12 +1828,14 @@ export default function POSTerminalScreen({
           tableId: targetId,
           tableName: targetName,
           server: serverLabel,
+          orderTakenBy: cleanOrderTakerName,
+          invoiceNumber: invoiceNumberLabel,
           timePlaced: Date.now(),
           status: 'pending',
           isMinusKot: true,
           kotType: 'MINUS',
           unifiedOrderSeq,
-          notes: orderNotes.trim() ? `CANCEL / MINUS • ${orderNotes.trim()}` : 'CANCELLED / MINUS ITEM FROM BILL',
+          notes: orderNotes.trim() ? `CANCEL / MINUS • ${orderNotes.trim()}` : 'ITEM CANCELLED FROM RUNNING ORDER',
           items: minusKotItems.map((m) => ({
             id: m.item.id,
             name: m.item.name,
@@ -1855,7 +1860,11 @@ export default function POSTerminalScreen({
         undefined,
         orderNotes.trim() || undefined,
         targetName,
-        { unifiedOrderSeq }
+        {
+          unifiedOrderSeq,
+          orderTakenBy: cleanOrderTakerName,
+          invoiceNumber: invoiceNumberLabel,
+        }
       );
       const latestTicket = useRestaurantStore.getState().tickets?.[0];
       if (latestTicket) {
@@ -1925,7 +1934,10 @@ export default function POSTerminalScreen({
     setTakeawayCustomerName(tw.customerName || '');
     setTakeawayNameError(false);
     setSelectedCustomerId(tw.customerId || '');
-    setSelectedServer(tw.server || '');
+    const cleanTwServer = tw.server
+      ? String(tw.server).replace(/\s*\((order taker|waiter|cashier|admin|manager|floor manager|pos|staff)\)\s*$/i, '').trim()
+      : '';
+    setSelectedServer(cleanTwServer);
     const itemsCopy = (tw.items || []).map((i) => ({ ...i }));
     setCart(itemsCopy);
     setLoadedCart(tw.hasKotSent ? JSON.parse(JSON.stringify(itemsCopy)) : []);
@@ -2107,13 +2119,10 @@ export default function POSTerminalScreen({
     });
     const unifiedSeq = allocatedKotSeq.seq;
 
-    const serverLabel = selectedServer
+    const cleanOrderTakerName = selectedServer
       ? formatStaffWithExactRole(selectedServer, 'Order Taker')
-      : takeawayName
-        ? `${user?.name || 'POS'} • ${takeawayName}`
-        : selectedCustomerObj?.name
-          ? `${user?.name || 'POS'} • ${selectedCustomerObj.name}`
-          : `${user?.name || 'Staff'} (POS)`;
+      : formatStaffWithExactRole(user?.name, 'Cashier');
+    const serverLabel = cleanOrderTakerName;
 
     const changedItems = [...addedKotItems, ...minusKotItems];
     const hasMain = changedItems.some((k) => (k.item.station || 'main') === 'main');
@@ -2128,41 +2137,47 @@ export default function POSTerminalScreen({
       tId,
       targetTableName,
       serverLabel,
-      unifiedSeq
+      unifiedSeq,
+      cleanOrderTakerName
     );
 
     let pendingRecord: PendingTakeawayOrder | undefined;
     if (orderType === 'takeaway' && takeawayId && takeawayName) {
-      const existingTw = pendingTakeaways.find((p) => p && p.id === takeawayId);
-      const nextTicketIds = Array.from(
-        new Set([...(existingTw?.ticketIds || []), ...(createdTicketId ? [createdTicketId] : [])])
-      );
-      pendingRecord = {
-        id: takeawayId,
-        orderSeq: unifiedSeq,
-        customerName: takeawayName,
-        customerPhone: selectedCustomerObj?.phone || existingTw?.customerPhone,
-        customerId: selectedCustomerObj?.id || existingTw?.customerId,
-        items: cart.map((i) => ({ ...i })),
-        subTotal,
-        discount: discountVal,
-        extraCharge: extraChargeVal > 0 ? extraChargeVal : undefined,
-        extraChargeReason: extraChargeVal > 0 ? (extraChargeReason.trim() || 'Extra Portion / Manual Charge') : undefined,
-        tax,
-        serviceCharge: serviceCharge > 0 ? serviceCharge : undefined,
-        total,
-        notes: orderNotes.trim() || undefined,
-        server: selectedServer ? formatStaffWithExactRole(selectedServer, 'Order Taker') : formatStaffWithExactRole(user?.name, 'Cashier'),
-        cashier: formatStaffWithExactRole(user?.name, 'Cashier'),
-        status: existingTw?.isBillPrinted ? 'billed' : 'kot_pending',
-        hasKotSent: true,
-        isBillPrinted: Boolean(existingTw?.isBillPrinted),
-        pendingBillId: existingTw?.pendingBillId || `INV-${unifiedSeq}`,
-        ticketIds: nextTicketIds,
-        createdAt: existingTw?.createdAt || Date.now(),
-        updatedAt: Date.now(),
-      };
-      upsertPendingTakeaway(pendingRecord);
+      if (cart.length === 0 && minusKotItems.length > 0) {
+        cancelPendingTakeaway(takeawayId);
+        postPosAtomicEndpoint('/api/pos/pending-takeaway', { action: 'cancel', id: takeawayId }).catch(() => { });
+      } else {
+        const existingTw = pendingTakeaways.find((p) => p && p.id === takeawayId);
+        const nextTicketIds = Array.from(
+          new Set([...(existingTw?.ticketIds || []), ...(createdTicketId ? [createdTicketId] : [])])
+        );
+        pendingRecord = {
+          id: takeawayId,
+          orderSeq: unifiedSeq,
+          customerName: takeawayName,
+          customerPhone: selectedCustomerObj?.phone || existingTw?.customerPhone,
+          customerId: selectedCustomerObj?.id || existingTw?.customerId,
+          items: cart.map((i) => ({ ...i })),
+          subTotal,
+          discount: discountVal,
+          extraCharge: extraChargeVal > 0 ? extraChargeVal : undefined,
+          extraChargeReason: extraChargeVal > 0 ? (extraChargeReason.trim() || 'Extra Portion / Manual Charge') : undefined,
+          tax,
+          serviceCharge: serviceCharge > 0 ? serviceCharge : undefined,
+          total,
+          notes: orderNotes.trim() || undefined,
+          server: cleanOrderTakerName,
+          cashier: formatStaffWithExactRole(user?.name, 'Cashier'),
+          status: existingTw?.isBillPrinted ? 'billed' : 'kot_pending',
+          hasKotSent: true,
+          isBillPrinted: Boolean(existingTw?.isBillPrinted),
+          pendingBillId: existingTw?.pendingBillId || `INV-${unifiedSeq}`,
+          ticketIds: nextTicketIds,
+          createdAt: existingTw?.createdAt || Date.now(),
+          updatedAt: Date.now(),
+        };
+        upsertPendingTakeaway(pendingRecord);
+      }
     }
 
     // Queue atomic idempotent KOT dispatch in non-blocking durable outbox (zero UI freeze, guaranteed delivery!)
@@ -4441,18 +4456,49 @@ export default function POSTerminalScreen({
                   <View style={{ gap: 8 }}>
                     {/* Secondary Actions Row: Send KOT & Print Unpaid Bill side-by-side */}
                     <View style={styles.secondaryActionsRow}>
-                      <TouchableOpacity
-                        style={[
-                          styles.secActionBtn,
-                          styles.secActionKot,
-                          ((cart.length === 0 && loadedCart.length === 0) || (role !== 'admin' && !can('posCanSendKot'))) && { opacity: 0.5 },
-                        ]}
-                        onPress={sendToKitchen}
-                        disabled={cart.length === 0 && loadedCart.length === 0}
-                      >
-                        <Ionicons name="flame" size={15} color="#B45309" />
-                        <Text style={styles.secActionKotText}>Send KOT (F8)</Text>
-                      </TouchableOpacity>
+                      {(() => {
+                        const deltaPreview = buildCartDeltas();
+                        const addCnt = deltaPreview.addedKotItems.reduce((s, i) => s + i.qty, 0);
+                        const minCnt = deltaPreview.minusKotItems.reduce((s, i) => s + i.qty, 0);
+                        const isAddDelta = deltaPreview.hasPriorSentOrder && addCnt > 0 && minCnt === 0;
+                        const isCancelDelta = minCnt > 0 && addCnt === 0;
+                        const isBothDelta = addCnt > 0 && minCnt > 0;
+                        const btnLabel = isBothDelta
+                          ? `ADD +${addCnt} / CANCEL -${minCnt} KOT (F8)`
+                          : isCancelDelta
+                            ? `Send CANCEL KOT (-${minCnt}) (F8)`
+                            : isAddDelta
+                              ? `Send ADD KOT (+${addCnt}) (F8)`
+                              : 'Send KOT (F8)';
+                        return (
+                          <TouchableOpacity
+                            style={[
+                              styles.secActionBtn,
+                              styles.secActionKot,
+                              isAddDelta && { backgroundColor: '#DCFCE7', borderColor: '#16A34A' },
+                              (isCancelDelta || isBothDelta) && { backgroundColor: '#FEE2E2', borderColor: '#DC2626' },
+                              ((cart.length === 0 && loadedCart.length === 0) || (role !== 'admin' && !can('posCanSendKot'))) && { opacity: 0.5 },
+                            ]}
+                            onPress={sendToKitchen}
+                            disabled={cart.length === 0 && loadedCart.length === 0}
+                          >
+                            <Ionicons
+                              name={isCancelDelta ? 'close-circle' : isAddDelta ? 'add-circle' : 'flame'}
+                              size={15}
+                              color={isCancelDelta || isBothDelta ? '#B91C1C' : isAddDelta ? '#15803D' : '#B45309'}
+                            />
+                            <Text
+                              style={[
+                                styles.secActionKotText,
+                                isAddDelta && { color: '#15803D' },
+                                (isCancelDelta || isBothDelta) && { color: '#B91C1C' },
+                              ]}
+                            >
+                              {btnLabel}
+                            </Text>
+                          </TouchableOpacity>
+                        );
+                      })()}
 
                       {(role === 'admin' || can('posCanPrintUnpaidBill')) && (
                         <TouchableOpacity

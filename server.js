@@ -4052,7 +4052,7 @@ function processServerPrintQueue() {
       setTimeout(() => {
         isAutoPrintingTicket = false;
         processServerPrintQueue();
-      }, 220);
+      }, cfg.mode === 'agent' ? 15 : 180);
     });
 }
 
@@ -6656,7 +6656,7 @@ async function handleRequest(req, res) {
       const ua = String(req.headers['user-agent'] || '');
       const isAndroidClient = /android|okhttp|dalvik/i.test(ua);
       const clientWebVer = Number(url.searchParams.get('webVer') || '0');
-      const targetWebVer = 67;
+      const targetWebVer = 68;
       const targetApkVer = 45;
       const reportedApkVersion = !isAndroidClient && clientWebVer < targetWebVer ? targetWebVer : targetApkVer;
 
@@ -7996,9 +7996,92 @@ async function handleRequest(req, res) {
       }
 
       if (rawMinusTicket && rawMinusTicket.id) {
+        const minusTargetId = String(rawMinusTicket.tableId || ownerKey || '');
+        const remainingMinus = new Map();
+        for (const m of (Array.isArray(rawMinusTicket.items) ? rawMinusTicket.items : [])) {
+          if (!m || !(Number(m.qty) > 0)) continue;
+          const mKey = String(m.id || m.name || '').trim();
+          if (!mKey) continue;
+          const prev = remainingMinus.get(mKey);
+          if (prev) prev.qty += Number(m.qty);
+          else remainingMinus.set(mKey, { id: String(m.id || ''), name: String(m.name || ''), qty: Number(m.qty) });
+        }
+
+        if (remainingMinus.size > 0 && minusTargetId && Array.isArray(serverState.tickets)) {
+          const removedTicketIds = [];
+          const nextTickets = [];
+          for (const tk of serverState.tickets) {
+            if (!tk || tk.isSettled || tk.tableId !== minusTargetId || (finalTicket && tk.id === finalTicket.id) || remainingMinus.size === 0) {
+              nextTickets.push(tk);
+              continue;
+            }
+            let tkChanged = false;
+            const nextTkItems = [];
+            for (const it of (tk.items || [])) {
+              const matchKey = remainingMinus.has(it.id)
+                ? it.id
+                : Array.from(remainingMinus.keys()).find((k) => {
+                  const cand = remainingMinus.get(k);
+                  return cand && cand.name.trim().toLowerCase() === String(it.name || '').trim().toLowerCase();
+                });
+              if (matchKey) {
+                const rem = remainingMinus.get(matchKey);
+                if (rem && rem.qty > 0 && Number(it.qty) > 0) {
+                  const deduct = Math.min(Number(it.qty), rem.qty);
+                  rem.qty -= deduct;
+                  if (rem.qty <= 0) remainingMinus.delete(matchKey);
+                  tkChanged = true;
+                  const leftQty = Number(it.qty) - deduct;
+                  if (leftQty > 0) {
+                    const prevNote = String(it.notes || '').trim();
+                    const tag = `[CANCELLED -${deduct}x]`;
+                    nextTkItems.push({
+                      ...it,
+                      qty: leftQty,
+                      notes: prevNote ? `${prevNote} • ${tag}` : tag,
+                    });
+                  }
+                  continue;
+                }
+              }
+              nextTkItems.push(it);
+            }
+            if (tkChanged) {
+              if (nextTkItems.length === 0) {
+                removedTicketIds.push(tk.id);
+                continue;
+              }
+              nextTickets.push({
+                ...tk,
+                items: nextTkItems,
+                itemsUpdatedAt: now,
+              });
+            } else {
+              nextTickets.push(tk);
+            }
+          }
+          serverState.tickets = nextTickets;
+          if (removedTicketIds.length > 0) {
+            serverState.deletedTicketIds = Array.from(new Set([...(serverState.deletedTicketIds || []), ...removedTicketIds])).slice(-500);
+            if (serverState.kotSequenceState?.ledger) {
+              for (const delId of removedTicketIds) {
+                for (const stKey of ['main', 'juice']) {
+                  const lList = serverState.kotSequenceState.ledger[stKey];
+                  const lEntry = Array.isArray(lList) ? lList.find((e) => e && e.ticketId === delId) : null;
+                  if (lEntry && lEntry.status !== 'served' && lEntry.status !== 'settled') {
+                    lEntry.status = 'cancelled';
+                    lEntry.updatedAt = now;
+                  }
+                }
+              }
+            }
+          }
+        }
+
         const minusClone = {
           ...rawMinusTicket,
           unifiedOrderSeq: orderSeq,
+          invoiceNumber: `INV-${orderSeq}`,
           isMinusKot: true,
           kotType: 'MINUS',
         };
@@ -8008,9 +8091,25 @@ async function handleRequest(req, res) {
       // Reconcile Dine-In table orders/status if applicable
       const tableId = body?.tableId ? String(body.tableId).trim() : '';
       if (tableId && Array.isArray(serverState.tables)) {
+        const hasRemainingTableTickets = (serverState.tickets || []).some((tk) => tk && !tk.isSettled && tk.tableId === tableId);
         serverState.tables = serverState.tables.map((t) => {
           if (!t || t.id !== tableId) return t;
           const nextOrders = Array.isArray(body.cartOrders) ? body.cartOrders.map((i) => ({ ...i })) : (t.orders || []);
+          if (nextOrders.length === 0 && !hasRemainingTableTickets) {
+            if (serverState.invoiceSequenceState?.pendingByTableId?.[tableId]) {
+              delete serverState.invoiceSequenceState.pendingByTableId[tableId];
+            }
+            return {
+              ...t,
+              status: 'available',
+              isPaid: false,
+              orders: [],
+              billTotal: 0,
+              occupiedSince: undefined,
+              billedAt: undefined,
+              lastSettledAt: now,
+            };
+          }
           const nextTotal = typeof body.subTotal === 'number'
             ? body.subTotal
             : nextOrders.reduce((s, it) => s + Number(it?.price || 0) * Number(it?.qty || 1), 0);

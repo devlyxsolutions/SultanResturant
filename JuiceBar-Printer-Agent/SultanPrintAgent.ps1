@@ -458,11 +458,15 @@ function Send-PlainTextViaGdiDriver {
             $fontItem = $null
             $fontReg = $null
             $brush = $null
+            $fontHuge = $null
             try {
+                # SingleBitPerPixelGridFit eliminates greyscale anti-aliasing blur on 203-DPI thermal printers!
+                $e.Graphics.TextRenderingHint = [System.Drawing.Text.TextRenderingHint]::SingleBitPerPixelGridFit
+                $fontHuge  = New-Object System.Drawing.Font("Consolas", 14.5, [System.Drawing.FontStyle]::Bold)
                 $fontTitle = New-Object System.Drawing.Font("Consolas", 11.5, [System.Drawing.FontStyle]::Bold)
-                $fontSub   = New-Object System.Drawing.Font("Consolas", 10.0, [System.Drawing.FontStyle]::Bold)
-                $fontItem  = New-Object System.Drawing.Font("Consolas", 9.5, [System.Drawing.FontStyle]::Bold)
-                $fontReg   = New-Object System.Drawing.Font("Consolas", 8.5, [System.Drawing.FontStyle]::Regular)
+                $fontSub   = New-Object System.Drawing.Font("Consolas", 10.5, [System.Drawing.FontStyle]::Bold)
+                $fontItem  = New-Object System.Drawing.Font("Consolas", 10.5, [System.Drawing.FontStyle]::Bold)
+                $fontReg   = New-Object System.Drawing.Font("Consolas", 9.0, [System.Drawing.FontStyle]::Bold)
                 $brush     = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::Black)
 
                 $pageW = [Math]::Max(240, [Math]::Min(310, $e.PageBounds.Width - 6))
@@ -474,16 +478,19 @@ function Send-PlainTextViaGdiDriver {
                     $useFont = $fontReg
                     $center = $false
 
-                    if ($script:GdiPrintIndex -eq 0 -or $line -eq "SULTAN RESTAURANT" -or $line -match '^(KOT|SOT|MINUS|CANCEL)\s*#' -or $line -match '^TABLE:\s*' -or $line -match 'CANCEL.*MINUS|CANCELLED / MINUS|MINUS / CANCEL ITEM') {
+                    if ($line -match '^(ADD KOT|CANCEL KOT|KOT|SOT|MINUS|CANCEL)\s*#') {
+                        $useFont = $fontHuge
+                        $center = $true
+                    } elseif ($script:GdiPrintIndex -eq 0 -or $line -eq "SULTAN RESTAURANT" -or $line -match '^TABLE:\s*' -or $line -match 'ITEM ADDED|ITEM CANCELLED|DO NOT PREPARE') {
                         $useFont = $fontTitle
                         $center = $true
-                    } elseif ($line -match '^(JUICE BAR|MAIN KITCHEN|KITCHEN|\[ .+\]|---|\*\*\*)') {
+                    } elseif ($line -match '^(INVOICE\s*:|TAKER\s*:|TYPE\s*:)') {
+                        $useFont = $fontSub
+                        $center = $false
+                    } elseif ($line -match '^(JUICE BAR|MAIN KITCHEN|KITCHEN|ROUND #|\[ .+\]|---|\*\*\*|TOTAL QTY:|ADDED QTY:|CANCELLED QTY:)') {
                         $useFont = $fontSub
                         $center = $true
-                    } elseif ($line -match '^TOTAL (ITEMS|MINUS ITEMS|ADDED ITEMS|CANCELLED ITEMS|ADD-ON ITEMS):' -or $line -match '^SULTAN .*KOT$' -or $line -match '^SULTAN PRINT AGENT') {
-                        $useFont = $fontSub
-                        $center = $true
-                    } elseif ($line -match '^[+-]?\d+x\s+') {
+                    } elseif ($line -match '^[+-]?\d+x\s+' -or $line -match '^\s{5,}\S') {
                         $useFont = $fontItem
                     }
 
@@ -506,6 +513,7 @@ function Send-PlainTextViaGdiDriver {
                 }
                 $e.HasMorePages = $false
             } finally {
+                if ($fontHuge) { $fontHuge.Dispose() }
                 if ($fontTitle) { $fontTitle.Dispose() }
                 if ($fontSub) { $fontSub.Dispose() }
                 if ($fontItem) { $fontItem.Dispose() }
