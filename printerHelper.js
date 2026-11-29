@@ -212,16 +212,17 @@ function buildEscPosKotBuffer(ticket, station = 'all') {
 
   const kotId = String(ticket.id || 'N/A').toUpperCase().substring(0, 14);
   const stationSeq = station === 'juice' ? Number(ticket.juiceKotSeq || 0) : Number(ticket.kitchenKotSeq || 0);
+  const unifiedSeq = Number(ticket.unifiedOrderSeq || stationSeq || 0);
   const kotHeading = isMinus
-    ? `CANCEL #${kotId.replace(/^(KOT|MINUS|CANCEL)-?/i, '')}`
-    : stationSeq > 0
-      ? `${station === 'juice' ? 'SOT' : 'KOT'} #${stationSeq}`
+    ? `CANCEL #${unifiedSeq > 0 ? unifiedSeq : kotId.replace(/^(KOT|MINUS|CANCEL)-?/i, '')}`
+    : unifiedSeq > 0
+      ? (isAdd ? `KOT #${unifiedSeq} (R${ticket.roundNumber || 2})` : `KOT #${unifiedSeq}`)
       : kotId.startsWith('KOT')
         ? `KOT #${kotId.replace(/^KOT-?/i, '')}`
         : `KOT #${kotId}`;
   const tableText = String(ticket.tableName || ticket.tableId || 'Takeaway').toUpperCase().substring(0, 28);
 
-  // 1. Large Prominent KOT / SOT Number at the Top (Double-width + Double-height + Bold)
+  // 1. Large Prominent Unified Order / Invoice / KOT Number at the Top
   parts.push(Buffer.from(esc + '!\x38', 'ascii'));
   parts.push(Buffer.from(`${kotHeading}\n`, 'ascii'));
 
@@ -245,7 +246,7 @@ function buildEscPosKotBuffer(ticket, station = 'all') {
   const totalQty = activeItems.reduce((sum, it) => sum + (it?.qty || 1), 0);
 
   parts.push(Buffer.from(`Time: ${dateStr}`.padEnd(22) + `Qty: ${isMinus ? '-' : isAdd ? '+' : ''}${totalQty}\n`, 'ascii'));
-  parts.push(Buffer.from(`Staff: ${serverName}`.padEnd(20) + (stationSeq > 0 ? `Ref: ${kotId}\n` : '\n'), 'ascii'));
+  parts.push(Buffer.from(`Staff: ${serverName}`.padEnd(20) + (unifiedSeq > 0 ? `INV/ORD: #${unifiedSeq}\n` : '\n'), 'ascii'));
   if (ticket.notes && String(ticket.notes).trim()) {
     parts.push(Buffer.from('------------------------------------\n', 'ascii'));
     parts.push(Buffer.from(esc + '!\x08', 'ascii')); // Bold
@@ -329,10 +330,11 @@ function buildPlainTextKot(ticket, station = 'all') {
   });
   const kotId = String(ticket.id || 'N/A').toUpperCase().substring(0, 14);
   const stationSeq = station === 'juice' ? Number(ticket.juiceKotSeq || 0) : Number(ticket.kitchenKotSeq || 0);
+  const unifiedSeq = Number(ticket.unifiedOrderSeq || stationSeq || 0);
   const kotHeading = isMinus
-    ? `CANCEL #${kotId.replace(/^(KOT|MINUS|CANCEL)-?/i, '')}`
-    : stationSeq > 0
-      ? `${station === 'juice' ? 'SOT' : 'KOT'} #${stationSeq}`
+    ? `CANCEL #${unifiedSeq > 0 ? unifiedSeq : kotId.replace(/^(KOT|MINUS|CANCEL)-?/i, '')}`
+    : unifiedSeq > 0
+      ? (isAdd ? `KOT #${unifiedSeq} (R${ticket.roundNumber || 2})` : `KOT #${unifiedSeq}`)
       : kotId.startsWith('KOT')
         ? `KOT #${kotId.replace(/^KOT-?/i, '')}`
         : `KOT #${kotId}`;
@@ -352,7 +354,7 @@ function buildPlainTextKot(ticket, station = 'all') {
     `TABLE: ${tableText.substring(0, 28)}`,
     '------------------------------------',
     `Time: ${dateStr}  Qty: ${isMinus ? '-' : isAdd ? '+' : ''}${totalQty}`,
-    `Staff: ${String(serverName).substring(0, 16)}${stationSeq > 0 ? `  Ref: ${kotId}` : ''}`,
+    `Staff: ${String(serverName).substring(0, 16)}${unifiedSeq > 0 ? `  INV/ORD: #${unifiedSeq}` : ''}`,
     ...(ticket.notes && String(ticket.notes).trim()
       ? ['------------------------------------', `ORDER NOTE: ${String(ticket.notes).trim().substring(0, 120)}`]
       : []),

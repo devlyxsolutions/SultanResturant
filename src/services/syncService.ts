@@ -1053,6 +1053,42 @@ function openVerifiedWebSocket(wsUrl: string) {
               tickets: s.tickets.map((t) => (t.id === data.ticketId && data.ticket ? { ...t, ...data.ticket } : t)),
             }));
           }
+        } else if (data.type === 'KOT_DELIVERY_UPDATE' && data.ticketId && data.kotDelivery) {
+          useRestaurantStore.setState((s) => ({
+            tickets: (s.tickets || []).map((t) =>
+              t && t.id === data.ticketId
+                ? {
+                  ...t,
+                  kotDelivery: {
+                    ...(t.kotDelivery || {}),
+                    ...data.kotDelivery,
+                  },
+                }
+                : t
+            ),
+          }));
+        } else if (data.type === 'TICKET_AUTO_PRINTED' && data.ticketId && (data.station === 'main' || data.station === 'juice')) {
+          const stKey = data.station as 'main' | 'juice';
+          useRestaurantStore.setState((s) => ({
+            tickets: (s.tickets || []).map((t) =>
+              t && t.id === data.ticketId
+                ? {
+                  ...t,
+                  kotDelivery: {
+                    ...(t.kotDelivery || {}),
+                    serverAckAt: t.kotDelivery?.serverAckAt || Date.now(),
+                    [stKey]: {
+                      status: 'printed',
+                      ackAt: Number(data.timestamp || Date.now()),
+                      printer: data.printer,
+                      pcName: data.pcName,
+                      updatedAt: Date.now(),
+                    },
+                  },
+                }
+                : t
+            ),
+          }));
         } else if (data.type === 'ORDER_STATUS_CHANGED') {
           const { orderId, orderNumber, status, riderName, riderPhone, assignedWaiter } = data;
           useRestaurantStore.setState((s) => ({

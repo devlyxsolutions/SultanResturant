@@ -47,6 +47,7 @@ const KNOWN_STAFF_EXACT_ROLES: Record<string, string> = {
 export function extractKotNumbersFromTickets(
   ticketList: Array<{
     id?: string;
+    unifiedOrderSeq?: number;
     kitchenKotSeq?: number;
     juiceKotSeq?: number;
     isMinusKot?: boolean;
@@ -75,13 +76,18 @@ export function extractKotNumbersFromTickets(
   };
 
   for (const tk of sorted) {
+    const uSeq = Number(tk.unifiedOrderSeq || 0);
     const kSeq = Number(tk.kitchenKotSeq || 0);
     const jSeq = Number(tk.juiceKotSeq || 0);
-    if (kSeq > 0) pushUnique(`#${kSeq}`);
-    if (jSeq > 0) pushUnique(`SOT #${jSeq}`);
-    if (kSeq <= 0 && jSeq <= 0 && tk.id) {
-      const cleanId = String(tk.id).replace(/^KOT-?/i, '').trim();
-      if (cleanId) pushUnique(`#${cleanId}`);
+    if (uSeq > 0) {
+      pushUnique(`#${uSeq}`);
+    } else {
+      if (kSeq > 0) pushUnique(`#${kSeq}`);
+      if (jSeq > 0 && jSeq !== kSeq) pushUnique(`#${jSeq}`);
+      if (kSeq <= 0 && jSeq <= 0 && tk.id) {
+        const cleanId = String(tk.id).replace(/^KOT-?/i, '').trim();
+        if (cleanId) pushUnique(`#${cleanId}`);
+      }
     }
   }
   return labels;

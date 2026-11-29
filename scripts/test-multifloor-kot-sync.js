@@ -24,6 +24,8 @@ function buildIsolatedServerDir() {
     .replace("const IS_DEV_WORKSTATION = process.env.SULTAN_DISABLE_CLOUD_SYNC === '1';", 'const IS_DEV_WORKSTATION = true;')
     .replace('function pushToFirestoreCloud(forceImmediate = false) {', 'function pushToFirestoreCloud() { return; } function _disabledPush() {')
     .replace('function initLanPeerMesh() {', 'function initLanPeerMesh() { return; } function _disabledMesh() {')
+    .replace('function findBestBackupSnapshot() {', 'function findBestBackupSnapshot() { return null; } function _disabledFindBak() {')
+    .replace('function restoreHistoricalOperationalRecordsFromBackups(', 'function restoreHistoricalOperationalRecordsFromBackups() { return 0; } function _disabledRestore(')
     .replace(/const VAULT_DIR = .*?;/, `const VAULT_DIR = ${JSON.stringify(path.join(tmpDir, 'vault'))};`)
     .replace(/'C:\\\\SultanRestaurant\\\\server-data\.json',/g, '')
     .replace(/'C:\\\\Users\\\\Nizaam Digital Sol\\\\Desktop\\\\SultanResturant\\\\server-data\.json',/g, '')
@@ -44,6 +46,8 @@ function buildIsolatedServerDir() {
     ],
     shifts: [],
     activeShiftId: null,
+    invoices: [],
+    lastUpdated: Date.now() + 60000,
   };
   fs.writeFileSync(path.join(tmpDir, 'server-data.json'), JSON.stringify(seedState, null, 2));
   fs.copyFileSync(path.join(ROOT_DIR, 'printerHelper.js'), path.join(tmpDir, 'printerHelper.js'));
@@ -221,7 +225,7 @@ async function runTests() {
     seqMain = await (await fetch(`${baseUrl}/api/kot/sequence-status?station=main`)).json();
     seqJuice = await (await fetch(`${baseUrl}/api/kot/sequence-status?station=juice`)).json();
     assert.strictEqual(seqMain.kitchenSeq, 2, 'Kitchen KOT stayed at #2 on Juice-only order');
-    assert.strictEqual(seqJuice.juiceSeq, 2, 'Juice SOT incremented to #2');
+    assert.strictEqual(seqJuice.juiceSeq, 3, 'Juice KOT got unified order #3');
 
     // 6. Test Recovery endpoint when Kitchen asks for missing KOT #1
     const recResp = await (await fetch(`${baseUrl}/api/kot/recover`, {
@@ -715,7 +719,151 @@ async function runTests() {
     assert.strictEqual(bilalAfterSettle.status, 'settled', 'Settled Takeaway Pending must stay settled (never resurrected by stale peer)');
     assert.strictEqual(bilalAfterSettle.settledInvoiceId, 'INV-100', 'Settled Takeaway Pending must link INV-100');
 
-    console.log('ALL 19 MULTI-FLOOR SYNC, KOT/SOT, TABLE STABILITY, EXTRA CHARGE, TAKEAWAY PENDING & CLOCK-SKEW TESTS PASSED!');
+    // 20 & 21. Unified Order # === Invoice # === KOT # starting from existing Invoice # (100 -> #101) + Idempotent /api/pos/send-kot
+    // Release t-ground-5 from prior test 16 first so G-05 starts a brand-new customer sitting
+    await fetch(`${baseUrl}/api/pos/settle-bill`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ tableId: 't-ground-5', settleBeforeMs: Date.now() + 1000 }),
+    });
+    const kotReqId = 'kotreq_test_unified_101';
+    const sendKotPayload = {
+      clientRequestId: kotReqId,
+      ownerKey: 't-ground-5',
+      tableId: 't-ground-5',
+      cartOrders: [
+        { id: 'dish-karahi', name: 'Chicken Karahi', price: 1800, qty: 1, station: 'main' },
+        { id: 'drink-mint', name: 'Mint Margarita', price: 399, qty: 2, station: 'juice' },
+      ],
+      subTotal: 2598,
+      ticket: {
+        id: 'KOT-UNIFIED-TEST-1',
+        tableId: 't-ground-5',
+        tableName: 'G-05',
+        server: 'Sharjeel (Cashier)',
+        timePlaced: Date.now(),
+        status: 'pending',
+        items: [
+          { id: 'dish-karahi', name: 'Chicken Karahi', price: 1800, qty: 1, station: 'main' },
+          { id: 'drink-mint', name: 'Mint Margarita', price: 399, qty: 2, station: 'juice' },
+        ],
+      },
+    };
+    const sendRes1 = await (await fetch(`${baseUrl}/api/pos/send-kot`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(sendKotPayload),
+    })).json();
+    assert.strictEqual(sendRes1.success, true, '/api/pos/send-kot succeeds');
+    assert.strictEqual(sendRes1.orderSeq, 102, 'KOT starts seamlessly at next unified # (102 after 101)');
+    assert.strictEqual(sendRes1.ticket.kitchenKotSeq, 102, 'Kitchen KOT seq matches unified #102');
+    assert.strictEqual(sendRes1.ticket.juiceKotSeq, 102, 'Juice KOT seq matches unified #102');
+
+    // Retry same clientRequestId (simulates router drop on response) -> must be 100% idempotent!
+    const sendResRetry = await (await fetch(`${baseUrl}/api/pos/send-kot`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(sendKotPayload),
+    })).json();
+    assert.strictEqual(sendResRetry.duplicateIgnored, true, 'Retried clientRequestId must be idempotent (zero duplicate KOT)');
+    assert.strictEqual(sendResRetry.orderSeq, 102, 'Retried orderSeq stays #102');
+
+    // Add-on Round 2 on same table G-05 -> must reuse SAME unified #102!
+    const sendResAddon = await (await fetch(`${baseUrl}/api/pos/send-kot`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        clientRequestId: 'kotreq_test_unified_101_r2',
+        ownerKey: 't-ground-5',
+        tableId: 't-ground-5',
+        ticket: {
+          id: 'KOT-UNIFIED-TEST-1-R2',
+          tableId: 't-ground-5',
+          tableName: 'G-05 (Add-on #2)',
+          server: 'Sharjeel (Cashier)',
+          timePlaced: Date.now(),
+          status: 'pending',
+          isAddOn: true,
+          roundNumber: 2,
+          items: [{ id: 'dish-karahi', name: 'Chicken Karahi', price: 1800, qty: 1, station: 'main' }],
+        },
+      }),
+    })).json();
+    assert.strictEqual(sendResAddon.orderSeq, 102, 'Add-on KOT on same table reuses unified #102');
+
+    // Final settlement allocation for G-05 -> must yield INV-102!
+    const allocFinal = await (await fetch(`${baseUrl}/api/pos/allocate-order-seq`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ownerKey: 't-ground-5', isFinalSettlement: true }),
+    })).json();
+    assert.strictEqual(allocFinal.seq, 102, 'Final Invoice seq matches KOT #102');
+    assert.strictEqual(allocFinal.dailyInvoiceNumber, 'INV-102', 'Final dailyInvoiceNumber is INV-102');
+
+    // 22 & 23. Strict Station Isolation + Browser Status Non-Hijack + Lease/ACK Delivery Confirmation
+    // Browser viewing /api/print/status?station=main from any IP must NOT hijack DESKTOP-FNAF4RJ ('juice')
+    await fetch(`${baseUrl}/api/print/status?station=main`);
+    // Drain prior queued test jobs until we reach KOT-UNIFIED-TEST-1 on both 'main' and 'juice'
+    let mainUnifiedJob = null;
+    for (let i = 0; i < 10; i++) {
+      const p = await (await fetch(`${baseUrl}/api/print-agent/poll?station=main&pc=DESKTOP-FOH32OM&printer=POS-80`)).json();
+      if (!p || !p.jobId) break;
+      if (p.ticketId === 'KOT-UNIFIED-TEST-1') {
+        mainUnifiedJob = p;
+        break;
+      }
+      await fetch(`${baseUrl}/api/print-agent/ack`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ jobId: p.jobId, ticketId: p.ticketId, station: 'main', pcName: 'DESKTOP-FOH32OM', success: true }),
+      });
+    }
+    assert.ok(mainUnifiedJob, 'Kitchen Print Agent received KOT-UNIFIED-TEST-1');
+    assert.ok(mainUnifiedJob.plainText.includes('Chicken Karahi'), 'Kitchen slip contains Kitchen item (Chicken Karahi)');
+    assert.ok(!mainUnifiedJob.plainText.includes('Mint Margarita'), 'CRITICAL: Kitchen slip must NEVER contain Juice Bar item (Mint Margarita)!');
+    assert.ok(mainUnifiedJob.plainText.includes('KOT #102'), 'Kitchen slip prints unified KOT #102');
+
+    let juiceUnifiedJob = null;
+    for (let i = 0; i < 10; i++) {
+      const p = await (await fetch(`${baseUrl}/api/print-agent/poll?station=juice&pc=DESKTOP-FNAF4RJ&printer=POS-80`)).json();
+      if (!p || !p.jobId) break;
+      if (p.ticketId === 'KOT-UNIFIED-TEST-1') {
+        juiceUnifiedJob = p;
+        break;
+      }
+      await fetch(`${baseUrl}/api/print-agent/ack`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ jobId: p.jobId, ticketId: p.ticketId, station: 'juice', pcName: 'DESKTOP-FNAF4RJ', success: true }),
+      });
+    }
+    assert.ok(juiceUnifiedJob, 'Juice Bar Print Agent received KOT-UNIFIED-TEST-1');
+    assert.ok(juiceUnifiedJob.plainText.includes('Mint Margarita'), 'Juice Bar slip contains Juice item (Mint Margarita)');
+    assert.ok(!juiceUnifiedJob.plainText.includes('Chicken Karahi'), 'CRITICAL: Juice Bar slip must NEVER contain Kitchen item (Chicken Karahi)!');
+    assert.ok(juiceUnifiedJob.plainText.includes('KOT #102'), 'Juice Bar slip prints unified KOT #102');
+
+    // Before ACK, job is leased (in_flight), so immediate second poll does NOT double-print!
+    const pollWhileInFlight = await (await fetch(`${baseUrl}/api/print-agent/poll?station=juice&pc=DESKTOP-FNAF4RJ&printer=POS-80&hello=1`)).json();
+    assert.strictEqual(pollWhileInFlight.jobId, null, 'In-flight leased job must NOT be handed out twice concurrently');
+
+    // Send print ACK for both Kitchen and Juice -> verify ticket.kotDelivery updates to 'printed' & never re-delivers!
+    await fetch(`${baseUrl}/api/print-agent/ack`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ jobId: mainUnifiedJob.jobId, ticketId: 'KOT-UNIFIED-TEST-1', station: 'main', pcName: 'DESKTOP-FOH32OM', printerName: 'POS-80', success: true }),
+    });
+    await fetch(`${baseUrl}/api/print-agent/ack`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ jobId: juiceUnifiedJob.jobId, ticketId: 'KOT-UNIFIED-TEST-1', station: 'juice', pcName: 'DESKTOP-FNAF4RJ', printerName: 'POS-80', success: true }),
+    });
+
+    const afterAckSync = await (await fetch(`${baseUrl}/api/sync`)).json();
+    const ackedTicket = (afterAckSync.tickets || []).find((t) => t && t.id === 'KOT-UNIFIED-TEST-1');
+    assert.strictEqual(ackedTicket.kotDelivery.main.status, 'printed', 'Ticket records Kitchen print ACK');
+    assert.strictEqual(ackedTicket.kotDelivery.juice.status, 'printed', 'Ticket records Juice Bar print ACK');
+
+    console.log('ALL 23 MULTI-FLOOR SYNC, UNIFIED ORDER/INV/KOT, STATION ISOLATION & ACK DELIVERY TESTS PASSED!');
   } finally {
     try { if (wsKds) wsKds.close(); } catch (_) { }
     try { srvProc.kill('SIGKILL'); } catch (_) { }

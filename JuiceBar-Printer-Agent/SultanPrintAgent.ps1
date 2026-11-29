@@ -1,4 +1,4 @@
-# ==============================================================================
+﻿# ==============================================================================
 # SULTAN RESTAURANT - DEDICATED STATION THERMAL PRINT AGENT (v3.0 Pure PS GUI)
 # 100% Pure Microsoft-signed Windows PowerShell WinForms Desktop App:
 # - Zero unsigned .exe files (Windows 11 Smart App Control safe)
@@ -943,6 +943,7 @@ try {
         PollStartedAt        = [DateTime]::MinValue
         NextPollAt           = [DateTime]::UtcNow
         IntentionalAbort     = $false
+        PrintedTicketKeys    = New-Object 'System.Collections.Generic.HashSet[string]'
     }
 
     # --- BUILD WINFORMS WINDOW ---
@@ -1511,24 +1512,34 @@ try {
                             $tableName = if ($json.tableName) { [string]$json.tableName } else { "" }
                             $jobPrn    = if ($json.printerName) { [string]$json.printerName } else { "" }
                             $target    = Resolve-TargetPrinter -RequestedName $jobPrn -ConfiguredName $script:App.ConfiguredPrinter -PrinterObjects $script:App.PrinterObjects
+                            $isManualReprint = ($jobId -like "reprint_*") -or ($ticketId -like "TEST-*")
+                            $dedupKey  = "$($script:App.Station):$ticketId"
 
-                            Append-UiLog "Printing $stationTitle KOT #$ticketId ($tableName) -> $(if ($target) { $target } else { 'NO PRINTER' })..."
-
-                            $rawBytes = $null
-                            if ($json.rawBase64) {
-                                try { $rawBytes = [Convert]::FromBase64String([string]$json.rawBase64) } catch {}
-                            }
-                            $plainText = if ($json.plainText) { [string]$json.plainText } else { "" }
-
-                            $printRes = Invoke-StationPrint -PrinterName $target -RawBytes $rawBytes -PlainText $plainText -PrintMode $script:App.PrintMode
-                            if ($printRes.Success) {
-                                $script:App.PrintedCount++
-                                Append-UiLog "PRINTED OK #$ticketId on '$target' via $($printRes.Engine) (Total: $($script:App.PrintedCount))"
-                                Set-StatusBanner -State "ok" `
-                                    -TitleText "ONLINE - $stationTitle PRINTER READY" `
-                                    -SubText "Hub: $activeHubUrl  |  Printer: $target  |  Printed: $($script:App.PrintedCount)"
+                            if (-not $isManualReprint -and $script:App.PrintedTicketKeys.Contains($dedupKey)) {
+                                Append-UiLog "Skipped duplicate delivery #$ticketId ($tableName) — already printed on this station (re-sending ACK)."
+                                $printRes = [PSCustomObject]@{ Success = $true; Engine = "DEDUP_ACK"; Error = "" }
                             } else {
-                                Append-UiLog "PRINT FAILED #${ticketId}: $($printRes.Error)"
+                                Append-UiLog "Printing $stationTitle KOT #$ticketId ($tableName) -> $(if ($target) { $target } else { 'NO PRINTER' })..."
+
+                                $rawBytes = $null
+                                if ($json.rawBase64) {
+                                    try { $rawBytes = [Convert]::FromBase64String([string]$json.rawBase64) } catch {}
+                                }
+                                $plainText = if ($json.plainText) { [string]$json.plainText } else { "" }
+
+                                $printRes = Invoke-StationPrint -PrinterName $target -RawBytes $rawBytes -PlainText $plainText -PrintMode $script:App.PrintMode
+                                if ($printRes.Success) {
+                                    if (-not $isManualReprint) {
+                                        [void]$script:App.PrintedTicketKeys.Add($dedupKey)
+                                    }
+                                    $script:App.PrintedCount++
+                                    Append-UiLog "PRINTED OK #$ticketId on '$target' via $($printRes.Engine) (Total: $($script:App.PrintedCount))"
+                                    Set-StatusBanner -State "ok" `
+                                        -TitleText "ONLINE - $stationTitle PRINTER READY" `
+                                        -SubText "Hub: $activeHubUrl  |  Printer: $target  |  Printed: $($script:App.PrintedCount)"
+                                } else {
+                                    Append-UiLog "PRINT FAILED #${ticketId}: $($printRes.Error)"
+                                }
                             }
 
                             # Send print ACK back to Central Hub

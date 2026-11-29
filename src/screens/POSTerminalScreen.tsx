@@ -61,14 +61,17 @@ import { calculateOrderDiscount } from '../utils/discountCalculator';
 import { resolveMenuImageUri } from '../utils/menuImage';
 import { findTableReservation, getReservationTableCount, isGroupReservation } from '../utils/reservationHelpers';
 
-function createInvoicePayload(data: Omit<Invoice, 'id' | 'timePlaced' | 'timeSettled'>): Invoice {
+function createInvoicePayload(
+  data: Omit<Invoice, 'id' | 'timePlaced' | 'timeSettled'> & { ownerKey?: string }
+): Invoice {
   const now = Date.now();
+  const { ownerKey, ...rest } = data;
   const allocated = useRestaurantStore.getState().allocateNextInvoiceSeq({
-    tableId: data.tableId,
+    tableId: ownerKey || rest.tableId,
     isPendingBill: false,
   });
   return {
-    ...data,
+    ...rest,
     id: allocated.id,
     invoiceSeq: allocated.seq,
     dailyInvoiceNumber: allocated.dailyInvoiceNumber,
@@ -345,6 +348,10 @@ export default function POSTerminalScreen({
   const [editingNoteItem, setEditingNoteItem] = useState<OrderItem | null>(null);
   const [noteDraft, setNoteDraft] = useState('');
   const [variantNoteDraft, setVariantNoteDraft] = useState('');
+  const isSendingKotRef = useRef<boolean>(false);
+  const isFlushingKotOutboxRef = useRef<boolean>(false);
+  const [activeDeliverySessionId, setActiveDeliverySessionId] = useState<string | null>(null);
+  const [pendingOutboxCount, setPendingOutboxCount] = useState<number>(0);
 
   const ITEM_NOTE_PRESETS = [
     'Less Spicy',
@@ -757,6 +764,7 @@ export default function POSTerminalScreen({
     setSelectedTableId(tId);
     setOrderType('dine-in');
     setActiveTakeawayPendingId(null);
+    setActiveDeliverySessionId(null);
     setTakeawayCustomerName('');
     setTakeawayNameError(false);
     setTableModalVisible(false);
@@ -1471,6 +1479,7 @@ export default function POSTerminalScreen({
     setExtraChargeReason('');
     setExtraChargeExpanded(false);
     setActiveTakeawayPendingId(null);
+    setActiveDeliverySessionId(null);
     setTakeawayCustomerName('');
     setTakeawayNameError(false);
     setSelectedServer('');
@@ -1686,27 +1695,121 @@ export default function POSTerminalScreen({
     return { addedKotItems, minusKotItems, hasPriorSentOrder };
   };
 
-  const dispatchDirectKotPrint = async (ticketPayload: any, forceReprint = false) => {
+  // Durable Non-Blocking POS KOT Outbox (guarantees zero POS freeze & zero missed KOTs across router drops)
+  const POS_KOT_OUTBOX_KEY = '@sultan_pos_kot_outbox_v1';
+
+  const readPosKotOutbox = (): any[] => {
+    if (Platform.OS !== 'web' || typeof window === 'undefined' || !window.localStorage) return [];
     try {
-      const base = getActiveServerHttpUrl().replace(/\/+$/, '');
-      if (!base || !ticketPayload) return;
-      await fetch(`${base}/api/print/kot`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          ticket: ticketPayload,
-          station: 'all',
-          forceReprint,
-        }),
-      });
+      const raw = window.localStorage.getItem(POS_KOT_OUTBOX_KEY);
+      if (!raw) return [];
+      const arr = JSON.parse(raw);
+      return Array.isArray(arr) ? arr.filter((x) => x && x.clientRequestId && Date.now() - Number(x.createdAt || 0) < 4 * 60 * 60 * 1000) : [];
+    } catch {
+      return [];
+    }
+  };
+
+  const writePosKotOutbox = (jobs: any[]) => {
+    const clean = (jobs || []).slice(-60);
+    setPendingOutboxCount(clean.length);
+    if (Platform.OS !== 'web' || typeof window === 'undefined' || !window.localStorage) return;
+    try {
+      window.localStorage.setItem(POS_KOT_OUTBOX_KEY, JSON.stringify(clean));
     } catch { }
   };
 
-  const syncCartDeltasToKitchenAndTable = (targetId: string, targetName: string, serverLabel: string) => {
+  const flushPosKotOutbox = async () => {
+    if (isFlushingKotOutboxRef.current) return;
+    const queue = readPosKotOutbox();
+    if (queue.length === 0) {
+      setPendingOutboxCount(0);
+      return;
+    }
+    isFlushingKotOutboxRef.current = true;
+    try {
+      const base = getActiveServerHttpUrl().replace(/\/+$/, '');
+      if (!base) return;
+      const remaining: any[] = [];
+      for (const job of queue) {
+        try {
+          const ctrl = new AbortController();
+          const tmr = setTimeout(() => ctrl.abort(), 3800);
+          const res = await fetch(`${base}/api/pos/send-kot`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(job),
+            signal: ctrl.signal,
+          });
+          clearTimeout(tmr);
+          if (res.ok) {
+            const resp = await res.json();
+            if (resp && resp.success) {
+              const authSeq = Number(resp.orderSeq || 0);
+              const tId = job.ticket?.id;
+              if (tId) {
+                useRestaurantStore.setState((s) => ({
+                  tickets: (s.tickets || []).map((tk) =>
+                    tk && tk.id === tId
+                      ? {
+                        ...tk,
+                        ...(resp.ticket ? resp.ticket : {}),
+                        unifiedOrderSeq: authSeq || tk.unifiedOrderSeq,
+                        kotDelivery: {
+                          ...(tk.kotDelivery || {}),
+                          ...(resp.kotDelivery || {}),
+                          serverAckAt: Date.now(),
+                        },
+                      }
+                      : tk
+                  ),
+                  ...(resp.invoiceSequenceState ? { invoiceSequenceState: resp.invoiceSequenceState } : {}),
+                }));
+              }
+              continue; // Successfully ACKed by Master Server -> remove from outbox!
+            }
+          }
+          remaining.push(job);
+        } catch {
+          remaining.push(job);
+        }
+      }
+      writePosKotOutbox(remaining);
+    } finally {
+      isFlushingKotOutboxRef.current = false;
+    }
+  };
+
+  useEffect(() => {
+    setPendingOutboxCount(readPosKotOutbox().length);
+    flushPosKotOutbox();
+    const timer = setInterval(() => {
+      flushPosKotOutbox();
+    }, 2500);
+    const onOnline = () => flushPosKotOutbox();
+    if (Platform.OS === 'web' && typeof window !== 'undefined') {
+      window.addEventListener('online', onOnline);
+    }
+    return () => {
+      clearInterval(timer);
+      if (Platform.OS === 'web' && typeof window !== 'undefined') {
+        window.removeEventListener('online', onOnline);
+      }
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const syncCartDeltasToKitchenAndTable = (
+    targetId: string,
+    targetName: string,
+    serverLabel: string,
+    unifiedOrderSeq: number
+  ) => {
     const { addedKotItems, minusKotItems, hasPriorSentOrder } = buildCartDeltas();
-    const isTableTarget = Boolean(targetId && targetId !== 'takeaway' && targetId !== 'delivery' && !targetId.startsWith('TW-'));
+    const isTableTarget = Boolean(targetId && targetId !== 'takeaway' && targetId !== 'delivery' && !targetId.startsWith('TW-') && !targetId.startsWith('ORD-'));
     const canSendKds = systemSettings.autoSendKdsOnOrder !== false && systemSettings.enableKdsModule !== false;
 
+    let cancelTicketPayload: any = null;
     if (minusKotItems.length > 0) {
       if (isTableTarget) {
         reconcileTableCartItems(
@@ -1717,8 +1820,8 @@ export default function POSTerminalScreen({
         );
       }
       if (canSendKds) {
-        const cancelTicket = {
-          id: `CANCEL-${Math.floor(Math.random() * 9000) + 1000}`,
+        cancelTicketPayload = {
+          id: `CANCEL-${unifiedOrderSeq || Math.floor(Math.random() * 9000) + 1000}-${Date.now().toString().slice(-4)}`,
           tableId: targetId,
           tableName: targetName,
           server: serverLabel,
@@ -1726,6 +1829,7 @@ export default function POSTerminalScreen({
           status: 'pending',
           isMinusKot: true,
           kotType: 'MINUS',
+          unifiedOrderSeq,
           notes: orderNotes.trim() ? `CANCEL / MINUS • ${orderNotes.trim()}` : 'CANCELLED / MINUS ITEM FROM BILL',
           items: minusKotItems.map((m) => ({
             id: m.item.id,
@@ -1738,11 +1842,10 @@ export default function POSTerminalScreen({
             itemStatus: 'pending',
           })),
         };
-        dispatchDirectKotPrint(cancelTicket, true);
       }
     }
 
-    let createdTicketId: string | undefined;
+    let createdTicket: typeof tickets[0] | undefined;
     if (addedKotItems.length > 0 && canSendKds) {
       placeOrder(
         targetId,
@@ -1751,12 +1854,12 @@ export default function POSTerminalScreen({
         hasPriorSentOrder,
         undefined,
         orderNotes.trim() || undefined,
-        targetName
+        targetName,
+        { unifiedOrderSeq }
       );
       const latestTicket = useRestaurantStore.getState().tickets?.[0];
       if (latestTicket) {
-        createdTicketId = latestTicket.id;
-        dispatchDirectKotPrint(latestTicket, false);
+        createdTicket = latestTicket;
       }
       // Keep table.orders & billTotal aligned with exact POS cart (prevents doubling if Pending/Temp Bill was printed before Send KOT)
       if (isTableTarget) {
@@ -1764,7 +1867,14 @@ export default function POSTerminalScreen({
       }
     }
 
-    return { addedKotItems, minusKotItems, hasPriorSentOrder, createdTicketId };
+    return {
+      addedKotItems,
+      minusKotItems,
+      hasPriorSentOrder,
+      createdTicketId: createdTicket?.id,
+      createdTicket,
+      cancelTicketPayload,
+    };
   };
 
   const resolveTakeawayGuestName = () =>
@@ -1791,6 +1901,7 @@ export default function POSTerminalScreen({
     setSelectedTableId('');
     setSelectedCustomerId('');
     setActiveTakeawayPendingId(null);
+    setActiveDeliverySessionId(null);
     setTakeawayCustomerName('');
     setTakeawayNameError(false);
     setCart([]);
@@ -1934,6 +2045,7 @@ export default function POSTerminalScreen({
   const sendToKitchen = () => {
     if (!requirePosPerm('posCanSendKot', 'dispatch KOT tickets to Kitchen')) return;
     if (cart.length === 0 && loadedCart.length === 0) return;
+    if (isSendingKotRef.current) return; // Prevent rapid double-tap duplicate KOTs
     if (orderType === 'dine-in' && systemSettings.posRequireTableForDineIn !== false && !selectedTableId) {
       setTableModalVisible(true);
       return;
@@ -1951,7 +2063,20 @@ export default function POSTerminalScreen({
       }
     }
 
-    const tId = orderType === 'dine-in' ? selectedTableId : (orderType === 'takeaway' && takeawayId ? takeawayId : orderType);
+    let deliveryOwnerKey = activeDeliverySessionId;
+    if (orderType !== 'dine-in' && orderType !== 'takeaway' && !deliveryOwnerKey) {
+      deliveryOwnerKey = `ORD-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      setActiveDeliverySessionId(deliveryOwnerKey);
+    }
+
+    const ownerKey =
+      orderType === 'dine-in'
+        ? selectedTableId
+        : orderType === 'takeaway' && takeawayId
+          ? takeawayId
+          : (deliveryOwnerKey || '');
+
+    const tId = orderType === 'dine-in' ? selectedTableId : (orderType === 'takeaway' && takeawayId ? takeawayId : (deliveryOwnerKey || orderType));
     const targetTable = selectedTableId ? tables.find((t) => t.id === selectedTableId) : null;
     const targetTableName = targetTable
       ? targetTable.name
@@ -1970,6 +2095,18 @@ export default function POSTerminalScreen({
       return;
     }
 
+    isSendingKotRef.current = true;
+    setTimeout(() => {
+      isSendingKotRef.current = false;
+    }, 600);
+
+    // Unified Order / Invoice / KOT Sequence: matches the exact Invoice # that will settle later!
+    const allocatedKotSeq = useRestaurantStore.getState().allocateNextInvoiceSeq({
+      tableId: ownerKey || undefined,
+      isKot: true,
+    });
+    const unifiedSeq = allocatedKotSeq.seq;
+
     const serverLabel = selectedServer
       ? formatStaffWithExactRole(selectedServer, 'Order Taker')
       : takeawayName
@@ -1987,15 +2124,22 @@ export default function POSTerminalScreen({
       menuItems
     );
 
-    const { createdTicketId } = syncCartDeltasToKitchenAndTable(tId, targetTableName, serverLabel);
+    const { createdTicketId, createdTicket, cancelTicketPayload } = syncCartDeltasToKitchenAndTable(
+      tId,
+      targetTableName,
+      serverLabel,
+      unifiedSeq
+    );
 
+    let pendingRecord: PendingTakeawayOrder | undefined;
     if (orderType === 'takeaway' && takeawayId && takeawayName) {
       const existingTw = pendingTakeaways.find((p) => p && p.id === takeawayId);
       const nextTicketIds = Array.from(
         new Set([...(existingTw?.ticketIds || []), ...(createdTicketId ? [createdTicketId] : [])])
       );
-      const pendingRecord: PendingTakeawayOrder = {
+      pendingRecord = {
         id: takeawayId,
+        orderSeq: unifiedSeq,
         customerName: takeawayName,
         customerPhone: selectedCustomerObj?.phone || existingTw?.customerPhone,
         customerId: selectedCustomerObj?.id || existingTw?.customerId,
@@ -2013,21 +2157,32 @@ export default function POSTerminalScreen({
         status: existingTw?.isBillPrinted ? 'billed' : 'kot_pending',
         hasKotSent: true,
         isBillPrinted: Boolean(existingTw?.isBillPrinted),
-        pendingBillId: existingTw?.pendingBillId,
+        pendingBillId: existingTw?.pendingBillId || `INV-${unifiedSeq}`,
         ticketIds: nextTicketIds,
         createdAt: existingTw?.createdAt || Date.now(),
         updatedAt: Date.now(),
       };
       upsertPendingTakeaway(pendingRecord);
-      postPosAtomicEndpoint('/api/pos/pending-takeaway', {
-        action: 'upsert',
-        entry: pendingRecord,
-      }).catch(() => { });
     }
 
-    broadcastImmediately();
+    // Queue atomic idempotent KOT dispatch in non-blocking durable outbox (zero UI freeze, guaranteed delivery!)
+    const outboxJob = {
+      clientRequestId: `kotreq_${createdTicketId || cancelTicketPayload?.id || Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+      ownerKey,
+      requestedSeq: unifiedSeq,
+      tableId: orderType === 'dine-in' ? selectedTableId : undefined,
+      cartOrders: cart.map((i) => ({ ...i })),
+      subTotal,
+      ticket: createdTicket || null,
+      minusTicket: cancelTicketPayload || null,
+      pendingTakeaway: pendingRecord || null,
+      createdAt: Date.now(),
+    };
+    const currentOutbox = readPosKotOutbox();
+    writePosKotOutbox([...currentOutbox, outboxJob]);
+    flushPosKotOutbox();
 
-    // Sync loadedCart baseline without wiping cart (so customer bill/collection remains intact)
+    // Sync loadedCart baseline immediately without wiping cart (so customer bill/collection remains intact)
     setLoadedCart(JSON.parse(JSON.stringify(cart)));
 
     const deltaSummaryParts = [];
@@ -2039,10 +2194,10 @@ export default function POSTerminalScreen({
     }
     showKdsToast(
       orderType === 'takeaway' && takeawayName
-        ? `Takeaway Pending saved for "${takeawayName}" & KOT sent to ${stationSummary}`
+        ? `KOT #${unifiedSeq} (INV-${unifiedSeq}) sent to ${stationSummary} for "${takeawayName}"`
         : minusKotItems.length > 0 || hasPriorSentOrder
-          ? `${deltaSummaryParts.join(' / ')} KOT sent to ${stationSummary} (${targetTableName})`
-          : `Order sent to ${stationSummary} (${targetTableName}) • ⏱️ Est. Prep Time: ~${sentPrepEst.totalPrepMins} Mins`
+          ? `KOT #${unifiedSeq} (${deltaSummaryParts.join(' / ')}) sent to ${stationSummary} (${targetTableName})`
+          : `KOT #${unifiedSeq} (INV-${unifiedSeq}) sent to ${stationSummary} (${targetTableName}) • ⏱️ ~${sentPrepEst.totalPrepMins}m`
     );
   };
 
@@ -2211,9 +2366,19 @@ export default function POSTerminalScreen({
         linkedTicketsForInvoice.push(loadedTk);
       }
     }
+    if (activeDeliverySessionId) {
+      tickets.forEach((tk) => {
+        if (tk && !tk.isSettled && tk.tableId === activeDeliverySessionId) {
+          if (!linkedTicketsForInvoice.some((x) => x.id === tk.id)) linkedTicketsForInvoice.push(tk);
+        }
+      });
+    }
     const invoiceKotNumbers = extractKotNumbersFromTickets(linkedTicketsForInvoice);
+    const settlementOwnerKey =
+      selectedTableObj?.id || settledPendingTwId || activeDeliverySessionId || undefined;
 
     const invoice = createInvoicePayload({
+      ownerKey: settlementOwnerKey,
       orderType,
       kotNumbers: invoiceKotNumbers.length > 0 ? invoiceKotNumbers : undefined,
       server: orderCreator,
@@ -2243,6 +2408,9 @@ export default function POSTerminalScreen({
     }
     if (targetTableId) {
       clearTableTickets(targetTableId, { isSettlementCleanup: true });
+    }
+    if (activeDeliverySessionId) {
+      clearTableTickets(activeDeliverySessionId, { isSettlementCleanup: true });
     }
     if (settledPendingTwId) {
       settlePendingTakeaway(settledPendingTwId, invoice.id);
@@ -2325,6 +2493,7 @@ export default function POSTerminalScreen({
     setExtraChargeReason('');
     setExtraChargeExpanded(false);
     setActiveTakeawayPendingId(null);
+    setActiveDeliverySessionId(null);
     setTakeawayCustomerName('');
     setTakeawayNameError(false);
     setCheckoutModalVisible(false);
@@ -2375,7 +2544,14 @@ export default function POSTerminalScreen({
           ? 'Table'
           : orderType.toUpperCase();
 
-    const seqOwnerKey = selectedTableId || (orderType === 'takeaway' && takeawayId ? takeawayId : undefined);
+    let deliveryKey = activeDeliverySessionId;
+    if (!selectedTableId && orderType !== 'takeaway' && !deliveryKey) {
+      deliveryKey = `ORD-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      setActiveDeliverySessionId(deliveryKey);
+    }
+
+    const seqOwnerKey =
+      selectedTableId || (orderType === 'takeaway' && takeawayId ? takeawayId : (deliveryKey || undefined));
     const pendingSeq = useRestaurantStore.getState().allocateNextInvoiceSeq({
       tableId: seqOwnerKey,
       isPendingBill: true,
@@ -2467,6 +2643,7 @@ export default function POSTerminalScreen({
       const existingTw = pendingTakeaways.find((p) => p && p.id === takeawayId);
       const pendingRecord: PendingTakeawayOrder = {
         id: takeawayId,
+        orderSeq: pendingSeq.seq,
         customerName: takeawayName,
         customerPhone: selectedCustomerObj?.phone || existingTw?.customerPhone,
         customerId: selectedCustomerObj?.id || existingTw?.customerId,
@@ -2755,6 +2932,22 @@ export default function POSTerminalScreen({
 
         {/* Right: Essential Quick Actions */}
         <View style={styles.topBarRight}>
+          {pendingOutboxCount > 0 && (
+            <TouchableOpacity
+              style={[
+                styles.topActionBtn,
+                { backgroundColor: 'rgba(245, 158, 11, 0.35)', borderColor: '#FBBF24' },
+              ]}
+              onPress={flushPosKotOutbox}
+            >
+              <Ionicons name="cloud-upload-outline" size={15} color="#FDE68A" />
+              {!isMobile && (
+                <Text style={[styles.topActionText, { color: '#FDE68A' }]}>
+                  Syncing {pendingOutboxCount} KOT...
+                </Text>
+              )}
+            </TouchableOpacity>
+          )}
           {/* Takeaway Pending Bills & KOTs (Always 1-Tap Accessible) */}
           <TouchableOpacity
             style={[
@@ -4542,9 +4735,89 @@ export default function POSTerminalScreen({
                               {isServed ? 'DISPATCHED / SERVED' : (t.status || 'pending').toUpperCase()}
                             </Text>
                           </View>
-                          <Text style={{ fontSize: 13, fontWeight: '700', color: '#64748B' }}>
-                            Ticket #{t.id.slice(-5)}{t.timePlaced ? ` • 🕒 ${formatOrderClockTime(t.timePlaced)}` : ''}
+                          <Text style={{ fontSize: 13, fontWeight: '800', color: '#334155' }}>
+                            {t.unifiedOrderSeq || t.kitchenKotSeq || t.juiceKotSeq
+                              ? `KOT / INV #${t.unifiedOrderSeq || t.kitchenKotSeq || t.juiceKotSeq}`
+                              : `Ticket #${t.id.slice(-5)}`}
+                            {t.timePlaced ? ` • 🕒 ${formatOrderClockTime(t.timePlaced)}` : ''}
                           </Text>
+                          {(() => {
+                            const hasM = (t.items || []).some((it) => (it.station || 'main') === 'main');
+                            const hasJ = (t.items || []).some((it) => it.station === 'juice');
+                            const dMain = t.kotDelivery?.main;
+                            const dJuice = t.kotDelivery?.juice;
+                            const srvAck = Boolean(t.kotDelivery?.serverAckAt || t.unifiedOrderSeq || t.kitchenKotSeq || t.juiceKotSeq);
+                            return (
+                              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                                <View
+                                  style={{
+                                    backgroundColor: srvAck ? '#ECFDF5' : '#FEF3C7',
+                                    borderWidth: 1,
+                                    borderColor: srvAck ? '#6EE7B7' : '#FCD34D',
+                                    paddingHorizontal: 7,
+                                    paddingVertical: 2,
+                                    borderRadius: 6,
+                                  }}
+                                >
+                                  <Text style={{ fontSize: 11, fontWeight: '800', color: srvAck ? '#047857' : '#B45309' }}>
+                                    {srvAck ? '📡 Server OK ✓' : '⏳ Sending...'}
+                                  </Text>
+                                </View>
+                                {hasM && (
+                                  <View
+                                    style={{
+                                      backgroundColor: dMain?.status === 'printed' ? '#DCFCE7' : dMain?.status === 'retrying' ? '#FEE2E2' : '#EFF6FF',
+                                      borderWidth: 1,
+                                      borderColor: dMain?.status === 'printed' ? '#4ADE80' : dMain?.status === 'retrying' ? '#FCA5A5' : '#BFDBFE',
+                                      paddingHorizontal: 7,
+                                      paddingVertical: 2,
+                                      borderRadius: 6,
+                                    }}
+                                  >
+                                    <Text
+                                      style={{
+                                        fontSize: 11,
+                                        fontWeight: '800',
+                                        color: dMain?.status === 'printed' ? '#15803D' : dMain?.status === 'retrying' ? '#B91C1C' : '#1D4ED8',
+                                      }}
+                                    >
+                                      {dMain?.status === 'printed'
+                                        ? '🍳 Kitchen Printed ✓'
+                                        : dMain?.status === 'retrying'
+                                          ? '⚠️ Kitchen Retry'
+                                          : '⏳ Kitchen Queued'}
+                                    </Text>
+                                  </View>
+                                )}
+                                {hasJ && (
+                                  <View
+                                    style={{
+                                      backgroundColor: dJuice?.status === 'printed' ? '#DCFCE7' : dJuice?.status === 'retrying' ? '#FEE2E2' : '#EFF6FF',
+                                      borderWidth: 1,
+                                      borderColor: dJuice?.status === 'printed' ? '#4ADE80' : dJuice?.status === 'retrying' ? '#FCA5A5' : '#BFDBFE',
+                                      paddingHorizontal: 7,
+                                      paddingVertical: 2,
+                                      borderRadius: 6,
+                                    }}
+                                  >
+                                    <Text
+                                      style={{
+                                        fontSize: 11,
+                                        fontWeight: '800',
+                                        color: dJuice?.status === 'printed' ? '#15803D' : dJuice?.status === 'retrying' ? '#B91C1C' : '#1D4ED8',
+                                      }}
+                                    >
+                                      {dJuice?.status === 'printed'
+                                        ? '🍹 Juice Printed ✓'
+                                        : dJuice?.status === 'retrying'
+                                          ? '⚠️ Juice Retry'
+                                          : '⏳ Juice Queued'}
+                                    </Text>
+                                  </View>
+                                )}
+                              </View>
+                            );
+                          })()}
                           {!hidePrices && (
                             <Text style={{ fontSize: 16, fontWeight: '900', color: '#52141C' }}>
                               • Rs. {tSub.toLocaleString()}

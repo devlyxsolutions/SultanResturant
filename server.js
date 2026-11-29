@@ -3273,13 +3273,11 @@ try {
 
 function pruneStalePendingSeqs() {
   if (!serverState.invoiceSequenceState || !serverState.invoiceSequenceState.pendingByTableId) return;
-  const liveStatusById = new Map((serverState.tables || []).filter(Boolean).map(tbl => [tbl.id, tbl.status]));
-  for (const pTableId of Object.keys(serverState.invoiceSequenceState.pendingByTableId)) {
-    const st = liveStatusById.get(pTableId);
-    if (!st || st === 'available') {
-      delete serverState.invoiceSequenceState.pendingByTableId[pTableId];
-    }
-  }
+  const dayStartAt = getEffectiveOperationalDayStartAt();
+  serverState.invoiceSequenceState.pendingByTableId = sanitizeServerPendingByTableMap(
+    serverState.invoiceSequenceState.pendingByTableId,
+    dayStartAt
+  );
 }
 
 function recordSettledTicketId(ticketId) {
@@ -3546,6 +3544,11 @@ if (Array.isArray(serverState.roles) && serverState.roles.length > 0) {
 //   - Juice Bar slips NEVER leak onto the Kitchen printer!
 // -------------------------------------------------------------
 const serverAutoPrintedTicketIds = new Set(); // Stores station-scoped keys: "main:KOT-1234", "juice:KOT-1234"
+if (Array.isArray(serverState.printedKotDedupKeys)) {
+  for (const k of serverState.printedKotDedupKeys) {
+    if (typeof k === 'string' && k) serverAutoPrintedTicketIds.add(k);
+  }
+}
 if (Array.isArray(serverState.tickets)) {
   for (const t of serverState.tickets) {
     if (t && t.id) {
@@ -3554,6 +3557,16 @@ if (Array.isArray(serverState.tickets)) {
       serverAutoPrintedTicketIds.add(`juice:${idStr}`);
     }
   }
+}
+
+function recordPrintedKotDedupKey(dedupKey) {
+  if (!dedupKey) return;
+  serverAutoPrintedTicketIds.add(dedupKey);
+  if (serverAutoPrintedTicketIds.size > 3000) {
+    const firstKey = serverAutoPrintedTicketIds.values().next().value;
+    serverAutoPrintedTicketIds.delete(firstKey);
+  }
+  serverState.printedKotDedupKeys = Array.from(serverAutoPrintedTicketIds).slice(-1500);
 }
 
 function isAutoRouteBeveragesEnabled() {
@@ -3580,7 +3593,6 @@ function getStationPrinterConfig(station) {
   };
 }
 
-// Remote Print Agent Hub (for Kitchen PC & Juice Bar PC running SultanPrintAgent)
 // Remote Print Agent Hub (Strict Workstation Isolation: 3rd Floor Main Kitchen vs Ground Floor Juice Bar)
 function normalizeLanIp(rawIp) {
   const s = String(rawIp || '').trim();
@@ -3589,51 +3601,19 @@ function normalizeLanIp(rawIp) {
 
 const SERVER_OWN_IPS = new Set(['127.0.0.1', '::1', 'localhost', getServerLanIp()]);
 
-// Persistent IP -> Station map so each physical workstation is strictly locked to its own station ('main' vs 'juice')
-// Pre-seeded with verified workstation IPs:
-//   - 192.168.1.125 (DESKTOP-FOH32OM) = 3rd Floor Main Kitchen KDS Workstation ('main')
-//   - 192.168.1.194                   = Ground Floor Juice Bar KDS Workstation ('juice')
-if (!serverState.workstationStationByIp || typeof serverState.workstationStationByIp !== 'object') {
-  serverState.workstationStationByIp = {};
-}
-if (!serverState.workstationStationByIp['192.168.1.125']) {
-  serverState.workstationStationByIp['192.168.1.125'] = 'main';
-}
-if (!serverState.workstationStationByIp['192.168.1.194']) {
-  serverState.workstationStationByIp['192.168.1.194'] = 'juice';
+// Strictly resolve Print Agent station by physical PC Name (immune to router DHCP IP changes!)
+// and the agent's own configured STATION parameter — NEVER by browser KDS tab visits or DHCP IPs!
+function registerWorkstationStationIp(_rawIp, _station) {
+  // No-op: browser page visits must NEVER alter physical Print Agent station routing
 }
 
-function registerWorkstationStationIp(rawIp, station) {
-  const ip = normalizeLanIp(rawIp);
-  if (!ip || SERVER_OWN_IPS.has(ip)) return;
-  if (station !== 'main' && station !== 'juice') return;
-  if (!serverState.workstationStationByIp || typeof serverState.workstationStationByIp !== 'object') {
-    serverState.workstationStationByIp = {};
-  }
-  if (serverState.workstationStationByIp[ip] !== station) {
-    serverState.workstationStationByIp[ip] = station;
-    console.log(`[Sultan Hub Station-Bind] Bound workstation IP ${ip} strictly to station: ${station.toUpperCase()}`);
-    // If an agent from this IP was previously registered under the other station, migrate it immediately
-    const otherStation = station === 'main' ? 'juice' : 'main';
-    const otherAgent = connectedPrintAgents[otherStation];
-    if (otherAgent && normalizeLanIp(otherAgent.ip) === ip) {
-      connectedPrintAgents[station] = { ...otherAgent, station, directMain: station === 'main' };
-      connectedPrintAgents[otherStation] = null;
-      if (serverState.lastKnownPrintAgents) {
-        serverState.lastKnownPrintAgents[station] = connectedPrintAgents[station];
-        delete serverState.lastKnownPrintAgents[otherStation];
-      }
-    }
-  }
-}
-
-function resolveAgentStation(requestedStation, rawIp, pcName) {
-  const ip = normalizeLanIp(rawIp);
-  if (ip && serverState.workstationStationByIp && serverState.workstationStationByIp[ip]) {
-    return serverState.workstationStationByIp[ip];
-  }
-  if (String(pcName || '').toUpperCase() === 'DESKTOP-FOH32OM') {
+function resolveAgentStation(requestedStation, _rawIp, pcName) {
+  const upperPc = String(pcName || '').trim().toUpperCase();
+  if (upperPc === 'DESKTOP-FOH32OM') {
     return 'main';
+  }
+  if (upperPc === 'DESKTOP-FNAF4RJ') {
+    return 'juice';
   }
   return requestedStation === 'main' ? 'main' : 'juice';
 }
@@ -3642,22 +3622,77 @@ function resolveAgentStation(requestedStation, rawIp, pcName) {
 const initMainAgent = (serverState.lastKnownPrintAgents && serverState.lastKnownPrintAgents.main) || null;
 const initJuiceAgent = (serverState.lastKnownPrintAgents && serverState.lastKnownPrintAgents.juice) || null;
 const connectedPrintAgents = {
-  main: (serverState.lastKnownPrintAgents && serverState.lastKnownPrintAgents.main) || null,
-  juice: (serverState.lastKnownPrintAgents && serverState.lastKnownPrintAgents.juice) || null,
-  main: initMainAgent,
-  juice: (initJuiceAgent && normalizeLanIp(initJuiceAgent.ip) !== '192.168.1.125' && String(initJuiceAgent.pcName || '').toUpperCase() !== 'DESKTOP-FOH32OM')
+  main: (initMainAgent && String(initMainAgent.pcName || '').toUpperCase() !== 'DESKTOP-FNAF4RJ') ? initMainAgent : null,
+  juice: (initJuiceAgent && String(initJuiceAgent.pcName || '').toUpperCase() !== 'DESKTOP-FOH32OM')
     ? initJuiceAgent
     : null,
 };
-if (!connectedPrintAgents.main && initJuiceAgent && (normalizeLanIp(initJuiceAgent.ip) === '192.168.1.125' || String(initJuiceAgent.pcName || '').toUpperCase() === 'DESKTOP-FOH32OM')) {
+if (!connectedPrintAgents.main && initJuiceAgent && String(initJuiceAgent.pcName || '').toUpperCase() === 'DESKTOP-FOH32OM') {
   connectedPrintAgents.main = { ...initJuiceAgent, station: 'main', directMain: true };
 }
 
+const REMOTE_JOB_TTL_MS = 2 * 60 * 60 * 1000; // 2 hours durable queue retention across router outages
+const REMOTE_JOB_LEASE_MS = 30 * 1000; // 30s in-flight lease before auto-retrying un-ACKed print packet
+const AGENT_ONLINE_TIMEOUT_MS = 180 * 1000; // 3 minutes tolerance for long-poll + WMI printer scan + network jitter
+
 const remotePrintQueues = { main: [], juice: [] };
+if (serverState.pendingPrintJobs && typeof serverState.pendingPrintJobs === 'object') {
+  const bootNow = Date.now();
+  for (const st of ['main', 'juice']) {
+    const saved = Array.isArray(serverState.pendingPrintJobs[st]) ? serverState.pendingPrintJobs[st] : [];
+    remotePrintQueues[st] = saved
+      .filter((j) => j && j.jobId && bootNow - Number(j.createdAt || 0) < REMOTE_JOB_TTL_MS)
+      .map((j) => ({ ...j, status: 'queued', inFlightAt: 0 }));
+  }
+}
 const longPollWaiters = { main: [], juice: [] };
 const pendingAgentAcks = new Map(); // jobId -> { resolve, timer }
-const REMOTE_JOB_TTL_MS = 10 * 60 * 1000; // 10 mins max queue retention
-const AGENT_ONLINE_TIMEOUT_MS = 180 * 1000; // 3 minutes tolerance for long-poll + WMI printer scan + network jitter
+
+function syncPendingPrintJobsToState() {
+  serverState.pendingPrintJobs = {
+    main: (remotePrintQueues.main || []).slice(-50),
+    juice: (remotePrintQueues.juice || []).slice(-50),
+  };
+}
+
+function updateTicketKotDelivery(ticketId, station, patch) {
+  if (!ticketId || (station !== 'main' && station !== 'juice')) return null;
+  if (!Array.isArray(serverState.tickets)) return null;
+  const idx = serverState.tickets.findIndex((t) => t && String(t.id) === String(ticketId));
+  if (idx < 0) return null;
+  const tk = serverState.tickets[idx];
+  const prevDelivery = tk.kotDelivery && typeof tk.kotDelivery === 'object' ? tk.kotDelivery : {};
+  const prevStation = prevDelivery[station] && typeof prevDelivery[station] === 'object' ? prevDelivery[station] : {};
+  const updatedDelivery = {
+    ...prevDelivery,
+    serverAckAt: prevDelivery.serverAckAt || Date.now(),
+    [station]: {
+      ...prevStation,
+      ...patch,
+      updatedAt: Date.now(),
+    },
+  };
+  serverState.tickets[idx] = {
+    ...tk,
+    kotDelivery: updatedDelivery,
+  };
+  broadcastToClients({
+    type: 'KOT_DELIVERY_UPDATE',
+    ticketId: String(ticketId),
+    station,
+    kotDelivery: updatedDelivery,
+    timestamp: Date.now(),
+  });
+  return updatedDelivery;
+}
+
+function hasStationKotAlreadyQueuedOrPrinted(station, ticketId) {
+  if (!ticketId) return false;
+  const dedupKey = `${station}:${String(ticketId)}`;
+  if (serverAutoPrintedTicketIds.has(dedupKey)) return true;
+  const q = remotePrintQueues[station] || [];
+  return q.some((j) => j && j.dedupKey === dedupKey);
+}
 
 function touchPrintAgentHeartbeat(station) {
   if (connectedPrintAgents[station]) {
@@ -3677,23 +3712,47 @@ function isPrintAgentOnline(station) {
   return !!(info && (Date.now() - info.lastSeen) < AGENT_ONLINE_TIMEOUT_MS);
 }
 
-function pruneExpiredRemoteJobs(station) {
+function pruneAndReclaimRemoteJobs(station) {
   const q = remotePrintQueues[station];
   if (!Array.isArray(q) || q.length === 0) return;
   const now = Date.now();
-  remotePrintQueues[station] = q.filter((j) => now - j.createdAt < REMOTE_JOB_TTL_MS).slice(-50);
+  const kept = [];
+  for (const j of q) {
+    if (!j || now - Number(j.createdAt || 0) >= REMOTE_JOB_TTL_MS) continue;
+    if (j.status === 'in_flight' && now - Number(j.inFlightAt || 0) >= REMOTE_JOB_LEASE_MS) {
+      j.status = 'queued';
+      j.inFlightAt = 0;
+    }
+    kept.push(j);
+  }
+  remotePrintQueues[station] = kept.slice(-50);
+}
+const pruneExpiredRemoteJobs = pruneAndReclaimRemoteJobs;
+
+function leaseNextReadyRemoteJob(station) {
+  pruneAndReclaimRemoteJobs(station);
+  const q = remotePrintQueues[station];
+  if (!Array.isArray(q) || q.length === 0) return null;
+  const now = Date.now();
+  const job = q.find((j) => j && j.status === 'queued' && now >= Number(j.nextRetryAt || 0));
+  if (!job) return null;
+  job.status = 'in_flight';
+  job.inFlightAt = now;
+  job.attempts = Number(job.attempts || 0) + 1;
+  updateTicketKotDelivery(job.ticketId, station, { status: 'sent_to_agent' });
+  return job;
 }
 
 function deliverNextRemoteJobToWaiter(station) {
-  pruneExpiredRemoteJobs(station);
-  const q = remotePrintQueues[station];
   const waiters = longPollWaiters[station];
-  if (!q || q.length === 0 || !waiters || waiters.length === 0) return false;
+  if (!waiters || waiters.length === 0) return false;
+  const job = leaseNextReadyRemoteJob(station);
+  if (!job) return false;
 
-  const job = q.shift();
   const waiter = waiters.shift();
   if (!waiter) {
-    q.unshift(job);
+    job.status = 'queued';
+    job.inFlightAt = 0;
     return false;
   }
   clearTimeout(waiter.timer);
@@ -3714,26 +3773,63 @@ function deliverNextRemoteJobToWaiter(station) {
     }));
     return true;
   } catch (_) {
-    q.unshift(job);
+    job.status = 'queued';
+    job.inFlightAt = 0;
     return false;
   }
 }
 
-function enqueueRemoteAgentPrintJob(station, ticket, buffer, overridePrinterName) {
-  pruneExpiredRemoteJobs(station);
+// Watchdog: every 5 seconds, reclaim un-ACKed in-flight KOT print jobs whose router packet dropped and push immediately
+setInterval(() => {
+  for (const st of ['main', 'juice']) {
+    pruneAndReclaimRemoteJobs(st);
+    deliverNextRemoteJobToWaiter(st);
+  }
+}, 5000);
+
+function enqueueRemoteAgentPrintJob(station, ticket, buffer, overridePrinterName, isForceReprint = false) {
+  pruneAndReclaimRemoteJobs(station);
   const cfg = getStationPrinterConfig(station);
-  const jobId = `job_${station}_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+  const tIdStr = String(ticket.id || 'KOT');
+  const dedupKey = isForceReprint ? `reprint_${station}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}` : `${station}:${tIdStr}`;
+
+  if (!isForceReprint) {
+    const existingQueued = (remotePrintQueues[station] || []).find((j) => j && j.dedupKey === dedupKey);
+    if (existingQueued) {
+      deliverNextRemoteJobToWaiter(station);
+      return existingQueued;
+    }
+    if (serverAutoPrintedTicketIds.has(dedupKey)) {
+      return {
+        jobId: `already_${dedupKey}`,
+        dedupKey,
+        alreadyPrinted: true,
+        ticketId: tIdStr,
+        station,
+      };
+    }
+  }
+
+  const jobPrefix = isForceReprint ? 'reprint' : 'job';
+  const jobId = `${jobPrefix}_${station}_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
   const plainText = (printerHelper && typeof printerHelper.buildPlainTextKot === 'function')
     ? (printerHelper.buildPlainTextKot(ticket, station) || '')
     : '';
   const job = {
     jobId,
-    ticketId: String(ticket.id || 'KOT'),
+    dedupKey,
+    isReprint: Boolean(isForceReprint),
+    ticketId: tIdStr,
+    orderSeq: Number(ticket.unifiedOrderSeq || 0) || undefined,
     tableName: String(ticket.tableName || ticket.tableId || 'Takeaway'),
     station,
     printerName: overridePrinterName || cfg.printerName || 'AUTO',
     rawBase64: buffer.toString('base64'),
     plainText,
+    status: 'queued',
+    inFlightAt: 0,
+    nextRetryAt: 0,
+    attempts: 0,
     createdAt: Date.now(),
   };
 
@@ -3742,8 +3838,10 @@ function enqueueRemoteAgentPrintJob(station, ticket, buffer, overridePrinterName
   if (remotePrintQueues[station].length > 50) {
     remotePrintQueues[station].shift();
   }
+  syncPendingPrintJobsToState();
+  updateTicketKotDelivery(tIdStr, station, { status: 'queued', error: undefined });
 
-  console.log(`[Sultan Hub Print-Agent] Queued ${station.toUpperCase()} KOT #${job.ticketId} (${job.tableName}) for remote Print Agent [${jobId}] (agent ${isPrintAgentOnline(station) ? 'ONLINE' : 'OFFLINE'})`);
+  console.log(`[Sultan Hub Print-Agent] Queued ${station.toUpperCase()} KOT #${job.orderSeq || job.ticketId} (${job.tableName}) for remote Print Agent [${jobId}] (agent ${isPrintAgentOnline(station) ? 'ONLINE' : 'OFFLINE'})`);
   deliverNextRemoteJobToWaiter(station);
   return job;
 }
@@ -3754,14 +3852,12 @@ function dispatchStationPrint(ticket, station, options = {}) {
     return Promise.resolve({ success: false, error: 'Printer helper not available', station: targetStation });
   }
 
-  // Normalize stations first so beverage items NEVER stay on 'main'
-  // Normalize stations first and strictly filter items so 'main' NEVER contains Juice Bar items and 'juice' NEVER contains Kitchen items!
+  // Strictly normalize against menu catalog so 'main' NEVER contains Juice Bar items and 'juice' NEVER contains Kitchen items!
   const ticketClone = {
     ...ticket,
     items: Array.isArray(ticket.items) ? ticket.items.map((it) => ({ ...it })) : [],
   };
   if (typeof printerHelper.normalizeTicketStations === 'function') {
-    printerHelper.normalizeTicketStations(ticketClone, serverState.menuItems || [], isAutoRouteBeveragesEnabled());
     printerHelper.normalizeTicketStations(ticketClone, serverState.menuItems || [], true);
   }
   ticketClone.items = ticketClone.items.filter((it) => {
@@ -3791,10 +3887,19 @@ function dispatchStationPrint(ticket, station, options = {}) {
     });
   }
 
-  // Mode 1: Remote Station Print Agent (Kitchen PC & Juice Bar PC running SultanPrintAgent)
+  // Mode 1: Remote Station Print Agent (3rd Floor Kitchen PC & Ground Juice Bar PC running SultanPrintAgent)
   if (cfg.mode === 'agent') {
     const agentOnline = isPrintAgentOnline(targetStation);
-    const job = enqueueRemoteAgentPrintJob(targetStation, ticketClone, buffer, options.printerName);
+    const job = enqueueRemoteAgentPrintJob(targetStation, ticketClone, buffer, options.printerName, Boolean(options.forceReprint));
+    if (job && job.alreadyPrinted) {
+      return Promise.resolve({
+        success: true,
+        skipped: true,
+        reason: 'Already printed and ACKed by station agent',
+        station: targetStation,
+        ticketId: ticketClone.id,
+      });
+    }
 
     if (!options.waitForAck) {
       return Promise.resolve({
@@ -3817,8 +3922,8 @@ function dispatchStationPrint(ticket, station, options = {}) {
         station: targetStation,
         ticketId: ticketClone.id,
         error: targetStation === 'juice'
-          ? 'Juice Bar PC Print Agent is offline. Please run Start-JuiceBar-Printer.bat on the Juice Bar PC.'
-          : 'Kitchen PC Print Agent is offline.',
+          ? 'Juice Bar PC Print Agent is offline — KOT safely queued and will auto-print on reconnect.'
+          : 'Kitchen PC Print Agent is offline — KOT safely queued and will auto-print on reconnect.',
       });
     }
 
@@ -3834,7 +3939,7 @@ function dispatchStationPrint(ticket, station, options = {}) {
           ticketId: ticketClone.id,
           printer: (connectedPrintAgents[targetStation] && connectedPrintAgents[targetStation].activePrinter) || 'Remote Printer',
         });
-      }, 5000);
+      }, 3500);
       pendingAgentAcks.set(job.jobId, { resolve, timer });
     });
   }
@@ -3850,16 +3955,28 @@ function dispatchStationPrint(ticket, station, options = {}) {
       });
     }
     return printerHelper.printRawBufferToNetworkTcp(buffer, cfg.host, cfg.port, ticketClone.id)
-      .then((res) => ({ ...res, station: targetStation }));
+      .then((res) => {
+        if (res && res.success && !options.forceReprint) {
+          recordPrintedKotDedupKey(`${targetStation}:${String(ticketClone.id)}`);
+          updateTicketKotDelivery(ticketClone.id, targetStation, { status: 'printed', ackAt: Date.now(), printer: cfg.host });
+        }
+        return { ...res, station: targetStation };
+      });
   }
 
-  // Mode 3: Local / Shared Windows Printer on Server PC (Default for Kitchen POS-80)
+  // Mode 3: Local / Shared Windows Printer on Server PC
   const targetWindowsPrinter = (options.printerName && options.printerName !== 'AUTO')
     ? options.printerName
     : (cfg.printerName && cfg.printerName !== 'AUTO' ? cfg.printerName : 'POS-80');
 
   return printerHelper.printRawBufferToWindows(buffer, targetWindowsPrinter, ticketClone.id)
-    .then((res) => ({ ...res, station: targetStation }));
+    .then((res) => {
+      if (res && res.success && !options.forceReprint) {
+        recordPrintedKotDedupKey(`${targetStation}:${String(ticketClone.id)}`);
+        updateTicketKotDelivery(ticketClone.id, targetStation, { status: 'printed', ackAt: Date.now(), printer: targetWindowsPrinter });
+      }
+      return { ...res, station: targetStation };
+    });
 }
 
 let isAutoPrintingTicket = false;
@@ -3869,11 +3986,10 @@ function queueAutoPrintTicket(ticket, requestedStation = 'auto') {
   if (!ticket || !ticket.id) return;
   if (!printerHelper || typeof printerHelper.normalizeTicketStations !== 'function') return;
 
-  const autoRouteBev = isAutoRouteBeveragesEnabled();
   const { hasMain, hasJuice } = printerHelper.normalizeTicketStations(
     ticket,
     serverState.menuItems || [],
-    autoRouteBev
+    true
   );
 
   const stationsToPrint = [];
@@ -3888,15 +4004,8 @@ function queueAutoPrintTicket(ticket, requestedStation = 'auto') {
 
   const tId = String(ticket.id);
   for (const st of stationsToPrint) {
-    const dedupKey = `${st}:${tId}`;
-    if (serverAutoPrintedTicketIds.has(dedupKey)) continue;
-    serverAutoPrintedTicketIds.add(dedupKey);
-
-    if (serverAutoPrintedTicketIds.size > 2000) {
-      const firstKey = serverAutoPrintedTicketIds.values().next().value;
-      serverAutoPrintedTicketIds.delete(firstKey);
-    }
-
+    if (hasStationKotAlreadyQueuedOrPrinted(st, tId)) continue;
+    if (serverPrintQueue.some((q) => q.station === st && String(q.ticket?.id) === tId)) continue;
     serverPrintQueue.push({ ticket, station: st });
   }
 
@@ -4039,6 +4148,187 @@ function updateKotLedgerEntry(ticketId, station, patch) {
   Object.assign(entry, patch, { updatedAt: Date.now() });
 }
 
+// ==============================================================
+// UNIFIED ATOMIC ORDER / INVOICE / KOT SEQUENCE ENGINE
+// Ensures Order No === Invoice No === KOT No across all Cashiers & KDS stations!
+// ==============================================================
+const processedKotClientRequestIds = new Set(
+  Array.isArray(serverState.processedKotClientRequestIds) ? serverState.processedKotClientRequestIds : []
+);
+function recordProcessedKotClientRequestId(reqId) {
+  if (!reqId) return;
+  processedKotClientRequestIds.add(String(reqId));
+  if (processedKotClientRequestIds.size > 1000) {
+    const first = processedKotClientRequestIds.values().next().value;
+    processedKotClientRequestIds.delete(first);
+  }
+  serverState.processedKotClientRequestIds = Array.from(processedKotClientRequestIds).slice(-500);
+}
+
+function getEffectiveOperationalDayStartAt() {
+  const now = Date.now();
+  const d = new Date(now);
+  const startOfToday = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+  const explicitDay = Number(serverState.operationalDayStartAt || 0);
+  return Math.max(startOfToday, explicitDay);
+}
+
+function sanitizeServerPendingByTableMap(rawPending, dayStartAt) {
+  const clean = {};
+  if (!rawPending || typeof rawPending !== 'object') return clean;
+
+  const settledPaidSeqs = new Set();
+  for (const inv of (Array.isArray(serverState.invoices) ? serverState.invoices : [])) {
+    if (!inv || inv.isUnpaidBill || inv.status === 'unpaid') continue;
+    const ts = Number(inv.timeSettled || inv.timePlaced || 0);
+    if (ts >= dayStartAt) {
+      const s = Number(inv.invoiceSeq || 0);
+      if (s > 0 && s < 10000) settledPaidSeqs.add(s);
+    }
+  }
+
+  const tableMap = new Map(
+    (Array.isArray(serverState.tables) ? serverState.tables : [])
+      .filter(Boolean)
+      .map((t) => [t.id, t])
+  );
+  const activeTicketTables = new Set(
+    (Array.isArray(serverState.tickets) ? serverState.tickets : [])
+      .filter((tk) => tk && !tk.isSettled && tk.tableId)
+      .map((tk) => tk.tableId)
+  );
+  const twMap = new Map(
+    (Array.isArray(serverState.pendingTakeaways) ? serverState.pendingTakeaways : [])
+      .filter(Boolean)
+      .map((p) => [p.id, p])
+  );
+
+  for (const [key, val] of Object.entries(rawPending)) {
+    const n = typeof val === 'object' && val ? Number(val.seq || 0) : Number(val || 0);
+    if (!key || !(n > 0 && n < 10000)) continue;
+    if (settledPaidSeqs.has(n)) continue; // Never resurrect an already-settled paid invoice number!
+
+    if (tableMap.has(key)) {
+      const tbl = tableMap.get(key);
+      if ((tbl && tbl.status !== 'available') || activeTicketTables.has(key)) {
+        clean[key] = n;
+      }
+    } else if (key.startsWith('TW-')) {
+      const tw = twMap.get(key);
+      if ((tw && tw.status !== 'settled' && tw.status !== 'cancelled') || activeTicketTables.has(key)) {
+        clean[key] = n;
+      }
+    } else if (key.startsWith('ORD-')) {
+      clean[key] = n;
+    }
+  }
+  return clean;
+}
+
+function allocateServerUnifiedOrderSeq(opts = {}) {
+  const ownerKey = opts.ownerKey ? String(opts.ownerKey).trim() : '';
+  const requestedSeq = Number(opts.requestedSeq || 0);
+  const isFinalSettlement = Boolean(opts.isFinalSettlement);
+  const dayStartAt = getEffectiveOperationalDayStartAt();
+
+  const curSeq = serverState.invoiceSequenceState;
+  const isSameDay = curSeq && Math.abs(Number(curSeq.dayStartAt || 0) - dayStartAt) <= 600000;
+  const baseLastSeq = isSameDay ? Number(curSeq.lastSeq || 0) : 0;
+  const baseLastPend = isSameDay ? Number(curSeq.lastPendingSeq || 0) : 0;
+  const pendingMap = sanitizeServerPendingByTableMap(isSameDay ? curSeq.pendingByTableId : {}, dayStartAt);
+
+  let maxPaidInvSeq = 0;
+  const settledPaidSeqs = new Set();
+  const existingInvIds = new Set();
+  for (const inv of (Array.isArray(serverState.invoices) ? serverState.invoices : [])) {
+    if (!inv || !inv.id) continue;
+    existingInvIds.add(inv.id);
+    if (inv.isUnpaidBill || inv.status === 'unpaid') continue;
+    const ts = Number(inv.timeSettled || inv.timePlaced || 0);
+    if (ts >= dayStartAt) {
+      let s = Number(inv.invoiceSeq || 0);
+      if (!s && inv.dailyInvoiceNumber) {
+        const m = /^INV-(\d+)$/i.exec(String(inv.dailyInvoiceNumber));
+        if (m) s = Number(m[1]);
+      }
+      if (s > 0 && s < 10000) {
+        settledPaidSeqs.add(s);
+        if (s > maxPaidInvSeq) maxPaidInvSeq = s;
+      }
+    }
+  }
+
+  let maxTicketUnifiedSeq = 0;
+  let activeTicketOwnerSeq = 0;
+  for (const tk of (Array.isArray(serverState.tickets) ? serverState.tickets : [])) {
+    if (!tk) continue;
+    const tkTs = Number(tk.timePlaced || 0);
+    if (tkTs >= dayStartAt) {
+      const uSeq = Number(tk.unifiedOrderSeq || 0);
+      if (uSeq > 0 && uSeq < 10000 && uSeq > maxTicketUnifiedSeq) {
+        maxTicketUnifiedSeq = uSeq;
+      }
+      if (ownerKey && !tk.isSettled && tk.tableId === ownerKey && uSeq > 0 && !settledPaidSeqs.has(uSeq)) {
+        activeTicketOwnerSeq = uSeq;
+      }
+    }
+  }
+
+  let maxPendingSeq = 0;
+  for (const v of Object.values(pendingMap)) {
+    if (Number(v) > maxPendingSeq) maxPendingSeq = Number(v);
+  }
+
+  const highWater = Math.max(baseLastSeq, baseLastPend, maxPaidInvSeq, maxTicketUnifiedSeq, maxPendingSeq);
+
+  let chosenSeq = 0;
+  const existingOwnerSeq = ownerKey ? Number(pendingMap[ownerKey] || activeTicketOwnerSeq || 0) : 0;
+  const usedByOtherActiveOwner = (candidate) =>
+    Object.entries(pendingMap).some(([k, v]) => k !== ownerKey && Number(v) === candidate);
+
+  if (existingOwnerSeq > 0 && !settledPaidSeqs.has(existingOwnerSeq) && !usedByOtherActiveOwner(existingOwnerSeq)) {
+    chosenSeq = existingOwnerSeq;
+  } else if (
+    requestedSeq > 0 &&
+    requestedSeq < 10000 &&
+    !settledPaidSeqs.has(requestedSeq) &&
+    !usedByOtherActiveOwner(requestedSeq) &&
+    requestedSeq >= highWater
+  ) {
+    chosenSeq = requestedSeq;
+  } else {
+    chosenSeq = highWater + 1;
+  }
+
+  if (isFinalSettlement) {
+    if (ownerKey && pendingMap[ownerKey]) {
+      delete pendingMap[ownerKey];
+    }
+  } else if (ownerKey && ownerKey !== 'takeaway' && ownerKey !== 'delivery') {
+    pendingMap[ownerKey] = chosenSeq;
+  }
+
+  const nextHigh = Math.max(highWater, chosenSeq);
+  serverState.invoiceSequenceState = {
+    dayStartAt: curSeq && isSameDay && curSeq.dayStartAt ? curSeq.dayStartAt : dayStartAt,
+    lastSeq: nextHigh,
+    lastPendingSeq: nextHigh,
+    pendingByTableId: pendingMap,
+  };
+
+  const dailyInvoiceNumber = `INV-${chosenSeq}`;
+  const d = new Date();
+  const ymd = `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}`;
+  const uniqueId = existingInvIds.has(dailyInvoiceNumber) ? `INV-${ymd}-${chosenSeq}` : dailyInvoiceNumber;
+
+  return {
+    seq: chosenSeq,
+    dailyInvoiceNumber,
+    id: uniqueId,
+    dayStartAt: serverState.invoiceSequenceState.dayStartAt,
+  };
+}
+
 function assignStationKotSequences(ticket) {
   if (!ticket || !ticket.id || ticket.isSettled || isCancelOrMinusTicket(ticket)) {
     return { hasMain: false, hasJuice: false, assigned: false };
@@ -4053,9 +4343,8 @@ function assignStationKotSequences(ticket) {
   ensureKotSequenceForActiveShift();
   const seqState = serverState.kotSequenceState;
   const currentShiftId = seqState.shiftId;
-  const autoRouteBev = isAutoRouteBeveragesEnabled();
   const { hasMain, hasJuice, mainItems, juiceItems } = printerHelper && typeof printerHelper.normalizeTicketStations === 'function'
-    ? printerHelper.normalizeTicketStations(ticket, serverState.menuItems || [], autoRouteBev)
+    ? printerHelper.normalizeTicketStations(ticket, serverState.menuItems || [], true)
     : { hasMain: true, hasJuice: false, mainItems: ticket.items || [], juiceItems: [] };
 
   const existingTicket = (Array.isArray(serverState.tickets) ? serverState.tickets : []).find((t) => t && t.id === ticket.id);
@@ -4064,6 +4353,7 @@ function assignStationKotSequences(ticket) {
 
   if (existingTicket) {
     if (!ticket.kotShiftId && existingTicket.kotShiftId) ticket.kotShiftId = existingTicket.kotShiftId;
+    if (!ticket.unifiedOrderSeq && existingTicket.unifiedOrderSeq) ticket.unifiedOrderSeq = existingTicket.unifiedOrderSeq;
     if (!ticket.kitchenKotSeq && existingTicket.kitchenKotSeq) ticket.kitchenKotSeq = existingTicket.kitchenKotSeq;
     if (!ticket.juiceKotSeq && existingTicket.juiceKotSeq) ticket.juiceKotSeq = existingTicket.juiceKotSeq;
   }
@@ -4080,6 +4370,21 @@ function assignStationKotSequences(ticket) {
     ticket.kotShiftId = currentShiftId;
   }
 
+  // Allocate or reuse Unified Order / Invoice / KOT Sequence so Order # === Invoice # === KOT #!
+  const ownerKey =
+    ticket.tableId && ticket.tableId !== 'takeaway' && ticket.tableId !== 'delivery'
+      ? String(ticket.tableId)
+      : '';
+  if (!ticket.unifiedOrderSeq) {
+    const unified = allocateServerUnifiedOrderSeq({
+      ownerKey,
+      requestedSeq: Number(ticket.kitchenKotSeq || ticket.juiceKotSeq || 0),
+      isFinalSettlement: false,
+    });
+    ticket.unifiedOrderSeq = unified.seq;
+  }
+  const unifiedSeq = Number(ticket.unifiedOrderSeq);
+
   if (!ticket.stationStatuses || typeof ticket.stationStatuses !== 'object') {
     ticket.stationStatuses = {};
   }
@@ -4090,10 +4395,16 @@ function assignStationKotSequences(ticket) {
     ticket.stationStatuses.juice = ticket.status || 'pending';
   }
 
+  if (!ticket.kotDelivery || typeof ticket.kotDelivery !== 'object') {
+    ticket.kotDelivery = { serverAckAt: Date.now() };
+  } else if (!ticket.kotDelivery.serverAckAt) {
+    ticket.kotDelivery.serverAckAt = Date.now();
+  }
+
   let assignedNew = false;
   if (hasMain && !ticket.kitchenKotSeq) {
-    seqState.kitchenSeq = Number(seqState.kitchenSeq || 0) + 1;
-    ticket.kitchenKotSeq = seqState.kitchenSeq;
+    ticket.kitchenKotSeq = unifiedSeq;
+    seqState.kitchenSeq = Math.max(Number(seqState.kitchenSeq || 0), unifiedSeq);
     assignedNew = true;
     seqState.ledger.main.push({
       seq: ticket.kitchenKotSeq,
@@ -4115,8 +4426,8 @@ function assignStationKotSequences(ticket) {
   }
 
   if (hasJuice && !ticket.juiceKotSeq) {
-    seqState.juiceSeq = Number(seqState.juiceSeq || 0) + 1;
-    ticket.juiceKotSeq = seqState.juiceSeq;
+    ticket.juiceKotSeq = unifiedSeq;
+    seqState.juiceSeq = Math.max(Number(seqState.juiceSeq || 0), unifiedSeq);
     assignedNew = true;
     seqState.ledger.juice.push({
       seq: ticket.juiceKotSeq,
@@ -4137,7 +4448,7 @@ function assignStationKotSequences(ticket) {
     if (seqState.ledger.juice.length > 400) seqState.ledger.juice = seqState.ledger.juice.slice(-400);
   }
 
-  return { hasMain, hasJuice, assigned: assignedNew };
+  return { hasMain, hasJuice, assigned: assignedNew, unifiedOrderSeq: unifiedSeq };
 }
 
 function syncTicketStatusToLedger(ticket) {
@@ -6345,7 +6656,7 @@ async function handleRequest(req, res) {
       const ua = String(req.headers['user-agent'] || '');
       const isAndroidClient = /android|okhttp|dalvik/i.test(ua);
       const clientWebVer = Number(url.searchParams.get('webVer') || '0');
-      const targetWebVer = 66;
+      const targetWebVer = 67;
       const targetApkVer = 45;
       const reportedApkVersion = !isAndroidClient && clientWebVer < targetWebVer ? targetWebVer : targetApkVer;
 
@@ -7594,6 +7905,190 @@ async function handleRequest(req, res) {
     return;
   }
 
+  // Atomic Unified Order / Invoice / KOT Sequence Allocation across all LAN Cashiers & Order Takers
+  if (url.pathname === '/api/pos/allocate-order-seq' && req.method === 'POST') {
+    try {
+      const body = await readRequestBody(req);
+      const allocated = allocateServerUnifiedOrderSeq({
+        ownerKey: body?.ownerKey || body?.tableId || '',
+        requestedSeq: Number(body?.requestedSeq || 0),
+        isFinalSettlement: Boolean(body?.isFinalSettlement),
+      });
+      serverState.lastUpdated = Date.now();
+      persistState();
+      res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+      res.end(JSON.stringify({
+        success: true,
+        ...allocated,
+        invoiceSequenceState: serverState.invoiceSequenceState,
+      }));
+    } catch (err) {
+      res.writeHead(500, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ success: false, error: err.message }));
+    }
+    return;
+  }
+
+  // Atomic, Idempotent, Non-Blocking POS KOT Dispatch with Station Isolation & Delivery ACK Tracking
+  if (url.pathname === '/api/pos/send-kot' && req.method === 'POST') {
+    try {
+      const body = await readRequestBody(req);
+      const clientRequestId = body?.clientRequestId ? String(body.clientRequestId).trim() : '';
+      const rawTicket = body?.ticket && typeof body.ticket === 'object' ? body.ticket : null;
+      const rawMinusTicket = body?.minusTicket && typeof body.minusTicket === 'object' ? body.minusTicket : null;
+
+      if (!rawTicket && !rawMinusTicket) {
+        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ success: false, error: 'Missing KOT ticket payload' }));
+        return;
+      }
+
+      if (!Array.isArray(serverState.tickets)) serverState.tickets = [];
+      const now = Date.now();
+
+      // 1. Strict Idempotency Guard: safe to retry 10x over flaky router without EVER duplicating KOT or printing twice!
+      if (clientRequestId && processedKotClientRequestIds.has(clientRequestId)) {
+        const existingTk = rawTicket?.id ? serverState.tickets.find((t) => t && t.id === rawTicket.id) : null;
+        res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+        res.end(JSON.stringify({
+          success: true,
+          serverReceived: true,
+          duplicateIgnored: true,
+          orderSeq: existingTk?.unifiedOrderSeq || rawTicket?.unifiedOrderSeq || 0,
+          ticket: existingTk || rawTicket,
+          invoiceSequenceState: serverState.invoiceSequenceState,
+          timestamp: now,
+        }));
+        return;
+      }
+
+      const ownerKey = body?.ownerKey ? String(body.ownerKey).trim() : (rawTicket?.tableId ? String(rawTicket.tableId) : '');
+      const allocated = allocateServerUnifiedOrderSeq({
+        ownerKey: ownerKey && ownerKey !== 'takeaway' && ownerKey !== 'delivery' ? ownerKey : '',
+        requestedSeq: Number(body?.requestedSeq || rawTicket?.unifiedOrderSeq || 0),
+        isFinalSettlement: false,
+      });
+      const orderSeq = allocated.seq;
+
+      let finalTicket = null;
+      if (rawTicket && rawTicket.id) {
+        const existingIdx = serverState.tickets.findIndex((t) => t && t.id === rawTicket.id);
+        if (existingIdx >= 0) {
+          finalTicket = serverState.tickets[existingIdx];
+        } else {
+          finalTicket = {
+            ...rawTicket,
+            unifiedOrderSeq: orderSeq,
+            timePlaced: Number(rawTicket.timePlaced || now),
+            kotDelivery: { serverAckAt: now },
+          };
+          assignStationKotSequences(finalTicket);
+          serverState.tickets.unshift(finalTicket);
+          serverState.tickets = capServerTicketsWithHistory(serverState.tickets);
+          queueAutoPrintTicket(finalTicket, 'auto');
+          broadcastToClients({
+            type: 'NEW_ORDER_ALERT',
+            ticket: finalTicket,
+            soundAlert: true,
+            timestamp: now,
+          });
+        }
+      }
+
+      if (rawMinusTicket && rawMinusTicket.id) {
+        const minusClone = {
+          ...rawMinusTicket,
+          unifiedOrderSeq: orderSeq,
+          isMinusKot: true,
+          kotType: 'MINUS',
+        };
+        queueAutoPrintTicket(minusClone, 'auto');
+      }
+
+      // Reconcile Dine-In table orders/status if applicable
+      const tableId = body?.tableId ? String(body.tableId).trim() : '';
+      if (tableId && Array.isArray(serverState.tables)) {
+        serverState.tables = serverState.tables.map((t) => {
+          if (!t || t.id !== tableId) return t;
+          const nextOrders = Array.isArray(body.cartOrders) ? body.cartOrders.map((i) => ({ ...i })) : (t.orders || []);
+          const nextTotal = typeof body.subTotal === 'number'
+            ? body.subTotal
+            : nextOrders.reduce((s, it) => s + Number(it?.price || 0) * Number(it?.qty || 1), 0);
+          return {
+            ...t,
+            status: t.status === 'billed' ? 'billed' : 'occupied',
+            isPaid: false,
+            occupiedSince: Math.max(Number(t.occupiedSince || 0), Number(t.lastSettledAt || 0) + 1000) || now,
+            ordersUpdatedAt: now,
+            server: rawTicket?.server || t.server,
+            orders: nextOrders,
+            billTotal: nextTotal,
+          };
+        });
+      }
+
+      // Upsert Pending Takeaway if applicable
+      if (body?.pendingTakeaway && typeof body.pendingTakeaway === 'object' && body.pendingTakeaway.id) {
+        if (!Array.isArray(serverState.pendingTakeaways)) serverState.pendingTakeaways = [];
+        const twEntry = body.pendingTakeaway;
+        const twId = String(twEntry.id);
+        const existingTw = serverState.pendingTakeaways.find((p) => p && p.id === twId);
+        if (!existingTw || (existingTw.status !== 'settled' && existingTw.status !== 'cancelled')) {
+          const mergedTicketIds = Array.from(new Set([
+            ...(Array.isArray(existingTw?.ticketIds) ? existingTw.ticketIds : []),
+            ...(Array.isArray(twEntry.ticketIds) ? twEntry.ticketIds : []),
+            ...(finalTicket?.id ? [finalTicket.id] : []),
+          ]));
+          const nextTw = {
+            ...(existingTw || {}),
+            ...twEntry,
+            id: twId,
+            orderSeq,
+            hasKotSent: true,
+            ticketIds: mergedTicketIds,
+            createdAt: Number(existingTw?.createdAt || twEntry.createdAt || now),
+            updatedAt: Math.max(now, Number(existingTw?.updatedAt || 0) + 1),
+          };
+          const others = serverState.pendingTakeaways.filter((p) => p && p.id !== twId);
+          serverState.pendingTakeaways = [nextTw, ...others];
+        }
+      }
+
+      if (clientRequestId) {
+        recordProcessedKotClientRequestId(clientRequestId);
+      }
+
+      serverState.lastUpdated = now;
+      lastStateFingerprint = computeStateFingerprint(serverState);
+      persistState();
+      broadcastToClients({
+        type: 'SERVER_BROADCAST',
+        state: serverState,
+        senderId: 'POS_SEND_KOT',
+        timestamp: now,
+      });
+      pushStateToLanPeers();
+      pushToFirestoreCloud();
+
+      res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+      res.end(JSON.stringify({
+        success: true,
+        serverReceived: true,
+        orderSeq,
+        dailyInvoiceNumber: `INV-${orderSeq}`,
+        ticket: finalTicket,
+        kotDelivery: finalTicket?.kotDelivery || { serverAckAt: now },
+        invoiceSequenceState: serverState.invoiceSequenceState,
+        timestamp: now,
+      }));
+    } catch (err) {
+      console.error('[Sultan Hub] /api/pos/send-kot error:', err.message);
+      res.writeHead(500, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ success: false, error: err.message }));
+    }
+    return;
+  }
+
   // Atomic Pending / Temporary Bill persistence so cross-device sync echoes never snap a billed table back to available/occupied
   if (url.pathname === '/api/pos/mark-billed' && req.method === 'POST') {
     try {
@@ -8000,20 +8495,17 @@ async function handleRequest(req, res) {
       const results = [];
 
       for (const st of stations) {
-        const dedupKey = `${st}:${tId}`;
-        if (!isForceReprint && tId && serverAutoPrintedTicketIds.has(dedupKey)) {
-          console.log(`[Sultan Hub] Direct ${st.toUpperCase()} KOT print skipped for #${tId} (already printed/queued).`);
-          results.push({ success: true, skipped: true, reason: 'Already printed', station: st, ticketId: tId });
+        if (!isForceReprint && tId && hasStationKotAlreadyQueuedOrPrinted(st, tId)) {
+          console.log(`[Sultan Hub] Direct ${st.toUpperCase()} KOT print skipped for #${tId} (already queued/printed).`);
+          results.push({ success: true, skipped: true, reason: 'Already queued or printed', station: st, ticketId: tId });
           continue;
         }
 
         console.log(`[Sultan Hub] ${isForceReprint ? '[Manual Reprint]' : '[KDS Print]'} HTTP POST /api/print/kot for ticket #${tId} (station: ${st})`);
-        if (tId) {
-          serverAutoPrintedTicketIds.add(dedupKey);
-        }
 
         const r = await dispatchStationPrint(data.ticket, st, {
           waitForAck: true,
+          forceReprint: isForceReprint,
           printerName: data.printerName,
         });
         updateKotLedgerEntry(tId, st, {
@@ -8309,22 +8801,21 @@ async function handleRequest(req, res) {
     }
 
     const cfg = getStationPrinterConfig(station);
-    pruneExpiredRemoteJobs(station);
+    const readyJob = leaseNextReadyRemoteJob(station);
 
-    // Immediate delivery ONLY from this workstation's own isolated station queue!
-    if (remotePrintQueues[station] && remotePrintQueues[station].length > 0) {
-      const job = remotePrintQueues[station].shift();
+    // Immediate lease delivery ONLY from this workstation's own isolated station queue (retained until ACK!)
+    if (readyJob) {
       res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
       res.end(JSON.stringify({
         ok: true,
         configuredPrinter: cfg.printerName || 'AUTO',
-        jobId: job.jobId,
-        ticketId: job.ticketId,
-        tableName: job.tableName,
-        station: job.station,
-        printerName: job.printerName || cfg.printerName || 'AUTO',
-        rawBase64: job.rawBase64,
-        plainText: job.plainText || '',
+        jobId: readyJob.jobId,
+        ticketId: readyJob.ticketId,
+        tableName: readyJob.tableName,
+        station: readyJob.station,
+        printerName: readyJob.printerName || cfg.printerName || 'AUTO',
+        rawBase64: readyJob.rawBase64,
+        plainText: readyJob.plainText || '',
       }));
       return;
     }
@@ -8378,19 +8869,61 @@ async function handleRequest(req, res) {
       const success = !!data.success;
       const printerName = data.printerName || 'Remote Printer';
       const pcName = data.pcName || 'Station-PC';
+      const ackNow = Date.now();
+
+      const stationQueue = remotePrintQueues[station] || [];
+      const matchedJob = stationQueue.find((j) => j && (j.jobId === jobId || (!jobId && j.ticketId === ticketId)));
 
       if (success) {
-        console.log(`[Sultan Hub Print-Agent] ${station.toUpperCase()} KOT #${ticketId} PRINTED OK on ${pcName} -> ${printerName}`);
+        if (matchedJob) {
+          remotePrintQueues[station] = stationQueue.filter((j) => j && j.jobId !== matchedJob.jobId);
+          if (!matchedJob.isReprint && matchedJob.dedupKey) {
+            recordPrintedKotDedupKey(matchedJob.dedupKey);
+          }
+        } else if (ticketId && !jobId.startsWith('reprint_')) {
+          recordPrintedKotDedupKey(`${station}:${ticketId}`);
+        }
+        syncPendingPrintJobsToState();
+        updateTicketKotDelivery(ticketId, station, {
+          status: 'printed',
+          ackAt: ackNow,
+          printer: printerName,
+          pcName,
+          error: undefined,
+        });
+        updateKotLedgerEntry(ticketId, station, {
+          printStatus: 'printed',
+          printError: null,
+          stationAckAt: ackNow,
+        });
+        persistState();
+
+        console.log(`[Sultan Hub Print-Agent] ${station.toUpperCase()} KOT #${ticketId} PRINTED & ACKED on ${pcName} -> ${printerName}`);
         broadcastToClients({
           type: 'TICKET_AUTO_PRINTED',
           ticketId,
           station,
           printer: printerName,
           pcName,
-          timestamp: Date.now(),
+          timestamp: ackNow,
         });
       } else {
-        console.warn(`[Sultan Hub Print-Agent] ${station.toUpperCase()} KOT #${ticketId} FAILED on ${pcName}: ${data.error || 'Unknown error'}`);
+        if (matchedJob) {
+          matchedJob.status = 'queued';
+          matchedJob.inFlightAt = 0;
+          matchedJob.nextRetryAt = ackNow + 8000;
+          syncPendingPrintJobsToState();
+        }
+        updateTicketKotDelivery(ticketId, station, {
+          status: 'retrying',
+          error: data.error || 'Printer offline — auto-retrying',
+        });
+        updateKotLedgerEntry(ticketId, station, {
+          printStatus: 'failed',
+          printError: data.error || 'Printer error',
+        });
+        persistState();
+        console.warn(`[Sultan Hub Print-Agent] ${station.toUpperCase()} KOT #${ticketId} FAILED on ${pcName} (will auto-retry in 8s): ${data.error || 'Unknown error'}`);
       }
 
       if (jobId && pendingAgentAcks.has(jobId)) {
@@ -9201,23 +9734,25 @@ function applyStateUpdate(partialState, senderId, originWs = null, options = {})
       }
       return out;
     };
-    const mergedPending = {
+    const effectiveDay = curDay || incDay || getEffectiveOperationalDayStartAt();
+    const mergedPending = sanitizeServerPendingByTableMap({
       ...normalizePendingMap(curSeq.pendingByTableId),
       ...normalizePendingMap(incSeq.pendingByTableId),
-    };
+    }, effectiveDay);
     if (incDay > curDay + 600000) {
       serverState.invoiceSequenceState = {
         dayStartAt: incDay,
         lastSeq: safeIncLast,
-        lastPendingSeq: safeIncPend,
-        pendingByTableId: normalizePendingMap(incSeq.pendingByTableId),
+        lastPendingSeq: Math.max(safeIncLast, safeIncPend),
+        pendingByTableId: sanitizeServerPendingByTableMap(normalizePendingMap(incSeq.pendingByTableId), incDay),
       };
       modified = true;
     } else if (incDay === curDay || (curDay > 0 && Math.abs(incDay - curDay) <= 600000)) {
+      const nextHigh = Math.max(Number(curSeq.lastSeq || 0), safeIncLast, Number(curSeq.lastPendingSeq || 0), safeIncPend);
       serverState.invoiceSequenceState = {
         dayStartAt: curDay || incDay,
-        lastSeq: Math.max(Number(curSeq.lastSeq || 0), safeIncLast),
-        lastPendingSeq: Math.max(Number(curSeq.lastPendingSeq || 0), safeIncPend),
+        lastSeq: nextHigh,
+        lastPendingSeq: nextHigh,
         pendingByTableId: mergedPending,
       };
       modified = true;

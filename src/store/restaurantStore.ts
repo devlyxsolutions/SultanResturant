@@ -79,6 +79,21 @@ export type OrderItem = {
   servedAt?: number;
 };
 
+export type StationKotDeliveryInfo = {
+  status: 'queued' | 'sent_to_agent' | 'printed' | 'retrying' | 'failed';
+  ackAt?: number;
+  printer?: string;
+  pcName?: string;
+  error?: string;
+  updatedAt?: number;
+};
+
+export type TicketKotDelivery = {
+  serverAckAt?: number;
+  main?: StationKotDeliveryInfo;
+  juice?: StationKotDeliveryInfo;
+};
+
 export type StationStatusMap = {
   main?: 'pending' | 'cooking' | 'ready' | 'served';
   juice?: 'pending' | 'cooking' | 'ready' | 'served';
@@ -306,13 +321,16 @@ export type Ticket = {
   isSettled?: boolean;
   settledAt?: number;
   settledTableId?: string;
+  unifiedOrderSeq?: number;
   kitchenKotSeq?: number;
   juiceKotSeq?: number;
   kotShiftId?: string;
+  kotDelivery?: TicketKotDelivery;
 };
 
 export type PendingTakeawayOrder = {
   id: string;
+  orderSeq?: number;
   customerName: string;
   customerPhone?: string;
   customerId?: string;
@@ -644,7 +662,16 @@ type RestaurantState = {
   clearTableMoveAlert: (alertId?: string) => void;
   clearOrderCancelledAlert: (alertId?: string) => void;
 
-  placeOrder: (tableId: string, serverName: string, items: { item: MenuItem, qty: number, notes?: string }[], isAddOn?: boolean, serverId?: string, orderNotes?: string, customTableName?: string) => void;
+  placeOrder: (
+    tableId: string,
+    serverName: string,
+    items: { item: MenuItem; qty: number; notes?: string }[],
+    isAddOn?: boolean,
+    serverId?: string,
+    orderNotes?: string,
+    customTableName?: string,
+    options?: { explicitTicketId?: string; unifiedOrderSeq?: number }
+  ) => void;
   pendingTakeaways: PendingTakeawayOrder[];
   upsertPendingTakeaway: (entry: PendingTakeawayOrder) => void;
   settlePendingTakeaway: (id: string, invoiceId?: string) => void;
@@ -741,7 +768,7 @@ type RestaurantState = {
     lastPendingSeq?: number;
     pendingByTableId: Record<string, number>;
   };
-  allocateNextInvoiceSeq: (opts?: { tableId?: string; isPendingBill?: boolean }) => {
+  allocateNextInvoiceSeq: (opts?: { tableId?: string; isPendingBill?: boolean; isKot?: boolean; preferredSeq?: number }) => {
     seq: number;
     dailyInvoiceNumber: string;
     id: string;
@@ -1616,9 +1643,8 @@ export const useRestaurantStore = create<RestaurantState>()(
         return state;
       }),
 
-      placeOrder: (tableId, serverName, orderItems, isAddOn, serverId, orderNotes, customTableName) => {
+      placeOrder: (tableId, serverName, orderItems, isAddOn, serverId, orderNotes, customTableName, options) => {
         const sysSettings = useSettingsStore.getState().settings;
-        const autoRouteBev = sysSettings.kdsAutoRouteBeverages !== false;
         const targetMainPrep = sysSettings.kdsTargetPrepMinutes || 15;
         let resolvedServerId = serverId;
         if (!resolvedServerId) {
@@ -1642,11 +1668,18 @@ export const useRestaurantStore = create<RestaurantState>()(
             ...(state.tickets || []).map(t => t.id),
             ...(state.deletedTicketIds || []),
           ]);
-          let newTicketId = `KOT-${Math.floor(Math.random() * 9000) + 1000}`;
+          const uSeq = Number(options?.unifiedOrderSeq || 0);
+          let newTicketId = options?.explicitTicketId && !existingIdSet.has(options.explicitTicketId)
+            ? options.explicitTicketId
+            : uSeq > 0
+              ? (roundNumber > 1 ? `KOT-${uSeq}-R${roundNumber}` : `KOT-${uSeq}`)
+              : `KOT-${Math.floor(Math.random() * 9000) + 1000}`;
           let attempts = 0;
           while (existingIdSet.has(newTicketId) && attempts < 50) {
-            newTicketId = `KOT-${Math.floor(Math.random() * 9000) + 1000}`;
             attempts++;
+            newTicketId = uSeq > 0
+              ? `KOT-${uSeq}-R${roundNumber}-${attempts}`
+              : `KOT-${Math.floor(Math.random() * 9000) + 1000}`;
           }
           if (existingIdSet.has(newTicketId)) {
             newTicketId = `KOT-${Date.now().toString().slice(-5)}`;
@@ -1654,7 +1687,7 @@ export const useRestaurantStore = create<RestaurantState>()(
           const itemsTotal = orderItems.reduce((sum, i) => sum + (i.item.price * i.qty), 0);
 
           const resolveStation = (item: MenuItem): 'main' | 'juice' => {
-            return resolveMenuCatalogStation(item, state.menuItems, autoRouteBev);
+            return resolveMenuCatalogStation(item, state.menuItems, true);
           };
 
           const hasMain = orderItems.some(oi => resolveStation(oi.item) === 'main');
@@ -1687,6 +1720,9 @@ export const useRestaurantStore = create<RestaurantState>()(
             isAddOn: isActuallyAddOn,
             roundNumber: isActuallyAddOn ? roundNumber : 1,
             notes: orderNotes?.trim() || undefined,
+            unifiedOrderSeq: uSeq > 0 ? uSeq : undefined,
+            kitchenKotSeq: uSeq > 0 && hasMain ? uSeq : undefined,
+            juiceKotSeq: uSeq > 0 && hasJuice ? uSeq : undefined,
             stationStatuses: {
               main: hasMain ? 'pending' : undefined,
               juice: hasJuice ? 'pending' : undefined,
@@ -3844,21 +3880,13 @@ export const useRestaurantStore = create<RestaurantState>()(
         const startOfToday = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
         const dayStartAt = Math.max(startOfToday, state.operationalDayStartAt || 0);
         const curSeqState = state.invoiceSequenceState;
-        const isSameCycle = curSeqState && curSeqState.dayStartAt === dayStartAt;
+        const isSameCycle = curSeqState && Math.abs(Number(curSeqState.dayStartAt || 0) - dayStartAt) <= 600000;
         const baseLastPaidSeq = isSameCycle ? Number(curSeqState.lastSeq || 0) : 0;
         const baseLastPendingSeq = isSameCycle ? Number(curSeqState.lastPendingSeq || 0) : 0;
         const rawPending = isSameCycle ? (curSeqState.pendingByTableId || {}) : {};
-        const liveTableStatus = new Map((state.tables || []).filter(Boolean).map((tbl) => [tbl.id, tbl.status]));
-        const pendingMap: Record<string, number> = {};
-        for (const [k, v] of Object.entries(rawPending)) {
-          const n = typeof v === 'object' && v ? Number((v as any).seq || 0) : Number(v || 0);
-          const st = liveTableStatus.get(k);
-          if (k && n > 0 && n < 10000 && st && st !== 'available') {
-            pendingMap[k] = n;
-          }
-        }
 
         let maxExistingPaidSeq = 0;
+        const settledPaidSeqs = new Set<number>();
         const existingIds = new Set<string>();
         for (const inv of state.invoices || []) {
           if (!inv || !inv.id) continue;
@@ -3866,62 +3894,114 @@ export const useRestaurantStore = create<RestaurantState>()(
           if (inv.isUnpaidBill || inv.status === 'unpaid') continue;
           const invTime = Number(inv.timeSettled || inv.timePlaced || 0);
           if (invTime >= dayStartAt) {
-            if (typeof inv.invoiceSeq === 'number' && inv.invoiceSeq > maxExistingPaidSeq) {
-              maxExistingPaidSeq = inv.invoiceSeq;
-            } else if (inv.dailyInvoiceNumber) {
+            let s = typeof inv.invoiceSeq === 'number' ? inv.invoiceSeq : 0;
+            if (!s && inv.dailyInvoiceNumber) {
               const m = String(inv.dailyInvoiceNumber).match(/^INV-(\d+)$/i);
-              if (m) {
-                const n = Number(m[1]);
-                if (n > maxExistingPaidSeq && n < 10000) maxExistingPaidSeq = n;
-              }
+              if (m) s = Number(m[1]);
+            }
+            if (s > 0 && s < 10000) {
+              settledPaidSeqs.add(s);
+              if (s > maxExistingPaidSeq) maxExistingPaidSeq = s;
             }
           }
         }
 
-        const tableId = opts?.tableId;
+        const liveTableStatus = new Map((state.tables || []).filter(Boolean).map((tbl) => [tbl.id, tbl.status]));
+        const activeTwMap = new Map(
+          (state.pendingTakeaways || [])
+            .filter((tw) => tw && tw.status !== 'settled' && tw.status !== 'cancelled')
+            .map((tw) => [tw.id, tw])
+        );
+        const activeTicketTables = new Set(
+          (state.tickets || [])
+            .filter((tk) => tk && !tk.isSettled && tk.tableId)
+            .map((tk) => tk.tableId)
+        );
+
+        const pendingMap: Record<string, number> = {};
+        for (const [k, v] of Object.entries(rawPending)) {
+          const n = typeof v === 'object' && v ? Number((v as any).seq || 0) : Number(v || 0);
+          if (!k || !(n > 0 && n < 10000) || settledPaidSeqs.has(n)) continue;
+          const st = liveTableStatus.get(k);
+          if (
+            (st && st !== 'available') ||
+            activeTwMap.has(k) ||
+            activeTicketTables.has(k) ||
+            k.startsWith('ORD-')
+          ) {
+            pendingMap[k] = n;
+          }
+        }
+
+        const ownerKey = opts?.tableId && opts.tableId !== 'takeaway' && opts.tableId !== 'delivery'
+          ? String(opts.tableId)
+          : '';
         const isPendingBill = Boolean(opts?.isPendingBill);
+        const isKot = Boolean(opts?.isKot);
+        const isFinalSettlement = !isPendingBill && !isKot;
 
-        if (isPendingBill) {
-          let maxPending = baseLastPendingSeq;
-          for (const v of Object.values(pendingMap)) {
-            if (Number(v) > maxPending) maxPending = Number(v);
+        let maxTicketUnifiedSeq = 0;
+        let activeOwnerTicketSeq = 0;
+        for (const tk of state.tickets || []) {
+          if (!tk) continue;
+          const tkTime = Number(tk.timePlaced || 0);
+          if (tkTime >= dayStartAt) {
+            const uSeq = Number(tk.unifiedOrderSeq || 0);
+            if (uSeq > 0 && uSeq < 10000 && uSeq > maxTicketUnifiedSeq) {
+              maxTicketUnifiedSeq = uSeq;
+            }
+            if (ownerKey && !tk.isSettled && tk.tableId === ownerKey && uSeq > 0 && !settledPaidSeqs.has(uSeq)) {
+              activeOwnerTicketSeq = uSeq;
+            }
           }
-          const existingPending = tableId ? Number(pendingMap[tableId] || 0) : 0;
-          const seq = existingPending > 0 ? existingPending : maxPending + 1;
-          const nextLastPendingSeq = Math.max(maxPending, seq);
-          if (tableId) {
-            pendingMap[tableId] = seq;
-          }
-          set({
-            invoiceSequenceState: {
-              dayStartAt,
-              lastSeq: Math.max(baseLastPaidSeq, maxExistingPaidSeq),
-              lastPendingSeq: nextLastPendingSeq,
-              pendingByTableId: pendingMap,
-            },
-          });
-          const dailyInvoiceNumber = `TMP-${seq}`;
-          return { seq, dailyInvoiceNumber, id: dailyInvoiceNumber };
         }
 
-        // Paid Invoice: allocate strictly contiguous INV-1, INV-2, ... without gaps from TMP bills
-        const seq = Math.max(baseLastPaidSeq, maxExistingPaidSeq) + 1;
-        if (tableId && pendingMap[tableId]) {
-          delete pendingMap[tableId];
+        let maxPending = baseLastPendingSeq;
+        for (const v of Object.values(pendingMap)) {
+          if (Number(v) > maxPending) maxPending = Number(v);
         }
 
+        const highWater = Math.max(baseLastPaidSeq, maxPending, maxExistingPaidSeq, maxTicketUnifiedSeq);
+        const existingOwnerSeq = ownerKey
+          ? Number(pendingMap[ownerKey] || activeOwnerTicketSeq || activeTwMap.get(ownerKey)?.orderSeq || 0)
+          : 0;
+        const usedByOther = (cand: number) =>
+          Object.entries(pendingMap).some(([k, v]) => k !== ownerKey && Number(v) === cand);
+
+        let seq = 0;
+        const preferred = Number(opts?.preferredSeq || 0);
+        if (preferred > 0 && preferred < 10000 && !settledPaidSeqs.has(preferred) && !usedByOther(preferred)) {
+          seq = preferred;
+        } else if (existingOwnerSeq > 0 && !settledPaidSeqs.has(existingOwnerSeq) && !usedByOther(existingOwnerSeq)) {
+          seq = existingOwnerSeq;
+        } else {
+          seq = highWater + 1;
+        }
+
+        if (isFinalSettlement) {
+          if (ownerKey && pendingMap[ownerKey]) {
+            delete pendingMap[ownerKey];
+          }
+        } else if (ownerKey) {
+          pendingMap[ownerKey] = seq;
+        }
+
+        const nextHigh = Math.max(highWater, seq);
         set({
           invoiceSequenceState: {
-            dayStartAt,
-            lastSeq: seq,
-            lastPendingSeq: baseLastPendingSeq,
+            dayStartAt: isSameCycle && curSeqState?.dayStartAt ? curSeqState.dayStartAt : dayStartAt,
+            lastSeq: nextHigh,
+            lastPendingSeq: nextHigh,
             pendingByTableId: pendingMap,
           },
         });
 
         const dailyInvoiceNumber = `INV-${seq}`;
+        if (isPendingBill || isKot) {
+          return { seq, dailyInvoiceNumber, id: dailyInvoiceNumber };
+        }
         const ymd = `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}`;
-        const uniqueId = existingIds.has(`INV-${seq}`) ? `INV-${ymd}-${seq}` : `INV-${seq}`;
+        const uniqueId = existingIds.has(dailyInvoiceNumber) ? `INV-${ymd}-${seq}` : dailyInvoiceNumber;
         return { seq, dailyInvoiceNumber, id: uniqueId };
       },
 
@@ -4971,6 +5051,9 @@ export const useRestaurantStore = create<RestaurantState>()(
                   : { ...rt, items: Array.isArray(rt.items) ? rt.items : [] };
 
                 finalTicket.stationStatuses = mergedStationStatuses;
+                if ((rt.unifiedOrderSeq ?? local?.unifiedOrderSeq) !== undefined) {
+                  finalTicket.unifiedOrderSeq = rt.unifiedOrderSeq ?? local?.unifiedOrderSeq;
+                }
                 if ((rt.kitchenKotSeq ?? local?.kitchenKotSeq) !== undefined) {
                   finalTicket.kitchenKotSeq = rt.kitchenKotSeq ?? local?.kitchenKotSeq;
                 }
@@ -4979,6 +5062,24 @@ export const useRestaurantStore = create<RestaurantState>()(
                 }
                 if (rt.kotShiftId || local?.kotShiftId) {
                   finalTicket.kotShiftId = rt.kotShiftId || local?.kotShiftId;
+                }
+                if (rt.kotDelivery || local?.kotDelivery) {
+                  const ld = local?.kotDelivery || {};
+                  const rd = rt.kotDelivery || {};
+                  const pickSt = (st: 'main' | 'juice') => {
+                    const a = ld[st];
+                    const b = rd[st];
+                    if (!a) return b;
+                    if (!b) return a;
+                    if (b.status === 'printed') return b;
+                    if (a.status === 'printed') return a;
+                    return Number(b.updatedAt || 0) >= Number(a.updatedAt || 0) ? b : a;
+                  };
+                  finalTicket.kotDelivery = {
+                    serverAckAt: rd.serverAckAt || ld.serverAckAt,
+                    ...(pickSt('main') ? { main: pickSt('main') } : {}),
+                    ...(pickSt('juice') ? { juice: pickSt('juice') } : {}),
+                  };
                 }
 
                 // Merge items to preserve item-level 'ready' or 'served' status
@@ -5201,20 +5302,40 @@ export const useRestaurantStore = create<RestaurantState>()(
                 if (rSeq && (!lSeq || Number(rSeq.dayStartAt || 0) > Number(lSeq.dayStartAt || 0))) {
                   return rSeq;
                 }
-                if (rSeq && lSeq && Number(rSeq.dayStartAt || 0) === Number(lSeq.dayStartAt || 0)) {
+                if (rSeq && lSeq && Math.abs(Number(rSeq.dayStartAt || 0) - Number(lSeq.dayStartAt || 0)) <= 600000) {
                   const statusMap = new Map(reconciledTables.filter(Boolean).map((tbl) => [tbl.id, tbl.status]));
+                  const activeTwIds = new Set(
+                    (Array.isArray(remoteState.pendingTakeaways) ? remoteState.pendingTakeaways : (state.pendingTakeaways || []))
+                      .filter((tw) => tw && tw.status !== 'settled' && tw.status !== 'cancelled')
+                      .map((tw) => tw.id)
+                  );
+                  const settledSeqSet = new Set<number>();
+                  for (const inv of (remoteState.invoices || state.invoices || [])) {
+                    if (!inv || inv.isUnpaidBill || inv.status === 'unpaid') continue;
+                    const ts = Number(inv.timeSettled || inv.timePlaced || 0);
+                    if (ts >= Number(rSeq.dayStartAt || 0) - 600000 && typeof inv.invoiceSeq === 'number') {
+                      settledSeqSet.add(inv.invoiceSeq);
+                    }
+                  }
                   const mergedPending: Record<string, number> = {};
                   for (const [k, v] of Object.entries({ ...(lSeq.pendingByTableId || {}), ...(rSeq.pendingByTableId || {}) })) {
                     const n = typeof v === 'object' && v ? Number((v as any).seq || 0) : Number(v || 0);
+                    if (!k || !(n > 0 && n < 10000) || settledSeqSet.has(n)) continue;
                     const st = statusMap.get(k);
-                    if (k && n > 0 && n < 10000 && st && st !== 'available') {
+                    if ((st && st !== 'available') || activeTwIds.has(k) || k.startsWith('ORD-')) {
                       mergedPending[k] = n;
                     }
                   }
+                  const nextHigh = Math.max(
+                    Number(rSeq.lastSeq || 0),
+                    Number(lSeq.lastSeq || 0),
+                    Number(rSeq.lastPendingSeq || 0),
+                    Number(lSeq.lastPendingSeq || 0)
+                  );
                   return {
-                    dayStartAt: Number(rSeq.dayStartAt || 0),
-                    lastSeq: Math.max(Number(rSeq.lastSeq || 0), Number(lSeq.lastSeq || 0)),
-                    lastPendingSeq: Math.max(Number(rSeq.lastPendingSeq || 0), Number(lSeq.lastPendingSeq || 0)),
+                    dayStartAt: Number(rSeq.dayStartAt || lSeq.dayStartAt || 0),
+                    lastSeq: nextHigh,
+                    lastPendingSeq: nextHigh,
                     pendingByTableId: mergedPending,
                   };
                 }
