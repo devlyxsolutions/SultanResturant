@@ -1320,7 +1320,43 @@ async function runTests() {
     assert.strictEqual(verifyDevA.valid, false, 'Kicked Device A MUST be rejected by /verify');
     assert.strictEqual(verifyDevA.revoked, true, 'Kicked Device A MUST have revoked=true');
 
-    console.log('ALL 31 MULTI-FLOOR SYNC, DUAL-CASHIER SIMULTANEOUS KOT, SESSION PERSISTENCE & ACK TESTS PASSED!');
+    // ------------------------------------------------------------------
+    // 32. Compact SHA-256 /health fingerprint + monotonic invoiceSequenceState
+    //     (stale POST /api/sync must NEVER clobber lastSeq backwards!)
+    // ------------------------------------------------------------------
+    const healthRes = await (await fetch(`${baseUrl}/health`)).json();
+    assert.strictEqual(typeof healthRes.fingerprint, 'string', '/health returns fingerprint string');
+    assert.strictEqual(healthRes.fingerprint.length, 64, '/health fingerprint is compact 64-char SHA-256 hex (not 550KB blob)');
+
+    const beforeSeqSync = await (await fetch(`${baseUrl}/api/sync`)).json();
+    const highSeqBefore = Number(beforeSeqSync.invoiceSequenceState?.lastSeq || 0);
+    assert.ok(highSeqBefore >= 106, `Server lastSeq should be >=106 before stale sync test (got ${highSeqBefore})`);
+
+    await fetch(`${baseUrl}/api/sync`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        senderId: 'LEGACY_STALE_PEER_TEST',
+        packetId: 'pkt_stale_seq_regression_67',
+        timestamp: Date.now(),
+        state: {
+          invoiceSequenceState: {
+            dayStartAt: beforeSeqSync.invoiceSequenceState.dayStartAt,
+            lastSeq: 67,
+            lastPendingSeq: 67,
+            pendingByTableId: {},
+          },
+        },
+      }),
+    });
+    const afterSeqSync = await (await fetch(`${baseUrl}/api/sync`)).json();
+    assert.strictEqual(
+      Number(afterSeqSync.invoiceSequenceState?.lastSeq || 0),
+      highSeqBefore,
+      'Stale POST /api/sync MUST NEVER clobber invoiceSequenceState.lastSeq backwards'
+    );
+
+    console.log('ALL 32 MULTI-FLOOR SYNC, DUAL-CASHIER SIMULTANEOUS KOT, SESSION PERSISTENCE & ANTI-LOOP TESTS PASSED!');
   } finally {
     try { if (wsKds) wsKds.close(); } catch (_) { }
     try { srvProc.kill('SIGKILL'); } catch (_) { }

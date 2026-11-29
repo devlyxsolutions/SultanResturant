@@ -4,6 +4,7 @@ const os = require('os');
 const path = require('path');
 const zlib = require('zlib');
 const dgram = require('dgram');
+const crypto = require('crypto');
 const WebSocket = require('ws');
 const WebSocketServer = WebSocket.Server;
 
@@ -4583,7 +4584,7 @@ function syncTicketStatusToLedger(ticket) {
   }
 }
 
-// Crash-safe atomic disk write with fs.fsyncSync so sudden power cuts never lose orders or corrupt JSON
+// Crash-safe atomic disk write with fsync so sudden power cuts never lose orders or corrupt JSON
 function writeJsonFileCrashSafe(filePath, contentStr) {
   const dir = path.dirname(filePath);
   if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
@@ -4598,12 +4599,35 @@ function writeJsonFileCrashSafe(filePath, contentStr) {
   fs.renameSync(tmpFile, filePath);
 }
 
-// Crash-safe immediate primary flush + debounced vault/daily/cross-folder mirrors
-let saveTimer = null;
+// Non-blocking crash-safe atomic write (keeps HTTP/WebSocket event loop <15ms even under heavy POS load!)
+async function writeJsonFileCrashSafeAsync(filePath, contentStr) {
+  const dir = path.dirname(filePath);
+  await fs.promises.mkdir(dir, { recursive: true });
+  const tmpFile = `${filePath}.${process.pid}.${Date.now()}.tmp`;
+  const fh = await fs.promises.open(tmpFile, 'w');
+  try {
+    await fh.writeFile(contentStr, 'utf8');
+    await fh.sync();
+  } finally {
+    await fh.close();
+  }
+  await fs.promises.rename(tmpFile, filePath);
+}
+
+// Crash-safe immediate sync flush (used on clean shutdown signals) + non-blocking coalesced runtime flush
+let primaryFlushTimer = null;
+let primaryFlushRunning = false;
+let primaryFlushQueued = false;
+let mirrorBackupTimer = null;
+let mirrorBackupRunning = false;
+let lastMirrorBackupAt = 0;
 let lastBackupDate = '';
+const PRIMARY_FLUSH_DEBOUNCE_MS = 180;
+const MIRROR_BACKUP_INTERVAL_MS = 30 * 1000;
+
 function persistStateImmediateOnly() {
   try {
-    const jsonStr = JSON.stringify(serverState, null, 2);
+    const jsonStr = JSON.stringify(serverState);
     writeJsonFileCrashSafe(DATA_FILE, jsonStr);
     writeJsonFileCrashSafe(LIVE_MIRROR_FILE, jsonStr);
     return jsonStr;
@@ -4613,92 +4637,132 @@ function persistStateImmediateOnly() {
   }
 }
 
-function persistState() {
-  const jsonStr = persistStateImmediateOnly();
-  if (saveTimer) clearTimeout(saveTimer);
-  saveTimer = setTimeout(() => {
-    try {
-      const payloadStr = jsonStr || JSON.stringify(serverState, null, 2);
-      if (!fs.existsSync(BACKUP_DIR)) fs.mkdirSync(BACKUP_DIR, { recursive: true });
+async function runCoalescedPrimaryFlush() {
+  if (primaryFlushRunning) {
+    primaryFlushQueued = true;
+    return;
+  }
+  primaryFlushRunning = true;
+  try {
+    do {
+      primaryFlushQueued = false;
+      const jsonStr = JSON.stringify(serverState);
+      await writeJsonFileCrashSafeAsync(DATA_FILE, jsonStr);
+    } while (primaryFlushQueued);
+  } catch (e) {
+    console.error('[Sultan Hub] Async disk flush error:', e.message);
+  } finally {
+    primaryFlushRunning = false;
+  }
+}
 
-      const today = new Date().toISOString().split('T')[0];
-      const dailyPath = path.join(BACKUP_DIR, `server-data-${today}.json`);
-      // Only overwrite daily snapshot if new state has >= raw inventory items or daily file doesn't exist yet
-      if (today !== lastBackupDate || !fs.existsSync(dailyPath)) {
-        let allowDailyWrite = true;
-        if (fs.existsSync(dailyPath)) {
-          try {
-            const existingDaily = JSON.parse(fs.readFileSync(dailyPath, 'utf8'));
-            if (countNonAutoBeverageInventory(existingDaily.inventory) > countNonAutoBeverageInventory(serverState.inventory)) {
-              allowDailyWrite = false;
-            }
-          } catch (_) { }
-        }
-        if (allowDailyWrite) {
-          writeJsonFileCrashSafe(dailyPath, payloadStr);
-        }
-        lastBackupDate = today;
+async function runAsyncMirrorBackups() {
+  if (mirrorBackupRunning) return;
+  mirrorBackupRunning = true;
+  lastMirrorBackupAt = Date.now();
+  try {
+    const payloadStr = JSON.stringify(serverState);
+    await writeJsonFileCrashSafeAsync(LIVE_MIRROR_FILE, payloadStr);
+    await fs.promises.mkdir(BACKUP_DIR, { recursive: true });
+
+    const today = new Date().toISOString().split('T')[0];
+    const dailyPath = path.join(BACKUP_DIR, `server-data-${today}.json`);
+    if (today !== lastBackupDate || !fs.existsSync(dailyPath)) {
+      let allowDailyWrite = true;
+      if (fs.existsSync(dailyPath)) {
+        try {
+          const existingDaily = JSON.parse(await fs.promises.readFile(dailyPath, 'utf8'));
+          if (countNonAutoBeverageInventory(existingDaily.inventory) > countNonAutoBeverageInventory(serverState.inventory)) {
+            allowDailyWrite = false;
+          }
+        } catch (_) { }
       }
-
-      // High-water milestone snapshot + External Windows AppData Database Vault (100% immune to Git updates & folder changes!)
-      try {
-        if (!fs.existsSync(VAULT_DIR)) fs.mkdirSync(VAULT_DIR, { recursive: true });
-        if (!fs.existsSync(VAULT_BACKUP_DIR)) fs.mkdirSync(VAULT_BACKUP_DIR, { recursive: true });
-        writeJsonFileCrashSafe(VAULT_DATA_FILE, payloadStr);
-        writeJsonFileCrashSafe(VAULT_LIVE_MIRROR_FILE, payloadStr);
-        const vaultDailyPath = path.join(VAULT_BACKUP_DIR, `server-data-${today}.json`);
-        if (!fs.existsSync(vaultDailyPath)) {
-          writeJsonFileCrashSafe(vaultDailyPath, payloadStr);
-        }
-        // Mirror live database across C:\SultanRestaurant and workspace so both directories always stay 100% in sync!
-        for (const extraDataFile of [
-          'C:\\SultanRestaurant\\server-data.json',
-          'C:\\Users\\Nizaam Digital Sol\\Desktop\\SultanResturant\\server-data.json',
-          'C:\\Users\\Nizaam Digital Sol\\Desktop\\SultanRestaurant-App\\server-data.json',
-        ]) {
-          try {
-            if (path.resolve(extraDataFile) !== path.resolve(DATA_FILE) && fs.existsSync(path.dirname(extraDataFile))) {
-              writeJsonFileCrashSafe(extraDataFile, payloadStr);
-            }
-          } catch (_) { }
-        }
-      } catch (_) { }
-
-      const curCatsCount = Array.isArray(serverState.inventoryCategories) ? serverState.inventoryCategories.length : 0;
-      const curRawCount = countNonAutoBeverageInventory(serverState.inventory);
-      const curSupsCount = Array.isArray(serverState.suppliers) ? serverState.suppliers.length : 0;
-      const curPosCount = Array.isArray(serverState.purchaseOrders) ? serverState.purchaseOrders.length : 0;
-      const curExpsCount = Array.isArray(serverState.expenses) ? serverState.expenses.length : 0;
-      const curAstsCount = Array.isArray(serverState.assets) ? serverState.assets.length : 0;
-      if (curCatsCount > 9 || curRawCount > 0 || curSupsCount > 0 || curPosCount > 0 || curExpsCount > 0 || curAstsCount > 0) {
-        const curScore = curCatsCount * 50 + curRawCount * 100 + curSupsCount * 80 + curPosCount * 60 + curExpsCount * 40 + curAstsCount * 60;
-        for (const mDir of [BACKUP_DIR, VAULT_BACKUP_DIR]) {
-          try {
-            if (!fs.existsSync(mDir)) fs.mkdirSync(mDir, { recursive: true });
-            const milestonePath = path.join(mDir, 'milestone-highwater.json');
-            let prevScore = -1;
-            if (fs.existsSync(milestonePath)) {
-              try {
-                const prevM = JSON.parse(fs.readFileSync(milestonePath, 'utf8'));
-                const pCats = Array.isArray(prevM.inventoryCategories) ? prevM.inventoryCategories.length : 0;
-                const pRaw = countNonAutoBeverageInventory(prevM.inventory);
-                const pSups = Array.isArray(prevM.suppliers) ? prevM.suppliers.length : 0;
-                const pPos = Array.isArray(prevM.purchaseOrders) ? prevM.purchaseOrders.length : 0;
-                const pExps = Array.isArray(prevM.expenses) ? prevM.expenses.length : 0;
-                const pAsts = Array.isArray(prevM.assets) ? prevM.assets.length : 0;
-                prevScore = pCats * 50 + pRaw * 100 + pSups * 80 + pPos * 60 + pExps * 40 + pAsts * 60;
-              } catch (_) { }
-            }
-            if (curScore >= prevScore) {
-              writeJsonFileCrashSafe(milestonePath, payloadStr);
-            }
-          } catch (_) { }
-        }
+      if (allowDailyWrite) {
+        await writeJsonFileCrashSafeAsync(dailyPath, payloadStr);
       }
-    } catch (e) {
-      console.error('[Sultan Hub] Failed to save mirror state to disk:', e.message);
+      lastBackupDate = today;
     }
-  }, 400);
+
+    // External Windows AppData Database Vault + cross-folder mirrors (100% async, never stalls POS!)
+    try {
+      await fs.promises.mkdir(VAULT_DIR, { recursive: true });
+      await fs.promises.mkdir(VAULT_BACKUP_DIR, { recursive: true });
+      await writeJsonFileCrashSafeAsync(VAULT_DATA_FILE, payloadStr);
+      await writeJsonFileCrashSafeAsync(VAULT_LIVE_MIRROR_FILE, payloadStr);
+      const vaultDailyPath = path.join(VAULT_BACKUP_DIR, `server-data-${today}.json`);
+      if (!fs.existsSync(vaultDailyPath)) {
+        await writeJsonFileCrashSafeAsync(vaultDailyPath, payloadStr);
+      }
+      for (const extraDataFile of [
+        'C:\\SultanRestaurant\\server-data.json',
+        'C:\\Users\\Nizaam Digital Sol\\Desktop\\SultanResturant\\server-data.json',
+        'C:\\Users\\Nizaam Digital Sol\\Desktop\\SultanRestaurant-App\\server-data.json',
+      ]) {
+        try {
+          if (path.resolve(extraDataFile) !== path.resolve(DATA_FILE) && fs.existsSync(path.dirname(extraDataFile))) {
+            await writeJsonFileCrashSafeAsync(extraDataFile, payloadStr);
+          }
+        } catch (_) { }
+      }
+    } catch (_) { }
+
+    const curCatsCount = Array.isArray(serverState.inventoryCategories) ? serverState.inventoryCategories.length : 0;
+    const curRawCount = countNonAutoBeverageInventory(serverState.inventory);
+    const curSupsCount = Array.isArray(serverState.suppliers) ? serverState.suppliers.length : 0;
+    const curPosCount = Array.isArray(serverState.purchaseOrders) ? serverState.purchaseOrders.length : 0;
+    const curExpsCount = Array.isArray(serverState.expenses) ? serverState.expenses.length : 0;
+    const curAstsCount = Array.isArray(serverState.assets) ? serverState.assets.length : 0;
+    if (curCatsCount > 9 || curRawCount > 0 || curSupsCount > 0 || curPosCount > 0 || curExpsCount > 0 || curAstsCount > 0) {
+      const curScore = curCatsCount * 50 + curRawCount * 100 + curSupsCount * 80 + curPosCount * 60 + curExpsCount * 40 + curAstsCount * 60;
+      for (const mDir of [BACKUP_DIR, VAULT_BACKUP_DIR]) {
+        try {
+          await fs.promises.mkdir(mDir, { recursive: true });
+          const milestonePath = path.join(mDir, 'milestone-highwater.json');
+          let prevScore = -1;
+          if (fs.existsSync(milestonePath)) {
+            try {
+              const prevM = JSON.parse(await fs.promises.readFile(milestonePath, 'utf8'));
+              const pCats = Array.isArray(prevM.inventoryCategories) ? prevM.inventoryCategories.length : 0;
+              const pRaw = countNonAutoBeverageInventory(prevM.inventory);
+              const pSups = Array.isArray(prevM.suppliers) ? prevM.suppliers.length : 0;
+              const pPos = Array.isArray(prevM.purchaseOrders) ? prevM.purchaseOrders.length : 0;
+              const pExps = Array.isArray(prevM.expenses) ? prevM.expenses.length : 0;
+              const pAsts = Array.isArray(prevM.assets) ? prevM.assets.length : 0;
+              prevScore = pCats * 50 + pRaw * 100 + pSups * 80 + pPos * 60 + pExps * 40 + pAsts * 60;
+            } catch (_) { }
+          }
+          if (curScore >= prevScore) {
+            await writeJsonFileCrashSafeAsync(milestonePath, payloadStr);
+          }
+        } catch (_) { }
+      }
+    }
+  } catch (e) {
+    console.error('[Sultan Hub] Failed to save mirror state to disk:', e.message);
+  } finally {
+    mirrorBackupRunning = false;
+  }
+}
+
+function persistState() {
+  if (!primaryFlushTimer) {
+    primaryFlushTimer = setTimeout(() => {
+      primaryFlushTimer = null;
+      runCoalescedPrimaryFlush();
+    }, PRIMARY_FLUSH_DEBOUNCE_MS);
+  } else {
+    primaryFlushQueued = true;
+  }
+
+  const now = Date.now();
+  const elapsed = now - lastMirrorBackupAt;
+  if (!mirrorBackupTimer) {
+    const delay = elapsed >= MIRROR_BACKUP_INTERVAL_MS ? 1500 : (MIRROR_BACKUP_INTERVAL_MS - elapsed);
+    mirrorBackupTimer = setTimeout(() => {
+      mirrorBackupTimer = null;
+      runAsyncMirrorBackups();
+    }, delay);
+  }
 }
 
 for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
@@ -8063,10 +8127,16 @@ async function handleRequest(req, res) {
       if (cleanIp && cleanIp !== '127.0.0.1' && cleanIp !== '::1' && cleanIp !== getServerLanIp()) {
         knownRemoteLanIps.add(cleanIp);
       }
+      const isPeerPost = Boolean(
+        data.isPeerServer ||
+        data.type === 'PEER_SYNC' ||
+        String(data.senderId || '').startsWith('SRV_') ||
+        String(data.senderId || '').startsWith('PEER_')
+      );
       const ticketCount = Array.isArray(data?.state?.tickets) ? data.state.tickets.length : '?';
-      console.log(`[Sultan Hub] HTTP POST /api/sync from ${data.senderId || clientIp} (${clientIp}) tickets=${ticketCount}`);
+      console.log(`[Sultan Hub] HTTP POST /api/sync from ${data.senderId || clientIp} (${clientIp}) tickets=${ticketCount}${isPeerPost ? ' [PEER]' : ''}`);
       if (data.state && !hasProcessedServerPacket(data.packetId)) {
-        applyStateUpdate(data.state, data.senderId, null, { skipPeerPush: Boolean(data.isPeerServer) });
+        applyStateUpdate(data.state, data.senderId, null, { skipPeerPush: isPeerPost });
       }
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ success: true, timestamp: Date.now(), serverTime: Date.now(), state: serverState }));
@@ -9824,7 +9894,7 @@ function hasProcessedServerPacket(packetId) {
 let lastStateFingerprint = '';
 function computeStateFingerprint(st) {
   try {
-    return JSON.stringify({
+    const raw = JSON.stringify({
       tickets: st.tickets || [],
       deletedTicketIds: st.deletedTicketIds || [],
       deletedTableIds: st.deletedTableIds || [],
@@ -9930,6 +10000,7 @@ function computeStateFingerprint(st) {
       shiftsCount: Array.isArray(st.shifts) ? st.shifts.length : 0,
       activeShiftId: st.activeShiftId || null,
     });
+    return crypto.createHash('sha256').update(raw).digest('hex');
   } catch (_) {
     return String(Date.now());
   }
@@ -10059,9 +10130,11 @@ function applyStateUpdate(partialState, senderId, originWs = null, options = {})
   }
 
   // Merge state keys safely (shifts/activeShiftId BEFORE tickets so shift open resets KOT sequence first!)
+  // NOTE: operationalDayStartAt & invoiceSequenceState are merged with monotonic high-water guards right below,
+  // so they MUST NOT appear in allowedKeys (otherwise the generic else-branch clobbers lastSeq backwards!).
   let modified = false;
   let hasNewSessionRevocation = false;
-  const allowedKeys = ['deletedTicketIds', 'deletedTableIds', 'deletedFloorIds', 'floors', 'inventoryResetEpoch', 'deletedInventoryIds', 'deletedStorageZoneIds', 'deletedInventoryCategories', 'deletedRecordIds', 'operationalDayStartAt', 'invoiceSequenceState', 'shifts', 'activeShiftId', 'tableMoveLogs', 'lastTableMoveAlert', 'tickets', 'pendingTakeaways', 'tables', 'onlineOrders', 'pendingFloorOrderAlert', 'appUsers', 'appUserLogs', 'invoices', 'menuItems', 'categories', 'regions', 'zones', 'staff', 'attendance', 'salaryPayments', 'feedbacks', 'salesReturns', 'customers', 'reservations', 'lastBillPaidAlert', 'lastFoodReadyAlert', 'cancelledOrderLogs', 'lastOrderCancelledAlert', 'serviceRequests', 'playlandTickets', 'playlandRides', 'inventory', 'storageZones', 'inventoryCategories', 'assetCategories', 'expenseCategories', 'stockMovements', 'chillerHandovers', 'expenses', 'feedback', 'unavailableItemIds', 'suppliers', 'purchaseOrders', 'supplierPayments', 'recipes', 'kitchenSessions', 'kitchenConsumption', 'kitchenManualUsage', 'kitchenCash', 'kitchenSettings', 'assets', 'damageRecords', 'roles', 'systemSettings', 'activeStaffSessions', 'revokedDeviceIds'];
+  const allowedKeys = ['deletedTicketIds', 'deletedTableIds', 'deletedFloorIds', 'floors', 'inventoryResetEpoch', 'deletedInventoryIds', 'deletedStorageZoneIds', 'deletedInventoryCategories', 'deletedRecordIds', 'shifts', 'activeShiftId', 'tableMoveLogs', 'lastTableMoveAlert', 'tickets', 'pendingTakeaways', 'tables', 'onlineOrders', 'pendingFloorOrderAlert', 'appUsers', 'appUserLogs', 'invoices', 'menuItems', 'categories', 'regions', 'zones', 'staff', 'attendance', 'salaryPayments', 'feedbacks', 'salesReturns', 'customers', 'reservations', 'lastBillPaidAlert', 'lastFoodReadyAlert', 'cancelledOrderLogs', 'lastOrderCancelledAlert', 'serviceRequests', 'playlandTickets', 'playlandRides', 'inventory', 'storageZones', 'inventoryCategories', 'assetCategories', 'expenseCategories', 'stockMovements', 'chillerHandovers', 'expenses', 'feedback', 'unavailableItemIds', 'suppliers', 'purchaseOrders', 'supplierPayments', 'recipes', 'kitchenSessions', 'kitchenConsumption', 'kitchenManualUsage', 'kitchenCash', 'kitchenSettings', 'assets', 'damageRecords', 'roles', 'systemSettings', 'activeStaffSessions', 'revokedDeviceIds'];
   if (partialState.operationalDayStartAt !== undefined) {
     const incDayStart = Number(partialState.operationalDayStartAt || 0);
     const curDayStart = Number(serverState.operationalDayStartAt || 0);
@@ -11339,6 +11412,21 @@ function applyStateUpdate(partialState, senderId, originWs = null, options = {})
           } else if (!currAlert || (incAlert.time || 0) >= (currAlert.time || 0)) {
             serverState[key] = incAlert;
           }
+        } else if (key === 'kitchenConsumption' && Array.isArray(sanitized)) {
+          // Union-merge kitchenConsumption by id so stale clients/peers never shrink/flip the ledger back and forth
+          const currKc = Array.isArray(serverState.kitchenConsumption) ? serverState.kitchenConsumption : [];
+          if (sanitized.length > 0) {
+            const kcMap = new Map();
+            for (const c of currKc) {
+              if (c && c.id) kcMap.set(c.id, c);
+            }
+            for (const inc of sanitized) {
+              if (inc && inc.id && !kcMap.has(inc.id)) kcMap.set(inc.id, inc);
+            }
+            serverState.kitchenConsumption = Array.from(kcMap.values())
+              .sort((a, b) => Number(b.consumedAt || b.timestamp || 0) - Number(a.consumedAt || a.timestamp || 0))
+              .slice(0, 3000);
+          }
         } else if (
           Array.isArray(sanitized) &&
           sanitized.length === 0 &&
@@ -11859,19 +11947,22 @@ async function pullFromLanPeer(peerUrl) {
 
 const inFlightPeerPushes = new Set();
 const lastPeerPushAt = new Map();
+const peerProbeFailures = new Map(); // ip -> { count, retryAfter }
 
 function pushStateToLanPeers() {
   if (!discoveredLanPeers || discoveredLanPeers.size === 0) return;
   const now = Date.now();
   let cachedBody = null;
   for (const [peerUrl, info] of discoveredLanPeers.entries()) {
-    if (!info || now - (info.lastSeen || 0) > 60000) {
+    if (!info || now - (info.lastSeen || 0) > 90000) {
       discoveredLanPeers.delete(peerUrl);
       lastPeerPushAt.delete(peerUrl);
       continue;
     }
+    // Never push multi-MB state to legacy peer instances lacking instanceId (they lack loop guards and cause ping-pong storms!)
+    if (!info.hasInstanceId) continue;
     if (inFlightPeerPushes.has(peerUrl)) continue;
-    if (now - (lastPeerPushAt.get(peerUrl) || 0) < 4000) continue;
+    if (now - (lastPeerPushAt.get(peerUrl) || 0) < 15000) continue;
     if (!cachedBody) {
       const packetId = `${SERVER_INSTANCE_ID}_${now}_${Math.random().toString(36).substring(2, 6)}`;
       cachedBody = JSON.stringify({
@@ -11912,16 +12003,20 @@ function registerOrSyncPeer(peerUrl, healthData) {
   const isNewPeer = !prev;
   discoveredLanPeers.set(peerUrl, {
     instanceId: healthData.instanceId || peerUrl,
+    hasInstanceId: peerHasInstanceId,
     lastSeen: Date.now(),
     lastUpdated: remoteTs,
     fingerprint: healthData.fingerprint || '',
   });
   if (isNewPeer) {
-    console.log(`[Sultan Hub Peer-Mesh] Connected to peer Cashier server at ${peerUrl} (${healthData.instanceId || 'legacy-peer'})`);
+    console.log(`[Sultan Hub Peer-Mesh] Detected peer Cashier server at ${peerUrl} (${healthData.instanceId || 'legacy-peer-ignored'})`);
   }
-  // Never let a legacy peer (empty instanceId) or secondary PC overwrite Basement Master (192.168.1.10)
-  if (!peerHasInstanceId || isPrimaryMasterHost) {
-    if (isNewPeer || (remoteTs > 0 && Number(serverState.lastUpdated || 0) > remoteTs)) {
+  // Never let a legacy peer (empty instanceId) or secondary PC overwrite or ping-pong Basement Master (192.168.1.10)
+  if (!peerHasInstanceId) {
+    return;
+  }
+  if (isPrimaryMasterHost) {
+    if (isNewPeer || (remoteTs > 0 && Number(serverState.lastUpdated || 0) > remoteTs && healthData.fingerprint !== lastStateFingerprint)) {
       pushStateToLanPeers();
     }
     return;
@@ -11938,6 +12033,9 @@ function registerOrSyncPeer(peerUrl, healthData) {
 
 async function probePeerHealth(peerIp) {
   if (!peerIp || peerIp === '127.0.0.1' || peerIp === 'localhost' || peerIp === getServerLanIp()) return;
+  const now = Date.now();
+  const failInfo = peerProbeFailures.get(peerIp);
+  if (failInfo && now < failInfo.retryAfter) return;
   const peerUrl = `http://${peerIp}:${PORT}`;
   try {
     const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
@@ -11946,8 +12044,9 @@ async function probePeerHealth(peerIp) {
       ...(controller ? { signal: controller.signal } : {}),
     });
     if (timer) clearTimeout(timer);
-    if (!res.ok) return;
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const data = await res.json();
+    peerProbeFailures.delete(peerIp);
     if (data && String(data.server || '').toLowerCase().includes('sultan')) {
       registerOrSyncPeer(peerUrl, {
         ok: true,
@@ -11956,7 +12055,12 @@ async function probePeerHealth(peerIp) {
         fingerprint: data.fingerprint,
       });
     }
-  } catch (_) { }
+  } catch (_) {
+    const nextCount = (failInfo?.count || 0) + 1;
+    // Back off unreachable client IPs (e.g. PCs not running a local server on port 5050) for 5 minutes to prevent SYN_SENT storms
+    const backoffMs = nextCount >= 2 ? 5 * 60 * 1000 : 30 * 1000;
+    peerProbeFailures.set(peerIp, { count: nextCount, retryAfter: now + backoffMs });
+  }
 }
 
 function initLanPeerMesh() {
@@ -12024,11 +12128,11 @@ function initLanPeerMesh() {
       } catch (_) { }
     }
 
-    // 2. Fallback HTTP /health probe for known LAN IPs (works even if UDP broadcasts are blocked by firewall/AP)
+    // 2. Fallback HTTP /health probe for known LAN IPs (backed off 5m if unreachable)
     for (const remoteIp of Array.from(knownRemoteLanIps).slice(0, 12)) {
       probePeerHealth(remoteIp);
     }
-  }, 3000);
+  }, 15000);
 }
 
 initLanPeerMesh();
