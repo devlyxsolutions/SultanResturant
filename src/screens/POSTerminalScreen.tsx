@@ -1603,50 +1603,51 @@ export default function POSTerminalScreen({
       else cartMap.set(key, { item: c, qty: c.qty, normName });
     });
 
-    // Baseline = loadedCart merged with live active table tickets/orders (prevents duplicate KOTs on stale loadedCart)
+    // Baseline = strictly items ALREADY SENT to Kitchen/Juice Bar via KOT tickets.
+    // Pending / Temp Bill alone NEVER counts as a sent KOT.
     const baseMap = new Map<string, { item: OrderItem; qty: number; normName: string }>();
-    loadedCart.forEach((lc) => {
-      const normName = normalizeCartItemName(lc.name);
-      const key = findCanonicalKey(baseMap, lc.id, normName);
+    const addToBaseMap = (src: OrderItem) => {
+      const normName = normalizeCartItemName(src.name);
+      const key = findCanonicalKey(baseMap, src.id, normName);
       const prev = baseMap.get(key);
-      if (prev) prev.qty += lc.qty;
-      else baseMap.set(key, { item: lc, qty: lc.qty, normName });
-    });
+      if (prev) prev.qty += src.qty;
+      else baseMap.set(key, { item: src, qty: src.qty, normName });
+    };
 
-    let hasLiveTableOrders = false;
+    let hasPriorSentOrder = false;
     if (orderType === 'dine-in' && selectedTableId) {
-      const { targetTable, tableTickets, combinedItems } = computeTableBaseline(selectedTableId);
-      hasLiveTableOrders = tableTickets.length > 0 || Boolean(targetTable?.orders && targetTable.orders.length > 0);
-      if (loadedCart.length === 0) {
-        combinedItems.forEach((bi) => {
-          const normName = normalizeCartItemName(bi.name);
-          const key = findCanonicalKey(baseMap, bi.id, normName);
-          const prev = baseMap.get(key);
-          if (prev) prev.qty = Math.max(prev.qty, bi.qty);
-          else baseMap.set(key, { item: bi, qty: bi.qty, normName });
+      // For Dine-In, active unsettled KOT tickets are the single source of truth for what Kitchen actually received.
+      // A table with only a Pending / Temp Bill has tableTickets.length === 0, so Send KOT (F8) will still send it if pressed later.
+      const { tableTickets } = computeTableBaseline(selectedTableId);
+      hasPriorSentOrder = tableTickets.length > 0;
+      tableTickets.forEach((tk) => {
+        (tk.items || []).forEach(addToBaseMap);
+      });
+    } else if (orderType === 'takeaway' && activeTakeawayPendingId) {
+      const existingTw = activePendingTakeaways.find((p) => p && p.id === activeTakeawayPendingId);
+      const twTickets = tickets.filter(
+        (t) =>
+          t &&
+          !t.isSettled &&
+          !t.isMinusKot &&
+          t.kotType !== 'MINUS' &&
+          !String(t.id || '').toUpperCase().startsWith('MINUS') &&
+          !String(t.id || '').toUpperCase().startsWith('CANCEL') &&
+          (t.tableId === activeTakeawayPendingId || (existingTw?.ticketIds || []).includes(t.id))
+      );
+      if (twTickets.length > 0) {
+        hasPriorSentOrder = true;
+        twTickets.forEach((tk) => {
+          (tk.items || []).forEach(addToBaseMap);
         });
-      } else {
-        // Also incorporate any live active ticket quantities that exceed loadedCart (e.g. concurrent waiter order)
-        const liveTicketTotals = new Map<string, { item: OrderItem; qty: number; normName: string }>();
-        tableTickets.forEach((tk) => {
-          (tk.items || []).forEach((ti) => {
-            const normName = normalizeCartItemName(ti.name);
-            const key = findCanonicalKey(liveTicketTotals, ti.id, normName);
-            const prev = liveTicketTotals.get(key);
-            if (prev) prev.qty += ti.qty;
-            else liveTicketTotals.set(key, { item: ti, qty: ti.qty, normName });
-          });
-        });
-        liveTicketTotals.forEach(({ item: lItem, qty: liveQty, normName }) => {
-          const key = findCanonicalKey(baseMap, lItem.id, normName);
-          const prev = baseMap.get(key);
-          if (prev) prev.qty = Math.max(prev.qty, liveQty);
-          else baseMap.set(key, { item: lItem, qty: liveQty, normName });
-        });
+      } else if (existingTw?.hasKotSent && loadedCart.length > 0) {
+        hasPriorSentOrder = true;
+        loadedCart.forEach(addToBaseMap);
       }
+    } else {
+      hasPriorSentOrder = loadedCart.length > 0;
+      loadedCart.forEach(addToBaseMap);
     }
-
-    const hasPriorSentOrder = loadedCart.length > 0 || hasLiveTableOrders;
     const matchedBaseKeys = new Set<string>();
 
     cartMap.forEach(({ item: cItem, qty: cQty, normName }, cartKey) => {
@@ -1754,6 +1755,10 @@ export default function POSTerminalScreen({
       if (latestTicket) {
         createdTicketId = latestTicket.id;
         dispatchDirectKotPrint(latestTicket, false);
+      }
+      // Keep table.orders & billTotal aligned with exact POS cart (prevents doubling if Pending/Temp Bill was printed before Send KOT)
+      if (isTableTarget) {
+        reconcileTableCartItems(targetId, cart, subTotal, []);
       }
     }
 
@@ -2202,38 +2207,9 @@ export default function POSTerminalScreen({
     const settledPendingTwObj = settledPendingTwId
       ? pendingTakeaways.find((p) => p && p.id === settledPendingTwId)
       : undefined;
-    const kotTarget = targetTableId || (orderType === 'delivery' ? 'delivery' : 'takeaway');
-    const kotDisplayName =
-      resolvedInvoiceTableName || (orderType === 'delivery' ? 'Delivery' : 'Takeaway');
-    const { addedKotItems, minusKotItems, hasPriorSentOrder } = buildCartDeltas();
-    const canSendKds = systemSettings.autoSendKdsOnOrder !== false && systemSettings.enableKdsModule !== false;
 
-    if (minusKotItems.length > 0 && canSendKds) {
-      const cancelTicket = {
-        id: `CANCEL-${Math.floor(Math.random() * 9000) + 1000}`,
-        tableId: kotTarget,
-        tableName: kotDisplayName,
-        server: cashierName,
-        timePlaced: Date.now(),
-        status: 'pending',
-        isMinusKot: true,
-        kotType: 'MINUS',
-        notes: 'CANCELLED / REDUCED AT FINAL BILLING',
-        items: minusKotItems.map((m) => ({
-          id: m.item.id,
-          name: m.item.name,
-          price: m.item.price,
-          qty: m.qty,
-          notes: m.notes,
-          station: m.item.station || 'main',
-          completed: false,
-          itemStatus: 'pending',
-        })),
-      };
-      dispatchDirectKotPrint(cancelTicket, true);
-    }
-
-    // Clear prior table / pending takeaway tickets BEFORE dispatching any brand-new unsent walk-in KOT
+    // Clear prior table / pending takeaway tickets on bill settlement.
+    // STRICT RULE: KOTs are ONLY dispatched when the user explicitly clicks "Send KOT (F8)" — NEVER on Pending/Temp Bill or Collect Payment.
     if (loadedTicketId) {
       dismissTicket(loadedTicketId, { isSettlementCleanup: true });
       setLoadedTicketId(null);
@@ -2245,25 +2221,6 @@ export default function POSTerminalScreen({
       settlePendingTakeaway(settledPendingTwId, invoice.id);
     }
 
-    // Never re-send already-sent orders on settlement; only print KOT for a brand-new unsent walk-in / temp-bill-only order
-    let createdSettlementTicketId: string | undefined;
-    if (!hasPriorSentOrder && addedKotItems.length > 0 && canSendKds) {
-      placeOrder(
-        kotTarget,
-        cashierName,
-        addedKotItems,
-        false,
-        undefined,
-        orderNotes.trim() || undefined,
-        kotDisplayName
-      );
-      const latestTicket = useRestaurantStore.getState().tickets?.[0];
-      if (latestTicket) {
-        createdSettlementTicketId = latestTicket.id;
-        dispatchDirectKotPrint(latestTicket, false);
-      }
-    }
-
     saveInvoice(invoice);
 
     // Release Dine-In table & clear table items immediately after collecting payment
@@ -2272,10 +2229,7 @@ export default function POSTerminalScreen({
     }
 
     const ticketsToSettleIds = Array.from(
-      new Set([
-        ...(wasDineIn && createdSettlementTicketId ? [createdSettlementTicketId] : []),
-        ...(settledPendingTwObj?.ticketIds || []),
-      ])
+      new Set([...(settledPendingTwObj?.ticketIds || [])])
     );
 
     postPosAtomicEndpoint('/api/pos/settle-bill', {
@@ -2481,7 +2435,7 @@ export default function POSTerminalScreen({
         server: selectedServer ? formatStaffWithExactRole(selectedServer, 'Order Taker') : formatStaffWithExactRole(user?.name, 'Cashier'),
         cashier: formatStaffWithExactRole(user?.name, 'Cashier'),
         status: 'billed',
-        hasKotSent: Boolean(existingTw?.hasKotSent || loadedCart.length > 0),
+        hasKotSent: Boolean(existingTw?.hasKotSent || (Array.isArray(existingTw?.ticketIds) && existingTw.ticketIds.length > 0)),
         isBillPrinted: true,
         pendingBillId: unpaidInvoice.id,
         ticketIds: existingTw?.ticketIds || [],
@@ -2500,8 +2454,8 @@ export default function POSTerminalScreen({
     }
     showKdsToast(
       orderType === 'takeaway' && takeawayName
-        ? `Takeaway Pending Bill (${unpaidInvoice.id}) saved & printed for "${takeawayName}"!`
-        : `Temporary / Pending Bill printed for ${targetTableName} (No KOT resent)`
+        ? `Takeaway Pending Bill (${unpaidInvoice.id}) saved & printed for "${takeawayName}" (No KOT sent)`
+        : `Temporary / Pending Bill printed for ${targetTableName} (No KOT sent)`
     );
   };
 
