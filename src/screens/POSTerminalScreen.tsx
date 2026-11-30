@@ -1897,23 +1897,38 @@ export default function POSTerminalScreen({
           }
         }
         try {
-          const ctrl = new AbortController();
-          const tmr = setTimeout(() => ctrl.abort(), 8000);
           const nowMs = Date.now();
           const jobRefTs = Number(job.createdAt || job.ticket?.timePlaced || nowMs);
-          const res = await fetch(`${base}/api/pos/send-kot`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              ...job,
-              clientNow: nowMs,
-              retryAgeMs: Math.max(0, nowMs - jobRefTs),
-            }),
-            signal: ctrl.signal,
+          const payloadJson = JSON.stringify({
+            ...job,
+            clientNow: nowMs,
+            retryAgeMs: Math.max(0, nowMs - jobRefTs),
           });
-          clearTimeout(tmr);
-          if (res.ok) {
-            const resp = await res.json();
+          // Try primary hub first; if it fails or returns HTML (e.g. old local server lacking /api/pos/send-kot), immediately fall back to Master Hub 192.168.1.10!
+          const candidateBases = Array.from(new Set([base, 'http://192.168.1.10:5050'].filter(Boolean)));
+          let ackedResp: any = null;
+          for (const targetBase of candidateBases) {
+            try {
+              const ctrl = new AbortController();
+              const tmr = setTimeout(() => ctrl.abort(), 5000);
+              const res = await fetch(`${targetBase}/api/pos/send-kot`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: payloadJson,
+                signal: ctrl.signal,
+              });
+              clearTimeout(tmr);
+              if (res.ok) {
+                const parsed = await res.json().catch(() => null);
+                if (parsed && parsed.success) {
+                  ackedResp = parsed;
+                  break;
+                }
+              }
+            } catch { }
+          }
+          if (ackedResp && ackedResp.success) {
+            const resp = ackedResp;
             if (resp && resp.success) {
               if (resp.alreadySettled || resp.expired) {
                 continue; // Stale/settled job cleanly dropped by Master — do NOT mutate live store tickets!
@@ -2392,6 +2407,15 @@ export default function POSTerminalScreen({
     const currentOutbox = readPosKotOutbox();
     writePosKotOutbox([...currentOutbox, outboxJob]);
     flushPosKotOutbox();
+    // Instant WS/HTTP safety-net broadcast 1.2s later if outbox hasn't ACKed yet (prevents table flip-flop & 2-min KOT delays!)
+    setTimeout(() => {
+      try {
+        const stillPending = readPosKotOutbox().some((j) => j && j.clientRequestId === outboxJob.clientRequestId);
+        if (stillPending) {
+          broadcastImmediately();
+        }
+      } catch { }
+    }, 1200);
 
     // Sync loadedCart baseline immediately without wiping cart (so customer bill/collection remains intact)
     setLoadedCart(JSON.parse(JSON.stringify(cart)));

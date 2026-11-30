@@ -492,8 +492,14 @@ export async function resolveDefaultServerIp(): Promise<string> {
 }
 
 export function getActiveServerHttpUrl(): string {
+  const { httpUrl: configuredHttpUrl } = parseServerEndpoints(currentServerAddress || '192.168.1.10');
   if (Platform.OS === 'web' && typeof window !== 'undefined' && window.location) {
     const loc = window.location;
+    // If a client PC accidentally opened an old local server on localhost/127.0.0.1 while Master Hub IP is configured,
+    // route atomic POS API calls directly to the Master LAN Hub so KOTs NEVER stall or hit an old local server!
+    if ((loc.hostname === 'localhost' || loc.hostname === '127.0.0.1') && configuredHttpUrl && !isLoopbackHost(currentServerAddress)) {
+      return configuredHttpUrl;
+    }
     // Port 8081 is Expo Metro dev server (no backend API routes); always point API calls to Central Hub on port 5050!
     if (loc.port === '8081') {
       return `${loc.protocol}//${loc.hostname}:${SERVER_PORT}`;
@@ -503,8 +509,7 @@ export function getActiveServerHttpUrl(): string {
     }
     return `${loc.protocol}//${loc.hostname}:${SERVER_PORT}`;
   }
-  const { httpUrl } = parseServerEndpoints(currentServerAddress || '192.168.1.10');
-  return httpUrl || `http://192.168.1.10:${SERVER_PORT}`;
+  return configuredHttpUrl || `http://192.168.1.10:${SERVER_PORT}`;
 }
 
 export async function setCustomServerIp(newAddress: string) {
@@ -898,11 +903,18 @@ function connectWebSocket(forceReconnect = false) {
   }
 
   // Verify the target port 5050 server actually belongs to Sultan Restaurant before opening WebSocket
-  verifySultanServer(httpUrl, 950).then((isSultan) => {
+  verifySultanServer(httpUrl, 2000).then((isSultan) => {
     if (!isSultan) {
       isLanConnected = false;
       syncStatus = isCloudConnected ? 'connected' : 'offline';
       notifyListeners();
+      // CRITICAL: ALWAYS reschedule reconnectTimer on temporary Wi-Fi drops / server restarts so terminals NEVER stay stuck Offline!
+      if (!reconnectTimer) {
+        reconnectTimer = setTimeout(() => {
+          reconnectTimer = null;
+          connectWebSocket();
+        }, 3000);
+      }
       return;
     }
     openVerifiedWebSocket(wsUrl);
