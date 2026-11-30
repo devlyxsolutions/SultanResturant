@@ -2706,7 +2706,7 @@ const INITIAL_STATE = {
     { id: 'st-emp-f22', hasSystemAccess: true, username: 'madhia', name: 'Madhia', phone: '', role: 'Waiter', customRoleId: 'role-waiter', pin: '1109', status: 'Active', shift: 'Evening', joinedDate: '2026-01-01', assignedZone: 'All Floors', assignedZones: ['All Floors'], designation: 'GRO - (F)' },
     { id: 'st-emp-f23', hasSystemAccess: true, username: 'tahir', name: 'Tahir', phone: '', role: 'Waiter', customRoleId: 'role-waiter', pin: '1110', status: 'Active', shift: 'Morning', joinedDate: '2026-01-01', assignedZone: 'All Floors', assignedZones: ['All Floors'], designation: 'Houseman' },
     { id: 'st-emp-f24', hasSystemAccess: true, username: 'zahid', name: 'Zahid', phone: '', role: 'Manager', customRoleId: 'role-manager', pin: '1111', status: 'Active', shift: 'Morning', joinedDate: '2026-01-01', designation: 'Store Keeper' },
-    { id: 'st-emp-f25', hasSystemAccess: true, username: 'tanveerroof', name: 'Tanveer', phone: '', role: 'Cashier', customRoleId: 'role-cashier', pin: '1112', status: 'Active', shift: 'Evening', joinedDate: '2026-01-01', designation: 'Cashier' },
+    { id: 'st-emp-f25', hasSystemAccess: true, username: 'tanveerroof', name: 'Tanveer', phone: '', role: 'Cashier', customRoleId: 'role-cashier', pin: '1112', status: 'Active', shift: 'Evening', joinedDate: '2026-01-01', designation: 'Cashier', maxConcurrentDevices: 999 },
     { id: 'st-emp-f26', hasSystemAccess: false, name: 'Shameer', phone: '', role: 'Waiter', customRoleId: 'role-waiter', pin: '', status: 'Active', shift: 'Evening', joinedDate: '2026-01-01', assignedZone: 'All Floors', assignedZones: ['All Floors'], designation: 'Waiter' },
     { id: 'st-emp-f27', hasSystemAccess: false, name: 'Bilal', phone: '', role: 'Waiter', customRoleId: 'role-waiter', pin: '', status: 'Active', shift: 'Evening', joinedDate: '2026-01-01', assignedZone: 'All Floors', assignedZones: ['All Floors'], designation: 'Waiter' },
     { id: 'st-emp-f28', hasSystemAccess: false, name: 'Mohson', phone: '', role: 'Waiter', customRoleId: 'role-waiter', pin: '', status: 'Active', shift: 'Evening', joinedDate: '2026-01-01', assignedZone: 'All Floors', assignedZones: ['All Floors'], designation: 'Waiter' },
@@ -3240,6 +3240,72 @@ try {
           serverState.tickets.sort((a, b) => (b.timePlaced || 0) - (a.timePlaced || 0));
           serverState.tickets = capServerTicketsWithHistory(serverState.tickets);
           console.log(`[Sultan Hub Startup] Recovered ${recoveredCount} settled KOT history records for Kitchen & Juice Bar KDS.`);
+        }
+      }
+
+      // Boot-time Paid-vs-Pending Table Reconcile: release any table stuck in 'billed' that already has a paid invoice
+      if (Array.isArray(serverState.tables) && Array.isArray(serverState.invoices)) {
+        const activeBootTickets = (serverState.tickets || []).filter(
+          tk => tk && !tk.isSettled && tk.tableId !== 'SETTLED-HISTORY' && tk.tableId !== 'SETTLED-ORDER'
+        );
+        const paidInvByIdBoot = new Map();
+        const latestPaidTsBoot = new Map();
+        for (const inv of serverState.invoices) {
+          if (!inv || inv.isUnpaidBill || inv.status === 'unpaid' || inv.status === 'voided') continue;
+          const invTs = Number(inv.timeSettled || inv.timePlaced || 0);
+          if (inv.id) paidInvByIdBoot.set(String(inv.id), inv);
+          if (inv.tableId) {
+            const prevTs = latestPaidTsBoot.get(inv.tableId) || 0;
+            if (invTs > prevTs) latestPaidTsBoot.set(inv.tableId, invTs);
+            if (inv.dailyInvoiceNumber) paidInvByIdBoot.set(`${inv.tableId}::${inv.dailyInvoiceNumber}`, inv);
+          }
+        }
+        let releasedStuckPaidTables = 0;
+        serverState.tables = serverState.tables.map((tbl) => {
+          if (!tbl || tbl.status !== 'billed') return tbl;
+          const hasActTk = activeBootTickets.some(tk => tk.tableId === tbl.id);
+          if (hasActTk) return tbl;
+          const billAnchorTs = Math.max(Number(tbl.billedAt || 0), Number(tbl.occupiedSince || 0));
+          const lastPaidTs = latestPaidTsBoot.get(tbl.id) || 0;
+          const invRef = tbl.lastInvoiceId ? String(tbl.lastInvoiceId).trim() : '';
+          const matchedInv = invRef ? (paidInvByIdBoot.get(invRef) || paidInvByIdBoot.get(`${tbl.id}::${invRef}`)) : null;
+          const isPaid =
+            (billAnchorTs > 0 && lastPaidTs >= billAnchorTs) ||
+            Boolean(matchedInv && (!billAnchorTs || Math.abs(Number(matchedInv.timeSettled || matchedInv.timePlaced || 0) - billAnchorTs) < 12 * 3600 * 1000));
+          if (!isPaid) return tbl;
+          releasedStuckPaidTables++;
+          return {
+            ...tbl,
+            status: 'available',
+            billTotal: 0,
+            orders: [],
+            extraCharge: undefined,
+            extraChargeReason: undefined,
+            isPaid: false,
+            server: undefined,
+            serverId: undefined,
+            lastInvoiceId: undefined,
+            occupiedSince: undefined,
+            billedAt: undefined,
+            ordersUpdatedAt: undefined,
+            reservationId: undefined,
+            waiterPaymentCollection: null,
+            lastSettledAt: Math.max(Number(tbl.lastSettledAt || 0), lastPaidTs, billAnchorTs + 1, Date.now()),
+          };
+        });
+        if (releasedStuckPaidTables > 0) {
+          console.log(`[Sultan Hub Startup] Released ${releasedStuckPaidTables} stuck billed table(s) already backed by paid invoices.`);
+        }
+      }
+
+      // Boot-time Open Shift Auto-Heal: if an open shift exists in shifts[], ensure activeShiftId stays linked
+      if (Array.isArray(serverState.shifts)) {
+        const curOpen = serverState.activeShiftId
+          ? serverState.shifts.find(s => s && s.id === serverState.activeShiftId && s.status === 'open')
+          : null;
+        if (!curOpen) {
+          const anyOpen = serverState.shifts.find(s => s && s.status === 'open');
+          serverState.activeShiftId = anyOpen ? anyOpen.id : null;
         }
       }
 
@@ -4453,7 +4519,9 @@ function allocateServerUnifiedOrderSeq(opts = {}) {
     if (ownerKey) recentPendingAllocations.delete(ownerKey);
   } else if (ownerKey && ownerKey !== 'takeaway' && ownerKey !== 'delivery') {
     pendingMap[ownerKey] = chosenSeq;
-    recentPendingAllocations.set(ownerKey, { seq: chosenSeq, at: Date.now() });
+    const tblForAlloc = (Array.isArray(serverState.tables) ? serverState.tables : []).find((t) => t && t.id === ownerKey);
+    const allocAt = Math.max(Date.now(), Number(tblForAlloc?.lastSettledAt || 0) + 1);
+    recentPendingAllocations.set(ownerKey, { seq: chosenSeq, at: allocAt });
   }
 
   const nextHigh = Math.max(highWater, chosenSeq);
@@ -4477,7 +4545,7 @@ function allocateServerUnifiedOrderSeq(opts = {}) {
   };
 }
 
-function assignStationKotSequences(ticket) {
+function assignStationKotSequences(ticket, preserveUnifiedSeq = false) {
   if (!ticket || !ticket.id || ticket.isSettled || isCancelOrMinusTicket(ticket)) {
     return { hasMain: false, hasJuice: false, assigned: false };
   }
@@ -4523,7 +4591,7 @@ function assignStationKotSequences(ticket) {
     ticket.tableId && ticket.tableId !== 'takeaway' && ticket.tableId !== 'delivery'
       ? String(ticket.tableId)
       : '';
-  if (!existingTicket) {
+  if (!existingTicket && !(preserveUnifiedSeq && Number(ticket.unifiedOrderSeq || 0) > 0)) {
     const unified = allocateServerUnifiedOrderSeq({
       ownerKey,
       requestedSeq: Number(ticket.unifiedOrderSeq || ticket.kitchenKotSeq || ticket.juiceKotSeq || 0),
@@ -6933,7 +7001,7 @@ async function handleRequest(req, res) {
       const ua = String(req.headers['user-agent'] || '');
       const isAndroidClient = /android|okhttp|dalvik/i.test(ua);
       const clientWebVer = Number(url.searchParams.get('webVer') || '0');
-      const targetWebVer = 72;
+      const targetWebVer = 73;
       const targetApkVer = 45;
       const reportedApkVersion = !isAndroidClient && clientWebVer < targetWebVer ? targetWebVer : targetApkVer;
 
@@ -8302,7 +8370,7 @@ async function handleRequest(req, res) {
             timePlaced: Number(rawTicket.timePlaced || now),
             kotDelivery: { serverAckAt: now },
           };
-          assignStationKotSequences(finalTicket);
+          assignStationKotSequences(finalTicket, true);
           serverState.tickets.unshift(finalTicket);
           serverState.tickets = capServerTicketsWithHistory(serverState.tickets);
           queueAutoPrintTicket(finalTicket, 'auto');
@@ -11048,7 +11116,28 @@ function applyStateUpdate(partialState, senderId, originWs = null, options = {})
             if (!inc || !inc.id || deletedTableSet.has(inc.id)) continue;
             const fnKey = `${String(inc.floor || inc.zone || '').trim().toLowerCase()}::${String(inc.name || '').trim().toLowerCase()}`;
             if (!existingIds.has(inc.id) && !existingFloorNames.has(fnKey)) {
-              serverState.tables.push(inc);
+              const incHasActiveTk = activeTickets.some(tk => tk && tk.tableId === inc.id && !isCancelOrMinusTicket(tk));
+              const safeIncTable = isTablePendingBillAlreadyPaid(inc, inc.id, incHasActiveTk)
+                ? {
+                  ...inc,
+                  status: 'available',
+                  billTotal: 0,
+                  orders: [],
+                  extraCharge: undefined,
+                  extraChargeReason: undefined,
+                  isPaid: false,
+                  server: undefined,
+                  serverId: undefined,
+                  lastInvoiceId: undefined,
+                  occupiedSince: undefined,
+                  billedAt: undefined,
+                  ordersUpdatedAt: undefined,
+                  reservationId: undefined,
+                  waiterPaymentCollection: null,
+                  lastSettledAt: Math.max(Number(inc.lastSettledAt || 0), latestPaidTsByTableId.get(inc.id) || 0, Number(inc.billedAt || 0) + 1, Date.now()),
+                }
+                : inc;
+              serverState.tables.push(safeIncTable);
               existingIds.add(inc.id);
               existingFloorNames.add(fnKey);
             }
@@ -11374,7 +11463,17 @@ function applyStateUpdate(partialState, senderId, originWs = null, options = {})
                 // Never let an unedited default seed (incTs===0 or username==='tanveer') overwrite a customized account ('tanveerroof') or newer staff edit!
                 const isStaleTanveerDefault = inc.id === 'st-emp-f25' && inc.username === 'tanveer' && prev?.username === 'tanveerroof';
                 if (isStaleTanveerDefault) continue;
-                if (!prev || (incTs > 0 && incTs >= prevTs) || (prevTs === 0 && incTs === 0 && inc.username !== initMap.get(inc.id)?.username)) {
+                const initRec = initMap.get(inc.id);
+                const hasZeroTsFieldChange =
+                  prevTs === 0 &&
+                  incTs === 0 &&
+                  Boolean(
+                    inc.username !== initRec?.username ||
+                    Number(inc.maxConcurrentDevices || 0) !== Number(initRec?.maxConcurrentDevices || 0) ||
+                    (inc.pin !== undefined && inc.pin !== initRec?.pin) ||
+                    (inc.status !== undefined && inc.status !== initRec?.status)
+                  );
+                if (!prev || (incTs > 0 && incTs >= prevTs) || hasZeroTsFieldChange) {
                   sMap.set(inc.id, { ...(prev || {}), ...inc });
                 }
               }

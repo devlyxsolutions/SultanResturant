@@ -1356,7 +1356,71 @@ async function runTests() {
       'Stale POST /api/sync MUST NEVER clobber invoiceSequenceState.lastSeq backwards'
     );
 
-    console.log('ALL 32 MULTI-FLOOR SYNC, DUAL-CASHIER SIMULTANEOUS KOT, SESSION PERSISTENCE & ANTI-LOOP TESTS PASSED!');
+    // ------------------------------------------------------------------
+    // 33. Paid-vs-Pending table invariant, Open Shift lock, and Dummy Table purge (v73)
+    // ------------------------------------------------------------------
+    const settlePaidGuard = await (await fetch(`${baseUrl}/api/pos/settle-bill`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        tableId: 't-gf-2',
+        invoice: {
+          id: 'INV-20261130-901',
+          dailyInvoiceNumber: 'INV-901',
+          tableId: 't-gf-2',
+          tableName: 'GF-02',
+          orderType: 'dine-in',
+          items: [{ id: 'i1', name: 'Chicken Karahi', qty: 1, price: 2199, station: 'main' }],
+          subTotal: 2199,
+          total: 2199,
+          paymentMethod: 'cash',
+          timePlaced: Date.now() - 60000,
+          timeSettled: Date.now(),
+        },
+      }),
+    })).json();
+    assert.strictEqual(settlePaidGuard.success, true, 'Settle-bill succeeds for GF-02');
+
+    // Now push a stale sync echo trying to bounce GF-02 back to 'billed', drop an open shift, and inject dummy table tGF04
+    const openShiftId = 'SH-20261130-TEST';
+    await fetch(`${baseUrl}/api/sync`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        senderId: 'ADMIN_OPEN_SHIFT',
+        packetId: 'pkt_open_shift_33',
+        timestamp: Date.now(),
+        state: {
+          shifts: [{ id: openShiftId, status: 'open', openedAt: Date.now(), updatedAt: Date.now() }],
+          activeShiftId: openShiftId,
+        },
+      }),
+    });
+
+    await fetch(`${baseUrl}/api/sync`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        senderId: 'STALE_CLOUD_ECHO',
+        packetId: 'pkt_stale_echo_33',
+        timestamp: Date.now(),
+        state: {
+          activeShiftId: null,
+          tables: [
+            { id: 't-gf-2', name: 'GF-02', floor: 'Ground Floor', status: 'billed', billTotal: 2199, lastInvoiceId: 'INV-901', billedAt: Date.now() - 30000 },
+            { id: 'tGF04', name: 'G-04 Dummy', floor: '1st Floor', status: 'available' },
+          ],
+        },
+      }),
+    });
+
+    const afterGuardSync = await (await fetch(`${baseUrl}/api/sync`)).json();
+    const gf2After = (afterGuardSync.tables || []).find((t) => t && t.id === 't-gf-2');
+    assert.strictEqual(gf2After?.status, 'available', 'Already-paid table MUST NEVER bounce back to billed via stale sync echo');
+    assert.strictEqual(afterGuardSync.activeShiftId, openShiftId, 'Open shift activeShiftId MUST NOT be cleared by stale null echo');
+    assert.ok(!(afterGuardSync.tables || []).some((t) => t && t.id === 'tGF04'), 'Legacy dummy table tGF04 MUST be permanently stripped');
+
+    console.log('ALL 33 MULTI-FLOOR SYNC, DUAL-CASHIER SIMULTANEOUS KOT, SESSION PERSISTENCE, ANTI-LOOP & PAID-GUARD TESTS PASSED!');
   } finally {
     try { if (wsKds) wsKds.close(); } catch (_) { }
     try { srvProc.kill('SIGKILL'); } catch (_) { }
