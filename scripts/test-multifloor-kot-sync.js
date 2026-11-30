@@ -1584,7 +1584,37 @@ async function runTests() {
     assert.strictEqual(pollMainAfterGhost.jobId, null, 'ZERO duplicate Kitchen print jobs after ghost/stale KOT retries');
     assert.strictEqual(pollJuiceAfterGhost.jobId, null, 'ZERO duplicate Juice print jobs after ghost/stale KOT retries');
 
-    // 34d: Clock-skew safety — a tablet whose local clock is 30 min behind Master MUST still place a fresh order!
+    // 34d: Stale un-reloaded Rooftop tab pushing occupied table with bumped occupiedSince but old lastSettledAt & old ordersUpdatedAt MUST NOT re-occupy available table!
+    await fetch(`${baseUrl}/api/sync`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        senderId: 'STALE_ROOFTOP_TAB_TEST',
+        packetId: 'pkt_stale_rm04_echo_34',
+        timestamp: Date.now(),
+        state: {
+          tables: [
+            {
+              id: 't-gf-2',
+              name: 'GF-02',
+              floor: 'Ground Floor',
+              status: 'occupied',
+              billTotal: 2549,
+              orders: [{ id: 'm-karahi', name: 'Chicken Karahi', price: 2199, qty: 1, station: 'main' }],
+              lastSettledAt: prevSettledBeforeV74,
+              occupiedSince: Date.now() + 5000,
+              ordersUpdatedAt: t0Placed,
+            },
+          ],
+        },
+      }),
+    });
+    const syncAfterStaleTab = await (await fetch(`${baseUrl}/api/sync`)).json();
+    const gf2AfterStaleTab = (syncAfterStaleTab.tables || []).find((t) => t && t.id === 't-gf-2');
+    assert.strictEqual(gf2AfterStaleTab?.status, 'available', 'Stale tab with old lastSettledAt + old ordersUpdatedAt MUST NOT bounce available table back to occupied');
+    assert.ok(Number(gf2AfterStaleTab?.lastSettledAt || 0) >= gf2SettledAtV74, 'Table lastSettledAt MUST NEVER roll backwards');
+
+    // 34e: Clock-skew safety — a tablet whose local clock is 30 min behind Master MUST still place a fresh order!
     const skewedClockTs = Date.now() - 30 * 60 * 1000;
     const v74SkewedFresh = await (await fetch(`${baseUrl}/api/pos/send-kot`, {
       method: 'POST',

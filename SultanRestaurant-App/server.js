@@ -11058,12 +11058,16 @@ function applyStateUpdate(partialState, senderId, originWs = null, options = {})
               Array.isArray(inc.orders) &&
               inc.orders.length > 0 &&
               currReleaseTs - incOccTs < 15 * 60 * 1000;
+            // Reject any stale client that has NOT observed currReleaseTs and still carries orders/billedAt from before settlement
+            const staleOrdersEchoFromOldSitting =
+              incReleaseTs < currReleaseTs &&
+              ((incOrdersAt > 0 && incOrdersAt <= currReleaseTs) || (Number(inc.billedAt || 0) > 0 && Number(inc.billedAt || 0) <= currReleaseTs));
             if (
               curr.status === 'available' &&
               (inc.status === 'occupied' || inc.status === 'billed') &&
               tableTickets.length === 0 &&
               currReleaseTs > 0 &&
-              (incOccTs === 0 || incOccTs <= currReleaseTs) &&
+              (incOccTs === 0 || incOccTs <= currReleaseTs || staleOrdersEchoFromOldSitting) &&
               !clientKnowsReleaseAndAddedItems
             ) {
               return curr;
@@ -11217,6 +11221,7 @@ function applyStateUpdate(partialState, senderId, originWs = null, options = {})
             }
 
             // Case 3: Table is available and another PC newly occupies, reserves, or bills it
+            const monotonicLastSettledAt = Math.max(Number(curr.lastSettledAt || 0), Number(inc.lastSettledAt || 0)) || undefined;
             if (
               curr.status === 'available' &&
               inc.status !== 'available' &&
@@ -11225,6 +11230,7 @@ function applyStateUpdate(partialState, senderId, originWs = null, options = {})
               return {
                 ...curr,
                 ...inc,
+                ...(monotonicLastSettledAt ? { lastSettledAt: monotonicLastSettledAt } : {}),
                 occupiedSince: inc.status === 'occupied'
                   ? Math.max(incOccTs, currReleaseTs + 1, Date.now())
                   : inc.occupiedSince,
@@ -11236,7 +11242,11 @@ function applyStateUpdate(partialState, senderId, originWs = null, options = {})
               return curr;
             }
 
-            return { ...curr, ...inc };
+            return {
+              ...curr,
+              ...inc,
+              ...(monotonicLastSettledAt ? { lastSettledAt: monotonicLastSettledAt } : {}),
+            };
           });
 
           // Append any newly added tables (never resurrect deleted tables or duplicate same floor+name)
