@@ -1645,8 +1645,80 @@ async function runTests() {
     assert.ok(!v74SkewedFresh.duplicateIgnored, 'Clock-skewed tablet fresh KOT MUST NOT be falsely dropped as stale/settled');
     const pollMainSkewed = await (await fetch(`${baseUrl}/api/print-agent/poll?station=main&pc=DESKTOP-FOH32OM&printer=POS-80&hello=1`)).json();
     assert.ok(pollMainSkewed && pollMainSkewed.jobId, 'Clock-skewed tablet fresh KOT MUST queue Kitchen print job');
+    await fetch(`${baseUrl}/api/print-agent/ack`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ jobId: pollMainSkewed.jobId, ticketId: pollMainSkewed.ticketId, station: 'main', pcName: 'DESKTOP-FOH32OM', success: true }),
+    });
 
-    console.log('ALL 34 MULTI-FLOOR SYNC, DUAL-CASHIER SIMULTANEOUS KOT, SESSION PERSISTENCE, ANTI-LOOP, PAID-GUARD & ANTI-GHOST-KOT TESTS PASSED!');
+    // ------------------------------------------------------------------
+    // 35. Strict Single-Print Cross-Server Dedup + Pending/Temp Bill Zero-KOT Invariant (v74.2)
+    // ------------------------------------------------------------------
+    // 35a: Syncing a ticket that Master already queued/printed (kotDelivery.main.status='printed' OR printedKotDedupKeys) MUST queue ZERO print jobs
+    await fetch(`${baseUrl}/api/sync`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        senderId: 'MASTER_PEER_SYNC_35',
+        packetId: 'pkt_single_print_35a',
+        timestamp: Date.now(),
+        state: {
+          printedKotDedupKeys: ['main:KOT-ALREADY-PRINTED-35B'],
+          tickets: [
+            {
+              id: 'KOT-ALREADY-DELIVERED-35A',
+              tableId: 't-gf-2',
+              tableName: 'GF-02',
+              server: 'Tanveer',
+              status: 'pending',
+              timePlaced: Date.now(),
+              kotDelivery: { main: { status: 'printed', ackAt: Date.now() }, juice: { status: 'queued' } },
+              items: [
+                { id: 'm-karahi', name: 'Chicken Karahi', price: 2199, qty: 1, station: 'main', completed: false, itemStatus: 'pending' },
+                { id: 'j-mint', name: 'Mint Margarita', price: 350, qty: 1, station: 'juice', completed: false, itemStatus: 'pending' },
+              ],
+            },
+            {
+              id: 'KOT-ALREADY-PRINTED-35B',
+              tableId: 't-gf-2',
+              tableName: 'GF-02',
+              server: 'Tanveer',
+              status: 'pending',
+              timePlaced: Date.now(),
+              items: [{ id: 'm-karahi', name: 'Chicken Karahi', price: 2199, qty: 1, station: 'main', completed: false, itemStatus: 'pending' }],
+            },
+          ],
+        },
+      }),
+    });
+    const pollMain35a = await (await fetch(`${baseUrl}/api/print-agent/poll?station=main&pc=DESKTOP-FOH32OM&printer=POS-80&hello=1`)).json();
+    const pollJuice35a = await (await fetch(`${baseUrl}/api/print-agent/poll?station=juice&pc=DESKTOP-FNAF4RJ&printer=POS-80&hello=1`)).json();
+    assert.strictEqual(pollMain35a.jobId, null, 'Already-printed/queued synced KOT MUST NEVER double-print on Kitchen');
+    assert.strictEqual(pollJuice35a.jobId, null, 'Already-queued synced KOT MUST NEVER double-print on Juice Bar');
+
+    // 35b: Pending / Temp Bill (/api/pos/mark-billed) MUST NEVER create a KOT ticket or queue any Kitchen/Juice print job!
+    const tksBeforeMarkBilled = ((await (await fetch(`${baseUrl}/api/sync`)).json()).tickets || []).length;
+    const markBilled35 = await (await fetch(`${baseUrl}/api/pos/mark-billed`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        tableId: 't-gf-2',
+        invoiceId: 'INV-995',
+        dailyInvoiceNumber: 'INV-995',
+        seq: 995,
+        orders: [{ id: 'm-karahi', name: 'Chicken Karahi', price: 2199, qty: 1, station: 'main' }],
+        billTotal: 2199,
+      }),
+    })).json();
+    assert.strictEqual(markBilled35.success, true, 'Pending / Temp Bill (/api/pos/mark-billed) succeeds');
+    const tksAfterMarkBilled = ((await (await fetch(`${baseUrl}/api/sync`)).json()).tickets || []).length;
+    assert.strictEqual(tksAfterMarkBilled, tksBeforeMarkBilled, 'Pending / Temp Bill MUST NOT create any KOT ticket');
+    const pollMainAfterBill = await (await fetch(`${baseUrl}/api/print-agent/poll?station=main&pc=DESKTOP-FOH32OM&printer=POS-80&hello=1`)).json();
+    const pollJuiceAfterBill = await (await fetch(`${baseUrl}/api/print-agent/poll?station=juice&pc=DESKTOP-FNAF4RJ&printer=POS-80&hello=1`)).json();
+    assert.strictEqual(pollMainAfterBill.jobId, null, 'Pending / Temp Bill MUST queue ZERO Kitchen print jobs');
+    assert.strictEqual(pollJuiceAfterBill.jobId, null, 'Pending / Temp Bill MUST queue ZERO Juice Bar print jobs');
+
+    console.log('ALL 35 MULTI-FLOOR SYNC, DUAL-CASHIER SIMULTANEOUS KOT, SESSION PERSISTENCE, ANTI-LOOP, PAID-GUARD, ANTI-GHOST & SINGLE-PRINT TESTS PASSED!');
   } finally {
     try { if (wsKds) wsKds.close(); } catch (_) { }
     try { srvProc.kill('SIGKILL'); } catch (_) { }

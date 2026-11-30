@@ -1,4 +1,4 @@
-# ==============================================================================
+﻿# ==============================================================================
 # SULTAN RESTAURANT - DEDICATED STATION THERMAL PRINT AGENT (v3.0 Pure PS GUI)
 # 100% Pure Microsoft-signed Windows PowerShell WinForms Desktop App:
 # - Zero unsigned .exe files (Windows 11 Smart App Control safe)
@@ -458,11 +458,15 @@ function Send-PlainTextViaGdiDriver {
             $fontItem = $null
             $fontReg = $null
             $brush = $null
+            $fontHuge = $null
             try {
+                # SingleBitPerPixelGridFit eliminates greyscale anti-aliasing blur on 203-DPI thermal printers!
+                $e.Graphics.TextRenderingHint = [System.Drawing.Text.TextRenderingHint]::SingleBitPerPixelGridFit
+                $fontHuge  = New-Object System.Drawing.Font("Consolas", 14.5, [System.Drawing.FontStyle]::Bold)
                 $fontTitle = New-Object System.Drawing.Font("Consolas", 11.5, [System.Drawing.FontStyle]::Bold)
-                $fontSub   = New-Object System.Drawing.Font("Consolas", 10.0, [System.Drawing.FontStyle]::Bold)
-                $fontItem  = New-Object System.Drawing.Font("Consolas", 9.5, [System.Drawing.FontStyle]::Bold)
-                $fontReg   = New-Object System.Drawing.Font("Consolas", 8.5, [System.Drawing.FontStyle]::Regular)
+                $fontSub   = New-Object System.Drawing.Font("Consolas", 10.5, [System.Drawing.FontStyle]::Bold)
+                $fontItem  = New-Object System.Drawing.Font("Consolas", 10.5, [System.Drawing.FontStyle]::Bold)
+                $fontReg   = New-Object System.Drawing.Font("Consolas", 9.0, [System.Drawing.FontStyle]::Bold)
                 $brush     = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::Black)
 
                 $pageW = [Math]::Max(240, [Math]::Min(310, $e.PageBounds.Width - 6))
@@ -474,16 +478,19 @@ function Send-PlainTextViaGdiDriver {
                     $useFont = $fontReg
                     $center = $false
 
-                    if ($script:GdiPrintIndex -eq 0 -or $line -eq "SULTAN RESTAURANT" -or $line -match '^(KOT|SOT|MINUS|CANCEL)\s*#' -or $line -match '^TABLE:\s*' -or $line -match 'CANCEL.*MINUS|CANCELLED / MINUS|MINUS / CANCEL ITEM') {
+                    if ($line -match '^(ADD KOT|CANCEL KOT|KOT|SOT|MINUS|CANCEL)\s*#') {
+                        $useFont = $fontHuge
+                        $center = $true
+                    } elseif ($script:GdiPrintIndex -eq 0 -or $line -eq "SULTAN RESTAURANT" -or $line -match '^TABLE:\s*' -or $line -match 'ITEM ADDED|ITEM CANCELLED|DO NOT PREPARE') {
                         $useFont = $fontTitle
                         $center = $true
-                    } elseif ($line -match '^(JUICE BAR|MAIN KITCHEN|KITCHEN|\[ .+\]|---|\*\*\*)') {
+                    } elseif ($line -match '^(INVOICE\s*:|TAKER\s*:|TYPE\s*:)') {
+                        $useFont = $fontSub
+                        $center = $false
+                    } elseif ($line -match '^(JUICE BAR|MAIN KITCHEN|KITCHEN|ROUND #|\[ .+\]|---|\*\*\*|TOTAL QTY:|ADDED QTY:|CANCELLED QTY:)') {
                         $useFont = $fontSub
                         $center = $true
-                    } elseif ($line -match '^TOTAL (ITEMS|MINUS ITEMS|ADDED ITEMS|CANCELLED ITEMS|ADD-ON ITEMS):' -or $line -match '^SULTAN .*KOT$' -or $line -match '^SULTAN PRINT AGENT') {
-                        $useFont = $fontSub
-                        $center = $true
-                    } elseif ($line -match '^[+-]?\d+x\s+') {
+                    } elseif ($line -match '^[+-]?\d+x\s+' -or $line -match '^\s{5,}\S') {
                         $useFont = $fontItem
                     }
 
@@ -506,6 +513,7 @@ function Send-PlainTextViaGdiDriver {
                 }
                 $e.HasMorePages = $false
             } finally {
+                if ($fontHuge) { $fontHuge.Dispose() }
                 if ($fontTitle) { $fontTitle.Dispose() }
                 if ($fontSub) { $fontSub.Dispose() }
                 if ($fontItem) { $fontItem.Dispose() }
@@ -758,6 +766,20 @@ $effPrinter   = if (-not [string]::IsNullOrWhiteSpace($Printer)) { $Printer.Trim
 $effMode      = if ($ForceGdi) { "GDI" } else { $loadedCfg.Mode }
 $effAutoStart = if ($NoAutoStart) { $false } else { [bool]$loadedCfg.AutoStart }
 
+# Client-safe Master Hub guard: never let a remote station PC (Kitchen / Juice Bar) accidentally poll localhost or its own local server (prevents double printing!)
+try {
+    $localIps = @([System.Net.Dns]::GetHostAddresses([System.Net.Dns]::GetHostName()) | Where-Object { $_.AddressFamily -eq [System.Net.Sockets.AddressFamily]::InterNetwork } | ForEach-Object { $_.IPAddressToString })
+    $isMasterPc = $localIps -contains "192.168.1.10"
+    if (-not $isMasterPc) {
+        $uriHost = ""
+        try { $uriHost = ([Uri]$effServer).Host } catch {}
+        if ($uriHost -eq "localhost" -or $uriHost -eq "127.0.0.1" -or ($uriHost -and ($localIps -contains $uriHost))) {
+            Write-DebugLog "Auto-redirected non-Master station Hub URL from '$effServer' -> 'http://192.168.1.10:5050' (prevents local-server double printing)."
+            $effServer = "http://192.168.1.10:5050"
+        }
+    }
+} catch {}
+
 if ($effStation -ne "main") { $effStation = "juice" }
 if ($effMode -notin @("AUTO", "RAW", "GDI")) { $effMode = "AUTO" }
 
@@ -889,7 +911,8 @@ if ($Test) {
 # MODE 3: PERMANENT DESKTOP WINFORMS GUI PRINT AGENT (100% PURE POWERSHELL)
 # ==============================================================================
 $createdNew = $false
-$mutexName = "Global\SultanDesktopPrintAgent_$effStation"
+# Strictly ONE Print Agent per PC (never allow main + juice or duplicate copies to double-print on the same USB printer!)
+$mutexName = "Global\SultanDesktopPrintAgent_SinglePC"
 $mutex = New-Object System.Threading.Mutex($true, $mutexName, [ref]$createdNew)
 
 if (-not $createdNew) {
@@ -943,7 +966,28 @@ try {
         PollStartedAt        = [DateTime]::MinValue
         NextPollAt           = [DateTime]::UtcNow
         IntentionalAbort     = $false
+        PrintedTicketKeys    = New-Object 'System.Collections.Generic.HashSet[string]'
+        PrintedKeysLogPath   = (Join-Path $script:BaseDir "printed-tickets.log")
     }
+
+    # Load last 18 hours of printed ticket keys from disk so restarts or duplicate hubs NEVER double-print!
+    try {
+        if (Test-Path $script:App.PrintedKeysLogPath) {
+            $cutoffEpoch = [DateTimeOffset]::UtcNow.AddHours(-18).ToUnixTimeSeconds()
+            $keptLines = New-Object System.Collections.Generic.List[string]
+            foreach ($pLine in (Get-Content -Path $script:App.PrintedKeysLogPath -ErrorAction SilentlyContinue)) {
+                $parts = ([string]$pLine).Split("|")
+                if ($parts.Length -ge 2) {
+                    $tsVal = 0L
+                    if ([long]::TryParse($parts[0], [ref]$tsVal) -and $tsVal -ge $cutoffEpoch) {
+                        [void]$script:App.PrintedTicketKeys.Add($parts[1])
+                        $keptLines.Add($pLine)
+                    }
+                }
+            }
+            Set-Content -Path $script:App.PrintedKeysLogPath -Value $keptLines -Encoding ASCII -ErrorAction SilentlyContinue
+        }
+    } catch {}
 
     # --- BUILD WINFORMS WINDOW ---
     $form = New-Object System.Windows.Forms.Form
@@ -1511,24 +1555,38 @@ try {
                             $tableName = if ($json.tableName) { [string]$json.tableName } else { "" }
                             $jobPrn    = if ($json.printerName) { [string]$json.printerName } else { "" }
                             $target    = Resolve-TargetPrinter -RequestedName $jobPrn -ConfiguredName $script:App.ConfiguredPrinter -PrinterObjects $script:App.PrinterObjects
+                            $isManualReprint = ($jobId -like "reprint_*") -or ($ticketId -like "TEST-*")
+                            $dedupKey  = "$($script:App.Station):$ticketId"
 
-                            Append-UiLog "Printing $stationTitle KOT #$ticketId ($tableName) -> $(if ($target) { $target } else { 'NO PRINTER' })..."
-
-                            $rawBytes = $null
-                            if ($json.rawBase64) {
-                                try { $rawBytes = [Convert]::FromBase64String([string]$json.rawBase64) } catch {}
-                            }
-                            $plainText = if ($json.plainText) { [string]$json.plainText } else { "" }
-
-                            $printRes = Invoke-StationPrint -PrinterName $target -RawBytes $rawBytes -PlainText $plainText -PrintMode $script:App.PrintMode
-                            if ($printRes.Success) {
-                                $script:App.PrintedCount++
-                                Append-UiLog "PRINTED OK #$ticketId on '$target' via $($printRes.Engine) (Total: $($script:App.PrintedCount))"
-                                Set-StatusBanner -State "ok" `
-                                    -TitleText "ONLINE - $stationTitle PRINTER READY" `
-                                    -SubText "Hub: $activeHubUrl  |  Printer: $target  |  Printed: $($script:App.PrintedCount)"
+                            if (-not $isManualReprint -and $script:App.PrintedTicketKeys.Contains($dedupKey)) {
+                                Append-UiLog "Skipped duplicate delivery #$ticketId ($tableName) — already printed on this station (re-sending ACK)."
+                                $printRes = [PSCustomObject]@{ Success = $true; Engine = "DEDUP_ACK"; Error = "" }
                             } else {
-                                Append-UiLog "PRINT FAILED #${ticketId}: $($printRes.Error)"
+                                Append-UiLog "Printing $stationTitle KOT #$ticketId ($tableName) -> $(if ($target) { $target } else { 'NO PRINTER' })..."
+
+                                $rawBytes = $null
+                                if ($json.rawBase64) {
+                                    try { $rawBytes = [Convert]::FromBase64String([string]$json.rawBase64) } catch {}
+                                }
+                                $plainText = if ($json.plainText) { [string]$json.plainText } else { "" }
+
+                                $printRes = Invoke-StationPrint -PrinterName $target -RawBytes $rawBytes -PlainText $plainText -PrintMode $script:App.PrintMode
+                                if ($printRes.Success) {
+                                    if (-not $isManualReprint) {
+                                        [void]$script:App.PrintedTicketKeys.Add($dedupKey)
+                                        try {
+                                            $nowEpoch = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+                                            Add-Content -Path $script:App.PrintedKeysLogPath -Value "$nowEpoch|$dedupKey" -Encoding ASCII -ErrorAction SilentlyContinue
+                                        } catch {}
+                                    }
+                                    $script:App.PrintedCount++
+                                    Append-UiLog "PRINTED OK #$ticketId on '$target' via $($printRes.Engine) (Total: $($script:App.PrintedCount))"
+                                    Set-StatusBanner -State "ok" `
+                                        -TitleText "ONLINE - $stationTitle PRINTER READY" `
+                                        -SubText "Hub: $activeHubUrl  |  Printer: $target  |  Printed: $($script:App.PrintedCount)"
+                                } else {
+                                    Append-UiLog "PRINT FAILED #${ticketId}: $($printRes.Error)"
+                                }
                             }
 
                             # Send print ACK back to Central Hub

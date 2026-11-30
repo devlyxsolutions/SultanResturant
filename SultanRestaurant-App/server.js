@@ -4185,6 +4185,12 @@ function queueAutoPrintTicket(ticket, requestedStation = 'auto') {
 
   const tId = String(ticket.id);
   for (const st of stationsToPrint) {
+    // Never re-queue a KOT on a station where Master Hub already queued, leased, or printed it!
+    const existingDeliveryStatus = ticket.kotDelivery && ticket.kotDelivery[st] ? ticket.kotDelivery[st].status : '';
+    if (existingDeliveryStatus === 'queued' || existingDeliveryStatus === 'sent_to_agent' || existingDeliveryStatus === 'printed') {
+      claimStationKotPrintLock(st, ticket);
+      continue;
+    }
     if (hasStationKotAlreadyQueuedOrPrinted(st, ticket)) continue;
     if (serverPrintQueue.some((q) => q.station === st && String(q.ticket?.id) === tId)) continue;
     claimStationKotPrintLock(st, ticket);
@@ -10614,6 +10620,17 @@ function applyStateUpdate(partialState, senderId, originWs = null, options = {})
     ).slice(-400);
   }
   const deletedSet = new Set(serverState.deletedTicketIds);
+
+  // Merge printedKotDedupKeys from Master/peers so secondary servers NEVER re-queue KOTs already printed by Master!
+  if (Array.isArray(partialState.printedKotDedupKeys) && partialState.printedKotDedupKeys.length > 0) {
+    for (const pk of partialState.printedKotDedupKeys) {
+      if (typeof pk === 'string' && pk) {
+        serverAutoPrintedTicketIds.add(pk);
+        enqueuedStationKotKeys.add(pk);
+      }
+    }
+    serverState.printedKotDedupKeys = Array.from(serverAutoPrintedTicketIds).slice(-1500);
+  }
 
   for (const key of allowedKeys) {
     if (partialState[key] !== undefined) {
