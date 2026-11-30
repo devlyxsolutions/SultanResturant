@@ -7028,7 +7028,7 @@ async function handleRequest(req, res) {
       const ua = String(req.headers['user-agent'] || '');
       const isAndroidClient = /android|okhttp|dalvik/i.test(ua);
       const clientWebVer = Number(url.searchParams.get('webVer') || '0');
-      const targetWebVer = 75;
+      const targetWebVer = 76;
       const targetApkVer = 45;
       const reportedApkVersion = !isAndroidClient && clientWebVer < targetWebVer ? targetWebVer : targetApkVer;
 
@@ -8250,8 +8250,22 @@ async function handleRequest(req, res) {
   }
 
   if (url.pathname === '/api/sync' && req.method === 'GET') {
-    res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
-    res.end(JSON.stringify(serverState));
+    const rawSyncJson = JSON.stringify(serverState);
+    const acceptEnc = String(req.headers['accept-encoding'] || '');
+    if (/\bgzip\b/i.test(acceptEnc)) {
+      const gzBuf = getGzippedSyncPayload(rawSyncJson);
+      res.writeHead(200, {
+        'Content-Type': 'application/json',
+        'Content-Encoding': 'gzip',
+        'Content-Length': gzBuf.length,
+        'Vary': 'Accept-Encoding',
+        'Cache-Control': 'no-store',
+      });
+      res.end(gzBuf);
+    } else {
+      res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+      res.end(rawSyncJson);
+    }
     return;
   }
 
@@ -8274,8 +8288,13 @@ async function handleRequest(req, res) {
       if (data.state && !hasProcessedServerPacket(data.packetId)) {
         applyStateUpdate(data.state, data.senderId, null, { skipPeerPush: isPeerPost });
       }
-      res.writeHead(200, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ success: true, timestamp: Date.now(), serverTime: Date.now(), state: serverState }));
+      const includeState = url.searchParams.get('includeState') === '1';
+      res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+      res.end(JSON.stringify(
+        includeState
+          ? { success: true, timestamp: Date.now(), serverTime: Date.now(), lastUpdated: Number(serverState.lastUpdated || 0), state: serverState }
+          : { success: true, timestamp: Date.now(), serverTime: Date.now(), lastUpdated: Number(serverState.lastUpdated || 0) }
+      ));
     } catch (err) {
       res.writeHead(400, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ error: err.message }));
@@ -10142,7 +10161,26 @@ try {
   server80 = http.createServer(handleRequest);
 } catch (e) { }
 
-const wss = new WebSocketServer({ noServer: true });
+let syncGzipCache = { raw: '', gzipped: null };
+function getGzippedSyncPayload(rawJson) {
+  if (syncGzipCache.raw === rawJson && syncGzipCache.gzipped) {
+    return syncGzipCache.gzipped;
+  }
+  const gz = zlib.gzipSync(Buffer.from(rawJson, 'utf8'), { level: 3 });
+  syncGzipCache = { raw: rawJson, gzipped: gz };
+  return gz;
+}
+
+const wss = new WebSocketServer({
+  noServer: true,
+  perMessageDeflate: {
+    zlibDeflateOptions: { level: 3 },
+    zlibInflateOptions: { chunkSize: 16 * 1024 },
+    clientNoContextTakeover: true,
+    serverNoContextTakeover: true,
+    threshold: 1024,
+  },
+});
 
 function bindUpgrade(srv) {
   if (!srv) return;
@@ -10158,9 +10196,17 @@ if (server80) bindUpgrade(server80);
 
 function broadcastToClients(msgObj, excludeWs = null) {
   const payload = JSON.stringify(msgObj);
+  const isFullStateBroadcast = Boolean(msgObj && msgObj.type === 'SERVER_BROADCAST');
   for (const client of wss.clients) {
     if (client !== excludeWs && client.readyState === WebSocket.OPEN) {
-      client.send(payload);
+      // Multi-floor Wi-Fi backpressure guard (Basement -> Rooftop):
+      // Never stack multiple heavy SERVER_BROADCAST frames on a slow TCP socket (prevents PONG starvation & reconnect storms).
+      if (isFullStateBroadcast && client.bufferedAmount > 384 * 1024) {
+        continue;
+      }
+      try {
+        client.send(payload);
+      } catch (_) { }
     }
   }
 }
@@ -12337,7 +12383,7 @@ setInterval(() => {
       try { client.ping(); } catch (_) { }
     });
   } catch (_) { }
-}, 8000);
+}, 12000);
 
 function listenDualStack(srv, port, onSuccess, onError) {
   if (!srv) return;

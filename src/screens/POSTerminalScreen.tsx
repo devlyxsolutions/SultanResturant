@@ -1800,7 +1800,7 @@ export default function POSTerminalScreen({
       const base = getActiveServerHttpUrl().replace(/\/+$/, '');
       if (!base) return undefined;
       const ctrl = new AbortController();
-      const tmr = setTimeout(() => ctrl.abort(), 600);
+      const tmr = setTimeout(() => ctrl.abort(), 1500);
       const res = await fetch(`${base}/api/pos/allocate-order-seq`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -1836,7 +1836,7 @@ export default function POSTerminalScreen({
     try {
       const base = getActiveServerHttpUrl().replace(/\/+$/, '');
       if (!base) return;
-      const remaining: any[] = [];
+      const completedIds = new Set<string>();
       const liveStore = useRestaurantStore.getState();
       const liveTickets = liveStore.tickets || [];
       const liveTables = liveStore.tables || [];
@@ -1893,6 +1893,7 @@ export default function POSTerminalScreen({
             })
           );
           if (alreadySynced || tableAlreadySettled) {
+            if (job.clientRequestId) completedIds.add(job.clientRequestId);
             continue; // Already confirmed on server or settled — cleanly drop from outbox!
           }
         }
@@ -1910,7 +1911,7 @@ export default function POSTerminalScreen({
           for (const targetBase of candidateBases) {
             try {
               const ctrl = new AbortController();
-              const tmr = setTimeout(() => ctrl.abort(), 5000);
+              const tmr = setTimeout(() => ctrl.abort(), 8000);
               const res = await fetch(`${targetBase}/api/pos/send-kot`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
@@ -1930,6 +1931,7 @@ export default function POSTerminalScreen({
           if (ackedResp && ackedResp.success) {
             const resp = ackedResp;
             if (resp && resp.success) {
+              if (job.clientRequestId) completedIds.add(job.clientRequestId);
               if (resp.alreadySettled || resp.expired) {
                 continue; // Stale/settled job cleanly dropped by Master — do NOT mutate live store tickets!
               }
@@ -1968,11 +1970,11 @@ export default function POSTerminalScreen({
               continue; // Successfully ACKed by Master Server -> remove from outbox!
             }
           }
-          remaining.push(job);
-        } catch {
-          remaining.push(job);
-        }
+        } catch { }
       }
+      // Preserve any newly-enqueued KOTs added concurrently while this flush was awaiting network I/O
+      const latestQueue = readPosKotOutbox();
+      const remaining = latestQueue.filter((j) => j && j.clientRequestId && !completedIds.has(j.clientRequestId));
       writePosKotOutbox(remaining);
     } finally {
       isFlushingKotOutboxRef.current = false;
@@ -2407,7 +2409,7 @@ export default function POSTerminalScreen({
     const currentOutbox = readPosKotOutbox();
     writePosKotOutbox([...currentOutbox, outboxJob]);
     flushPosKotOutbox();
-    // Instant WS/HTTP safety-net broadcast 1.2s later if outbox hasn't ACKed yet (prevents table flip-flop & 2-min KOT delays!)
+    // Safety-net WS/HTTP broadcast 6.5s later ONLY if lightweight 2KB /api/pos/send-kot didn't ACK yet (never clogs weak Wi-Fi during fast KOT send!)
     setTimeout(() => {
       try {
         const stillPending = readPosKotOutbox().some((j) => j && j.clientRequestId === outboxJob.clientRequestId);
@@ -2415,7 +2417,7 @@ export default function POSTerminalScreen({
           broadcastImmediately();
         }
       } catch { }
-    }, 1200);
+    }, 6500);
 
     // Sync loadedCart baseline immediately without wiping cart (so customer bill/collection remains intact)
     setLoadedCart(JSON.parse(JSON.stringify(cart)));

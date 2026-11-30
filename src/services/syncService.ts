@@ -105,6 +105,9 @@ let debounceMutationTimer: ReturnType<typeof setTimeout> | null = null;
 let firebasePollingTimer: ReturnType<typeof setInterval> | null = null;
 let remoteUpdateUnlockTimer: ReturnType<typeof setTimeout> | null = null;
 let activePutAbortController: AbortController | null = null;
+let activeLanPostAbortController: AbortController | null = null;
+let wsAckFallbackTimer: ReturnType<typeof setTimeout> | null = null;
+let isPollingLanSync = false;
 let currentBroadcastSeq: number = 0;
 let lastLocalBroadcastTimestamp: number = 0;
 let lastProcessedRemoteTimestamp: number = 0;
@@ -799,6 +802,7 @@ async function resolvePeerLanMasterHub(localHttpUrl: string): Promise<string> {
 
 async function pollLocalLanFallback(forcePull = false) {
   if (!forcePull && isApplyingRemoteUpdate) return;
+  if (isPollingLanSync) return;
   const { httpUrl } = parseServerEndpoints(currentServerAddress);
   // If running on localhost/127.0.0.1 (e.g. second Cashier PC), keep checking if a Master LAN Hub is reachable too
   if (httpUrl && isLoopbackHost(currentServerAddress)) {
@@ -819,50 +823,55 @@ async function pollLocalLanFallback(forcePull = false) {
       .catch(() => { });
   }
   // Only skip HTTP GET when WS is healthy AND no unacknowledged local orders are waiting
-  if (!forcePull && !hasUnsyncedLocalChanges && ws && ws.readyState === WebSocket.OPEN && Date.now() - lastWsReceivedAt < 8000 && hasReceivedInitialSync) {
+  if (!forcePull && !hasUnsyncedLocalChanges && ws && ws.readyState === WebSocket.OPEN && Date.now() - lastWsReceivedAt < 15000 && hasReceivedInitialSync) {
     return;
   }
   if (!httpUrl) return;
-  if (!(await verifySultanServer(httpUrl, 1200))) {
-    isLanConnected = false;
-    return;
-  }
-  if (hasUnsyncedLocalChanges && !isApplyingRemoteUpdate) {
-    broadcastLocalState(true);
-  }
-  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
-  const timer = controller ? setTimeout(() => controller.abort(), 3000) : null;
+  isPollingLanSync = true;
   try {
-    const res = await fetch(`${httpUrl}/api/sync`, {
-      cache: 'no-store',
-      ...(controller ? { signal: controller.signal } : {}),
-    });
-    if (res.ok) {
-      const serverState = await res.json();
-      if (timer) clearTimeout(timer);
-      if (serverState && typeof serverState === 'object') {
-        isLanConnected = true;
-        syncStatus = 'connected';
-        const srvTs = Number(serverState.lastUpdated || serverState.timestamp || 0);
-        if (!hasReceivedInitialSync || forcePull || !srvTs || srvTs !== lastServerKnownUpdated) {
-          if (srvTs) lastServerKnownUpdated = srvTs;
-          applyRemoteStateSafely(serverState.state || serverState, serverState.packetId, srvTs || Date.now());
-        } else {
-          notifyListeners();
-        }
-        if (hasUnsyncedLocalChanges) {
-          broadcastLocalState(true);
-        }
-      }
-    } else if (timer) {
-      clearTimeout(timer);
-    }
-  } catch {
-    if (timer) clearTimeout(timer);
-    if (!ws || ws.readyState !== WebSocket.OPEN) {
+    if (!(await verifySultanServer(httpUrl, 2000))) {
       isLanConnected = false;
-      discoverLocalServerIp().catch(() => { });
+      return;
     }
+    if (hasUnsyncedLocalChanges && !isApplyingRemoteUpdate) {
+      broadcastLocalState(true);
+    }
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timer = controller ? setTimeout(() => controller.abort(), 8000) : null;
+    try {
+      const res = await fetch(`${httpUrl}/api/sync`, {
+        cache: 'no-store',
+        ...(controller ? { signal: controller.signal } : {}),
+      });
+      if (res.ok) {
+        const serverState = await res.json();
+        if (timer) clearTimeout(timer);
+        if (serverState && typeof serverState === 'object') {
+          isLanConnected = true;
+          syncStatus = 'connected';
+          const srvTs = Number(serverState.lastUpdated || serverState.timestamp || 0);
+          if (!hasReceivedInitialSync || forcePull || !srvTs || srvTs !== lastServerKnownUpdated) {
+            if (srvTs) lastServerKnownUpdated = srvTs;
+            applyRemoteStateSafely(serverState.state || serverState, serverState.packetId, srvTs || Date.now());
+          } else {
+            notifyListeners();
+          }
+          if (hasUnsyncedLocalChanges) {
+            broadcastLocalState(true);
+          }
+        }
+      } else if (timer) {
+        clearTimeout(timer);
+      }
+    } catch {
+      if (timer) clearTimeout(timer);
+      if (!ws || ws.readyState !== WebSocket.OPEN) {
+        isLanConnected = false;
+        discoverLocalServerIp().catch(() => { });
+      }
+    }
+  } finally {
+    isPollingLanSync = false;
   }
 }
 
@@ -946,11 +955,11 @@ function openVerifiedWebSocket(wsUrl: string) {
         broadcastLocalState(true);
       }
 
-      // Start keep-alive + dead-socket watchdog every 2s so router drops never stall for 10-15 mins
+      // Start keep-alive + dead-socket watchdog (3s ping / 15s timeout so weak multi-floor Wi-Fi never self-disconnects mid-sync!)
       pingTimer = setInterval(() => {
         if (!ws || ws.readyState !== WebSocket.OPEN) return;
-        if (lastWsReceivedAt > 0 && Date.now() - lastWsReceivedAt > 6500) {
-          console.warn('[SyncService] WebSocket PONG timed out (dead router link) — reconnecting immediately...');
+        if (lastWsReceivedAt > 0 && Date.now() - lastWsReceivedAt > 15000) {
+          console.warn('[SyncService] WebSocket PONG timed out (>15s dead link) — reconnecting...');
           try {
             ws.close();
           } catch { }
@@ -966,7 +975,7 @@ function openVerifiedWebSocket(wsUrl: string) {
           } catch { }
           connectWebSocket(true);
         }
-      }, 2000);
+      }, 3000);
     };
 
     ws.onmessage = (event) => {
@@ -985,6 +994,10 @@ function openVerifiedWebSocket(wsUrl: string) {
           updateServerClockOffset(data.serverTime);
           lastWsReceivedAt = Date.now();
           lastSyncedAt = Date.now();
+          if (wsAckFallbackTimer) {
+            clearTimeout(wsAckFallbackTimer);
+            wsAckFallbackTimer = null;
+          }
           if (!unackedPacketId || data.packetId === unackedPacketId) {
             hasUnsyncedLocalChanges = false;
             unackedPacketId = '';
@@ -1274,21 +1287,9 @@ function broadcastLocalState(force = false) {
 
   unackedPacketId = packetId;
 
-  // 1. Direct Local LAN WebSocket Broadcast (Wait for SYNC_ACK / HTTP 200 before clearing hasUnsyncedLocalChanges!)
-  if (ws && ws.readyState === WebSocket.OPEN) {
-    try {
-      ws.send(JSON.stringify(payload));
-      lastSyncedAt = Date.now();
-      totalSyncedEvents++;
-      notifyListeners();
-    } catch (wsErr) {
-      console.warn('[SyncService] Local LAN ws.send error:', wsErr);
-    }
-  }
-
-  // 2. Direct Local LAN HTTP POST Broadcast (Guaranteed delivery + timeout + auto-discovery retry)
-  const { httpUrl } = parseServerEndpoints(currentServerAddress);
-  if (httpUrl) {
+  const sendSingleFlightHttpSync = () => {
+    const { httpUrl } = parseServerEndpoints(currentServerAddress);
+    if (!httpUrl) return;
     if (peerLanHubHttpUrl && peerLanHubHttpUrl !== httpUrl) {
       try {
         fetch(`${peerLanHubHttpUrl}/api/sync`, {
@@ -1299,8 +1300,16 @@ function broadcastLocalState(force = false) {
       } catch { }
     }
     try {
+      // Abort any older in-flight POST /api/sync so browser's 6-connection pool NEVER starves fast 2KB /api/pos/send-kot calls!
+      if (activeLanPostAbortController) {
+        try {
+          activeLanPostAbortController.abort();
+        } catch { }
+        activeLanPostAbortController = null;
+      }
       const postCtrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
-      const postTimer = postCtrl ? setTimeout(() => postCtrl.abort(), 3500) : null;
+      activeLanPostAbortController = postCtrl;
+      const postTimer = postCtrl ? setTimeout(() => postCtrl.abort(), 7000) : null;
       fetch(`${httpUrl}/api/sync`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -1309,6 +1318,7 @@ function broadcastLocalState(force = false) {
       })
         .then(async (res) => {
           if (postTimer) clearTimeout(postTimer);
+          if (activeLanPostAbortController === postCtrl) activeLanPostAbortController = null;
           if (res.ok) {
             if (unackedPacketId === packetId || broadcastSeq === currentBroadcastSeq) {
               hasUnsyncedLocalChanges = false;
@@ -1326,7 +1336,9 @@ function broadcastLocalState(force = false) {
         })
         .catch(() => {
           if (postTimer) clearTimeout(postTimer);
-          // If POST failed (e.g. router reboot/roaming), discover server IP and re-send immediately!
+          if (activeLanPostAbortController === postCtrl) activeLanPostAbortController = null;
+          // Only trigger LAN IP discovery if this request was NOT intentionally aborted by a newer broadcast
+          if (postCtrl && postCtrl.signal.aborted && broadcastSeq !== currentBroadcastSeq) return;
           discoverLocalServerIp()
             .then((discoveredIp) => {
               if (discoveredIp) {
@@ -1350,6 +1362,37 @@ function broadcastLocalState(force = false) {
             .catch(() => { });
         });
     } catch { }
+  };
+
+  if (wsAckFallbackTimer) {
+    clearTimeout(wsAckFallbackTimer);
+    wsAckFallbackTimer = null;
+  }
+
+  // 1. Direct Local LAN WebSocket Broadcast (compressed via perMessageDeflate; avoids double 2x upload over multi-floor Wi-Fi!)
+  let sentOverOpenWs = false;
+  if (ws && ws.readyState === WebSocket.OPEN) {
+    try {
+      ws.send(JSON.stringify(payload));
+      sentOverOpenWs = true;
+      lastSyncedAt = Date.now();
+      totalSyncedEvents++;
+      notifyListeners();
+    } catch (wsErr) {
+      console.warn('[SyncService] Local LAN ws.send error:', wsErr);
+    }
+  }
+
+  // 2. Direct Local LAN HTTP POST Broadcast: ONLY run immediately if WS is closed, OR as a 2.5s fallback if WS SYNC_ACK hasn't arrived!
+  if (sentOverOpenWs) {
+    wsAckFallbackTimer = setTimeout(() => {
+      wsAckFallbackTimer = null;
+      if (hasUnsyncedLocalChanges && unackedPacketId === packetId) {
+        sendSingleFlightHttpSync();
+      }
+    }, 2500);
+  } else {
+    sendSingleFlightHttpSync();
   }
 
   // 3. Cloud Firebase (Fallback only when LAN is disconnected / offline)
