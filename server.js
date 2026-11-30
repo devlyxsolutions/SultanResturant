@@ -6362,7 +6362,13 @@ async function handleRequest(req, res) {
       if (!serverState.categories.includes(savedItem.category)) {
         serverState.categories.push(savedItem.category);
       }
+      if (Array.isArray(serverState.deletedMenuItemIds) && serverState.deletedMenuItemIds.includes(savedItem.id)) {
+        serverState.deletedMenuItemIds = serverState.deletedMenuItemIds.filter((x) => x !== savedItem.id);
+      }
 
+      const menuSaveNow = Date.now();
+      serverState.lastUpdated = menuSaveNow;
+      lastStateFingerprint = computeStateFingerprint(serverState);
       persistState();
       pushToFirestoreCloud(true);
 
@@ -6371,7 +6377,7 @@ async function handleRequest(req, res) {
         type: 'SERVER_BROADCAST',
         state: serverState,
         senderId: 'ADMIN_MENU_SAVE',
-        timestamp: Date.now()
+        timestamp: menuSaveNow
       });
 
       res.writeHead(existingIdx >= 0 ? 200 : 201, { 'Content-Type': 'application/json' });
@@ -6389,15 +6395,30 @@ async function handleRequest(req, res) {
 
   // DELETE /api/admin/menu-items/:id
   if (url.pathname.startsWith('/api/admin/menu-items/') && req.method === 'DELETE') {
-    const itemId = url.pathname.split('/').pop();
+    const itemId = decodeURIComponent(url.pathname.split('/').pop() || '');
     if (!serverState.menuItems) serverState.menuItems = [];
     serverState.menuItems = serverState.menuItems.filter(m => m.id !== itemId);
+    if (!Array.isArray(serverState.deletedMenuItemIds)) serverState.deletedMenuItemIds = [];
+    if (itemId && !serverState.deletedMenuItemIds.includes(itemId)) {
+      serverState.deletedMenuItemIds.push(itemId);
+      serverState.deletedMenuItemIds = serverState.deletedMenuItemIds.slice(-300);
+    }
+    const delNow = Date.now();
+    serverState.lastUpdated = delNow;
+    lastStateFingerprint = computeStateFingerprint(serverState);
     persistState();
+    pushToFirestoreCloud(true);
 
     broadcastToClients({
       type: 'MENU_ITEM_DELETED',
       itemId,
-      timestamp: Date.now()
+      timestamp: delNow
+    });
+    broadcastToClients({
+      type: 'SERVER_BROADCAST',
+      state: serverState,
+      senderId: 'ADMIN_MENU_DELETE',
+      timestamp: delNow
     });
 
     res.writeHead(200, { 'Content-Type': 'application/json' });
@@ -10196,7 +10217,7 @@ function computeStateFingerprint(st) {
         ? `${st.kotSequenceState.shiftId || ''}:${st.kotSequenceState.kitchenSeq || 0}:${st.kotSequenceState.juiceSeq || 0}`
         : '',
       menuLen: Array.isArray(st.menuItems)
-        ? st.menuItems.map(m => `${m?.id}:${m?.name}:${m?.price}:${(m?.imageUri || m?.imageUrl || '').slice(0, 48)}:${m?.updatedAt || 0}`).join('|')
+        ? st.menuItems.map(m => `${m?.id}:${m?.name}:${m?.price}:${Array.isArray(m?.variants) ? m.variants.map(v => `${v?.name}=${v?.price}`).join(',') : ''}:${(m?.imageUri || m?.imageUrl || '').slice(0, 48)}:${m?.updatedAt || 0}`).join('|')
         : '0',
       categoriesLen: Array.isArray(st.categories) ? st.categories.length : 0,
       zonesLen: Array.isArray(st.zones) ? st.zones.length : 0,
@@ -11402,10 +11423,30 @@ function applyStateUpdate(partialState, senderId, originWs = null, options = {})
       } else if (key === 'menuItems') {
         const incoming = Array.isArray(partialState.menuItems) ? partialState.menuItems.filter(m => !isLegacyDummyDish(m)) : [];
         if (incoming.length > 0) {
-          const existingMap = new Map((serverState.menuItems || []).filter(m => m && m.id).map(m => [m.id, m]));
-          for (const m of incoming) {
-            if (!m) continue;
-            const prev = existingMap.get(m.id);
+          const deletedMenuSet = new Set(Array.isArray(serverState.deletedMenuItemIds) ? serverState.deletedMenuItemIds : []);
+          const mergedMap = new Map();
+          for (const ext of (serverState.menuItems || [])) {
+            if (ext && ext.id && !deletedMenuSet.has(ext.id) && !isLegacyDummyDish(ext)) {
+              mergedMap.set(ext.id, ext);
+            }
+          }
+          for (const rawM of incoming) {
+            if (!rawM || !rawM.id || deletedMenuSet.has(rawM.id)) continue;
+            const prev = mergedMap.get(rawM.id);
+            const prevTs = Number(prev?.updatedAt || 0);
+            const incTs = Number(rawM.updatedAt || 0);
+            // Protect newer Master edits (prices, variants, new dishes) from stale cached cashier syncs!
+            if (prev && prevTs > incTs) continue;
+            if (
+              prev &&
+              prevTs === incTs &&
+              Array.isArray(prev.variants) &&
+              prev.variants.length > 0 &&
+              (!Array.isArray(rawM.variants) || rawM.variants.length === 0)
+            ) {
+              continue;
+            }
+            const m = { ...rawM };
             if (printerHelper && typeof printerHelper.resolveItemStation === 'function' && m.station !== 'juice' && m.station !== 'main') {
               m.station = prev?.station || printerHelper.resolveItemStation(m, INITIAL_STATE.menuItems, true);
             }
@@ -11414,7 +11455,7 @@ function applyStateUpdate(partialState, senderId, originWs = null, options = {})
             // Preserve custom uploaded / custom URL images stored on the server if an older client sends a default path
             const prevIsCustom = prevImg && !prevImg.startsWith('/menu-images/') && !prevImg.toLowerCase().includes('images.unsplash.com/photo-');
             const curIsDefault = !curImg || curImg.startsWith('/menu-images/') || curImg.toLowerCase().includes('images.unsplash.com/photo-');
-            if (prevIsCustom && curIsDefault && (Number(prev?.updatedAt) || 0) > (Number(m.updatedAt) || 0)) {
+            if (prevIsCustom && curIsDefault && prevTs > incTs) {
               curImg = prevImg;
             }
             if (typeof m.id === 'string' && m.id.startsWith('slt-') && (!curImg || curImg.toLowerCase().includes('images.unsplash.com/photo-'))) {
@@ -11424,8 +11465,9 @@ function applyStateUpdate(partialState, senderId, originWs = null, options = {})
               m.imageUri = curImg;
               m.imageUrl = curImg;
             }
+            mergedMap.set(m.id, m);
           }
-          serverState.menuItems = incoming;
+          serverState.menuItems = Array.from(mergedMap.values());
           modified = true;
         }
       } else if (key === 'categories') {

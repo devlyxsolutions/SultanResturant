@@ -1718,7 +1718,56 @@ async function runTests() {
     assert.strictEqual(pollMainAfterBill.jobId, null, 'Pending / Temp Bill MUST queue ZERO Kitchen print jobs');
     assert.strictEqual(pollJuiceAfterBill.jobId, null, 'Pending / Temp Bill MUST queue ZERO Juice Bar print jobs');
 
-    console.log('ALL 35 MULTI-FLOOR SYNC, DUAL-CASHIER SIMULTANEOUS KOT, SESSION PERSISTENCE, ANTI-LOOP, PAID-GUARD, ANTI-GHOST & SINGLE-PRINT TESTS PASSED!');
+    // 35c: Stale client sync MUST NEVER wipe newly added menu items or variants saved via /api/admin/menu-items!
+    const adminMenuSave = await (await fetch(`${baseUrl}/api/admin/menu-items`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        id: 'slt-sop-sultan-special',
+        name: 'Sultan Special Soup',
+        category: 'Soup',
+        region: 'Chinese',
+        station: 'main',
+        price: 499,
+        variants: [{ name: 'Single', price: 499 }, { name: 'Family', price: 1450 }],
+      }),
+    })).json();
+    assert.strictEqual(adminMenuSave.success, true, 'Admin menu-items upsert with variants succeeds');
+    const adminNewDish = await (await fetch(`${baseUrl}/api/admin/menu-items`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        id: 'slt-mnd-rice-test35',
+        name: 'Mandi Rice',
+        category: 'Mandi Platter',
+        region: 'Arabic',
+        station: 'main',
+        price: 599,
+      }),
+    })).json();
+    assert.strictEqual(adminNewDish.success, true, 'Admin new dish upsert succeeds');
+    // Now push a stale client sync lacking the new dish and lacking variants on Sultan Special Soup
+    await fetch(`${baseUrl}/api/sync`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        senderId: 'STALE_CASHIER_MENU_ECHO',
+        packetId: 'pkt_stale_menu_35c',
+        timestamp: Date.now(),
+        state: {
+          menuItems: [
+            { id: 'slt-sop-sultan-special', name: 'Sultan Special Soup', category: 'Soup', price: 1450 },
+          ],
+        },
+      }),
+    });
+    const menuAfterStale = ((await (await fetch(`${baseUrl}/api/sync`)).json()).menuItems || []);
+    const soupAfterStale = menuAfterStale.find((m) => m && m.id === 'slt-sop-sultan-special');
+    const riceAfterStale = menuAfterStale.find((m) => m && m.id === 'slt-mnd-rice-test35');
+    assert.strictEqual(Array.isArray(soupAfterStale?.variants) ? soupAfterStale.variants.length : 0, 2, 'Stale cashier sync MUST NOT wipe saved Soup variants');
+    assert.ok(riceAfterStale && riceAfterStale.price === 599, 'Stale cashier sync MUST NOT drop newly added Mandi Rice dish');
+
+    console.log('ALL 35 MULTI-FLOOR SYNC, DUAL-CASHIER SIMULTANEOUS KOT, SESSION PERSISTENCE, ANTI-LOOP, PAID-GUARD, ANTI-GHOST, SINGLE-PRINT & MENU-MERGE TESTS PASSED!');
   } finally {
     try { if (wsKds) wsKds.close(); } catch (_) { }
     try { srvProc.kill('SIGKILL'); } catch (_) { }
