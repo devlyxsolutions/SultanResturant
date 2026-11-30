@@ -7001,7 +7001,7 @@ async function handleRequest(req, res) {
       const ua = String(req.headers['user-agent'] || '');
       const isAndroidClient = /android|okhttp|dalvik/i.test(ua);
       const clientWebVer = Number(url.searchParams.get('webVer') || '0');
-      const targetWebVer = 73;
+      const targetWebVer = 74;
       const targetApkVer = 45;
       const reportedApkVersion = !isAndroidClient && clientWebVer < targetWebVer ? targetWebVer : targetApkVer;
 
@@ -8311,6 +8311,138 @@ async function handleRequest(req, res) {
           timestamp: now,
         }));
         return;
+      }
+
+      // 1b. Permanent Ghost-KOT & Stale-Outbox Protection (survives flaky Wi-Fi, WS-delivered orders, settlements, clock skew & restarts!)
+      if (rawTicket && !rawMinusTicket) {
+        const rawTblId = String(rawTicket.tableId || body?.ownerKey || '').trim();
+        const isRealTable = Boolean(rawTblId && rawTblId !== 'takeaway' && rawTblId !== 'delivery' && !rawTblId.startsWith('TW-') && !rawTblId.startsWith('ORD-'));
+        const rawPlacedTs = Number(rawTicket.timePlaced || 0);
+        const rawCreatedTs = Number(body?.createdAt || rawPlacedTs || 0);
+        const hasClientAge = body?.retryAgeMs !== undefined && Number.isFinite(Number(body.retryAgeMs)) && Number(body.retryAgeMs) >= 0;
+        const hasClientClock = Number(body?.clientNow || 0) > 0 && rawCreatedTs > 0;
+        const trueAgeMs = hasClientAge
+          ? Math.max(0, Number(body.retryAgeMs))
+          : hasClientClock
+            ? Math.max(0, Number(body.clientNow) - rawCreatedTs)
+            : (rawCreatedTs > 0 ? Math.max(0, now - rawCreatedTs) : 0);
+        const serverEstimatedPlacedTs = (hasClientAge || hasClientClock)
+          ? (now - trueAgeMs)
+          : (rawPlacedTs > 0 ? rawPlacedTs : now);
+
+        // (a) Check ALL tickets (BOTH active AND already-settled/history!) for exact same sitting/order already processed
+        const rawFirstItemKey = Array.isArray(rawTicket.items) && rawTicket.items[0]
+          ? String(rawTicket.items[0].id || rawTicket.items[0].name || '')
+          : '';
+        const rawItemCount = Array.isArray(rawTicket.items) ? rawTicket.items.length : 0;
+        const alreadyExistingTicket = serverState.tickets.find((t) => {
+          if (!t) return false;
+          const tOwner = String(t.settledTableId || t.tableId || '');
+          const tPlaced = Number(t.timePlaced || 0);
+          const sameExactPlaced = rawPlacedTs > 0 && tPlaced > 0 && Math.abs(tPlaced - rawPlacedTs) <= 250;
+          const tFirstItemKey = Array.isArray(t.items) && t.items[0]
+            ? String(t.items[0].id || t.items[0].name || '')
+            : '';
+          const sameItemsSig = rawItemCount > 0 && Array.isArray(t.items) && t.items.length === rawItemCount && tFirstItemKey === rawFirstItemKey;
+          if (isRealTable) {
+            if (
+              rawTicket.id &&
+              t.id === rawTicket.id &&
+              tOwner === rawTblId &&
+              ((!t.isSettled && rawPlacedTs === 0) || Math.abs(tPlaced - rawPlacedTs) <= 1000)
+            ) {
+              return true;
+            }
+            if (
+              tOwner === rawTblId &&
+              !isCancelOrMinusTicket(t) &&
+              sameExactPlaced &&
+              sameItemsSig &&
+              Number(t.roundNumber || 1) === Number(rawTicket.roundNumber || 1)
+            ) {
+              return true;
+            }
+          } else if (
+            rawTicket.id &&
+            t.id === rawTicket.id &&
+            tOwner === rawTblId &&
+            sameExactPlaced &&
+            String(t.tableName || '') === String(rawTicket.tableName || '')
+          ) {
+            return true;
+          }
+          return false;
+        });
+        if (alreadyExistingTicket) {
+          if (clientRequestId) recordProcessedKotClientRequestId(clientRequestId);
+          res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+          res.end(JSON.stringify({
+            success: true,
+            serverReceived: true,
+            duplicateIgnored: true,
+            orderSeq: alreadyExistingTicket.unifiedOrderSeq || rawTicket.unifiedOrderSeq || 0,
+            ticket: alreadyExistingTicket,
+            kotDelivery: alreadyExistingTicket.kotDelivery,
+            invoiceSequenceState: serverState.invoiceSequenceState,
+            timestamp: now,
+          }));
+          return;
+        }
+
+        // (b) Never resurrect or re-print a KOT for a table sitting that was ALREADY settled/paid (clock-skew proof!)
+        if (isRealTable && (rawPlacedTs > 0 || body?.prevTableSettledAt !== undefined)) {
+          const tblRec = (Array.isArray(serverState.tables) ? serverState.tables : []).find((t) => t && t.id === rawTblId);
+          const tblSettledAt = Number(tblRec?.lastSettledAt || 0);
+          const prevBaseline = body?.prevTableSettledAt !== undefined ? Number(body.prevTableSettledAt || 0) : -1;
+          const settledSinceEnqueue = prevBaseline > 0 && tblSettledAt > prevBaseline;
+          // When client had a valid >0 prevTableSettledAt baseline, tblSettledAt > prevBaseline is exact and clock-skew proof.
+          // Otherwise (legacy client or first-ever sitting with prevBaseline === 0), require >5s gap so fast tests or 1s future settleBeforeMs never false-trigger.
+          const alreadySettledFallback =
+            prevBaseline <= 0 &&
+            (
+              (tblSettledAt - serverEstimatedPlacedTs > 5000) ||
+              (Array.isArray(serverState.invoices) && serverState.invoices.some(
+                (inv) =>
+                  inv &&
+                  !inv.isUnpaidBill &&
+                  inv.status !== 'voided' &&
+                  inv.tableId === rawTblId &&
+                  Number(inv.timeSettled || inv.timePlaced || 0) - serverEstimatedPlacedTs > 5000
+              ))
+            );
+          if (settledSinceEnqueue || alreadySettledFallback) {
+            if (clientRequestId) recordProcessedKotClientRequestId(clientRequestId);
+            res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+            res.end(JSON.stringify({
+              success: true,
+              serverReceived: true,
+              duplicateIgnored: true,
+              alreadySettled: true,
+              orderSeq: rawTicket.unifiedOrderSeq || 0,
+              ticket: rawTicket,
+              invoiceSequenceState: serverState.invoiceSequenceState,
+              timestamp: now,
+            }));
+            return;
+          }
+        }
+
+        // (c) Expire stale outbox retries older than 15 minutes so an old browser tab cache can never ambush the kitchen!
+        if (clientRequestId && trueAgeMs > 15 * 60 * 1000) {
+          recordProcessedKotClientRequestId(clientRequestId);
+          res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+          res.end(JSON.stringify({
+            success: true,
+            serverReceived: true,
+            duplicateIgnored: true,
+            expired: true,
+            orderSeq: rawTicket.unifiedOrderSeq || 0,
+            ticket: rawTicket,
+            invoiceSequenceState: serverState.invoiceSequenceState,
+            timestamp: now,
+          }));
+          return;
+        }
       }
 
       const ownerKey = body?.ownerKey ? String(body.ownerKey).trim() : (rawTicket?.tableId ? String(rawTicket.tableId) : '');

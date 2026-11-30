@@ -1420,7 +1420,203 @@ async function runTests() {
     assert.strictEqual(afterGuardSync.activeShiftId, openShiftId, 'Open shift activeShiftId MUST NOT be cleared by stale null echo');
     assert.ok(!(afterGuardSync.tables || []).some((t) => t && t.id === 'tGF04'), 'Legacy dummy table tGF04 MUST be permanently stripped');
 
-    console.log('ALL 33 MULTI-FLOOR SYNC, DUAL-CASHIER SIMULTANEOUS KOT, SESSION PERSISTENCE, ANTI-LOOP & PAID-GUARD TESTS PASSED!');
+    // ------------------------------------------------------------------
+    // 34. Permanent Ghost-KOT & Stale-Outbox Protection + Clock-Skew Safety (v74)
+    // ------------------------------------------------------------------
+    // Drain any prior print jobs so we can assert ZERO duplicate prints cleanly
+    for (const st of ['main', 'juice']) {
+      for (let i = 0; i < 15; i++) {
+        const p = await (await fetch(`${baseUrl}/api/print-agent/poll?station=${st}&pc=${st === 'main' ? 'DESKTOP-FOH32OM' : 'DESKTOP-FNAF4RJ'}&printer=POS-80&hello=1`)).json();
+        if (!p || !p.jobId) break;
+        await fetch(`${baseUrl}/api/print-agent/ack`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ jobId: p.jobId, ticketId: p.ticketId, station: st, pcName: st === 'main' ? 'DESKTOP-FOH32OM' : 'DESKTOP-FNAF4RJ', success: true }),
+        });
+      }
+    }
+
+    const v74Now = Date.now();
+    const t0Placed = v74Now - 5000;
+    const prevSettledBeforeV74 = Number(gf2After?.lastSettledAt || 0);
+    // 34a: Send legitimate order on t-gf-2 (using prevTableSettledAt & retryAgeMs=0)
+    const v74Orig = await (await fetch(`${baseUrl}/api/pos/send-kot`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        clientRequestId: 'kotreq_v74_orig_1',
+        ownerKey: 't-gf-2',
+        tableId: 't-gf-2',
+        prevTableSettledAt: prevSettledBeforeV74,
+        createdAt: v74Now,
+        retryAgeMs: 0,
+        cartOrders: [
+          { item: { id: 'm-karahi', name: 'Chicken Karahi', price: 2199, station: 'main' }, qty: 1 },
+          { item: { id: 'j-mint', name: 'Mint Margarita', price: 350, station: 'juice' }, qty: 1 },
+        ],
+        subTotal: 2549,
+        ticket: {
+          id: 'KOT-V74-ORIG',
+          tableId: 't-gf-2',
+          tableName: 'GF-02',
+          server: 'Tanveer',
+          orderTakenBy: 'Tanveer',
+          roundNumber: 1,
+          timePlaced: t0Placed,
+          status: 'pending',
+          items: [
+            { id: 'm-karahi', name: 'Chicken Karahi', price: 2199, qty: 1, station: 'main', completed: false, itemStatus: 'pending' },
+            { id: 'j-mint', name: 'Mint Margarita', price: 350, qty: 1, station: 'juice', completed: false, itemStatus: 'pending' },
+          ],
+        },
+      }),
+    })).json();
+    assert.strictEqual(v74Orig.success, true, 'v74 legitimate KOT succeeds');
+    assert.ok(!v74Orig.duplicateIgnored, 'v74 legitimate KOT is NOT treated as duplicate');
+
+    // ACK its print jobs on both stations
+    for (const st of ['main', 'juice']) {
+      const p = await (await fetch(`${baseUrl}/api/print-agent/poll?station=${st}&pc=${st === 'main' ? 'DESKTOP-FOH32OM' : 'DESKTOP-FNAF4RJ'}&printer=POS-80&hello=1`)).json();
+      assert.ok(p && p.jobId, `v74 original KOT queues ${st} print job`);
+      await fetch(`${baseUrl}/api/print-agent/ack`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ jobId: p.jobId, ticketId: p.ticketId, station: st, pcName: st === 'main' ? 'DESKTOP-FOH32OM' : 'DESKTOP-FNAF4RJ', success: true }),
+      });
+    }
+
+    // Settle t-gf-2 (customer paid!)
+    const settleV74 = await (await fetch(`${baseUrl}/api/pos/settle-bill`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        tableId: 't-gf-2',
+        invoice: {
+          id: 'INV-20261130-902',
+          dailyInvoiceNumber: 'INV-902',
+          tableId: 't-gf-2',
+          tableName: 'GF-02',
+          orderType: 'dine-in',
+          items: [
+            { id: 'm-karahi', name: 'Chicken Karahi', qty: 1, price: 2199, station: 'main' },
+            { id: 'j-mint', name: 'Mint Margarita', qty: 1, price: 350, station: 'juice' },
+          ],
+          subTotal: 2549,
+          total: 2549,
+          paymentMethod: 'cash',
+          timePlaced: t0Placed,
+          timeSettled: Date.now(),
+        },
+      }),
+    })).json();
+    assert.strictEqual(settleV74.success, true, 'v74 settle-bill succeeds for GF-02');
+    const syncAfterSettleV74 = await (await fetch(`${baseUrl}/api/sync`)).json();
+    const gf2SettledAtV74 = Number(((syncAfterSettleV74.tables || []).find((t) => t && t.id === 't-gf-2') || {}).lastSettledAt || 0);
+    assert.ok(gf2SettledAtV74 > prevSettledBeforeV74, 'GF-02 lastSettledAt advances after settlement');
+
+    // 34b: Simulate Rooftop delayed outbox retry with a BRAND-NEW clientRequestId for that ALREADY-PAID sitting!
+    const v74GhostRetry = await (await fetch(`${baseUrl}/api/pos/send-kot`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        clientRequestId: 'kotreq_v74_ghost_retry_newid',
+        ownerKey: 't-gf-2',
+        tableId: 't-gf-2',
+        prevTableSettledAt: prevSettledBeforeV74,
+        createdAt: t0Placed,
+        retryAgeMs: 6000,
+        cartOrders: [
+          { item: { id: 'm-karahi', name: 'Chicken Karahi', price: 2199, station: 'main' }, qty: 1 },
+        ],
+        subTotal: 2549,
+        ticket: {
+          id: 'KOT-V74-GHOST-RENUMBERED',
+          tableId: 't-gf-2',
+          tableName: 'GF-02',
+          server: 'Tanveer',
+          roundNumber: 1,
+          timePlaced: t0Placed,
+          status: 'pending',
+          items: [
+            { id: 'm-karahi', name: 'Chicken Karahi', price: 2199, qty: 1, station: 'main', completed: false, itemStatus: 'pending' },
+            { id: 'j-mint', name: 'Mint Margarita', price: 350, qty: 1, station: 'juice', completed: false, itemStatus: 'pending' },
+          ],
+        },
+      }),
+    })).json();
+    assert.strictEqual(v74GhostRetry.success, true, 'Ghost retry returns clean success=true so client clears outbox');
+    assert.strictEqual(v74GhostRetry.duplicateIgnored, true, 'Ghost retry of already-settled order MUST be ignored as duplicate');
+
+    // 34c: Simulate a 20-minute-old stale outbox retry on available table t-gf-2
+    const stale20mTs = Date.now() - 20 * 60 * 1000;
+    const v74StaleRetry = await (await fetch(`${baseUrl}/api/pos/send-kot`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        clientRequestId: 'kotreq_v74_stale_20min',
+        ownerKey: 't-gf-2',
+        tableId: 't-gf-2',
+        createdAt: stale20mTs,
+        retryAgeMs: 20 * 60 * 1000,
+        cartOrders: [{ item: { id: 'm-karahi', name: 'Chicken Karahi', price: 2199, station: 'main' }, qty: 1 }],
+        subTotal: 2199,
+        ticket: {
+          id: 'KOT-V74-STALE-20M',
+          tableId: 't-gf-2',
+          tableName: 'GF-02',
+          server: 'Tanveer',
+          roundNumber: 1,
+          timePlaced: stale20mTs,
+          status: 'pending',
+          items: [{ id: 'm-karahi', name: 'Chicken Karahi', price: 2199, qty: 1, station: 'main', completed: false, itemStatus: 'pending' }],
+        },
+      }),
+    })).json();
+    assert.strictEqual(v74StaleRetry.success, true, 'Stale 20m retry returns clean success=true so client drops it');
+    assert.strictEqual(v74StaleRetry.duplicateIgnored, true, 'Stale 20m retry MUST be duplicateIgnored');
+
+    // Assert t-gf-2 remained available and ZERO duplicate print jobs were queued on either station!
+    const syncAfterGhost = await (await fetch(`${baseUrl}/api/sync`)).json();
+    const gf2AfterGhost = (syncAfterGhost.tables || []).find((t) => t && t.id === 't-gf-2');
+    assert.strictEqual(gf2AfterGhost?.status, 'available', 'Table MUST remain available after ghost/stale KOT retries');
+    const pollMainAfterGhost = await (await fetch(`${baseUrl}/api/print-agent/poll?station=main&pc=DESKTOP-FOH32OM&printer=POS-80&hello=1`)).json();
+    const pollJuiceAfterGhost = await (await fetch(`${baseUrl}/api/print-agent/poll?station=juice&pc=DESKTOP-FNAF4RJ&printer=POS-80&hello=1`)).json();
+    assert.strictEqual(pollMainAfterGhost.jobId, null, 'ZERO duplicate Kitchen print jobs after ghost/stale KOT retries');
+    assert.strictEqual(pollJuiceAfterGhost.jobId, null, 'ZERO duplicate Juice print jobs after ghost/stale KOT retries');
+
+    // 34d: Clock-skew safety — a tablet whose local clock is 30 min behind Master MUST still place a fresh order!
+    const skewedClockTs = Date.now() - 30 * 60 * 1000;
+    const v74SkewedFresh = await (await fetch(`${baseUrl}/api/pos/send-kot`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        clientRequestId: 'kotreq_v74_skewed_fresh',
+        ownerKey: 't-gf-2',
+        tableId: 't-gf-2',
+        prevTableSettledAt: gf2SettledAtV74,
+        createdAt: skewedClockTs,
+        clientNow: skewedClockTs + 120,
+        retryAgeMs: 120,
+        cartOrders: [{ item: { id: 'm-karahi', name: 'Chicken Karahi', price: 2199, station: 'main' }, qty: 1 }],
+        subTotal: 2199,
+        ticket: {
+          id: 'KOT-V74-SKEWED-FRESH',
+          tableId: 't-gf-2',
+          tableName: 'GF-02',
+          server: 'Tanveer',
+          roundNumber: 1,
+          timePlaced: skewedClockTs,
+          status: 'pending',
+          items: [{ id: 'm-karahi', name: 'Chicken Karahi', price: 2199, qty: 1, station: 'main', completed: false, itemStatus: 'pending' }],
+        },
+      }),
+    })).json();
+    assert.strictEqual(v74SkewedFresh.success, true, 'Clock-skewed tablet fresh KOT succeeds');
+    assert.ok(!v74SkewedFresh.duplicateIgnored, 'Clock-skewed tablet fresh KOT MUST NOT be falsely dropped as stale/settled');
+    const pollMainSkewed = await (await fetch(`${baseUrl}/api/print-agent/poll?station=main&pc=DESKTOP-FOH32OM&printer=POS-80&hello=1`)).json();
+    assert.ok(pollMainSkewed && pollMainSkewed.jobId, 'Clock-skewed tablet fresh KOT MUST queue Kitchen print job');
+
+    console.log('ALL 34 MULTI-FLOOR SYNC, DUAL-CASHIER SIMULTANEOUS KOT, SESSION PERSISTENCE, ANTI-LOOP, PAID-GUARD & ANTI-GHOST-KOT TESTS PASSED!');
   } finally {
     try { if (wsKds) wsKds.close(); } catch (_) { }
     try { srvProc.kill('SIGKILL'); } catch (_) { }

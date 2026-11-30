@@ -1768,7 +1768,19 @@ export default function POSTerminalScreen({
       const raw = window.localStorage.getItem(POS_KOT_OUTBOX_KEY);
       if (!raw) return [];
       const arr = JSON.parse(raw);
-      return Array.isArray(arr) ? arr.filter((x) => x && x.clientRequestId && Date.now() - Number(x.createdAt || 0) < 4 * 60 * 60 * 1000) : [];
+      if (!Array.isArray(arr)) return [];
+      // 12-minute max TTL: short Wi-Fi hiccups recover automatically, stale old orders never ambush the kitchen!
+      const fresh = arr.filter((x) => {
+        if (!x || !x.clientRequestId) return false;
+        const jobTs = Number(x.createdAt || x.ticket?.timePlaced || 0);
+        return jobTs > 0 && Date.now() - jobTs < 12 * 60 * 1000;
+      });
+      if (fresh.length !== arr.length) {
+        try {
+          window.localStorage.setItem(POS_KOT_OUTBOX_KEY, JSON.stringify(fresh));
+        } catch { }
+      }
+      return fresh;
     } catch {
       return [];
     }
@@ -1825,20 +1837,87 @@ export default function POSTerminalScreen({
       const base = getActiveServerHttpUrl().replace(/\/+$/, '');
       if (!base) return;
       const remaining: any[] = [];
+      const liveStore = useRestaurantStore.getState();
+      const liveTickets = liveStore.tickets || [];
+      const liveTables = liveStore.tables || [];
       for (const job of queue) {
+        // Self-healing outbox pre-check: if this KOT ALREADY synced to server (via WS/poll) OR its table was already settled,
+        // drop it immediately so "Syncing 1 KOT..." never stays stuck and a paid order is never re-printed!
+        if (job?.ticket && !job?.minusTicket) {
+          const jTblId = String(job.ticket.tableId || job.ownerKey || '').trim();
+          const jPlacedTs = Number(job.ticket.timePlaced || job.createdAt || 0);
+          const jRound = Number(job.ticket.roundNumber || 1);
+          const jFirstItemKey = Array.isArray(job.ticket.items) && job.ticket.items[0]
+            ? String(job.ticket.items[0].id || job.ticket.items[0].name || '')
+            : '';
+          const jItemCount = Array.isArray(job.ticket.items) ? job.ticket.items.length : 0;
+          const alreadySynced = liveTickets.some((tk) => {
+            if (!tk) return false;
+            const tkAcked = Boolean(tk.isSettled || tk.kotDelivery?.serverAckAt || tk.kotDelivery?.main?.status === 'printed' || tk.kotDelivery?.juice?.status === 'printed');
+            if (!tkAcked) return false;
+            const tkOwner = String((tk as any).settledTableId || tk.tableId || '');
+            const tkPlaced = Number(tk.timePlaced || 0);
+            if (
+              job.ticket.id &&
+              tk.id === job.ticket.id &&
+              (!jTblId || tkOwner === jTblId) &&
+              (jPlacedTs === 0 || Math.abs(tkPlaced - jPlacedTs) <= 1000)
+            ) {
+              return true;
+            }
+            const tkFirstItemKey = Array.isArray(tk.items) && tk.items[0]
+              ? String(tk.items[0].id || tk.items[0].name || '')
+              : '';
+            const sameItemsSig = jItemCount > 0 && Array.isArray(tk.items) && tk.items.length === jItemCount && tkFirstItemKey === jFirstItemKey;
+            if (
+              jTblId &&
+              tkOwner === jTblId &&
+              jPlacedTs > 0 &&
+              Math.abs(tkPlaced - jPlacedTs) <= 250 &&
+              sameItemsSig &&
+              Number(tk.roundNumber || 1) === jRound
+            ) {
+              return true;
+            }
+            return false;
+          });
+          const tableAlreadySettled = Boolean(
+            jTblId &&
+            liveTables.some((tbl) => {
+              if (!tbl || tbl.id !== jTblId) return false;
+              const tblSettled = Number(tbl.lastSettledAt || 0);
+              if (job.prevTableSettledAt !== undefined) {
+                return tblSettled > Number(job.prevTableSettledAt || 0);
+              }
+              return jPlacedTs > 0 && tblSettled > jPlacedTs;
+            })
+          );
+          if (alreadySynced || tableAlreadySettled) {
+            continue; // Already confirmed on server or settled — cleanly drop from outbox!
+          }
+        }
         try {
           const ctrl = new AbortController();
-          const tmr = setTimeout(() => ctrl.abort(), 3800);
+          const tmr = setTimeout(() => ctrl.abort(), 8000);
+          const nowMs = Date.now();
+          const jobRefTs = Number(job.createdAt || job.ticket?.timePlaced || nowMs);
           const res = await fetch(`${base}/api/pos/send-kot`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(job),
+            body: JSON.stringify({
+              ...job,
+              clientNow: nowMs,
+              retryAgeMs: Math.max(0, nowMs - jobRefTs),
+            }),
             signal: ctrl.signal,
           });
           clearTimeout(tmr);
           if (res.ok) {
             const resp = await res.json();
             if (resp && resp.success) {
+              if (resp.alreadySettled || resp.expired) {
+                continue; // Stale/settled job cleanly dropped by Master — do NOT mutate live store tickets!
+              }
               const authSeq = Number(resp.orderSeq || 0);
               const tId = job.ticket?.id;
               if (tId) {
@@ -2293,11 +2372,16 @@ export default function POSTerminalScreen({
     }
 
     // Queue atomic idempotent KOT dispatch in non-blocking durable outbox (zero UI freeze, guaranteed single delivery!)
+    const prevTableSettledAt =
+      orderType === 'dine-in' && selectedTableId
+        ? Number((useRestaurantStore.getState().tables || []).find((t) => t && t.id === selectedTableId)?.lastSettledAt || 0)
+        : 0;
     const outboxJob = {
       clientRequestId: `kotreq_${createdTicketId || cancelTicketPayload?.id || Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
       ownerKey,
       requestedSeq: unifiedSeq,
       tableId: orderType === 'dine-in' ? selectedTableId : undefined,
+      prevTableSettledAt,
       cartOrders: cart.map((i) => ({ ...i })),
       subTotal,
       ticket: createdTicket || null,
