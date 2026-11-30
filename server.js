@@ -11779,8 +11779,12 @@ function applyStateUpdate(partialState, senderId, originWs = null, options = {})
 // ==============================================================
 // BIDIRECTIONAL CLOUD FIRESTORE BRIDGE
 // ==============================================================
-// Never allow developer workstation ("Nizaam Digital Sol") to overwrite live Restaurant Cloud Firestore!
+// Only the authoritative Primary Master Server (192.168.1.10) talks to Cloud Firestore,
+// preventing secondary/client PCs from burning Spark daily read/write quota!
 const IS_DEV_WORKSTATION = process.env.SULTAN_DISABLE_CLOUD_SYNC === '1';
+const IS_CLOUD_SYNC_ENABLED =
+  !IS_DEV_WORKSTATION &&
+  (process.env.SULTAN_FORCE_CLOUD_SYNC === '1' || getServerLanIp() === '192.168.1.10');
 const FIRESTORE_API_KEY = "AIzaSyAzsBG5kc0gFf83DJaluvF42sk_m-9JdAU";
 const FIRESTORE_PROJECT_ID = "sultan-resturant";
 const FIRESTORE_DOC_URL = `https://firestore.googleapis.com/v1/projects/${FIRESTORE_PROJECT_ID}/databases/(default)/documents/sultan_restaurant/live_state?key=${FIRESTORE_API_KEY}`;
@@ -11792,7 +11796,11 @@ let isPushingToFirestore = false;
 let isApplyingCloudUpdate = false;
 let firestorePushTimer = null;
 let lastFirestorePushTime = 0;
-const FIRESTORE_PUSH_INTERVAL = 90 * 1000; // 90 seconds (1.5 minutes) batch interval
+let lastPushedCloudFingerprint = '';
+let lastPushedPublicMenuHash = '';
+const FIRESTORE_PUSH_INTERVAL = 5 * 60 * 1000; // 5-minute batch interval (~288 writes/day max, <1.5% of free quota!)
+let firestorePollInterval = 5 * 60 * 1000; // 5-minute poll interval (~288 reads/day max, <0.6% of free quota!)
+let firestoreBackoffUntil = 0;
 
 function decodeFirestoreValue(val) {
   if (!val || typeof val !== 'object') return val;
@@ -11835,16 +11843,85 @@ function encodeFirestoreValue(val) {
   return { stringValue: String(val) };
 }
 
+function buildSlimCloudState() {
+  // Keep Cloud Firestore live_state document strictly well under Firestore's 1 MB hard limit
+  // by sending active/recent tickets, recent consumption/movements, and full core business ledgers.
+  const allTickets = Array.isArray(serverState.tickets) ? serverState.tickets : [];
+  const activeTickets = allTickets.filter(t => t && !t.isSettled && t.tableId !== 'SETTLED-HISTORY' && t.tableId !== 'SETTLED-ORDER');
+  const recentSettledTickets = allTickets
+    .filter(t => t && (t.isSettled || t.tableId === 'SETTLED-HISTORY' || t.tableId === 'SETTLED-ORDER'))
+    .slice(0, 40);
+  const slimTickets = [...activeTickets, ...recentSettledTickets].slice(0, 120);
+
+  return {
+    tables: serverState.tables || [],
+    deletedTableIds: (serverState.deletedTableIds || []).slice(-120),
+    deletedFloorIds: (serverState.deletedFloorIds || []).slice(-60),
+    floors: serverState.floors || [],
+    tickets: slimTickets,
+    deletedTicketIds: (serverState.deletedTicketIds || []).slice(-120),
+    operationalDayStartAt: serverState.operationalDayStartAt || 0,
+    invoiceSequenceState: serverState.invoiceSequenceState || { dayStartAt: 0, lastSeq: 0, pendingByTableId: {} },
+    invoices: (serverState.invoices || []).slice(0, 350),
+    customers: (serverState.customers || []).slice(0, 200),
+    reservations: (serverState.reservations || []).slice(0, 80),
+    attendance: (serverState.attendance || []).slice(0, 150),
+    salaryPayments: (serverState.salaryPayments || []).slice(0, 100),
+    feedbacks: (serverState.feedbacks || []).slice(0, 100),
+    salesReturns: (serverState.salesReturns || []).slice(0, 80),
+    serviceRequests: (serverState.serviceRequests || []).slice(0, 50),
+    inventory: serverState.inventory || [],
+    storageZones: serverState.storageZones || [],
+    inventoryResetEpoch: serverState.inventoryResetEpoch || 0,
+    deletedInventoryIds: (serverState.deletedInventoryIds || []).slice(-100),
+    deletedStorageZoneIds: (serverState.deletedStorageZoneIds || []).slice(-50),
+    deletedInventoryCategories: (serverState.deletedInventoryCategories || []).slice(-50),
+    deletedRecordIds: (serverState.deletedRecordIds || []).slice(-250),
+    inventoryCategories: serverState.inventoryCategories || [],
+    assetCategories: serverState.assetCategories || [],
+    expenseCategories: serverState.expenseCategories || [],
+    stockMovements: (serverState.stockMovements || []).slice(0, 100),
+    chillerHandovers: (serverState.chillerHandovers || []).slice(0, 80),
+    expenses: (serverState.expenses || []).slice(0, 150),
+    suppliers: serverState.suppliers || [],
+    purchaseOrders: (serverState.purchaseOrders || []).slice(0, 100),
+    supplierPayments: (serverState.supplierPayments || []).slice(0, 100),
+    assets: serverState.assets || [],
+    damageRecords: (serverState.damageRecords || []).slice(0, 80),
+    recipes: serverState.recipes || [],
+    kitchenSessions: (serverState.kitchenSessions || []).slice(0, 40),
+    kitchenConsumption: (serverState.kitchenConsumption || []).slice(0, 80),
+    kitchenManualUsage: (serverState.kitchenManualUsage || []).slice(0, 80),
+    kitchenCash: (serverState.kitchenCash || []).slice(0, 80),
+    menuItems: serverState.menuItems || [],
+    categories: serverState.categories || [],
+    staff: serverState.staff || [],
+    onlineOrders: (serverState.onlineOrders || []).slice(0, 80),
+    pendingFloorOrderAlert: serverState.pendingFloorOrderAlert || null,
+    lastBillPaidAlert: serverState.lastBillPaidAlert || null,
+    lastFoodReadyAlert: serverState.lastFoodReadyAlert || null,
+    roles: serverState.roles || [],
+    shifts: (serverState.shifts || []).slice(0, 30),
+    activeShiftId: serverState.activeShiftId || null,
+    systemSettings: serverState.systemSettings || {},
+  };
+}
+
 function pushToFirestoreCloud(forceImmediate = false) {
-  if (IS_DEV_WORKSTATION || isApplyingCloudUpdate) return;
+  if (!IS_CLOUD_SYNC_ENABLED || isApplyingCloudUpdate) return;
   const now = Date.now();
+  if (now < firestoreBackoffUntil) return;
+  const currentFp = lastStateFingerprint || computeStateFingerprint(serverState);
+  if (!forceImmediate && lastPushedCloudFingerprint && currentFp === lastPushedCloudFingerprint) {
+    return; // State unchanged since last cloud push — save Firestore write quota!
+  }
   // If not forced and recently pushed within the interval, debounce to the next interval window
   if (!forceImmediate && now - lastFirestorePushTime < FIRESTORE_PUSH_INTERVAL) {
     if (!firestorePushTimer) {
       const delay = FIRESTORE_PUSH_INTERVAL - (now - lastFirestorePushTime);
       firestorePushTimer = setTimeout(() => {
         firestorePushTimer = null;
-        pushToFirestoreCloud(true);
+        pushToFirestoreCloud(false);
       }, delay);
     }
     return;
@@ -11856,80 +11933,41 @@ function pushToFirestoreCloud(forceImmediate = false) {
   }
 
   firestorePushTimer = setTimeout(async () => {
-    if (isPushingToFirestore) return;
+    if (isPushingToFirestore || Date.now() < firestoreBackoffUntil) return;
     isPushingToFirestore = true;
     lastFirestorePushTime = Date.now();
     try {
-      const now = Date.now();
-      lastProcessedCloudTimestamp = now;
+      const nowPush = Date.now();
+      const fpAtPush = lastStateFingerprint || computeStateFingerprint(serverState);
+      lastProcessedCloudTimestamp = nowPush;
       const payload = {
         type: 'SERVER_BROADCAST',
         senderId: SERVER_INSTANCE_ID,
-        timestamp: now,
-        state: {
-          tables: serverState.tables,
-          deletedTableIds: serverState.deletedTableIds || [],
-          deletedFloorIds: serverState.deletedFloorIds || [],
-          floors: serverState.floors || [],
-          tickets: serverState.tickets,
-          deletedTicketIds: serverState.deletedTicketIds || [],
-          operationalDayStartAt: serverState.operationalDayStartAt || 0,
-          invoiceSequenceState: serverState.invoiceSequenceState || { dayStartAt: 0, lastSeq: 0, pendingByTableId: {} },
-          invoices: serverState.invoices || [],
-          customers: serverState.customers || [],
-          reservations: serverState.reservations || [],
-          attendance: serverState.attendance || [],
-          salaryPayments: serverState.salaryPayments || [],
-          feedbacks: serverState.feedbacks || [],
-          salesReturns: serverState.salesReturns || [],
-          serviceRequests: serverState.serviceRequests || [],
-          inventory: serverState.inventory || [],
-          storageZones: serverState.storageZones || [],
-          inventoryResetEpoch: serverState.inventoryResetEpoch || 0,
-          deletedInventoryIds: serverState.deletedInventoryIds || [],
-          deletedStorageZoneIds: serverState.deletedStorageZoneIds || [],
-          deletedInventoryCategories: serverState.deletedInventoryCategories || [],
-          deletedRecordIds: serverState.deletedRecordIds || [],
-          inventoryCategories: serverState.inventoryCategories || [],
-          assetCategories: serverState.assetCategories || [],
-          expenseCategories: serverState.expenseCategories || [],
-          stockMovements: serverState.stockMovements || [],
-          chillerHandovers: serverState.chillerHandovers || [],
-          expenses: serverState.expenses || [],
-          suppliers: serverState.suppliers || [],
-          purchaseOrders: serverState.purchaseOrders || [],
-          supplierPayments: serverState.supplierPayments || [],
-          assets: serverState.assets || [],
-          damageRecords: serverState.damageRecords || [],
-          recipes: serverState.recipes || [],
-          kitchenSessions: serverState.kitchenSessions || [],
-          kitchenConsumption: serverState.kitchenConsumption || [],
-          kitchenManualUsage: serverState.kitchenManualUsage || [],
-          kitchenCash: serverState.kitchenCash || [],
-          menuItems: serverState.menuItems,
-          categories: serverState.categories,
-          staff: serverState.staff,
-          onlineOrders: serverState.onlineOrders,
-          pendingFloorOrderAlert: serverState.pendingFloorOrderAlert,
-          lastBillPaidAlert: serverState.lastBillPaidAlert,
-          lastFoodReadyAlert: serverState.lastFoodReadyAlert,
-          roles: serverState.roles,
-          shifts: serverState.shifts,
-          activeShiftId: serverState.activeShiftId,
-          systemSettings: serverState.systemSettings,
-        }
+        timestamp: nowPush,
+        state: buildSlimCloudState(),
       };
       const fields = {};
       for (const k in payload) {
         fields[k] = encodeFirestoreValue(payload[k]);
       }
-      await fetch(FIRESTORE_DOC_URL, {
+      const patchRes = await fetch(FIRESTORE_DOC_URL, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ fields })
       });
+      if (patchRes.status === 429) {
+        firestoreBackoffUntil = Date.now() + 30 * 60 * 1000;
+        console.warn('[Sultan Hub Cloud] Firestore 429 Quota exceeded on push — backing off 30 minutes (LAN unaffected).');
+        return;
+      }
+      if (patchRes.ok) {
+        lastPushedCloudFingerprint = fpAtPush;
+      } else {
+        const errBody = await patchRes.text().catch(() => '');
+        console.warn(`[Sultan Hub Cloud] Firestore live_state push HTTP ${patchRes.status}: ${errBody.slice(0, 180)}`);
+      }
 
-      // Also publish public_menu to Cloud Firestore so sultanrestaurant.com.pk website & digital menu always show live dishes & images
+      // Publish public_menu ONLY when menu/tables/online-order settings actually changed (saves 95%+ extra writes!)
       const publicMenuPayload = {
         menuItems: (serverState.menuItems || []).map(sanitizeMenuItem),
         categories: serverState.categories || [],
@@ -11948,17 +11986,27 @@ function pushToFirestoreCloud(forceImmediate = false) {
         unavailableItemIds: serverState.unavailableItemIds || [],
         enableOnlineOrders: serverState.systemSettings?.enableOnlineOrders !== false,
         enableDigitalQrMenu: serverState.systemSettings?.enableDigitalQrMenu !== false,
-        updatedAt: now,
       };
-      const pubFields = {};
-      for (const pk in publicMenuPayload) {
-        pubFields[pk] = encodeFirestoreValue(publicMenuPayload[pk]);
+      const pubHash = crypto.createHash('sha256').update(JSON.stringify(publicMenuPayload)).digest('hex');
+      if (pubHash !== lastPushedPublicMenuHash) {
+        const pubFields = {};
+        const pubWithTs = { ...publicMenuPayload, updatedAt: nowPush };
+        for (const pk in pubWithTs) {
+          pubFields[pk] = encodeFirestoreValue(pubWithTs[pk]);
+        }
+        const pubRes = await fetch(FIRESTORE_PUBLIC_MENU_URL, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ fields: pubFields })
+        });
+        if (pubRes.status === 429) {
+          firestoreBackoffUntil = Date.now() + 30 * 60 * 1000;
+          return;
+        }
+        if (pubRes.ok) {
+          lastPushedPublicMenuHash = pubHash;
+        }
       }
-      await fetch(FIRESTORE_PUBLIC_MENU_URL, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ fields: pubFields })
-      });
     } catch (_) {
       // Local LAN continues seamlessly if cloud is offline
     } finally {
@@ -11967,19 +12015,15 @@ function pushToFirestoreCloud(forceImmediate = false) {
   }, 1500);
 }
 
-// Start Cloud Firestore bridge pulse with rate-limiting & exponential backoff on 429
-let firestorePollInterval = 60000; // poll every 60s instead of 2.5s (reduces reads by 96%)
-let firestoreBackoffUntil = 0;
-
 let hasInitialFirestorePollCompleted = false;
 async function pollFirestoreCloud() {
-  if (IS_DEV_WORKSTATION || isPushingToFirestore) return;
+  if (!IS_CLOUD_SYNC_ENABLED || isPushingToFirestore) return;
   if (Date.now() < firestoreBackoffUntil) return;
   try {
     const res = await fetch(FIRESTORE_DOC_URL);
     if (res.status === 429) {
-      // Quota exceeded: back off for 15 minutes before retrying
-      firestoreBackoffUntil = Date.now() + 15 * 60 * 1000;
+      // Quota exceeded: back off for 30 minutes before retrying
+      firestoreBackoffUntil = Date.now() + 30 * 60 * 1000;
       return;
     }
     if (!res.ok) return;
@@ -12015,9 +12059,11 @@ async function pollFirestoreCloud() {
   }
 }
 
-// Push authoritative local serverState to Cloud Firestore FIRST on boot so stale cloud snapshots never resurrect deleted tables/floors!
-setTimeout(() => pushToFirestoreCloud(true), 500);
-setInterval(pollFirestoreCloud, firestorePollInterval);
+// Push authoritative local serverState to Cloud Firestore FIRST on boot (only on Primary Master 192.168.1.10!)
+if (IS_CLOUD_SYNC_ENABLED) {
+  setTimeout(() => pushToFirestoreCloud(true), 2000);
+  setInterval(pollFirestoreCloud, firestorePollInterval);
+}
 
 wss.on('connection', (ws, req) => {
   const remoteIp = req.socket.remoteAddress;

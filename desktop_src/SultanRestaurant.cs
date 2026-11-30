@@ -17,8 +17,8 @@ using System.Windows.Forms;
 using Microsoft.Win32;
 
 [assembly: AssemblyTitle("Sultan Restaurant POS & Central Hub")]
-[assembly: AssemblyVersion("1.0.64.0")]
-[assembly: AssemblyFileVersion("1.0.64.0")]
+[assembly: AssemblyVersion("1.0.73.0")]
+[assembly: AssemblyFileVersion("1.0.73.0")]
 
 namespace SultanRestaurantDesktop
 {
@@ -1185,8 +1185,35 @@ namespace SultanRestaurantDesktop
                 else if (s == "playland") route = "/playland";
 
                 string baseServer = string.IsNullOrEmpty(config.serverUrl) ? "http://192.168.1.10:5050" : config.serverUrl.TrimEnd('/');
+                // On secondary/client PCs (not Master 192.168.1.10), if an old config points to localhost/127.0.0.1
+                // and Basement Master (192.168.1.10:5050) is reachable, automatically switch to Master so client PCs
+                // never boot a rogue local server or drift out of sync!
                 try
                 {
+                    bool isLocalMasterMachine = false;
+                    try
+                    {
+                        foreach (IPAddress ip in Dns.GetHostAddresses(Dns.GetHostName()))
+                        {
+                            if (ip.AddressFamily == AddressFamily.InterNetwork && ip.ToString() == "192.168.1.10")
+                            {
+                                isLocalMasterMachine = true;
+                                break;
+                            }
+                        }
+                    }
+                    catch {}
+
+                    Uri initUri = new Uri(baseServer);
+                    bool pointsToLoopback = initUri.Host.Equals("localhost", StringComparison.OrdinalIgnoreCase) || initUri.Host == "127.0.0.1";
+                    if (!isLocalMasterMachine && pointsToLoopback && ProcessHelper.IsPortListening("192.168.1.10", 5050, 900))
+                    {
+                        baseServer = "http://192.168.1.10:5050";
+                        config.serverUrl = baseServer;
+                        config.autoStartHub = false;
+                        config.Save();
+                    }
+
                     Uri u = new Uri(baseServer);
                     int targetPort = u.Port > 0 ? u.Port : 5050;
                     bool reachable = false;
@@ -1196,7 +1223,7 @@ namespace SultanRestaurantDesktop
                         if (reachable) break;
                         Thread.Sleep(250);
                     }
-                    if (!reachable)
+                    if (!reachable && isLocalMasterMachine)
                     {
                         if (!ProcessHelper.IsPortListening("127.0.0.1", 5050, 350))
                         {
@@ -1204,6 +1231,14 @@ namespace SultanRestaurantDesktop
                             ProcessHelper.StartHub(out err);
                         }
                         baseServer = "http://localhost:5050";
+                    }
+                    else if (!reachable && !isLocalMasterMachine)
+                    {
+                        // Secondary PC: fallback to Master 192.168.1.10 if reachable before ever touching local hub
+                        if (ProcessHelper.IsPortListening("192.168.1.10", 5050, 1200))
+                        {
+                            baseServer = "http://192.168.1.10:5050";
+                        }
                     }
                 }
                 catch {}
