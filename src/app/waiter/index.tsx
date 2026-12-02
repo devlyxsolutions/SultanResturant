@@ -4,6 +4,7 @@ import { useRouter } from 'expo-router';
 import React, { memo, useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
+  Alert,
   FlatList,
   Modal,
   Platform,
@@ -108,6 +109,24 @@ export default function OrderTakerScreen() {
   const activeShiftId = useShiftStore((s) => s.activeShiftId);
   const shifts = useShiftStore((s) => s.shifts);
   const user = useAuthStore((s) => s.user);
+  const logout = useAuthStore((s) => s.logout);
+
+  const handleLogoutPress = () => {
+    const doLogout = () => {
+      logout();
+      router.replace('/' as any);
+    };
+    if (Platform.OS === 'web') {
+      if (typeof window !== 'undefined' && window.confirm('Logout karna chahte hain?')) {
+        doLogout();
+      }
+      return;
+    }
+    Alert.alert('Logout • لاگ آؤٹ', 'Kya aap logout karna chahte hain?', [
+      { text: 'Cancel', style: 'cancel' },
+      { text: 'Logout', style: 'destructive', onPress: doLogout },
+    ]);
+  };
 
   const currentStaff = useMemo(() => findActiveStaffMember(user, staff || []), [user, staff]);
   const staffDisplayName = currentStaff?.name || user?.name || 'Order Taker';
@@ -396,6 +415,15 @@ export default function OrderTakerScreen() {
           </TouchableOpacity>
 
           <SyncStatusBadge compact />
+
+          <TouchableOpacity
+            style={styles.logoutHeaderBtn}
+            onPress={handleLogoutPress}
+            activeOpacity={0.8}
+          >
+            <Ionicons name="log-out-outline" size={17} color="#FCA5A5" />
+            {width >= 480 && <Text style={styles.logoutHeaderText}>Logout</Text>}
+          </TouchableOpacity>
         </View>
       </View>
 
@@ -676,7 +704,8 @@ const styles = StyleSheet.create({
   header: {
     backgroundColor: '#3A0F12',
     paddingHorizontal: 14,
-    paddingVertical: 11,
+    paddingTop: Platform.OS === 'android' ? 24 : 11,
+    paddingBottom: 11,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
@@ -715,6 +744,19 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
+  logoutHeaderBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    height: 36,
+    paddingHorizontal: 10,
+    borderRadius: 10,
+    backgroundColor: 'rgba(220, 38, 38, 0.22)',
+    borderWidth: 1,
+    borderColor: 'rgba(252, 165, 165, 0.45)',
+    justifyContent: 'center',
+  },
+  logoutHeaderText: { color: '#FECACA', fontSize: 12.5, fontWeight: '900' },
   filterBar: {
     backgroundColor: '#FFFFFF',
     paddingHorizontal: 14,
@@ -746,7 +788,7 @@ const styles = StyleSheet.create({
     height: 40,
   },
   searchInput: { flex: 1, fontSize: 14, fontWeight: '700', color: '#0F172A' },
-  gridContent: { padding: 12, paddingBottom: 95, gap: 12 },
+  gridContent: { padding: 12, paddingBottom: 24, gap: 12 },
   gridRow: { gap: 12 },
   tableCard: {
     flex: 1,

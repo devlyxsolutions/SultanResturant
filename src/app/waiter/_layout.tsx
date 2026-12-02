@@ -1,12 +1,10 @@
 import { Stack } from 'expo-router';
 import { ActivityIndicator, Platform, StatusBar, StyleSheet, Text, View } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
-import BottomNav from '../../components/BottomNav';
 import SultanLogo from '../../components/SultanLogo';
 import { useRoleGuard } from '../../hooks/useRoleGuard';
 
 export default function WaiterLayout() {
-  const { ready, logout } = useRoleGuard(['waiter', 'manager', 'admin']);
+  const { ready } = useRoleGuard(['waiter', 'manager', 'admin']);
 
   if (!ready) {
     return (
@@ -33,7 +31,6 @@ export default function WaiterLayout() {
           }}
         />
       </View>
-      <BottomNav role="waiter" onLogout={logout} />
     </View>
   );
 }
