@@ -3,7 +3,6 @@ import { useRouter } from 'expo-router';
 import React, { useMemo, useState } from 'react';
 import {
   Alert,
-  Platform,
   ScrollView,
   StyleSheet,
   Text,
@@ -22,6 +21,8 @@ import { useShiftStore } from '../../store/shiftStore';
 import {
   buildKitchenAnalyticsReport,
   buildKitchenReportPrintHtml,
+  downloadHtmlAsPdf,
+  printHtmlDocument,
 } from '../../utils/shiftReportHelpers';
 
 type PeriodKey = 'active_shift' | 'today' | 'yesterday' | 'week' | 'month' | 'all' | 'shift';
@@ -63,6 +64,8 @@ export default function KitchenReportsScreen() {
   const [activeTab, setActiveTab] = useState<ReportSectionTab>('dishes');
   const [stationFilter, setStationFilter] = useState<StationFilter>('all');
   const [searchQuery, setSearchQuery] = useState('');
+  const [isSavingPdf, setIsSavingPdf] = useState(false);
+  const [pdfToast, setPdfToast] = useState<string | null>(null);
 
   const timeWindow = useMemo(() => {
     const now = Date.now();
@@ -159,30 +162,25 @@ export default function KitchenReportsScreen() {
   }
 
   const handlePrintKitchenReport = () => {
-    if (Platform.OS === 'web' && typeof window !== 'undefined') {
+    const html = buildKitchenReportPrintHtml(report);
+    const res = printHtmlDocument(html, 'kitchen-report-print-frame');
+    if (!res.ok) {
+      Alert.alert('Print Kitchen Report', res.message);
+    }
+  };
+
+  const handleSaveKitchenPdf = async () => {
+    if (isSavingPdf) return;
+    setIsSavingPdf(true);
+    try {
       const html = buildKitchenReportPrintHtml(report);
-      const old = document.getElementById('kitchen-report-print-frame');
-      if (old) old.remove();
-      const iframe = document.createElement('iframe');
-      iframe.id = 'kitchen-report-print-frame';
-      iframe.style.position = 'fixed';
-      iframe.style.top = '-9999px';
-      iframe.style.left = '-9999px';
-      iframe.style.width = '210mm';
-      iframe.style.height = '297mm';
-      document.body.appendChild(iframe);
-      const doc = iframe.contentWindow?.document;
-      if (doc) {
-        doc.open();
-        doc.write(html);
-        doc.close();
-        setTimeout(() => {
-          iframe.contentWindow?.focus();
-          iframe.contentWindow?.print();
-        }, 200);
-      }
-    } else {
-      Alert.alert('Print Kitchen Report', 'A4 Print / PDF export is available on desktop web.');
+      const cleanLabel = report.windowLabel.replace(/[^a-zA-Z0-9_-]+/g, '_');
+      const fname = `Sultan_Kitchen_Report_${cleanLabel}_${new Date().toISOString().slice(0, 10)}`;
+      const res = await downloadHtmlAsPdf(html, fname);
+      setPdfToast(res.message);
+      setTimeout(() => setPdfToast((prev) => (prev === res.message ? null : prev)), 4500);
+    } finally {
+      setIsSavingPdf(false);
     }
   };
 
@@ -208,16 +206,47 @@ export default function KitchenReportsScreen() {
 
         <View style={styles.headerRight}>
           <TouchableOpacity
+            style={[styles.printBtn, { backgroundColor: '#10B981', opacity: isSavingPdf ? 0.65 : 1 }]}
+            onPress={() => void handleSaveKitchenPdf()}
+            disabled={isSavingPdf}
+            activeOpacity={0.85}
+          >
+            <Ionicons name="download" size={16} color="#FFFFFF" />
+            <Text style={[styles.printBtnText, { color: '#FFFFFF' }]}>
+              {isSavingPdf ? 'Saving PDF...' : 'Save PDF'}
+            </Text>
+          </TouchableOpacity>
+          <TouchableOpacity
             style={styles.printBtn}
             onPress={handlePrintKitchenReport}
             activeOpacity={0.85}
           >
             <Ionicons name="print" size={16} color="#24050A" />
-            <Text style={styles.printBtnText}>Print / Save A4 Report</Text>
+            <Text style={styles.printBtnText}>Print A4</Text>
           </TouchableOpacity>
           <FullscreenButton />
         </View>
       </View>
+
+      {pdfToast && (
+        <View
+          style={{
+            backgroundColor: '#ECFDF5',
+            borderBottomWidth: 1,
+            borderBottomColor: '#A7F3D0',
+            paddingHorizontal: 18,
+            paddingVertical: 8,
+            flexDirection: 'row',
+            alignItems: 'center',
+            gap: 8,
+          }}
+        >
+          <Ionicons name="checkmark-circle" size={16} color="#059669" />
+          <Text style={{ color: '#065F46', fontSize: 12, fontWeight: '800', flex: 1 }}>
+            {pdfToast}
+          </Text>
+        </View>
+      )}
 
       <ScrollView style={{ flex: 1 }} contentContainerStyle={styles.content}>
         {/* PERIOD FILTER CHIPS */}

@@ -1,5 +1,7 @@
+import { Platform } from 'react-native';
 import { SULTAN_LOGO_BASE64 } from '../constants/logoBase64';
 import { getTableFloor } from '../constants/floors';
+import { getActiveServerHttpUrl } from '../services/syncService';
 import type { CancelledOrderLog, Invoice, SalesReturn, StaffMember, Table, Ticket } from '../store/restaurantStore';
 import type { ChillerHandoverRecord, DamageRecord, Expense, InventoryItem } from '../store/opsStore';
 import type { CashierDrawerEntry, ShiftRecord } from '../store/shiftStore';
@@ -926,4 +928,208 @@ export function buildKitchenReportPrintHtml(report: KitchenAnalyticsSummary): st
 
     <div class="footer">Sultan Restaurant POS — Kitchen Intelligence Report • Nizaam Digital Solution</div>
   </body></html>`;
+}
+
+export function buildInvoicesLedgerPrintHtml(params: {
+  title: string;
+  subtitle: string;
+  invoices: Invoice[];
+  totalRevenue: number;
+  cashTotal: number;
+  digitalTotal: number;
+  totalDiscount: number;
+  totalTax: number;
+  voidedCount: number;
+}): string {
+  const fmtRs = (n: number) => `Rs. ${Math.round(Number(n || 0)).toLocaleString()}`;
+  const validCount = params.invoices.filter((i) => i.status !== 'voided').length;
+  const rows = params.invoices
+    .map((inv) => {
+      const payLabel =
+        Array.isArray(inv.payments) && inv.payments.length > 0
+          ? inv.payments.map((p) => `${String(p.type || 'cash').toUpperCase()} ${fmtRs(p.amount)}`).join(', ')
+          : 'CASH';
+      const itemsText = (inv.items || []).map((it) => `${it.qty}x ${it.name}`).join(', ');
+      const statusTxt =
+        inv.status === 'voided'
+          ? 'VOIDED'
+          : inv.status === 'refunded'
+            ? 'REFUNDED'
+            : inv.editedAt
+              ? 'PAID (EDITED)'
+              : 'PAID';
+      return `<tr>
+        <td><b>${escapeHtml(inv.dailyInvoiceNumber || inv.id)}</b><div style="font-size:9px;color:#64748B;">${escapeHtml(statusTxt)}</div></td>
+        <td>${escapeHtml(new Date(inv.timeSettled || inv.timePlaced).toLocaleString('en-PK', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' }))}</td>
+        <td>${escapeHtml(inv.tableName || inv.orderType || 'POS')}</td>
+        <td>${escapeHtml(inv.cashier || inv.server || '-')}</td>
+        <td style="max-width:210px;">${escapeHtml(itemsText)}</td>
+        <td>${escapeHtml(payLabel)}</td>
+        <td class="num">${Number(inv.discount || 0) > 0 ? fmtRs(inv.discount) : '-'}</td>
+        <td class="num"><b>${fmtRs(inv.total)}</b></td>
+      </tr>`;
+    })
+    .join('');
+
+  return `<!DOCTYPE html><html><head><meta charset="utf-8"><title>${escapeHtml(params.title)}</title><style>
+    @page { size: A4; margin: 11mm; }
+    * { box-sizing: border-box; }
+    body { font-family: 'Segoe UI', Arial, sans-serif; color: #0F172A; margin: 0; font-size: 10.5px; }
+    .hdr { display: flex; justify-content: space-between; align-items: center; border-bottom: 2px solid #52171B; padding-bottom: 9px; margin-bottom: 12px; }
+    .hdr-left { display: flex; align-items: center; gap: 11px; }
+    .logo { width: 52px; height: 52px; object-fit: contain; }
+    h1 { margin: 0; font-size: 17px; color: #52171B; }
+    .sub { color: #475569; font-size: 10.5px; margin-top: 2px; }
+    .kpi-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-bottom: 12px; }
+    .kpi { border: 1px solid #CBD5E1; border-radius: 7px; padding: 7px 9px; background: #F8FAFC; }
+    .kpi-lbl { font-size: 9.5px; color: #64748B; font-weight: 700; text-transform: uppercase; }
+    .kpi-val { font-size: 14px; font-weight: 900; color: #0F172A; margin-top: 2px; }
+    table { width: 100%; border-collapse: collapse; font-size: 9.8px; }
+    th, td { border: 1px solid #CBD5E1; padding: 4.5px 6px; text-align: left; vertical-align: top; }
+    th { background: #52171B; color: #FFFFFF; font-weight: 800; }
+    .num { text-align: right; white-space: nowrap; }
+    .footer { margin-top: 14px; border-top: 1px dashed #94A3B8; padding-top: 7px; text-align: center; font-size: 9.5px; color: #475569; }
+  </style></head><body>
+    <div class="hdr">
+      <div class="hdr-left">
+        <img src="${SULTAN_LOGO_BASE64}" class="logo" alt="Sultan" />
+        <div>
+          <h1>${escapeHtml(params.title)}</h1>
+          <div class="sub">${escapeHtml(params.subtitle)}</div>
+        </div>
+      </div>
+      <div style="text-align:right;font-size:10px;">
+        <div>Generated: ${escapeHtml(new Date().toLocaleString())}</div>
+        <div><b>${params.invoices.length} Records (${validCount} Paid / ${params.voidedCount} Voided)</b></div>
+      </div>
+    </div>
+
+    <div class="kpi-grid">
+      <div class="kpi"><div class="kpi-lbl">Total Paid Revenue</div><div class="kpi-val" style="color:#047857">${fmtRs(params.totalRevenue)}</div></div>
+      <div class="kpi"><div class="kpi-lbl">Cash Collected</div><div class="kpi-val">${fmtRs(params.cashTotal)}</div></div>
+      <div class="kpi"><div class="kpi-lbl">Card / Online</div><div class="kpi-val" style="color:#1D4ED8">${fmtRs(params.digitalTotal)}</div></div>
+      <div class="kpi"><div class="kpi-lbl">Discounts / Tax</div><div class="kpi-val" style="color:#B45309">${fmtRs(params.totalDiscount)} / ${fmtRs(params.totalTax)}</div></div>
+    </div>
+
+    <table>
+      <thead>
+        <tr>
+          <th>Invoice #</th>
+          <th>Date &amp; Time</th>
+          <th>Table / Type</th>
+          <th>Cashier</th>
+          <th>Items</th>
+          <th>Payment</th>
+          <th class="num">Disc</th>
+          <th class="num">Total</th>
+        </tr>
+      </thead>
+      <tbody>${rows || '<tr><td colspan="8">No invoices match the selected filter.</td></tr>'}</tbody>
+    </table>
+
+    <div class="footer">Sultan Restaurant POS — Invoices Audit Ledger • Powered by Nizaam Digital Solution</div>
+  </body></html>`;
+}
+
+export function printHtmlDocument(
+  html: string,
+  frameId = 'sultan-a4-print-frame'
+): { ok: boolean; message: string } {
+  if (Platform.OS !== 'web' || typeof window === 'undefined' || typeof document === 'undefined') {
+    return { ok: false, message: 'Direct A4 print is supported on desktop web terminals.' };
+  }
+  const old = document.getElementById(frameId);
+  if (old) old.remove();
+  const iframe = document.createElement('iframe');
+  iframe.id = frameId;
+  iframe.style.position = 'fixed';
+  iframe.style.top = '-9999px';
+  iframe.style.left = '-9999px';
+  iframe.style.width = '210mm';
+  iframe.style.height = '297mm';
+  document.body.appendChild(iframe);
+  const doc = iframe.contentWindow?.document;
+  if (doc) {
+    doc.open();
+    doc.write(html);
+    doc.close();
+    setTimeout(() => {
+      try {
+        iframe.contentWindow?.focus();
+        iframe.contentWindow?.print();
+      } catch {}
+    }, 220);
+    return { ok: true, message: 'A4 Print preview opened.' };
+  }
+  return { ok: false, message: 'Unable to open print preview frame.' };
+}
+
+/**
+ * Generates a real A4 vector PDF via Sultan Central Hub (/api/reports/export-pdf)
+ * and downloads it directly as a .pdf file into the user's Downloads folder.
+ * Falls back cleanly to A4 browser Print-to-PDF if the server endpoint is unreachable.
+ */
+export async function downloadHtmlAsPdf(
+  html: string,
+  rawFilename: string
+): Promise<{ ok: boolean; method: 'server-pdf' | 'browser-print'; filename: string; message: string }> {
+  const safeBase = String(rawFilename || `Sultan_Report_${Date.now()}`)
+    .replace(/[^a-zA-Z0-9._-]/g, '_')
+    .replace(/\.pdf$/i, '');
+  const filename = `${safeBase}.pdf`;
+
+  try {
+    const base =
+      Platform.OS === 'web' && typeof window !== 'undefined' && window.location?.origin
+        ? window.location.origin
+        : getActiveServerHttpUrl();
+
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timer = controller ? setTimeout(() => controller.abort(), 25000) : null;
+
+    const res = await fetch(`${base.replace(/\/+$/, '')}/api/reports/export-pdf`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ html, filename }),
+      ...(controller ? { signal: controller.signal } : {}),
+    });
+    if (timer) clearTimeout(timer);
+
+    if (res.ok && Platform.OS === 'web' && typeof window !== 'undefined' && typeof document !== 'undefined') {
+      const blob = await res.blob();
+      if (blob.size > 500) {
+        const blobUrl = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = blobUrl;
+        a.download = filename;
+        a.style.display = 'none';
+        document.body.appendChild(a);
+        a.click();
+        setTimeout(() => {
+          try {
+            document.body.removeChild(a);
+            URL.revokeObjectURL(blobUrl);
+          } catch {}
+        }, 2500);
+        return {
+          ok: true,
+          method: 'server-pdf',
+          filename,
+          message: `PDF saved to Downloads: ${filename}`,
+        };
+      }
+    }
+  } catch {
+    // Graceful fallback below
+  }
+
+  const fallback = printHtmlDocument(html, 'sultan-pdf-fallback-frame');
+  return {
+    ok: fallback.ok,
+    method: 'browser-print',
+    filename,
+    message: fallback.ok
+      ? 'Print dialog opened — choose "Save as PDF" to save the report.'
+      : fallback.message,
+  };
 }

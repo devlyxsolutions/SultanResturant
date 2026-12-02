@@ -35,6 +35,7 @@ import { usePlaylandStore } from '../../store/playlandStore';
 import { useRestaurantStore } from '../../store/restaurantStore';
 import { useRolePermissions } from '../../store/roleStore';
 import { useSettingsStore } from '../../store/settingsStore';
+import { useShiftStore } from '../../store/shiftStore';
 import {
   DEFAULT_PDF_OPTIONS,
   downloadExecutivePdf,
@@ -42,6 +43,10 @@ import {
   openPrintableExecutivePdf,
   PdfExportOptions,
 } from '../../utils/financialPdfExport';
+import {
+  computeCashierWiseShiftReport,
+  getTotalShiftOpeningFloat,
+} from '../../utils/shiftReportHelpers';
 import { dayKey, formatDay, money, startOfDay } from '../../utils/format';
 
 const LIGHT = {
@@ -78,8 +83,8 @@ const LIGHT = {
   purpleBorder: '#DDD6FE',
 };
 
-type ReportTab = 'visuals' | 'pnl' | 'channels' | 'kitchen' | 'cashflow' | 'tax' | 'menu' | 'shrinkage' | 'audit';
-type TimeFilter = 'today' | 'yesterday' | 'week' | 'month' | 'all';
+type ReportTab = 'visuals' | 'shifts' | 'pnl' | 'channels' | 'kitchen' | 'cashflow' | 'tax' | 'menu' | 'shrinkage' | 'audit';
+type TimeFilter = 'active_shift' | 'today' | 'yesterday' | 'week' | 'month' | 'all' | 'shift';
 
 interface PdfPreset {
   id: string;
@@ -224,6 +229,7 @@ export default function ReportsScreen() {
 
   // Stores
   const invoices = useRestaurantStore((s) => s.invoices || []);
+  const staff = useRestaurantStore((s) => s.staff || []);
   const tableMoveLogs = useRestaurantStore((s) => s.tableMoveLogs || []);
   const cancelledOrderLogs = useRestaurantStore((s) => s.cancelledOrderLogs || []);
   const expenses = useOpsStore((s) => s.expenses || []);
@@ -235,18 +241,27 @@ export default function ReportsScreen() {
   const kitchenSessions = useKitchenStore((s) => s.kitchenSessions || []);
   const kitchenManualUsage = useKitchenStore((s) => s.kitchenManualUsage || []);
   const submitClosing = useKitchenStore((s) => s.submitClosing);
+  const shifts = useShiftStore((s) => s.shifts || []);
+  const activeShiftId = useShiftStore((s) => s.activeShiftId);
   const settings = useSettingsStore((s) => s.settings);
   const user = useAuthStore((s) => s.user);
+
+  const activeShift = useMemo(
+    () => shifts.find((s) => s.id === activeShiftId && s.status === 'open') || null,
+    [shifts, activeShiftId]
+  );
 
   // UI State
   const [activeTab, setActiveTab] = useState<ReportTab>('visuals');
   const [timeFilter, setTimeFilter] = useState<TimeFilter>('today');
+  const [selectedShiftId, setSelectedShiftId] = useState<string>('');
   const [nowTs, setNowTs] = useState<number>(() => Date.now());
 
   useEffect(() => {
     const requestedTab = typeof params?.tab === 'string' ? params.tab : '';
     const validTabs: ReportTab[] = [
       'visuals',
+      'shifts',
       'pnl',
       'channels',
       'kitchen',
@@ -282,6 +297,61 @@ export default function ReportsScreen() {
     const todayEnd = todayStart + dayMs - 1;
 
     switch (timeFilter) {
+      case 'shift': {
+        const sh = shifts.find((s) => s.id === selectedShiftId);
+        if (sh) {
+          const sStart = Number(sh.openedAt || 0);
+          const sEnd = Number(sh.closedAt || now);
+          const span = Math.max(60000, sEnd - sStart);
+          return {
+            start: sStart,
+            end: sEnd,
+            prevStart: sStart - span,
+            prevEnd: sStart,
+            prevLabel: 'vs prior span',
+            daysCount: 1,
+            label: `Shift ${sh.id} (${sh.shiftType} • ${sh.cashierName})`,
+            shortRange: `${new Date(sStart).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })} – ${sh.closedAt ? new Date(sEnd).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : 'Live'}`,
+          };
+        }
+        return {
+          start: todayStart,
+          end: todayEnd,
+          prevStart: todayStart - dayMs,
+          prevEnd: todayStart,
+          prevLabel: 'vs yesterday',
+          daysCount: 1,
+          label: "Today's Financial Audit",
+          shortRange: formatDay(todayStart),
+        };
+      }
+      case 'active_shift': {
+        if (activeShift) {
+          const sStart = Number(activeShift.openedAt || 0);
+          const sEnd = now;
+          const span = Math.max(60000, sEnd - sStart);
+          return {
+            start: sStart,
+            end: sEnd,
+            prevStart: sStart - span,
+            prevEnd: sStart,
+            prevLabel: 'live shift window',
+            daysCount: 1,
+            label: `Live Shift ${activeShift.id} (${activeShift.shiftType})`,
+            shortRange: `Started ${new Date(sStart).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`,
+          };
+        }
+        return {
+          start: todayStart,
+          end: todayEnd,
+          prevStart: todayStart - dayMs,
+          prevEnd: todayStart,
+          prevLabel: 'vs yesterday',
+          daysCount: 1,
+          label: "Today's Financial Audit",
+          shortRange: formatDay(todayStart),
+        };
+      }
       case 'today':
         return {
           start: todayStart,
@@ -339,7 +409,71 @@ export default function ReportsScreen() {
           shortRange: `Up to ${shortDayLabel(now)}`,
         };
     }
-  }, [timeFilter, nowTs]);
+  }, [timeFilter, nowTs, shifts, selectedShiftId, activeShift]);
+
+  // Shift-Wise Financial Breakdown for all shifts overlapping the selected time window
+  const shiftBreakdownRows = useMemo(() => {
+    const { start, end } = timeWindow;
+    const matched = (shifts || []).filter((sh) => {
+      if (!sh) return false;
+      if (timeFilter === 'shift' && selectedShiftId) return sh.id === selectedShiftId;
+      if (timeFilter === 'active_shift' && activeShift) return sh.id === activeShift.id;
+      const sStart = Number(sh.openedAt || 0);
+      const sEnd = Number(sh.closedAt || nowTs);
+      return sEnd >= start && sStart <= end;
+    });
+
+    return matched.map((sh) => {
+      const sStart = Number(sh.openedAt || 0);
+      const sEnd = Number(sh.closedAt || nowTs);
+      const shInvoices = invoices.filter((inv) => {
+        if (!inv || inv.status === 'voided' || inv.isUnpaidBill || inv.status === 'unpaid') return false;
+        const ts = Number(inv.timeSettled || inv.timePlaced || 0);
+        return ts >= sStart && ts <= sEnd;
+      });
+      let cashSales = 0;
+      let cardOnlineSales = 0;
+      for (const inv of shInvoices) {
+        if (Array.isArray(inv.payments) && inv.payments.length > 0) {
+          for (const p of inv.payments) {
+            if (p.type === 'cash') cashSales += Number(p.amount || 0);
+            else cardOnlineSales += Number(p.amount || 0);
+          }
+        } else {
+          cashSales += Number(inv.total || 0);
+        }
+      }
+      const cashExpenses = expenses
+        .filter((e) => e && e.method === 'cash' && e.at >= sStart && e.at <= sEnd)
+        .reduce((s, e) => s + Number(e.amount || 0), 0);
+      const openingFloat = getTotalShiftOpeningFloat(sh);
+      const expectedCash = openingFloat + cashSales - cashExpenses;
+      const countedCash = typeof sh.actualCountedCash === 'number' ? sh.actualCountedCash : undefined;
+      const variance = typeof countedCash === 'number' ? countedCash - expectedCash : undefined;
+      const cashierReport = computeCashierWiseShiftReport(sh, shInvoices, staff);
+
+      return {
+        shift: sh,
+        shiftId: sh.id,
+        shiftType: sh.shiftType,
+        status: sh.status,
+        openedAt: sStart,
+        closedAt: sh.closedAt,
+        cashierName: sh.cashierName,
+        cashiersCount: cashierReport.rows.length || 1,
+        cashierRows: cashierReport.rows,
+        openingFloat,
+        ordersCount: shInvoices.length,
+        cashSales,
+        cardOnlineSales,
+        totalRevenue: cashSales + cardOnlineSales,
+        cashExpenses,
+        expectedCash,
+        countedCash,
+        variance,
+      };
+    });
+  }, [timeWindow, shifts, timeFilter, selectedShiftId, activeShift, nowTs, invoices, expenses, staff]);
 
   // Micro-Level Financial Computation
   const financialData = useMemo(() => {
@@ -1041,6 +1175,24 @@ export default function ReportsScreen() {
         timePlaced: c.timePlaced,
         cancelledAt: c.cancelledAt,
       })),
+      shiftBreakdown: shiftBreakdownRows.map((sh) => ({
+        shiftId: sh.shiftId,
+        shiftType: sh.shiftType,
+        status: sh.status,
+        openedAt: sh.openedAt,
+        closedAt: sh.closedAt,
+        cashierName: sh.cashierName,
+        cashiersCount: sh.cashiersCount,
+        openingFloat: sh.openingFloat,
+        ordersCount: sh.ordersCount,
+        cashSales: sh.cashSales,
+        cardOnlineSales: sh.cardOnlineSales,
+        totalRevenue: sh.totalRevenue,
+        cashExpenses: sh.cashExpenses,
+        expectedCash: sh.expectedCash,
+        countedCash: sh.countedCash,
+        variance: sh.variance,
+      })),
     },
   });
 
@@ -1277,12 +1429,27 @@ export default function ReportsScreen() {
             </TouchableOpacity>
 
             <TouchableOpacity
+              style={[
+                styles.actionBtnPrimary,
+                { backgroundColor: '#059669', opacity: isExportingPdf ? 0.65 : 1 },
+              ]}
+              onPress={() => void handleDownloadPdf(DEFAULT_PDF_OPTIONS)}
+              disabled={isExportingPdf}
+              activeOpacity={0.85}
+            >
+              <Ionicons name="download-outline" size={16} color="#FFFFFF" />
+              <Text style={[styles.actionBtnPrimaryText, { color: '#FFFFFF' }]}>
+                {isExportingPdf ? 'Saving PDF...' : 'Save Complete PDF'}
+              </Text>
+            </TouchableOpacity>
+
+            <TouchableOpacity
               style={styles.actionBtnPrimary}
               onPress={() => setIsPdfModalOpen(true)}
               activeOpacity={0.85}
             >
               <Ionicons name="document-attach-outline" size={16} color="#FDE68A" />
-              <Text style={styles.actionBtnPrimaryText}>Export PDF</Text>
+              <Text style={styles.actionBtnPrimaryText}>PDF Studio</Text>
             </TouchableOpacity>
           </View>
         )}
@@ -1317,10 +1484,13 @@ export default function ReportsScreen() {
         </View>
       )}
 
-      {/* ----------------- TIME HORIZON FILTER STRIP ----------------- */}
+      {/* ----------------- TIME HORIZON & SHIFT FILTER STRIP ----------------- */}
       <View style={styles.timeFilterBar}>
         <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.timeScroll}>
           {[
+            ...(activeShift
+              ? [{ key: 'active_shift', label: `Live Shift (${activeShift.shiftType})`, icon: 'radio-button-on' }]
+              : []),
             { key: 'today', label: 'Today', icon: 'today-outline' },
             { key: 'yesterday', label: 'Yesterday', icon: 'return-down-back-outline' },
             { key: 'week', label: 'Past 7 Days', icon: 'calendar-outline' },
@@ -1334,6 +1504,7 @@ export default function ReportsScreen() {
                 style={[styles.timeChip, active && styles.timeChipActive]}
                 onPress={() => {
                   setNowTs(Date.now());
+                  setSelectedShiftId('');
                   setTimeFilter(tf.key as TimeFilter);
                 }}
                 activeOpacity={0.8}
@@ -1359,11 +1530,81 @@ export default function ReportsScreen() {
         )}
       </View>
 
+      {/* SHIFT-WISE QUICK PICKER BAR */}
+      {shifts.length > 0 && (
+        <View
+          style={{
+            backgroundColor: '#FFFDF7',
+            borderBottomWidth: 1,
+            borderBottomColor: '#E7E0D3',
+            paddingHorizontal: 14,
+            paddingVertical: 7,
+            flexDirection: 'row',
+            alignItems: 'center',
+            gap: 8,
+          }}
+        >
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>
+            <Ionicons name="time" size={14} color={LIGHT.burgundy} />
+            <Text style={{ fontSize: 11.5, fontWeight: '900', color: LIGHT.burgundy }}>Shifts:</Text>
+          </View>
+          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6 }}>
+            {shifts.slice(0, 14).map((sh) => {
+              const active = timeFilter === 'shift' && selectedShiftId === sh.id;
+              const isLive = sh.id === activeShiftId && sh.status === 'open';
+              return (
+                <TouchableOpacity
+                  key={sh.id}
+                  onPress={() => {
+                    setNowTs(Date.now());
+                    if (active) {
+                      setSelectedShiftId('');
+                      setTimeFilter('today');
+                    } else {
+                      setSelectedShiftId(sh.id);
+                      setTimeFilter('shift');
+                    }
+                  }}
+                  style={{
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    gap: 5,
+                    paddingHorizontal: 10,
+                    paddingVertical: 5,
+                    borderRadius: 8,
+                    backgroundColor: active ? LIGHT.burgundy : isLive ? '#ECFDF5' : '#FFFFFF',
+                    borderWidth: 1,
+                    borderColor: active ? LIGHT.goldLight : isLive ? '#10B981' : '#CBD5E1',
+                  }}
+                >
+                  <Text
+                    style={{
+                      fontSize: 11,
+                      fontWeight: '800',
+                      color: active ? '#FDE68A' : isLive ? '#047857' : '#334155',
+                    }}
+                  >
+                    {sh.id} • {sh.cashierName} ({isLive ? 'LIVE' : sh.shiftType})
+                  </Text>
+                </TouchableOpacity>
+              );
+            })}
+          </ScrollView>
+        </View>
+      )}
+
       {/* ----------------- ORGANIZED MODULE NAVIGATION TABS ----------------- */}
       <View style={styles.tabBar}>
         <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.tabScroll}>
           {[
             { key: 'visuals', label: 'Executive Overview', icon: 'stats-chart-outline' },
+            {
+              key: 'shifts',
+              label: 'Shift-Wise Audit',
+              icon: 'time-outline',
+              badge: shiftBreakdownRows.length > 0 ? `${shiftBreakdownRows.length}` : undefined,
+              badgeColor: LIGHT.burgundy,
+            },
             { key: 'pnl', label: 'P&L Statement', icon: 'calculator-outline' },
             { key: 'channels', label: 'Sales & Channels', icon: 'pie-chart-outline' },
             {
@@ -3662,6 +3903,210 @@ export default function ReportsScreen() {
             </View>
           </AnimatedReveal>
         )}
+        {/* ----------------- SHIFT-WISE FINANCIAL PERFORMANCE TAB ----------------- */}
+        {activeTab === 'shifts' && (
+          <AnimatedReveal animKey={animTabKey} delay={40}>
+            <View style={styles.section}>
+              <SectionHeading
+                step="SHIFTS"
+                title={`Shift-Wise Financial Performance (${shiftBreakdownRows.length} Shift${shiftBreakdownRows.length === 1 ? '' : 's'})`}
+                subtitle="Har shift ka complete revenue, cashiers breakdown, float, expenses, aur cash reconciliation audit"
+                rightSlot={
+                  canExport ? (
+                    <TouchableOpacity
+                      onPress={() => void handleDownloadPdf(DEFAULT_PDF_OPTIONS)}
+                      disabled={isExportingPdf}
+                      style={{
+                        flexDirection: 'row',
+                        alignItems: 'center',
+                        gap: 6,
+                        backgroundColor: '#059669',
+                        paddingHorizontal: 11,
+                        paddingVertical: 7,
+                        borderRadius: 8,
+                      }}
+                    >
+                      <Ionicons name="download-outline" size={14} color="#FFFFFF" />
+                      <Text style={{ color: '#FFFFFF', fontSize: 11.5, fontWeight: '900' }}>
+                        {isExportingPdf ? 'Saving...' : 'Save Full PDF'}
+                      </Text>
+                    </TouchableOpacity>
+                  ) : null
+                }
+              />
+
+              {shiftBreakdownRows.length === 0 ? (
+                <View style={[styles.panelCard, { alignItems: 'center', paddingVertical: 28 }]}>
+                  <Ionicons name="time-outline" size={34} color={LIGHT.textDim} />
+                  <Text style={{ fontSize: 13.5, fontWeight: '800', color: LIGHT.textSecondary, marginTop: 8 }}>
+                    No shifts recorded inside this date window.
+                  </Text>
+                  <Text style={{ fontSize: 12, color: LIGHT.textMuted, marginTop: 3 }}>
+                    Switch to &ldquo;All-Time Ledger&rdquo; or pick a shift from the Shifts bar above.
+                  </Text>
+                </View>
+              ) : (
+                <View style={{ gap: 12 }}>
+                  {shiftBreakdownRows.map((sh) => {
+                    const isLive = sh.status === 'open';
+                    const isSelected = timeFilter === 'shift' && selectedShiftId === sh.shiftId;
+                    return (
+                      <View
+                        key={sh.shiftId}
+                        style={[
+                          styles.panelCard,
+                          {
+                            borderColor: isSelected ? LIGHT.goldLight : isLive ? LIGHT.emeraldBorder : LIGHT.cardBorder,
+                            borderWidth: isSelected ? 2 : 1,
+                            gap: 10,
+                          },
+                        ]}
+                      >
+                        <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
+                          <View style={{ flex: 1 }}>
+                            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                              <Text style={{ fontSize: 15, fontWeight: '900', color: LIGHT.burgundy }}>
+                                {sh.shiftId}
+                              </Text>
+                              <View
+                                style={{
+                                  paddingHorizontal: 8,
+                                  paddingVertical: 2,
+                                  borderRadius: 999,
+                                  backgroundColor: isLive ? LIGHT.emeraldSoft : LIGHT.goldSoft,
+                                }}
+                              >
+                                <Text style={{ fontSize: 10, fontWeight: '900', color: isLive ? LIGHT.emerald : LIGHT.gold }}>
+                                  {isLive ? '● LIVE SHIFT' : `${sh.shiftType.toUpperCase()} • CLOSED`}
+                                </Text>
+                              </View>
+                              <Text style={{ fontSize: 11.5, color: LIGHT.textMuted }}>
+                                Opened {new Date(sh.openedAt).toLocaleString('en-PK', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' })}
+                                {sh.closedAt
+                                  ? ` → Closed ${new Date(sh.closedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`
+                                  : ''}
+                              </Text>
+                            </View>
+                            <Text style={{ fontSize: 12, color: LIGHT.textSecondary, marginTop: 2 }}>
+                              Lead Cashier: <Text style={{ fontWeight: '800', color: LIGHT.ink }}>{sh.cashierName}</Text> • {sh.cashiersCount} active drawer(s) • {sh.ordersCount} settled bill(s)
+                            </Text>
+                          </View>
+
+                          <TouchableOpacity
+                            onPress={() => {
+                              setNowTs(Date.now());
+                              if (isSelected) {
+                                setSelectedShiftId('');
+                                setTimeFilter('today');
+                              } else {
+                                setSelectedShiftId(sh.shiftId);
+                                setTimeFilter('shift');
+                              }
+                            }}
+                            style={{
+                              flexDirection: 'row',
+                              alignItems: 'center',
+                              gap: 5,
+                              paddingHorizontal: 11,
+                              paddingVertical: 7,
+                              borderRadius: 8,
+                              backgroundColor: isSelected ? LIGHT.burgundy : '#FFFBEB',
+                              borderWidth: 1,
+                              borderColor: isSelected ? LIGHT.burgundy : LIGHT.goldBorder,
+                            }}
+                          >
+                            <Ionicons name={isSelected ? 'close-circle' : 'funnel'} size={13} color={isSelected ? '#FDE68A' : LIGHT.gold} />
+                            <Text style={{ fontSize: 11.5, fontWeight: '900', color: isSelected ? '#FDE68A' : '#92400E' }}>
+                              {isSelected ? 'Clear Shift Filter' : 'Filter Whole Report to Shift'}
+                            </Text>
+                          </TouchableOpacity>
+                        </View>
+
+                        {/* Financial Metrics Row */}
+                        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+                          {[
+                            { lbl: 'Total Sales', val: money(sh.totalRevenue), col: LIGHT.burgundy, bg: '#FDF2F4' },
+                            { lbl: 'Cash Sales', val: money(sh.cashSales), col: LIGHT.emerald, bg: LIGHT.emeraldSoft },
+                            { lbl: 'Card / Online', val: money(sh.cardOnlineSales), col: LIGHT.blue, bg: LIGHT.blueSoft },
+                            { lbl: 'Opening Float', val: money(sh.openingFloat), col: LIGHT.ink, bg: '#F8FAFC' },
+                            { lbl: 'Cash Expenses', val: `-${money(sh.cashExpenses)}`, col: LIGHT.rose, bg: LIGHT.roseSoft },
+                            { lbl: 'Expected Cash', val: money(sh.expectedCash), col: LIGHT.purple, bg: LIGHT.purpleSoft },
+                            {
+                              lbl: 'Counted / Variance',
+                              val:
+                                sh.countedCash !== undefined
+                                  ? `${money(sh.countedCash)} (${(sh.variance || 0) >= 0 ? '+' : ''}${money(sh.variance || 0)})`
+                                  : isLive
+                                    ? 'Live Shift'
+                                    : '—',
+                              col: sh.variance !== undefined && sh.variance < 0 ? LIGHT.rose : LIGHT.emerald,
+                              bg: '#F8FAFC',
+                            },
+                          ].map((m) => (
+                            <View
+                              key={m.lbl}
+                              style={{
+                                flexGrow: 1,
+                                minWidth: 130,
+                                backgroundColor: m.bg,
+                                borderRadius: 9,
+                                borderWidth: 1,
+                                borderColor: '#E2E8F0',
+                                padding: 8,
+                              }}
+                            >
+                              <Text style={{ fontSize: 10, fontWeight: '800', color: LIGHT.textMuted, textTransform: 'uppercase' }}>
+                                {m.lbl}
+                              </Text>
+                              <Text style={{ fontSize: 13.5, fontWeight: '900', color: m.col, marginTop: 2 }}>
+                                {m.val}
+                              </Text>
+                            </View>
+                          ))}
+                        </View>
+
+                        {/* Per-Cashier Breakdown inside Shift */}
+                        {sh.cashierRows.length > 0 && (
+                          <View style={{ borderTopWidth: 1, borderTopColor: '#F1F5F9', paddingTop: 8, gap: 5 }}>
+                            <Text style={{ fontSize: 11, fontWeight: '900', color: LIGHT.textSecondary }}>
+                              Cashiers in {sh.shiftId}:
+                            </Text>
+                            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 7 }}>
+                              {sh.cashierRows.map((cr) => (
+                                <View
+                                  key={cr.cashierKey}
+                                  style={{
+                                    backgroundColor: '#F8FAFC',
+                                    borderWidth: 1,
+                                    borderColor: '#E2E8F0',
+                                    borderRadius: 8,
+                                    paddingHorizontal: 9,
+                                    paddingVertical: 6,
+                                  }}
+                                >
+                                  <Text style={{ fontSize: 11.5, fontWeight: '900', color: LIGHT.ink }}>
+                                    {cr.cashierName}{' '}
+                                    <Text style={{ fontWeight: '700', color: LIGHT.gold }}>
+                                      ({cr.assignedFloors.length > 0 ? cr.assignedFloors.join(', ') : 'All Floors'})
+                                    </Text>
+                                  </Text>
+                                  <Text style={{ fontSize: 10.5, color: LIGHT.textSecondary, marginTop: 1 }}>
+                                    Float {money(cr.openingFloat)} • Cash {money(cr.cashSales)} • Card/Onl {money(cr.cardSales + cr.onlineSales)} • {cr.ordersCount} bill(s)
+                                  </Text>
+                                </View>
+                              ))}
+                            </View>
+                          </View>
+                        )}
+                      </View>
+                    );
+                  })}
+                </View>
+              )}
+            </View>
+          </AnimatedReveal>
+        )}
+
       </ScrollView>
 
       {/* ----------------- EXECUTIVE PDF EXPORT STUDIO MODAL ----------------- */}

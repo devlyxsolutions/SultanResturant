@@ -1934,7 +1934,88 @@ async function runTests() {
     const sumFloat37 = mergedSh37.cashierDrawers.reduce((s, d) => s + Number(d.openingFloat || 0), 0);
     assert.strictEqual(sumFloat37, 28000, 'Combined opening balance across Sharjeel (20000) + Tanveer (5000) + Ahsan1 (3000) MUST equal 28000');
 
-    console.log('ALL 37 MULTI-FLOOR SYNC, DUAL-CASHIER SIMULTANEOUS KOT, SESSION PERSISTENCE, ANTI-LOOP, PAID-GUARD, ANTI-GHOST, SINGLE-PRINT, MENU-MERGE, DUPLICATE-REPRINT & MULTI-CASHIER-SHIFT TESTS PASSED!');
+    // =========================================================================
+    // TEST 38: Admin Invoice Edit Sync Protection & Fingerprint Update
+    // Editing an invoice (items/discount/payment + updatedAt) MUST persist,
+    // advance state fingerprint, and NEVER be overwritten by stale cashier sync!
+    // =========================================================================
+    const inv38Id = `INV-EDIT-38-${Date.now()}`;
+    const inv38Placed = Date.now() - 120000;
+    const inv38Orig = {
+      id: inv38Id,
+      dailyInvoiceNumber: 'INV-380',
+      orderType: 'dine-in',
+      tableName: 'F-09',
+      server: 'Sharjeel',
+      cashier: 'Sharjeel',
+      timePlaced: inv38Placed,
+      timeSettled: inv38Placed + 5000,
+      items: [{ id: 'it-38-1', name: 'Chicken Karahi', price: 2000, qty: 1, station: 'main' }],
+      subTotal: 2000,
+      discount: 0,
+      tax: 0,
+      total: 2000,
+      payments: [{ type: 'cash', amount: 2000 }],
+      status: 'settled',
+    };
+    await fetch(`${baseUrl}/api/sync`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        senderId: 'CASHIER_ORIG_38',
+        packetId: 'pkt_inv38_orig',
+        timestamp: inv38Placed + 5000,
+        state: { invoices: [inv38Orig] },
+      }),
+    });
+    const statusBeforeEdit38 = await (await fetch(`${baseUrl}/api/status`)).json();
+
+    // Admin edits invoice: adds Rs. 200 discount, changes payment to online, stamps updatedAt
+    const editTs38 = Date.now();
+    const inv38Edited = {
+      ...inv38Orig,
+      discount: 200,
+      total: 1800,
+      payments: [{ type: 'online', amount: 1800 }],
+      updatedAt: editTs38,
+      editedAt: editTs38,
+      editedBy: 'Master Admin (Admin)',
+      editReason: 'Guest discount applied & paid online',
+      editHistory: [{ editedAt: editTs38, editedBy: 'Master Admin (Admin)', reason: 'Guest discount applied & paid online', prevTotal: 2000, nextTotal: 1800 }],
+    };
+    await fetch(`${baseUrl}/api/sync`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        senderId: 'ADMIN_EDIT_38',
+        packetId: 'pkt_inv38_admin_edit',
+        timestamp: editTs38,
+        state: { invoices: [inv38Edited] },
+      }),
+    });
+    const statusAfterEdit38 = await (await fetch(`${baseUrl}/api/status`)).json();
+    assert.notStrictEqual(statusAfterEdit38.fingerprint, statusBeforeEdit38.fingerprint, 'Admin invoice edit MUST advance server state fingerprint');
+
+    // Stale cashier echoes original unedited invoice (no updatedAt, old total=2000, cash)
+    await fetch(`${baseUrl}/api/sync`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        senderId: 'STALE_CASHIER_38',
+        packetId: 'pkt_inv38_stale_echo',
+        timestamp: editTs38 + 1000,
+        state: { invoices: [inv38Orig] },
+      }),
+    });
+    const syncAfter38 = await (await fetch(`${baseUrl}/api/sync`)).json();
+    const savedInv38 = (syncAfter38.invoices || []).find((i) => i && i.id === inv38Id);
+    assert.ok(savedInv38, 'Edited invoice 38 should exist on server');
+    assert.strictEqual(savedInv38.total, 1800, 'Stale cashier MUST NOT overwrite Admin edited invoice total (1800)');
+    assert.strictEqual(savedInv38.discount, 200, 'Admin edited discount (200) MUST persist');
+    assert.strictEqual(savedInv38.payments[0].type, 'online', 'Admin edited payment mode (online) MUST persist');
+    assert.strictEqual(savedInv38.editedBy, 'Master Admin (Admin)', 'Admin editedBy audit field MUST persist');
+
+    console.log('ALL 38 MULTI-FLOOR SYNC, DUAL-CASHIER SIMULTANEOUS KOT, SESSION PERSISTENCE, ANTI-LOOP, PAID-GUARD, ANTI-GHOST, SINGLE-PRINT, MENU-MERGE, DUPLICATE-REPRINT, MULTI-CASHIER-SHIFT & INVOICE-EDIT TESTS PASSED!');
   } finally {
     try { if (wsKds) wsKds.close(); } catch (_) { }
     try { srvProc.kill('SIGKILL'); } catch (_) { }

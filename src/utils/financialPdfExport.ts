@@ -143,6 +143,24 @@ export interface FinancialReportPdfPayload {
       timePlaced: number;
       cancelledAt: number;
     }[];
+    shiftBreakdown?: {
+      shiftId: string;
+      shiftType: string;
+      status: string;
+      openedAt: number;
+      closedAt?: number;
+      cashierName: string;
+      cashiersCount: number;
+      openingFloat: number;
+      ordersCount: number;
+      cashSales: number;
+      cardOnlineSales: number;
+      totalRevenue: number;
+      cashExpenses: number;
+      expectedCash: number;
+      countedCash?: number;
+      variance?: number;
+    }[];
   };
 }
 
@@ -600,6 +618,62 @@ export function buildExecutiveFinancialReportHtml(
       </div>`
       : '';
 
+  const shiftBreakdownRows = Array.isArray(s.shiftBreakdown) ? s.shiftBreakdown : [];
+  const shiftSection =
+    shiftBreakdownRows.length > 0
+      ? `
+      <div class="section-block avoid-break">
+        <div class="sec-head"><span class="sec-num">07B</span>SHIFT-WISE FINANCIAL PERFORMANCE &amp; CASH RECONCILIATION (${shiftBreakdownRows.length} SHIFTS)</div>
+        <table class="fin-table compact">
+          <thead>
+            <tr>
+              <th>Shift ID / Type</th>
+              <th>Cashier (Drawers)</th>
+              <th class="num">Float</th>
+              <th class="num">Bills</th>
+              <th class="num">Cash Sales</th>
+              <th class="num">Card/Online</th>
+              <th class="num">Total Sales</th>
+              <th class="num">Expenses</th>
+              <th class="num">Expected</th>
+              <th class="num">Counted / Var</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${shiftBreakdownRows
+              .map((sh) => {
+                const openStr = new Date(sh.openedAt).toLocaleString('en-PK', {
+                  day: '2-digit',
+                  month: 'short',
+                  hour: '2-digit',
+                  minute: '2-digit',
+                });
+                const varTxt =
+                  sh.countedCash !== undefined
+                    ? `${money(sh.countedCash)} (${(sh.variance || 0) >= 0 ? '+' : ''}${money(sh.variance || 0)})`
+                    : sh.status === 'open'
+                      ? 'LIVE'
+                      : '—';
+                return `
+                  <tr>
+                    <td><span class="bold">${esc(sh.shiftId)}</span><br/><span class="muted">${esc(sh.shiftType)} • ${esc(openStr)}</span></td>
+                    <td>${esc(sh.cashierName)} <span class="muted">(${sh.cashiersCount})</span></td>
+                    <td class="num">${esc(money(sh.openingFloat))}</td>
+                    <td class="num">${sh.ordersCount}</td>
+                    <td class="num emerald">${esc(money(sh.cashSales))}</td>
+                    <td class="num blue">${esc(money(sh.cardOnlineSales))}</td>
+                    <td class="num bold">${esc(money(sh.totalRevenue))}</td>
+                    <td class="num rose">${sh.cashExpenses > 0 ? '-' + esc(money(sh.cashExpenses)) : '—'}</td>
+                    <td class="num bold">${esc(money(sh.expectedCash))}</td>
+                    <td class="num ${sh.variance && sh.variance < 0 ? 'rose bold' : 'bold'}">${esc(varTxt)}</td>
+                  </tr>`;
+              })
+              .join('')}
+          </tbody>
+        </table>
+      </div>`
+      : '';
+
   const ledgerSection =
     options.includeInvoiceLedger && s.validInvoices.length > 0
       ? `
@@ -946,6 +1020,7 @@ export function buildExecutiveFinancialReportHtml(
   ${dishesSection}
   ${kitchenSection}
   ${opsAuditSection}
+  ${shiftSection}
   ${ledgerSection}
   ${signaturesSection}
 

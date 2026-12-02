@@ -495,6 +495,17 @@ export type Invoice = {
   returnIds?: string[];
   feedback?: InvoiceFeedback;
   feedbackSubmitted?: boolean;
+  updatedAt?: number;
+  editedAt?: number;
+  editedBy?: string;
+  editReason?: string;
+  editHistory?: {
+    editedAt: number;
+    editedBy: string;
+    reason?: string;
+    prevTotal: number;
+    nextTotal: number;
+  }[];
 };
 
 export type StaffRole = 'Admin' | 'Manager' | 'Floor Manager' | 'Cashier' | 'cashier' | 'Waiter' | 'Kitchen' | 'JuiceBar' | 'Playland' | string;
@@ -746,6 +757,27 @@ type RestaurantState = {
   deleteZone: (zoneName: string) => void;
   salesReturns: SalesReturn[];
   saveInvoice: (invoice: Invoice) => void;
+  updateInvoice: (
+    invoiceId: string,
+    patch: {
+      items?: OrderItem[];
+      discount?: number;
+      tax?: number;
+      serviceCharge?: number;
+      extraCharge?: number;
+      extraChargeReason?: string;
+      payments?: Payment[];
+      tableName?: string;
+      orderType?: 'dine-in' | 'takeaway' | 'delivery';
+      cashier?: string;
+      server?: string;
+      orderTakenBy?: string;
+      notes?: string;
+      customer?: Customer;
+      editReason?: string;
+    },
+    editedBy?: string
+  ) => Invoice | null;
   voidInvoice: (invoiceId: string, reason?: string, voidedBy?: string) => void;
   deleteInvoice: (invoiceId: string) => void;
   processSalesReturn: (input: Omit<SalesReturn, 'id' | 'returnedAt' | 'status'> & { id?: string }) => { ok: true; id: string } | { ok: false; error: string };
@@ -4169,6 +4201,104 @@ export const useRestaurantStore = create<RestaurantState>()(
         };
       }),
 
+      updateInvoice: (invoiceId, patch, editedBy) => {
+        let updatedResult: Invoice | null = null;
+        set((state) => {
+          const now = Date.now();
+          const actor = resolveCurrentAuthActor();
+          const editorName = (editedBy || '').trim() || actor.name || 'Admin';
+          const idx = (state.invoices || []).findIndex((inv) => inv.id === invoiceId);
+          if (idx === -1) return state;
+
+          const existing = state.invoices[idx];
+          const nextItems = Array.isArray(patch.items) ? patch.items : existing.items || [];
+          const computedSubTotal = nextItems.reduce(
+            (sum, it) => sum + Number(it?.price || 0) * Number(it?.qty || 1),
+            0
+          );
+          const nextDiscount =
+            patch.discount !== undefined ? Math.max(0, Number(patch.discount) || 0) : Number(existing.discount || 0);
+          const nextTax =
+            patch.tax !== undefined ? Math.max(0, Number(patch.tax) || 0) : Number(existing.tax || 0);
+          const nextServiceCharge =
+            patch.serviceCharge !== undefined
+              ? Math.max(0, Number(patch.serviceCharge) || 0)
+              : Number(existing.serviceCharge || 0);
+          const nextExtraCharge =
+            patch.extraCharge !== undefined
+              ? Math.max(0, Number(patch.extraCharge) || 0)
+              : Number(existing.extraCharge || 0);
+          const nextTotal = Math.max(
+            0,
+            Math.round(computedSubTotal - nextDiscount + nextTax + nextServiceCharge + nextExtraCharge)
+          );
+
+          let nextPayments = Array.isArray(patch.payments) && patch.payments.length > 0
+            ? patch.payments.map((p) => ({ ...p, amount: Math.max(0, Math.round(Number(p.amount) || 0)) }))
+            : existing.payments && existing.payments.length > 0
+              ? existing.payments.map((p, i, arr) =>
+                  arr.length === 1 ? { ...p, amount: nextTotal } : { ...p }
+                )
+              : [{ type: 'cash' as const, amount: nextTotal }];
+
+          // Ensure payment sum matches nextTotal when single payment or user didn't pass explicit split
+          if (!patch.payments && nextPayments.length > 1) {
+            const sumPay = nextPayments.reduce((s, p) => s + Number(p.amount || 0), 0);
+            if (sumPay !== nextTotal) {
+              const diff = nextTotal - sumPay;
+              nextPayments = nextPayments.map((p, i) =>
+                i === 0 ? { ...p, amount: Math.max(0, p.amount + diff) } : p
+              );
+            }
+          }
+
+          const cleanReason = (patch.editReason || '').trim() || undefined;
+          const prevHistory = Array.isArray(existing.editHistory) ? existing.editHistory : [];
+          const nextHistory = [
+            ...prevHistory,
+            {
+              editedAt: now,
+              editedBy: editorName,
+              ...(cleanReason ? { reason: cleanReason } : {}),
+              prevTotal: Number(existing.total || 0),
+              nextTotal,
+            },
+          ].slice(-25);
+
+          const nextInv: Invoice = {
+            ...existing,
+            items: nextItems,
+            subTotal: computedSubTotal,
+            discount: nextDiscount,
+            tax: nextTax,
+            serviceCharge: nextServiceCharge,
+            extraCharge: nextExtraCharge,
+            ...(patch.extraChargeReason !== undefined ? { extraChargeReason: patch.extraChargeReason } : {}),
+            total: nextTotal,
+            payments: nextPayments,
+            ...(patch.tableName !== undefined ? { tableName: patch.tableName } : {}),
+            ...(patch.orderType !== undefined ? { orderType: patch.orderType } : {}),
+            ...(patch.cashier !== undefined ? { cashier: patch.cashier } : {}),
+            ...(patch.server !== undefined ? { server: patch.server } : {}),
+            ...(patch.orderTakenBy !== undefined ? { orderTakenBy: patch.orderTakenBy } : {}),
+            ...(patch.notes !== undefined ? { notes: patch.notes } : {}),
+            ...(patch.customer !== undefined ? { customer: patch.customer } : {}),
+            updatedAt: now,
+            editedAt: now,
+            editedBy: editorName,
+            ...(cleanReason ? { editReason: cleanReason } : {}),
+            editHistory: nextHistory,
+          };
+
+          updatedResult = nextInv;
+          const nextInvoices = state.invoices.slice();
+          nextInvoices[idx] = nextInv;
+          notifySync();
+          return { invoices: nextInvoices };
+        });
+        return updatedResult;
+      },
+
       voidInvoice: (invoiceId, reason, voidedBy) => set((state) => {
         const now = Date.now();
         const actor = resolveCurrentAuthActor();
@@ -4234,6 +4364,7 @@ export const useRestaurantStore = create<RestaurantState>()(
                 voidReason: reason || 'Voided by authorized manager',
                 voidedAt: now,
                 voidedBy: voidedBy || actor.name || 'Staff',
+                updatedAt: now,
               }
               : inv
           ),

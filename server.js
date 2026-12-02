@@ -7040,7 +7040,7 @@ async function handleRequest(req, res) {
       const ua = String(req.headers['user-agent'] || '');
       const isAndroidClient = /android|okhttp|dalvik/i.test(ua);
       const clientWebVer = Number(url.searchParams.get('webVer') || '0');
-      const targetWebVer = 79;
+      const targetWebVer = 80;
       const targetApkVer = 45;
       const reportedApkVersion = !isAndroidClient && clientWebVer < targetWebVer ? targetWebVer : targetApkVer;
 
@@ -10265,7 +10265,7 @@ function computeStateFingerprint(st) {
         ? st.pendingTakeaways.map(p => `${p?.id}:${p?.status}:${p?.updatedAt || 0}:${p?.total || 0}`).join(',')
         : '',
       invoicesKey: Array.isArray(st.invoices)
-        ? `${st.invoices.length}:${st.invoices.slice(0, 25).map(i => `${i?.id}:${i?.status || 'paid'}:${i?.total || 0}`).join(',')}`
+        ? `${st.invoices.length}:${st.invoices.reduce((m, i) => Math.max(m, Number(i?.updatedAt || 0)), 0)}:${st.invoices.slice(0, 25).map(i => `${i?.id}:${i?.status || 'paid'}:${i?.total || 0}:${i?.updatedAt || 0}`).join(',')}`
         : '0',
       operationalDayStartAt: Number(st.operationalDayStartAt || 0),
       invoiceSeqKey: st.invoiceSequenceState

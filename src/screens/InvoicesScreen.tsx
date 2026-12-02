@@ -17,6 +17,7 @@ import {
   ViewStyle,
 } from 'react-native';
 import { formatInvoiceKotDisplay, formatStaffWithExactRole, printInvoiceReceipt } from '../components/Invoice';
+import { getTableFloor } from '../constants/floors';
 import { SULTAN_LOGO_BASE64 } from '../constants/logoBase64';
 import PaginationControl from '../components/PaginationControl';
 import PermissionDeniedScreen from '../components/PermissionDeniedScreen';
@@ -25,9 +26,15 @@ import SultanLogo from '../components/SultanLogo';
 import { usePagination } from '../hooks/usePagination';
 import { broadcastImmediately } from '../services/syncService';
 import { useAuthStore } from '../store/authStore';
-import { Invoice, useRestaurantStore } from '../store/restaurantStore';
+import { Invoice, OrderItem, Payment, useRestaurantStore } from '../store/restaurantStore';
 import { useRolePermissions } from '../store/roleStore';
 import { useSettingsStore } from '../store/settingsStore';
+import { useShiftStore } from '../store/shiftStore';
+import {
+  buildInvoicesLedgerPrintHtml,
+  downloadHtmlAsPdf,
+  printHtmlDocument,
+} from '../utils/shiftReportHelpers';
 
 interface InvoicesScreenProps {
   userRole: 'admin' | 'manager';
@@ -74,16 +81,51 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
   const operationalDayStartAt = useRestaurantStore((state) => state.operationalDayStartAt) || 0;
   const invoices = useMemo(() => rawInvoices || [], [rawInvoices]);
   const staff = useRestaurantStore((state) => state.staff) || [];
+  const tables = useRestaurantStore((state) => state.tables) || [];
+  const menuItems = useRestaurantStore((state) => state.menuItems) || [];
   const voidInvoice = useRestaurantStore((state) => state.voidInvoice);
+  const updateInvoice = useRestaurantStore((state) => state.updateInvoice);
+  const shifts = useShiftStore((state) => state.shifts) || [];
+  const activeShiftId = useShiftStore((state) => state.activeShiftId);
 
   // Filter States
   const [searchQuery, setSearchQuery] = useState('');
-  const [dateFilter, setDateFilter] = useState<'all' | 'today' | 'yesterday' | 'week' | 'month'>('all');
+  const [dateFilter, setDateFilter] = useState<'all' | 'today' | 'yesterday' | 'week' | 'month' | 'custom'>('all');
+  const [customFromDate, setCustomFromDate] = useState('');
+  const [customToDate, setCustomToDate] = useState('');
+  const [selectedShiftId, setSelectedShiftId] = useState<string>('');
+  const [floorFilter, setFloorFilter] = useState<string>('all');
   const [orderTypeFilter, setOrderTypeFilter] = useState<'all' | 'dine-in' | 'takeaway' | 'delivery'>('all');
   const [paymentFilter, setPaymentFilter] = useState<'all' | 'cash' | 'card' | 'online'>('all');
   const [statusFilter, setStatusFilter] = useState<'all' | 'settled' | 'voided' | 'refunded'>('all');
   const [selectedCashiers, setSelectedCashiers] = useState<string[]>([]);
   const [sortBy, setSortBy] = useState<'newest' | 'oldest' | 'amount_high' | 'amount_low'>('newest');
+  const [isSavingPdf, setIsSavingPdf] = useState(false);
+  const [actionToast, setActionToast] = useState<string | null>(null);
+
+  const showToast = (msg: string) => {
+    setActionToast(msg);
+    setTimeout(() => setActionToast((prev) => (prev === msg ? null : prev)), 4500);
+  };
+
+  // Admin Edit Invoice Modal State
+  const [editingInvoice, setEditingInvoice] = useState<Invoice | null>(null);
+  const [editItems, setEditItems] = useState<OrderItem[]>([]);
+  const [editDiscount, setEditDiscount] = useState('0');
+  const [editTax, setEditTax] = useState('0');
+  const [editServiceCharge, setEditServiceCharge] = useState('0');
+  const [editExtraCharge, setEditExtraCharge] = useState('0');
+  const [editExtraReason, setEditExtraReason] = useState('');
+  const [editPayMode, setEditPayMode] = useState<'cash' | 'card' | 'online'>('cash');
+  const [editOrderType, setEditOrderType] = useState<'dine-in' | 'takeaway' | 'delivery'>('dine-in');
+  const [editTableName, setEditTableName] = useState('');
+  const [editCashier, setEditCashier] = useState('');
+  const [editServer, setEditServer] = useState('');
+  const [editCustomerName, setEditCustomerName] = useState('');
+  const [editCustomerPhone, setEditCustomerPhone] = useState('');
+  const [editNotes, setEditNotes] = useState('');
+  const [editReason, setEditReason] = useState('');
+  const [editMenuSearch, setEditMenuSearch] = useState('');
 
   const normalizeCashierName = (raw?: string): string => {
     if (!raw) return '';
@@ -135,12 +177,104 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
     };
   }, [operationalDayStartAt]);
 
-  // Base invoices after Date/OrderType/Payment/Status filters (used to show live counts per Cashier/User pill)
+  // Floor lookup map (tableId / tableName -> Floor name)
+  const floorLookup = useMemo(() => {
+    const byId = new Map<string, string>();
+    const byName = new Map<string, string>();
+    const floorSet = new Set<string>();
+    (tables || []).forEach((t) => {
+      if (!t) return;
+      const fl = getTableFloor(t);
+      if (fl) floorSet.add(fl);
+      if (t.id) byId.set(t.id, fl);
+      if (t.name) byName.set(t.name.trim().toLowerCase(), fl);
+    });
+    return { byId, byName, floors: Array.from(floorSet).sort() };
+  }, [tables]);
+
+  const getInvoiceFloor = (inv: Invoice): string => {
+    if (inv.orderType === 'takeaway') return 'Takeaway';
+    if (inv.orderType === 'delivery') return 'Delivery';
+    const fl =
+      (inv.tableId ? floorLookup.byId.get(inv.tableId) : undefined) ||
+      (inv.tableName ? floorLookup.byName.get(inv.tableName.trim().toLowerCase()) : undefined);
+    return fl || 'Dine-In';
+  };
+
+  // Shift-wise summaries (Admin / Master Shift View)
+  const shiftSummaries = useMemo(() => {
+    return (shifts || []).slice(0, 20).map((sh) => {
+      const startAt = Number(sh.openedAt || 0);
+      const endAt = Number(sh.closedAt || Number.MAX_SAFE_INTEGER);
+      let paidCount = 0;
+      let voidedCount = 0;
+      let totalSales = 0;
+      let cashSales = 0;
+      let digitalSales = 0;
+      for (const inv of invoices) {
+        const ts = Number(inv.timeSettled || inv.timePlaced || 0);
+        if (ts < startAt || ts > endAt) continue;
+        if (inv.status === 'voided') {
+          voidedCount += 1;
+          continue;
+        }
+        if (inv.isUnpaidBill || inv.status === 'unpaid') continue;
+        paidCount += 1;
+        totalSales += Number(inv.total || 0);
+        if (Array.isArray(inv.payments) && inv.payments.length > 0) {
+          for (const p of inv.payments) {
+            if (p.type === 'cash') cashSales += Number(p.amount || 0);
+            else digitalSales += Number(p.amount || 0);
+          }
+        } else {
+          cashSales += Number(inv.total || 0);
+        }
+      }
+      return {
+        shift: sh,
+        isLive: sh.id === activeShiftId && sh.status === 'open',
+        paidCount,
+        voidedCount,
+        totalSales,
+        cashSales,
+        digitalSales,
+      };
+    });
+  }, [shifts, activeShiftId, invoices]);
+
+  const activeSelectedShift = useMemo(
+    () => (selectedShiftId ? shifts.find((s) => s.id === selectedShiftId) || null : null),
+    [selectedShiftId, shifts]
+  );
+
+  // Base invoices after Shift/Date/Floor/OrderType/Payment/Status filters (used to show live counts per Cashier/User pill)
   const baseFilteredInvoices = useMemo(() => {
     let result = [...invoices];
 
-    // Date Filter
-    if (dateFilter === 'today') {
+    // Shift Filter (takes priority over date preset when selected)
+    if (activeSelectedShift) {
+      const sStart = Number(activeSelectedShift.openedAt || 0);
+      const sEnd = Number(activeSelectedShift.closedAt || Number.MAX_SAFE_INTEGER);
+      result = result.filter((inv) => {
+        const t = Number(inv.timeSettled || inv.timePlaced || 0);
+        return t >= sStart && t <= sEnd;
+      });
+    } else if (dateFilter === 'custom' && (customFromDate.trim() || customToDate.trim())) {
+      const parseLocalDate = (ymd: string, endOfDay: boolean): number | null => {
+        const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(ymd.trim());
+        if (!m) return null;
+        const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]), endOfDay ? 23 : 0, endOfDay ? 59 : 0, endOfDay ? 59 : 0, endOfDay ? 999 : 0);
+        return Number.isFinite(d.getTime()) ? d.getTime() : null;
+      };
+      const fromTs = customFromDate.trim() ? parseLocalDate(customFromDate, false) : null;
+      const toTs = customToDate.trim() ? parseLocalDate(customToDate, true) : null;
+      result = result.filter((inv) => {
+        const t = Number(inv.timeSettled || inv.timePlaced || 0);
+        if (fromTs !== null && t < fromTs) return false;
+        if (toTs !== null && t > toTs) return false;
+        return true;
+      });
+    } else if (dateFilter === 'today') {
       result = result.filter((inv) => (inv.timeSettled || inv.timePlaced) >= dateRanges.today);
     } else if (dateFilter === 'yesterday') {
       result = result.filter((inv) => {
@@ -151,6 +285,17 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
       result = result.filter((inv) => (inv.timeSettled || inv.timePlaced) >= dateRanges.week);
     } else if (dateFilter === 'month') {
       result = result.filter((inv) => (inv.timeSettled || inv.timePlaced) >= dateRanges.month);
+    }
+
+    // Floor Filter
+    if (floorFilter !== 'all') {
+      result = result.filter((inv) => {
+        const fl =
+          (inv.tableId ? floorLookup.byId.get(inv.tableId) : undefined) ||
+          (inv.tableName ? floorLookup.byName.get(inv.tableName.trim().toLowerCase()) : undefined) ||
+          (inv.orderType === 'takeaway' ? 'Takeaway' : inv.orderType === 'delivery' ? 'Delivery' : 'Dine-In');
+        return fl.toLowerCase() === floorFilter.toLowerCase();
+      });
     }
 
     // Order Type Filter
@@ -175,7 +320,19 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
     }
 
     return result;
-  }, [invoices, dateFilter, orderTypeFilter, paymentFilter, statusFilter, dateRanges]);
+  }, [
+    invoices,
+    activeSelectedShift,
+    dateFilter,
+    customFromDate,
+    customToDate,
+    floorFilter,
+    floorLookup,
+    orderTypeFilter,
+    paymentFilter,
+    statusFilter,
+    dateRanges,
+  ]);
 
   // Multi-select Cashier / User filter chips (always includes Cashiers/Admins/Managers + anyone who billed an invoice)
   const cashierFilterOptions = useMemo(() => {
@@ -471,6 +628,181 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
     }
   };
 
+  const buildActiveFilterSubtitle = () => {
+    const parts: string[] = [];
+    if (activeSelectedShift) {
+      parts.push(`Shift: ${activeSelectedShift.id} (${activeSelectedShift.shiftType})`);
+    } else if (dateFilter === 'custom' && (customFromDate || customToDate)) {
+      parts.push(`Dates: ${customFromDate || 'Start'} to ${customToDate || 'Now'}`);
+    } else {
+      parts.push(`Period: ${dateFilter.toUpperCase()}`);
+    }
+    if (floorFilter !== 'all') parts.push(`Floor: ${floorFilter}`);
+    if (orderTypeFilter !== 'all') parts.push(`Type: ${orderTypeFilter}`);
+    if (paymentFilter !== 'all') parts.push(`Payment: ${paymentFilter}`);
+    if (statusFilter !== 'all') parts.push(`Status: ${statusFilter}`);
+    if (selectedCashiers.length > 0) parts.push(`Cashiers: ${selectedCashiers.join(', ')}`);
+    return parts.join(' • ');
+  };
+
+  const handleSaveInvoicesPdf = async () => {
+    if (filteredInvoices.length === 0) {
+      const msg = 'No invoices found matching current filter criteria.';
+      if (Platform.OS === 'web') window.alert(msg);
+      else Alert.alert('Export Notice', msg);
+      return;
+    }
+    if (isSavingPdf) return;
+    setIsSavingPdf(true);
+    try {
+      const html = buildInvoicesLedgerPrintHtml({
+        title: activeSelectedShift
+          ? `SULTAN INVOICES — SHIFT ${activeSelectedShift.id}`
+          : 'SULTAN RESTAURANT — INVOICES & ORDERS LEDGER',
+        subtitle: buildActiveFilterSubtitle(),
+        invoices: filteredInvoices,
+        totalRevenue: metrics.totalSales,
+        cashTotal: metrics.cashTotal,
+        digitalTotal: metrics.digitalTotal,
+        totalDiscount: metrics.totalDiscount,
+        totalTax: metrics.totalTax,
+        voidedCount: metrics.voidedCount,
+      });
+      const slug = activeSelectedShift
+        ? activeSelectedShift.id
+        : dateFilter === 'custom'
+          ? `${customFromDate || 'start'}_to_${customToDate || 'end'}`
+          : dateFilter;
+      const res = await downloadHtmlAsPdf(
+        html,
+        `Sultan_Invoices_${slug}_${new Date().toISOString().slice(0, 10)}`
+      );
+      showToast(res.message);
+    } finally {
+      setIsSavingPdf(false);
+    }
+  };
+
+  const handlePrintInvoicesA4 = () => {
+    if (filteredInvoices.length === 0) {
+      const msg = 'No invoices found matching current filter criteria.';
+      if (Platform.OS === 'web') window.alert(msg);
+      else Alert.alert('Print Notice', msg);
+      return;
+    }
+    const html = buildInvoicesLedgerPrintHtml({
+      title: activeSelectedShift
+        ? `SULTAN INVOICES — SHIFT ${activeSelectedShift.id}`
+        : 'SULTAN RESTAURANT — INVOICES & ORDERS LEDGER',
+      subtitle: buildActiveFilterSubtitle(),
+      invoices: filteredInvoices,
+      totalRevenue: metrics.totalSales,
+      cashTotal: metrics.cashTotal,
+      digitalTotal: metrics.digitalTotal,
+      totalDiscount: metrics.totalDiscount,
+      totalTax: metrics.totalTax,
+      voidedCount: metrics.voidedCount,
+    });
+    const res = printHtmlDocument(html, 'sultan-invoices-ledger-print');
+    if (!res.ok) Alert.alert('Print Notice', res.message);
+  };
+
+  // Admin Edit Invoice Handlers
+  const handleOpenEditInvoiceModal = (inv: Invoice) => {
+    setEditingInvoice(inv);
+    setEditItems((inv.items || []).map((it) => ({ ...it })));
+    setEditDiscount(String(inv.discount || 0));
+    setEditTax(String(inv.tax || 0));
+    setEditServiceCharge(String(inv.serviceCharge || 0));
+    setEditExtraCharge(String(inv.extraCharge || 0));
+    setEditExtraReason(inv.extraChargeReason || '');
+    const firstPayType = inv.payments?.[0]?.type;
+    setEditPayMode(firstPayType === 'card' || firstPayType === 'online' ? firstPayType : 'cash');
+    setEditOrderType(inv.orderType || 'dine-in');
+    setEditTableName(inv.tableName || '');
+    setEditCashier(inv.cashier || inv.server || '');
+    setEditServer(inv.orderTakenBy || inv.server || '');
+    setEditCustomerName(inv.customer?.name || '');
+    setEditCustomerPhone(inv.customer?.phone || '');
+    setEditNotes(inv.notes || '');
+    setEditReason('');
+    setEditMenuSearch('');
+  };
+
+  const editComputedSubTotal = useMemo(
+    () => editItems.reduce((sum, it) => sum + Number(it.price || 0) * Number(it.qty || 1), 0),
+    [editItems]
+  );
+
+  const editComputedTotal = useMemo(() => {
+    const disc = Math.max(0, Number(editDiscount) || 0);
+    const tx = Math.max(0, Number(editTax) || 0);
+    const svc = Math.max(0, Number(editServiceCharge) || 0);
+    const ext = Math.max(0, Number(editExtraCharge) || 0);
+    return Math.max(0, Math.round(editComputedSubTotal - disc + tx + svc + ext));
+  }, [editComputedSubTotal, editDiscount, editTax, editServiceCharge, editExtraCharge]);
+
+  const editFilteredMenu = useMemo(() => {
+    const q = editMenuSearch.trim().toLowerCase();
+    if (!q) return [];
+    return (menuItems || [])
+      .filter((m) => m && m.name && m.name.toLowerCase().includes(q))
+      .slice(0, 8);
+  }, [menuItems, editMenuSearch]);
+
+  const handleSaveEditedInvoice = () => {
+    if (!editingInvoice) return;
+    if (editItems.length === 0) {
+      const msg = 'Invoice must have at least 1 item. Use Void/Cancel if removing the full bill.';
+      if (Platform.OS === 'web') window.alert(msg);
+      else Alert.alert('Validation', msg);
+      return;
+    }
+
+    const nextPayments: Payment[] = [{ type: editPayMode, amount: editComputedTotal }];
+    const nextCustomer =
+      editCustomerName.trim() || editCustomerPhone.trim()
+        ? {
+            ...(editingInvoice.customer || { id: `cust_${Date.now()}`, totalOrders: 1, totalSpent: editComputedTotal }),
+            name: editCustomerName.trim() || editingInvoice.customer?.name || 'Guest',
+            phone: editCustomerPhone.trim() || editingInvoice.customer?.phone || '',
+          }
+        : editingInvoice.customer;
+
+    const updated = updateInvoice(
+      editingInvoice.id,
+      {
+        items: editItems,
+        discount: Math.max(0, Number(editDiscount) || 0),
+        tax: Math.max(0, Number(editTax) || 0),
+        serviceCharge: Math.max(0, Number(editServiceCharge) || 0),
+        extraCharge: Math.max(0, Number(editExtraCharge) || 0),
+        extraChargeReason: editExtraReason.trim(),
+        payments: nextPayments,
+        orderType: editOrderType,
+        tableName: editOrderType === 'dine-in' ? editTableName.trim() || editingInvoice.tableName : undefined,
+        cashier: editCashier.trim() || editingInvoice.cashier,
+        server: editServer.trim() || editingInvoice.server,
+        orderTakenBy: editServer.trim() || editingInvoice.orderTakenBy,
+        notes: editNotes.trim(),
+        customer: nextCustomer,
+        editReason: editReason.trim() || 'Edited by Admin',
+      },
+      user?.name ? `${user.name} (Admin)` : 'Master Admin'
+    );
+
+    if (updated) {
+      broadcastImmediately();
+      if (selectedInvoice && selectedInvoice.id === updated.id) {
+        setSelectedInvoice(updated);
+      }
+      setEditingInvoice(null);
+      showToast(
+        `Invoice #${updated.dailyInvoiceNumber || updated.id} updated (Rs. ${updated.total.toLocaleString()}) & synced!`
+      );
+    }
+  };
+
   // Export Filtered Invoices to CSV
   const handleExportCSV = () => {
     if (filteredInvoices.length === 0) {
@@ -547,17 +879,65 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
 
         <View style={styles.headerRight}>
           {canExportReports && (
-            <TouchableOpacity
-              style={[styles.exportBtn, isSmallMobile && { paddingHorizontal: 10, paddingVertical: 6 }]}
-              onPress={handleExportCSV}
-              activeOpacity={0.8}
-            >
-              <Ionicons name="download-outline" size={17} color="#4a121a" style={{ marginRight: isSmallMobile ? 3 : 6 }} />
-              <Text style={styles.exportBtnText}>{isMobile ? 'Export' : 'Export CSV'}</Text>
-            </TouchableOpacity>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+              <TouchableOpacity
+                style={[
+                  styles.exportBtn,
+                  { backgroundColor: '#10B981', opacity: isSavingPdf ? 0.65 : 1 },
+                  isSmallMobile && { paddingHorizontal: 9, paddingVertical: 6 },
+                ]}
+                onPress={() => void handleSaveInvoicesPdf()}
+                disabled={isSavingPdf}
+                activeOpacity={0.85}
+              >
+                <Ionicons name="document-text-outline" size={16} color="#FFFFFF" style={{ marginRight: 4 }} />
+                <Text style={[styles.exportBtnText, { color: '#FFFFFF' }]}>
+                  {isSavingPdf ? 'Saving...' : 'Save PDF'}
+                </Text>
+              </TouchableOpacity>
+              {!isSmallMobile && (
+                <TouchableOpacity
+                  style={[styles.exportBtn, { backgroundColor: 'rgba(255,255,255,0.16)', borderWidth: 1, borderColor: 'rgba(243,209,121,0.5)' }]}
+                  onPress={handlePrintInvoicesA4}
+                  activeOpacity={0.8}
+                >
+                  <Ionicons name="print-outline" size={16} color="#F3D179" style={{ marginRight: 4 }} />
+                  <Text style={[styles.exportBtnText, { color: '#F3D179' }]}>Print A4</Text>
+                </TouchableOpacity>
+              )}
+              <TouchableOpacity
+                style={[styles.exportBtn, isSmallMobile && { paddingHorizontal: 10, paddingVertical: 6 }]}
+                onPress={handleExportCSV}
+                activeOpacity={0.8}
+              >
+                <Ionicons name="download-outline" size={17} color="#4a121a" style={{ marginRight: isSmallMobile ? 3 : 5 }} />
+                <Text style={styles.exportBtnText}>{isMobile ? 'CSV' : 'Export CSV'}</Text>
+              </TouchableOpacity>
+            </View>
           )}
         </View>
       </View>
+
+      {actionToast && (
+        <View
+          style={{
+            backgroundColor: '#ECFDF5',
+            borderBottomWidth: 1,
+            borderBottomColor: '#A7F3D0',
+            paddingHorizontal: 18,
+            paddingVertical: 9,
+            flexDirection: 'row',
+            alignItems: 'center',
+            gap: 8,
+          }}
+        >
+          <Ionicons name="checkmark-circle" size={17} color="#059669" />
+          <Text style={{ flex: 1, fontSize: 12.5, fontWeight: '800', color: '#065F46' }}>{actionToast}</Text>
+          <TouchableOpacity onPress={() => setActionToast(null)}>
+            <Ionicons name="close" size={16} color="#065F46" />
+          </TouchableOpacity>
+        </View>
+      )}
 
       <ScrollView style={styles.contentScroll} showsVerticalScrollIndicator={false}>
         {/* KPI Financial Overview */}
@@ -628,6 +1008,133 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
           </View>
         </View>
 
+        {/* ADMIN / MASTER SHIFT-WISE DATA PANEL */}
+        {isActualAdmin && shiftSummaries.length > 0 && (
+          <View
+            style={{
+              marginHorizontal: 16,
+              marginBottom: 12,
+              backgroundColor: '#FFFFFF',
+              borderRadius: 14,
+              borderWidth: 1,
+              borderColor: '#E2E8F0',
+              padding: 13,
+              gap: 9,
+            }}
+          >
+            <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 6 }}>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 7 }}>
+                <Ionicons name="time" size={17} color="#52141C" />
+                <Text style={{ fontSize: 13.5, fontWeight: '900', color: '#0F172A' }}>
+                  Shift-Wise Invoices & Sales (Admin / Master View) • شفٹ وائز ڈیٹا
+                </Text>
+              </View>
+              {selectedShiftId ? (
+                <TouchableOpacity
+                  onPress={() => setSelectedShiftId('')}
+                  style={{
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    gap: 4,
+                    backgroundColor: '#FEF2F2',
+                    borderWidth: 1,
+                    borderColor: '#FECACA',
+                    paddingHorizontal: 9,
+                    paddingVertical: 4,
+                    borderRadius: 7,
+                  }}
+                >
+                  <Ionicons name="close-circle" size={13} color="#DC2626" />
+                  <Text style={{ fontSize: 11, fontWeight: '800', color: '#DC2626' }}>
+                    Clear Shift ({selectedShiftId})
+                  </Text>
+                </TouchableOpacity>
+              ) : (
+                <Text style={{ fontSize: 11, color: '#64748B', fontWeight: '700' }}>
+                  Tap any shift to inspect its exact bills
+                </Text>
+              )}
+            </View>
+
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 9 }}>
+              <TouchableOpacity
+                onPress={() => setSelectedShiftId('')}
+                style={{
+                  minWidth: 125,
+                  borderRadius: 11,
+                  borderWidth: 1.5,
+                  borderColor: !selectedShiftId ? '#52141C' : '#E2E8F0',
+                  backgroundColor: !selectedShiftId ? '#52141C' : '#F8FAFC',
+                  padding: 10,
+                  justifyContent: 'center',
+                }}
+              >
+                <Text style={{ fontSize: 12, fontWeight: '900', color: !selectedShiftId ? '#F3D179' : '#0F172A' }}>
+                  All Shifts
+                </Text>
+                <Text style={{ fontSize: 11, color: !selectedShiftId ? '#E2E8F0' : '#64748B', marginTop: 2 }}>
+                  {invoices.length} total bills
+                </Text>
+              </TouchableOpacity>
+
+              {shiftSummaries.map((item) => {
+                const isSelected = selectedShiftId === item.shift.id;
+                return (
+                  <TouchableOpacity
+                    key={item.shift.id}
+                    onPress={() => setSelectedShiftId(isSelected ? '' : item.shift.id)}
+                    style={{
+                      minWidth: 215,
+                      borderRadius: 11,
+                      borderWidth: 1.5,
+                      borderColor: isSelected ? '#D4AF37' : item.isLive ? '#10B981' : '#E2E8F0',
+                      backgroundColor: isSelected ? '#52141C' : item.isLive ? '#ECFDF5' : '#F8FAFC',
+                      padding: 10,
+                      gap: 3,
+                    }}
+                    activeOpacity={0.85}
+                  >
+                    <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+                      <Text style={{ fontSize: 12, fontWeight: '900', color: isSelected ? '#F3D179' : '#0F172A' }}>
+                        {item.shift.id}
+                      </Text>
+                      <View
+                        style={{
+                          paddingHorizontal: 6,
+                          paddingVertical: 1.5,
+                          borderRadius: 5,
+                          backgroundColor: item.isLive ? '#059669' : isSelected ? 'rgba(255,255,255,0.18)' : '#E2E8F0',
+                        }}
+                      >
+                        <Text
+                          style={{
+                            fontSize: 9.5,
+                            fontWeight: '900',
+                            color: item.isLive || isSelected ? '#FFFFFF' : '#475569',
+                          }}
+                        >
+                          {item.isLive ? '● LIVE' : item.shift.shiftType.toUpperCase()}
+                        </Text>
+                      </View>
+                    </View>
+                    <Text style={{ fontSize: 11, color: isSelected ? '#E2E8F0' : '#475569' }} numberOfLines={1}>
+                      {item.shift.cashierName} • {new Date(item.shift.openedAt).toLocaleDateString('en-PK', { day: '2-digit', month: 'short' })}
+                    </Text>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: 2 }}>
+                      <Text style={{ fontSize: 13.5, fontWeight: '900', color: isSelected ? '#FFFFFF' : '#047857' }}>
+                        {canViewRevenue ? `Rs. ${Math.round(item.totalSales).toLocaleString()}` : '••••••'}
+                      </Text>
+                      <Text style={{ fontSize: 10.5, fontWeight: '800', color: isSelected ? '#F3D179' : '#64748B' }}>
+                        {item.paidCount} bills{item.voidedCount > 0 ? ` (${item.voidedCount} void)` : ''}
+                      </Text>
+                    </View>
+                  </TouchableOpacity>
+                );
+              })}
+            </ScrollView>
+          </View>
+        )}
+
         {/* Search & Filter Control Bar */}
         <View style={styles.filterSection}>
           {/* Search Box */}
@@ -681,10 +1188,29 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
                   { label: 'Yesterday', value: 'yesterday', icon: 'time-outline' as const },
                   { label: 'Past 7 Days', value: 'week', icon: 'calendar-clear-outline' as const },
                   { label: 'Past 30 Days', value: 'month', icon: 'calendar-number-outline' as const },
+                  { label: 'Custom Date Range', value: 'custom', icon: 'calendar' as const },
                 ]}
                 value={dateFilter}
-                onSelect={(val) => setDateFilter(val as any)}
+                onSelect={(val) => {
+                  setSelectedShiftId('');
+                  setDateFilter(val as any);
+                }}
                 icon="calendar-outline"
+              />
+            </View>
+
+            <View style={{ flex: 1, minWidth: 140 }}>
+              <RoyalDropdown
+                label="Floor / Zone"
+                options={[
+                  { label: 'All Floors', value: 'all' },
+                  ...floorLookup.floors.map((f) => ({ label: f, value: f })),
+                  { label: 'Takeaway', value: 'Takeaway' },
+                  { label: 'Delivery', value: 'Delivery' },
+                ]}
+                value={floorFilter}
+                onSelect={(val) => setFloorFilter(String(val))}
+                icon="business-outline"
               />
             </View>
 
@@ -732,6 +1258,134 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
                 icon="checkmark-circle-outline"
               />
             </View>
+          </View>
+
+          {/* Direct Date-Wise Range Inputs (Always 1-click accessible) */}
+          <View
+            style={{
+              flexDirection: 'row',
+              flexWrap: 'wrap',
+              alignItems: 'center',
+              gap: 10,
+              marginTop: 10,
+              paddingTop: 10,
+              borderTopWidth: 1,
+              borderTopColor: '#F1F5F9',
+            }}
+          >
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>
+              <Ionicons name="calendar" size={14} color="#52141C" />
+              <Text style={{ fontSize: 12, fontWeight: '800', color: '#334155' }}>Date Range:</Text>
+            </View>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+              <Text style={{ fontSize: 11.5, fontWeight: '700', color: '#64748B' }}>From</Text>
+              {Platform.OS === 'web' ? (
+                <input
+                  type="date"
+                  value={customFromDate}
+                  onChange={(e: any) => {
+                    const v = e?.target?.value || '';
+                    setSelectedShiftId('');
+                    setCustomFromDate(v);
+                    if (v || customToDate) setDateFilter('custom');
+                  }}
+                  style={{
+                    border: '1px solid #CBD5E1',
+                    borderRadius: 8,
+                    padding: '5px 9px',
+                    fontSize: 12,
+                    fontWeight: 700,
+                    color: '#0F172A',
+                    backgroundColor: '#F8FAFC',
+                  }}
+                />
+              ) : (
+                <TextInput
+                  style={{
+                    borderWidth: 1,
+                    borderColor: '#CBD5E1',
+                    borderRadius: 8,
+                    paddingHorizontal: 9,
+                    paddingVertical: 5,
+                    fontSize: 12,
+                    minWidth: 112,
+                    color: '#0F172A',
+                  }}
+                  value={customFromDate}
+                  onChangeText={(v) => {
+                    setSelectedShiftId('');
+                    setCustomFromDate(v);
+                    if (v || customToDate) setDateFilter('custom');
+                  }}
+                  placeholder="YYYY-MM-DD"
+                  placeholderTextColor="#94A3B8"
+                />
+              )}
+            </View>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+              <Text style={{ fontSize: 11.5, fontWeight: '700', color: '#64748B' }}>To</Text>
+              {Platform.OS === 'web' ? (
+                <input
+                  type="date"
+                  value={customToDate}
+                  onChange={(e: any) => {
+                    const v = e?.target?.value || '';
+                    setSelectedShiftId('');
+                    setCustomToDate(v);
+                    if (v || customFromDate) setDateFilter('custom');
+                  }}
+                  style={{
+                    border: '1px solid #CBD5E1',
+                    borderRadius: 8,
+                    padding: '5px 9px',
+                    fontSize: 12,
+                    fontWeight: 700,
+                    color: '#0F172A',
+                    backgroundColor: '#F8FAFC',
+                  }}
+                />
+              ) : (
+                <TextInput
+                  style={{
+                    borderWidth: 1,
+                    borderColor: '#CBD5E1',
+                    borderRadius: 8,
+                    paddingHorizontal: 9,
+                    paddingVertical: 5,
+                    fontSize: 12,
+                    minWidth: 112,
+                    color: '#0F172A',
+                  }}
+                  value={customToDate}
+                  onChangeText={(v) => {
+                    setSelectedShiftId('');
+                    setCustomToDate(v);
+                    if (v || customFromDate) setDateFilter('custom');
+                  }}
+                  placeholder="YYYY-MM-DD"
+                  placeholderTextColor="#94A3B8"
+                />
+              )}
+            </View>
+            {(customFromDate || customToDate) && (
+              <TouchableOpacity
+                onPress={() => {
+                  setCustomFromDate('');
+                  setCustomToDate('');
+                  if (dateFilter === 'custom') setDateFilter('all');
+                }}
+                style={{
+                  paddingHorizontal: 8,
+                  paddingVertical: 4,
+                  borderRadius: 6,
+                  backgroundColor: '#FEF2F2',
+                  borderWidth: 1,
+                  borderColor: '#FECACA',
+                }}
+              >
+                <Text style={{ fontSize: 11, fontWeight: '800', color: '#DC2626' }}>Clear Dates</Text>
+              </TouchableOpacity>
+            )}
           </View>
 
           {/* Multi-Select Cashier / User Filter Bar */}
@@ -860,17 +1514,36 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
         <View style={styles.resultsCounterRow}>
           <Text style={styles.resultsCountText}>
             Showing <Text style={{ fontWeight: '800', color: '#1C1C1E' }}>{filteredInvoices.length}</Text> invoice(s)
+            {activeSelectedShift && (
+              <Text style={{ fontWeight: '800', color: '#047857' }}>
+                {' '}• Shift: {activeSelectedShift.id} ({activeSelectedShift.shiftType})
+              </Text>
+            )}
+            {!activeSelectedShift && dateFilter === 'custom' && (customFromDate || customToDate) && (
+              <Text style={{ fontWeight: '800', color: '#1D4ED8' }}>
+                {' '}• Dates: {customFromDate || 'Start'} → {customToDate || 'Now'}
+              </Text>
+            )}
+            {floorFilter !== 'all' && (
+              <Text style={{ fontWeight: '800', color: '#B45309' }}>
+                {' '}• Floor: {floorFilter}
+              </Text>
+            )}
             {selectedCashiers.length > 0 && (
               <Text style={{ fontWeight: '800', color: '#52141C' }}>
                 {' '}• Users: {cashierFilterOptions.filter((o) => selectedCashiers.includes(o.key)).map((o) => o.label).join(' + ')}
               </Text>
             )}
           </Text>
-          {(searchQuery || dateFilter !== 'all' || orderTypeFilter !== 'all' || paymentFilter !== 'all' || statusFilter !== 'all' || selectedCashiers.length > 0) && (
+          {(searchQuery || dateFilter !== 'all' || customFromDate || customToDate || selectedShiftId || floorFilter !== 'all' || orderTypeFilter !== 'all' || paymentFilter !== 'all' || statusFilter !== 'all' || selectedCashiers.length > 0) && (
             <TouchableOpacity
               onPress={() => {
                 setSearchQuery('');
                 setDateFilter('all');
+                setCustomFromDate('');
+                setCustomToDate('');
+                setSelectedShiftId('');
+                setFloorFilter('all');
                 setOrderTypeFilter('all');
                 setPaymentFilter('all');
                 setStatusFilter('all');
@@ -969,6 +1642,12 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
 
                           <Text style={styles.rowInvoiceIdText}>#{inv.dailyInvoiceNumber || inv.id}</Text>
 
+                          {Boolean(inv.editedAt) && (
+                            <View style={{ backgroundColor: '#FEF3C7', borderWidth: 1, borderColor: '#F59E0B', paddingHorizontal: 5, paddingVertical: 1, borderRadius: 5 }}>
+                              <Text style={{ fontSize: 9, fontWeight: '900', color: '#92400E' }}>EDITED</Text>
+                            </View>
+                          )}
+
                           <View style={[styles.typeBadgeCompact, {
                             backgroundColor: inv.orderType === 'dine-in' ? '#EFF6FF' : inv.orderType === 'takeaway' ? '#FFFBEB' : '#F5F3FF',
                             borderColor: inv.orderType === 'dine-in' ? '#BFDBFE' : inv.orderType === 'takeaway' ? '#FDE68A' : '#DDD6FE',
@@ -976,7 +1655,7 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
                             <Text style={[styles.typeBadgeCompactText, {
                               color: inv.orderType === 'dine-in' ? '#1E40AF' : inv.orderType === 'takeaway' ? '#B45309' : '#6D28D9',
                             }]}>
-                              {inv.orderType === 'dine-in' ? (inv.tableName || 'Dine-In') : inv.orderType.toUpperCase()}
+                              {inv.orderType === 'dine-in' ? `${inv.tableName || 'Dine-In'} • ${getInvoiceFloor(inv)}` : inv.orderType.toUpperCase()}
                             </Text>
                           </View>
                         </View>
@@ -1028,6 +1707,27 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
                           <Ionicons name="print-outline" size={13} color="#FFFFFF" />
                           <Text style={styles.actionBtnReceiptText}>Receipt</Text>
                         </TouchableOpacity>
+
+                        {isActualAdmin && !isVoided && (
+                          <TouchableOpacity
+                            style={{
+                              flexDirection: 'row',
+                              alignItems: 'center',
+                              gap: 4,
+                              paddingHorizontal: 9,
+                              paddingVertical: 6,
+                              borderRadius: 8,
+                              backgroundColor: '#FFFBEB',
+                              borderWidth: 1,
+                              borderColor: '#F59E0B',
+                            }}
+                            onPress={() => handleOpenEditInvoiceModal(inv)}
+                            activeOpacity={0.8}
+                          >
+                            <Ionicons name="create-outline" size={13} color="#B45309" />
+                            <Text style={{ fontSize: 11, fontWeight: '800', color: '#B45309' }}>Edit</Text>
+                          </TouchableOpacity>
+                        )}
 
                         <TouchableOpacity
                           style={styles.actionBtnReview}
@@ -1106,7 +1806,12 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
                           </View>
                         )}
 
-                        <Text style={styles.rowInvoiceIdText}>#{inv.id}</Text>
+                        <Text style={styles.rowInvoiceIdText}>#{inv.dailyInvoiceNumber || inv.id}</Text>
+                        {Boolean(inv.editedAt) && (
+                          <View style={{ backgroundColor: '#FEF3C7', borderWidth: 1, borderColor: '#F59E0B', paddingHorizontal: 5, paddingVertical: 1, borderRadius: 5 }}>
+                            <Text style={{ fontSize: 9, fontWeight: '900', color: '#92400E' }}>EDITED</Text>
+                          </View>
+                        )}
                       </View>
 
                       <View style={styles.tableChipRow}>
@@ -1122,7 +1827,7 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
                           <Text style={[styles.typeBadgeCompactText, {
                             color: inv.orderType === 'dine-in' ? '#1E40AF' : inv.orderType === 'takeaway' ? '#B45309' : '#6D28D9',
                           }]}>
-                            {inv.orderType === 'dine-in' ? (inv.tableName || 'Dine-In') : inv.orderType.toUpperCase()}
+                            {inv.orderType === 'dine-in' ? `${inv.tableName || 'Dine-In'} • ${getInvoiceFloor(inv)}` : inv.orderType.toUpperCase()}
                           </Text>
                         </View>
 
@@ -1218,6 +1923,29 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
                         <Ionicons name="print-outline" size={13} color="#FFFFFF" />
                         <Text style={styles.actionBtnReceiptText}>Receipt</Text>
                       </TouchableOpacity>
+
+                      {/* Admin Edit Button */}
+                      {isActualAdmin && !isVoided && (
+                        <TouchableOpacity
+                          style={{
+                            flexDirection: 'row',
+                            alignItems: 'center',
+                            gap: 4,
+                            paddingHorizontal: 8,
+                            paddingVertical: 6,
+                            borderRadius: 7,
+                            backgroundColor: '#FFFBEB',
+                            borderWidth: 1,
+                            borderColor: '#F59E0B',
+                          }}
+                          onPress={() => handleOpenEditInvoiceModal(inv)}
+                          activeOpacity={0.75}
+                          {...(Platform.OS === 'web' ? ({ className: 'interactive-btn', title: 'Edit Invoice Items, Payment or Discount (Admin)' } as any) : {})}
+                        >
+                          <Ionicons name="create-outline" size={13} color="#B45309" />
+                          <Text style={{ fontSize: 11, fontWeight: '800', color: '#B45309' }}>Edit</Text>
+                        </TouchableOpacity>
+                      )}
 
                       {/* QR Review Button */}
                       <TouchableOpacity
@@ -1695,7 +2423,7 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
                 </ScrollView>
 
                 {/* Modal Action Bar */}
-                <View style={[styles.modalActionBar, isSmallMobile && { padding: 10, gap: 8 }]}>
+                <View style={[styles.modalActionBar, { flexWrap: 'wrap' }, isSmallMobile && { padding: 10, gap: 8 }]}>
                   <TouchableOpacity
                     style={[styles.modalPrintBtn, isSmallMobile && { paddingVertical: 10 }]}
                     onPress={() => handlePrintOrShare(selectedInvoice)}
@@ -1704,6 +2432,23 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
                     <Ionicons name="print" size={18} color="#FFFFFF" style={{ marginRight: 6 }} />
                     <Text style={[styles.modalPrintBtnText, isSmallMobile && { fontSize: 13 }]}>Print / Share Receipt</Text>
                   </TouchableOpacity>
+
+                  {isActualAdmin && selectedInvoice.status !== 'voided' && (
+                    <TouchableOpacity
+                      style={[
+                        styles.modalReturnBtn,
+                        { backgroundColor: '#FFFBEB', borderColor: '#F59E0B' },
+                        isSmallMobile && { paddingVertical: 10, paddingHorizontal: 12 },
+                      ]}
+                      onPress={() => handleOpenEditInvoiceModal(selectedInvoice)}
+                      activeOpacity={0.8}
+                    >
+                      <Ionicons name="create-outline" size={18} color="#B45309" style={{ marginRight: 4 }} />
+                      <Text style={[styles.modalReturnBtnText, { color: '#B45309' }, isSmallMobile && { fontSize: 12 }]}>
+                        Edit Invoice
+                      </Text>
+                    </TouchableOpacity>
+                  )}
 
                   {selectedInvoice.status !== 'voided' && selectedInvoice.status !== 'refunded' && canProcessReturns && systemSettings.enableReturnsModule !== false && (
                     <TouchableOpacity
@@ -1829,6 +2574,494 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
               </TouchableOpacity>
             </View>
           </View>
+        </View>
+      </Modal>
+
+      {/* ======================================================== */}
+      {/* ADMIN EDIT INVOICE MODAL (ITEMS, TOTALS, PAYMENT, META)  */}
+      {/* ======================================================== */}
+      <Modal
+        visible={Boolean(editingInvoice)}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setEditingInvoice(null)}
+      >
+        <View style={styles.modalBackdrop}>
+          {editingInvoice && (
+            <View
+              style={{
+                width: isMobile ? '96%' : '90%',
+                maxWidth: 780,
+                maxHeight: '92%',
+                backgroundColor: '#FFFFFF',
+                borderRadius: 16,
+                overflow: 'hidden',
+                borderWidth: 1.5,
+                borderColor: '#D4AF37',
+              }}
+            >
+              {/* Header */}
+              <View
+                style={{
+                  backgroundColor: '#4a121a',
+                  paddingHorizontal: 18,
+                  paddingVertical: 14,
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                }}
+              >
+                <View style={{ flex: 1 }}>
+                  <Text style={{ color: '#F3D179', fontSize: 16, fontWeight: '900' }}>
+                    Edit Invoice #{editingInvoice.dailyInvoiceNumber || editingInvoice.id} (Admin)
+                  </Text>
+                  <Text style={{ color: '#E2E8F0', fontSize: 11.5, marginTop: 2 }}>
+                    Original Total: Rs. {Math.round(editingInvoice.total || 0).toLocaleString()} → New Total: Rs.{' '}
+                    {editComputedTotal.toLocaleString()}
+                  </Text>
+                </View>
+                <TouchableOpacity onPress={() => setEditingInvoice(null)} style={{ padding: 6 }}>
+                  <Ionicons name="close" size={22} color="#FFFFFF" />
+                </TouchableOpacity>
+              </View>
+
+              <ScrollView style={{ flex: 1 }} contentContainerStyle={{ padding: 16, gap: 14 }}>
+                {/* 1. ITEMS EDITOR */}
+                <View style={{ borderWidth: 1, borderColor: '#E2E8F0', borderRadius: 12, padding: 12, gap: 9 }}>
+                  <Text style={{ fontSize: 13, fontWeight: '900', color: '#4a121a' }}>
+                    1. Invoice Items ({editItems.length})
+                  </Text>
+
+                  {editItems.map((it, idx) => (
+                    <View
+                      key={`${it.id || it.name}_${idx}`}
+                      style={{
+                        flexDirection: 'row',
+                        alignItems: 'center',
+                        gap: 8,
+                        borderWidth: 1,
+                        borderColor: '#E2E8F0',
+                        borderRadius: 9,
+                        padding: 8,
+                        backgroundColor: '#F8FAFC',
+                        flexWrap: 'wrap',
+                      }}
+                    >
+                      <Text style={{ flex: 1, minWidth: 150, fontSize: 12.5, fontWeight: '800', color: '#0F172A' }}>
+                        {it.name}
+                      </Text>
+
+                      {/* Qty Stepper */}
+                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+                        <TouchableOpacity
+                          onPress={() =>
+                            setEditItems((prev) =>
+                              prev.map((item, i) =>
+                                i === idx ? { ...item, qty: Math.max(1, Number(item.qty || 1) - 1) } : item
+                              )
+                            )
+                          }
+                          style={{
+                            width: 26,
+                            height: 26,
+                            borderRadius: 6,
+                            backgroundColor: '#FFFFFF',
+                            borderWidth: 1,
+                            borderColor: '#CBD5E1',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                          }}
+                        >
+                          <Ionicons name="remove" size={14} color="#334155" />
+                        </TouchableOpacity>
+                        <Text style={{ minWidth: 26, textAlign: 'center', fontWeight: '900', fontSize: 13, color: '#0F172A' }}>
+                          {it.qty}
+                        </Text>
+                        <TouchableOpacity
+                          onPress={() =>
+                            setEditItems((prev) =>
+                              prev.map((item, i) =>
+                                i === idx ? { ...item, qty: Number(item.qty || 1) + 1 } : item
+                              )
+                            )
+                          }
+                          style={{
+                            width: 26,
+                            height: 26,
+                            borderRadius: 6,
+                            backgroundColor: '#FFFFFF',
+                            borderWidth: 1,
+                            borderColor: '#CBD5E1',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                          }}
+                        >
+                          <Ionicons name="add" size={14} color="#334155" />
+                        </TouchableOpacity>
+                      </View>
+
+                      {/* Editable Price */}
+                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+                        <Text style={{ fontSize: 11, color: '#64748B', fontWeight: '700' }}>Rs.</Text>
+                        <TextInput
+                          style={{
+                            width: 72,
+                            borderWidth: 1,
+                            borderColor: '#CBD5E1',
+                            borderRadius: 7,
+                            paddingHorizontal: 7,
+                            paddingVertical: 4,
+                            fontSize: 12.5,
+                            fontWeight: '800',
+                            color: '#0F172A',
+                            backgroundColor: '#FFFFFF',
+                            textAlign: 'right',
+                          }}
+                          keyboardType="numeric"
+                          value={String(it.price ?? 0)}
+                          onChangeText={(txt) => {
+                            const num = Math.max(0, Number(txt.replace(/[^0-9.]/g, '')) || 0);
+                            setEditItems((prev) =>
+                              prev.map((item, i) => (i === idx ? { ...item, price: num } : item))
+                            );
+                          }}
+                        />
+                      </View>
+
+                      <Text style={{ minWidth: 74, textAlign: 'right', fontSize: 12.5, fontWeight: '900', color: '#4a121a' }}>
+                        Rs. {Math.round(Number(it.price || 0) * Number(it.qty || 1)).toLocaleString()}
+                      </Text>
+
+                      <TouchableOpacity
+                        onPress={() => setEditItems((prev) => prev.filter((_, i) => i !== idx))}
+                        style={{ padding: 5 }}
+                      >
+                        <Ionicons name="trash-outline" size={16} color="#DC2626" />
+                      </TouchableOpacity>
+                    </View>
+                  ))}
+
+                  {/* Quick Add Menu Item */}
+                  <View style={{ gap: 6, marginTop: 4 }}>
+                    <View
+                      style={{
+                        flexDirection: 'row',
+                        alignItems: 'center',
+                        gap: 6,
+                        borderWidth: 1,
+                        borderColor: '#CBD5E1',
+                        borderRadius: 9,
+                        paddingHorizontal: 10,
+                        backgroundColor: '#FFFFFF',
+                      }}
+                    >
+                      <Ionicons name="add-circle-outline" size={16} color="#059669" />
+                      <TextInput
+                        style={{ flex: 1, paddingVertical: 8, fontSize: 12.5, color: '#0F172A' }}
+                        value={editMenuSearch}
+                        onChangeText={setEditMenuSearch}
+                        placeholder="Add item from menu (type dish name)..."
+                        placeholderTextColor="#94A3B8"
+                      />
+                    </View>
+                    {editFilteredMenu.length > 0 && (
+                      <View
+                        style={{
+                          borderWidth: 1,
+                          borderColor: '#E2E8F0',
+                          borderRadius: 9,
+                          backgroundColor: '#FFFFFF',
+                          overflow: 'hidden',
+                        }}
+                      >
+                        {editFilteredMenu.map((m) => (
+                          <TouchableOpacity
+                            key={m.id}
+                            onPress={() => {
+                              setEditItems((prev) => [
+                                ...prev,
+                                {
+                                  id: `${m.id}_${Date.now()}`,
+                                  menuItemId: m.id,
+                                  name: m.name,
+                                  price: Number(m.price || 0),
+                                  qty: 1,
+                                  station: m.station || 'main',
+                                  completed: true,
+                                },
+                              ]);
+                              setEditMenuSearch('');
+                            }}
+                            style={{
+                              flexDirection: 'row',
+                              justifyContent: 'space-between',
+                              paddingHorizontal: 10,
+                              paddingVertical: 8,
+                              borderBottomWidth: 1,
+                              borderBottomColor: '#F1F5F9',
+                            }}
+                          >
+                            <Text style={{ fontSize: 12.5, fontWeight: '700', color: '#0F172A' }}>{m.name}</Text>
+                            <Text style={{ fontSize: 12.5, fontWeight: '900', color: '#047857' }}>
+                              + Rs. {Number(m.price || 0).toLocaleString()}
+                            </Text>
+                          </TouchableOpacity>
+                        ))}
+                      </View>
+                    )}
+                  </View>
+                </View>
+
+                {/* 2. CHARGES & PAYMENT */}
+                <View style={{ borderWidth: 1, borderColor: '#E2E8F0', borderRadius: 12, padding: 12, gap: 10 }}>
+                  <Text style={{ fontSize: 13, fontWeight: '900', color: '#4a121a' }}>
+                    2. Charges, Discount & Payment Method
+                  </Text>
+                  <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+                    {[
+                      { label: 'Discount (Rs.)', val: editDiscount, set: setEditDiscount },
+                      { label: 'Tax / GST (Rs.)', val: editTax, set: setEditTax },
+                      { label: 'Service Charge', val: editServiceCharge, set: setEditServiceCharge },
+                      { label: 'Extra Charge', val: editExtraCharge, set: setEditExtraCharge },
+                    ].map((f) => (
+                      <View key={f.label} style={{ flex: 1, minWidth: 140, gap: 4 }}>
+                        <Text style={{ fontSize: 11, fontWeight: '800', color: '#475569' }}>{f.label}</Text>
+                        <TextInput
+                          style={{
+                            borderWidth: 1,
+                            borderColor: '#CBD5E1',
+                            borderRadius: 8,
+                            paddingHorizontal: 10,
+                            paddingVertical: 7,
+                            fontSize: 13,
+                            fontWeight: '800',
+                            color: '#0F172A',
+                            backgroundColor: '#F8FAFC',
+                          }}
+                          keyboardType="numeric"
+                          value={f.val}
+                          onChangeText={(t) => f.set(t.replace(/[^0-9.]/g, ''))}
+                        />
+                      </View>
+                    ))}
+                  </View>
+
+                  <View style={{ gap: 5 }}>
+                    <Text style={{ fontSize: 11, fontWeight: '800', color: '#475569' }}>Payment Method</Text>
+                    <View style={{ flexDirection: 'row', gap: 8 }}>
+                      {(['cash', 'card', 'online'] as const).map((pm) => {
+                        const active = editPayMode === pm;
+                        return (
+                          <TouchableOpacity
+                            key={pm}
+                            onPress={() => setEditPayMode(pm)}
+                            style={{
+                              flex: 1,
+                              paddingVertical: 9,
+                              borderRadius: 9,
+                              alignItems: 'center',
+                              backgroundColor: active ? '#4a121a' : '#F8FAFC',
+                              borderWidth: 1.5,
+                              borderColor: active ? '#D4AF37' : '#CBD5E1',
+                            }}
+                          >
+                            <Text style={{ fontSize: 12, fontWeight: '900', color: active ? '#F3D179' : '#334155', textTransform: 'uppercase' }}>
+                              {pm}
+                            </Text>
+                          </TouchableOpacity>
+                        );
+                      })}
+                    </View>
+                  </View>
+
+                  {/* Live Totals Bar */}
+                  <View
+                    style={{
+                      backgroundColor: '#FDF2F4',
+                      borderWidth: 1,
+                      borderColor: '#FBCFE8',
+                      borderRadius: 10,
+                      padding: 11,
+                      flexDirection: 'row',
+                      justifyContent: 'space-between',
+                      alignItems: 'center',
+                      flexWrap: 'wrap',
+                      gap: 8,
+                    }}
+                  >
+                    <Text style={{ fontSize: 12.5, fontWeight: '800', color: '#4a121a' }}>
+                      Subtotal: Rs. {Math.round(editComputedSubTotal).toLocaleString()}
+                    </Text>
+                    <Text style={{ fontSize: 16, fontWeight: '900', color: '#4a121a' }}>
+                      New Total: Rs. {editComputedTotal.toLocaleString()}
+                    </Text>
+                  </View>
+                </View>
+
+                {/* 3. METADATA & AUDIT REASON */}
+                <View style={{ borderWidth: 1, borderColor: '#E2E8F0', borderRadius: 12, padding: 12, gap: 10 }}>
+                  <Text style={{ fontSize: 13, fontWeight: '900', color: '#4a121a' }}>
+                    3. Order Details & Edit Audit Reason
+                  </Text>
+                  <View style={{ flexDirection: 'row', gap: 8 }}>
+                    {(['dine-in', 'takeaway', 'delivery'] as const).map((ot) => {
+                      const active = editOrderType === ot;
+                      return (
+                        <TouchableOpacity
+                          key={ot}
+                          onPress={() => setEditOrderType(ot)}
+                          style={{
+                            flex: 1,
+                            paddingVertical: 7,
+                            borderRadius: 8,
+                            alignItems: 'center',
+                            backgroundColor: active ? '#4a121a' : '#F8FAFC',
+                            borderWidth: 1,
+                            borderColor: active ? '#4a121a' : '#CBD5E1',
+                          }}
+                        >
+                          <Text style={{ fontSize: 11.5, fontWeight: '800', color: active ? '#FFFFFF' : '#475569', textTransform: 'uppercase' }}>
+                            {ot}
+                          </Text>
+                        </TouchableOpacity>
+                      );
+                    })}
+                  </View>
+
+                  <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+                    <View style={{ flex: 1, minWidth: 150, gap: 4 }}>
+                      <Text style={{ fontSize: 11, fontWeight: '800', color: '#475569' }}>Table Name</Text>
+                      <TextInput
+                        style={{ borderWidth: 1, borderColor: '#CBD5E1', borderRadius: 8, paddingHorizontal: 10, paddingVertical: 7, fontSize: 12.5, color: '#0F172A' }}
+                        value={editTableName}
+                        onChangeText={setEditTableName}
+                        placeholder="e.g. F-02"
+                      />
+                    </View>
+                    <View style={{ flex: 1, minWidth: 150, gap: 4 }}>
+                      <Text style={{ fontSize: 11, fontWeight: '800', color: '#475569' }}>Cashier</Text>
+                      <TextInput
+                        style={{ borderWidth: 1, borderColor: '#CBD5E1', borderRadius: 8, paddingHorizontal: 10, paddingVertical: 7, fontSize: 12.5, color: '#0F172A' }}
+                        value={editCashier}
+                        onChangeText={setEditCashier}
+                        placeholder="Cashier name"
+                      />
+                    </View>
+                    <View style={{ flex: 1, minWidth: 150, gap: 4 }}>
+                      <Text style={{ fontSize: 11, fontWeight: '800', color: '#475569' }}>Server / Order Taker</Text>
+                      <TextInput
+                        style={{ borderWidth: 1, borderColor: '#CBD5E1', borderRadius: 8, paddingHorizontal: 10, paddingVertical: 7, fontSize: 12.5, color: '#0F172A' }}
+                        value={editServer}
+                        onChangeText={setEditServer}
+                        placeholder="Waiter / Staff"
+                      />
+                    </View>
+                  </View>
+
+                  <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+                    <View style={{ flex: 1, minWidth: 150, gap: 4 }}>
+                      <Text style={{ fontSize: 11, fontWeight: '800', color: '#475569' }}>Customer Name</Text>
+                      <TextInput
+                        style={{ borderWidth: 1, borderColor: '#CBD5E1', borderRadius: 8, paddingHorizontal: 10, paddingVertical: 7, fontSize: 12.5, color: '#0F172A' }}
+                        value={editCustomerName}
+                        onChangeText={setEditCustomerName}
+                        placeholder="Optional"
+                      />
+                    </View>
+                    <View style={{ flex: 1, minWidth: 150, gap: 4 }}>
+                      <Text style={{ fontSize: 11, fontWeight: '800', color: '#475569' }}>Customer Phone</Text>
+                      <TextInput
+                        style={{ borderWidth: 1, borderColor: '#CBD5E1', borderRadius: 8, paddingHorizontal: 10, paddingVertical: 7, fontSize: 12.5, color: '#0F172A' }}
+                        value={editCustomerPhone}
+                        onChangeText={setEditCustomerPhone}
+                        placeholder="Optional"
+                      />
+                    </View>
+                  </View>
+
+                  <View style={{ gap: 4 }}>
+                    <Text style={{ fontSize: 11, fontWeight: '800', color: '#475569' }}>Extra Charge Reason / Notes</Text>
+                    <TextInput
+                      style={{ borderWidth: 1, borderColor: '#CBD5E1', borderRadius: 8, paddingHorizontal: 10, paddingVertical: 7, fontSize: 12.5, color: '#0F172A' }}
+                      value={editNotes}
+                      onChangeText={setEditNotes}
+                      placeholder="Optional invoice notes"
+                    />
+                  </View>
+
+                  <View style={{ gap: 4 }}>
+                    <Text style={{ fontSize: 11, fontWeight: '800', color: '#B45309' }}>Edit Reason (Saved in Audit Trail)</Text>
+                    <TextInput
+                      style={{ borderWidth: 1.5, borderColor: '#F59E0B', borderRadius: 8, paddingHorizontal: 10, paddingVertical: 7, fontSize: 12.5, color: '#0F172A', backgroundColor: '#FFFBEB' }}
+                      value={editReason}
+                      onChangeText={setEditReason}
+                      placeholder="e.g. Discount adjusted / Payment mode changed from Cash to Online"
+                    />
+                  </View>
+                </View>
+
+                {/* Existing Edit Audit History (if previously edited) */}
+                {Array.isArray(editingInvoice.editHistory) && editingInvoice.editHistory.length > 0 && (
+                  <View style={{ borderWidth: 1, borderColor: '#FDE68A', backgroundColor: '#FFFBEB', borderRadius: 10, padding: 10, gap: 4 }}>
+                    <Text style={{ fontSize: 11.5, fontWeight: '900', color: '#92400E' }}>
+                      Previous Edit History ({editingInvoice.editHistory.length})
+                    </Text>
+                    {editingInvoice.editHistory.map((h, i) => (
+                      <Text key={i} style={{ fontSize: 11, color: '#78350F' }}>
+                        • {formatDateTime(h.editedAt)} — {h.editedBy}: Rs. {Math.round(h.prevTotal).toLocaleString()} → Rs. {Math.round(h.nextTotal).toLocaleString()}
+                        {h.reason ? ` (${h.reason})` : ''}
+                      </Text>
+                    ))}
+                  </View>
+                )}
+              </ScrollView>
+
+              {/* Footer Buttons */}
+              <View
+                style={{
+                  flexDirection: 'row',
+                  gap: 10,
+                  padding: 14,
+                  borderTopWidth: 1,
+                  borderTopColor: '#E2E8F0',
+                  backgroundColor: '#F8FAFC',
+                }}
+              >
+                <TouchableOpacity
+                  onPress={() => setEditingInvoice(null)}
+                  style={{
+                    flex: 1,
+                    paddingVertical: 11,
+                    borderRadius: 10,
+                    borderWidth: 1,
+                    borderColor: '#CBD5E1',
+                    backgroundColor: '#FFFFFF',
+                    alignItems: 'center',
+                  }}
+                >
+                  <Text style={{ fontSize: 13, fontWeight: '800', color: '#475569' }}>Cancel</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  onPress={handleSaveEditedInvoice}
+                  style={{
+                    flex: 1.6,
+                    paddingVertical: 11,
+                    borderRadius: 10,
+                    backgroundColor: '#15803D',
+                    alignItems: 'center',
+                    flexDirection: 'row',
+                    justifyContent: 'center',
+                    gap: 6,
+                  }}
+                >
+                  <Ionicons name="checkmark-circle" size={18} color="#FFFFFF" />
+                  <Text style={{ fontSize: 13.5, fontWeight: '900', color: '#FFFFFF' }}>
+                    Save Invoice Changes
+                  </Text>
+                </TouchableOpacity>
+              </View>
+            </View>
+          )}
         </View>
       </Modal>
     </View>

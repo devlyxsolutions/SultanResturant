@@ -36,9 +36,11 @@ import {
   buildFullShiftDetailedReport,
   buildFullShiftReportPrintHtml,
   computeCashierWiseShiftReport,
+  downloadHtmlAsPdf,
   getStaffAssignedFloors,
   getTotalShiftOpeningFloat,
   hasCashierOpenedDrawerInShift,
+  printHtmlDocument,
 } from '../utils/shiftReportHelpers';
 
 const REGISTER_OPTIONS = [
@@ -86,6 +88,8 @@ export default function ShiftManagementScreen() {
   const [fullReportShift, setFullReportShift] = useState<ShiftRecord | null>(null);
   const [fullReportTab, setFullReportTab] = useState<'overview' | 'invoices' | 'dishes' | 'kitchen'>('overview');
   const [fullReportSearch, setFullReportSearch] = useState('');
+  const [isSavingShiftPdf, setIsSavingShiftPdf] = useState(false);
+  const [shiftPdfToast, setShiftPdfToast] = useState<string | null>(null);
 
   const shifts = useShiftStore((s) => s.shifts) || [];
   const activeShiftId = useShiftStore((s) => s.activeShiftId);
@@ -337,33 +341,24 @@ export default function ShiftManagementScreen() {
 
   const handlePrintFullShiftReport = () => {
     if (!fullShiftReport) return;
-    if (Platform.OS === 'web' && typeof window !== 'undefined') {
+    const html = buildFullShiftReportPrintHtml(fullShiftReport);
+    const res = printHtmlDocument(html, 'shift-full-report-print-frame');
+    if (!res.ok) {
+      Alert.alert('Print Full Shift Report', res.message);
+    }
+  };
+
+  const handleDownloadShiftPdf = async () => {
+    if (!fullShiftReport || isSavingShiftPdf) return;
+    setIsSavingShiftPdf(true);
+    try {
       const html = buildFullShiftReportPrintHtml(fullShiftReport);
-      const old = document.getElementById('shift-full-report-print-frame');
-      if (old) old.remove();
-      const iframe = document.createElement('iframe');
-      iframe.id = 'shift-full-report-print-frame';
-      iframe.style.position = 'fixed';
-      iframe.style.top = '-9999px';
-      iframe.style.left = '-9999px';
-      iframe.style.width = '210mm';
-      iframe.style.height = '297mm';
-      document.body.appendChild(iframe);
-      const doc = iframe.contentWindow?.document;
-      if (doc) {
-        doc.open();
-        doc.write(html);
-        doc.close();
-        setTimeout(() => {
-          iframe.contentWindow?.focus();
-          iframe.contentWindow?.print();
-        }, 220);
-      }
-    } else {
-      Alert.alert(
-        'Print Full Shift Report',
-        'A4 PDF/Print is supported on the desktop web POS terminal.'
-      );
+      const fname = `Sultan_Shift_Report_${fullShiftReport.shift.id}_${new Date().toISOString().slice(0, 10)}`;
+      const res = await downloadHtmlAsPdf(html, fname);
+      setShiftPdfToast(res.message);
+      setTimeout(() => setShiftPdfToast((prev) => (prev === res.message ? null : prev)), 4500);
+    } finally {
+      setIsSavingShiftPdf(false);
     }
   };
 
@@ -2093,13 +2088,34 @@ export default function ShiftManagementScreen() {
 
                 <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
                   <TouchableOpacity
+                    onPress={() => void handleDownloadShiftPdf()}
+                    disabled={isSavingShiftPdf}
+                    style={{
+                      flexDirection: 'row',
+                      alignItems: 'center',
+                      gap: 6,
+                      backgroundColor: '#10B981',
+                      paddingHorizontal: 12,
+                      paddingVertical: 8,
+                      borderRadius: 9,
+                      opacity: isSavingShiftPdf ? 0.65 : 1,
+                    }}
+                    activeOpacity={0.85}
+                  >
+                    <Ionicons name="download" size={15} color="#FFFFFF" />
+                    <Text style={{ color: '#FFFFFF', fontSize: 12, fontWeight: '900' }}>
+                      {isSavingShiftPdf ? 'Saving PDF...' : 'Save PDF'}
+                    </Text>
+                  </TouchableOpacity>
+
+                  <TouchableOpacity
                     onPress={handlePrintFullShiftReport}
                     style={{
                       flexDirection: 'row',
                       alignItems: 'center',
                       gap: 6,
                       backgroundColor: '#D5A943',
-                      paddingHorizontal: 12,
+                      paddingHorizontal: 11,
                       paddingVertical: 8,
                       borderRadius: 9,
                     }}
@@ -2107,7 +2123,7 @@ export default function ShiftManagementScreen() {
                   >
                     <Ionicons name="print" size={15} color="#24050A" />
                     <Text style={{ color: '#24050A', fontSize: 12, fontWeight: '900' }}>
-                      Print / Save A4 Report
+                      Print A4
                     </Text>
                   </TouchableOpacity>
 
@@ -2151,6 +2167,25 @@ export default function ShiftManagementScreen() {
               </View>
 
               {/* SECTION TABS */}
+              {shiftPdfToast && (
+                <View
+                  style={{
+                    backgroundColor: '#ECFDF5',
+                    borderBottomWidth: 1,
+                    borderBottomColor: '#A7F3D0',
+                    paddingHorizontal: 16,
+                    paddingVertical: 8,
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    gap: 8,
+                  }}
+                >
+                  <Ionicons name="checkmark-circle" size={16} color="#059669" />
+                  <Text style={{ color: '#065F46', fontSize: 12, fontWeight: '800', flex: 1 }}>
+                    {shiftPdfToast}
+                  </Text>
+                </View>
+              )}
               <View
                 style={{
                   flexDirection: 'row',
