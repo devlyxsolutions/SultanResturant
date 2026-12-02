@@ -12,6 +12,7 @@ import SystemLogHost from '../components/SystemLogHost';
 import WaiterNotificationHost from '../components/WaiterNotificationHost';
 import { initCallListener } from '../services/headlessCallService';
 import { initSyncService } from '../services/syncService';
+import { useAuthStore } from '../store/authStore';
 import { useSettingsStore } from '../store/settingsStore';
 
 // Ignore benign web font loading timeouts and offline firestore notices in Expo LogBox
@@ -170,6 +171,10 @@ class AppErrorBoundary extends React.Component<
 
 export default function RootLayout() {
   const enableSystemNotifications = useSettingsStore((s) => s.settings?.enableSystemNotifications === true);
+  const authRole = useAuthStore((s) => s.user?.role);
+  const isNativeWaiterTablet =
+    Platform.OS !== 'web' &&
+    String(authRole || '').toLowerCase() === 'waiter';
 
   useEffect(() => {
     // Safely warm-up vector icons on web without throwing unhandled rejections
@@ -434,22 +439,18 @@ export default function RootLayout() {
         </View>
       </AppErrorBoundary>
 
-      {/* Live stock / kitchen handover alarms for admin, manager and kitchen roles (paused while enableSystemNotifications is false) */}
-      {enableSystemNotifications && <StockAlarmHost />}
-      {/* Live incoming caller ID popup & quick order routing */}
-      <IncomingCallHost />
-      {/* Universal Food Ready & Bill Paid Notification Host for Order Takers */}
+      {/* Non-waiter background hosts skipped on Android Order Taker tablets for ultra-light zero-hang performance */}
+      {!isNativeWaiterTablet && enableSystemNotifications && <StockAlarmHost />}
+      {!isNativeWaiterTablet && <IncomingCallHost />}
+      {/* Universal Food Ready Notification Host for Order Takers */}
       <WaiterNotificationHost />
-      {/* Live Cashier & Management Alerts for Table Moves (with Note) & Cancelled Punched Orders */}
-      <CashierOpsNotificationHost />
-      {/* Floor Manager Urgent Digital Menu Order Repeating Notification Host */}
-      <FloorManagerNotificationHost />
+      {!isNativeWaiterTablet && <CashierOpsNotificationHost />}
+      {!isNativeWaiterTablet && <FloorManagerNotificationHost />}
       {/* Multi-Device Security & Concurrent Session Kick Host */}
       <SessionSecurityHost />
-      {/* Central Auto-Updater for 10 Android Tablets & 7 Windows PCs */}
+      {/* Central Auto-Updater for Android Tablets & Windows PCs */}
       <CentralUpdateHost />
-      {/* Universal Real-Time System Audit & Activity Logs Interceptor + Page Tracker */}
-      <SystemLogHost />
+      {!isNativeWaiterTablet && <SystemLogHost />}
     </>
   );
 }

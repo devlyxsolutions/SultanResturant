@@ -7041,7 +7041,7 @@ async function handleRequest(req, res) {
       const isAndroidClient = /android|okhttp|dalvik/i.test(ua);
       const clientWebVer = Number(url.searchParams.get('webVer') || '0');
       const targetWebVer = 80;
-      const targetApkVer = 45;
+      const targetApkVer = 46;
       const reportedApkVersion = !isAndroidClient && clientWebVer < targetWebVer ? targetWebVer : targetApkVer;
 
       res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });

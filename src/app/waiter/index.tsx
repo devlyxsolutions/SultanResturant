@@ -1,2492 +1,899 @@
 import { Ionicons } from '@expo/vector-icons';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useRouter } from 'expo-router';
-import { useEffect, useMemo, useState } from 'react';
+import React, { memo, useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  Alert,
+  ActivityIndicator,
   FlatList,
+  Modal,
   Platform,
   ScrollView,
   StyleSheet,
   Text,
   TextInput,
   TouchableOpacity,
-  useWindowDimensions,
   View,
+  useWindowDimensions,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import FullscreenButton from '../../components/FullscreenButton';
-import MoveTableModal from '../../components/MoveTableModal';
-import SeatingTypeIcon from '../../components/SeatingTypeIcon';
 import SyncStatusBadge from '../../components/SyncStatusBadge';
-import { BRAND as BRAND_PALETTE } from '../../constants/brand';
-import {
-  getFloorMeta,
-  getTableFloor,
-  getTableSeatingType,
-  SEATING_ZONE_TYPES,
-  SEATING_ZONES,
-  SeatingZoneType,
-  sortFloors,
-} from '../../constants/floors';
-import { broadcastImmediately, getActiveServerHttpUrl } from '../../services/syncService';
-import { useAuthStore, useRestaurantStore, useRolePermissions } from '../../store';
-import { Table, Ticket } from '../../store/restaurantStore';
-import { useSettingsStore } from '../../store/settingsStore';
+import { getTableFloor, sortFloors } from '../../constants/floors';
+import { forceSyncNow, getActiveServerHttpUrl } from '../../services/syncService';
+import { useAuthStore, useRestaurantStore } from '../../store';
+import type { Table } from '../../store/restaurantStore';
 import { useShiftStore } from '../../store/shiftStore';
-import {
-  doesOrderBelongToUser,
-  findActiveStaffMember,
-  isOrderTakerUser,
-  isTableOwnedByUser,
-} from '../../utils/orderTakerScope';
-import {
-  findTableReservation,
-  getReservationTableCount,
-  isGroupReservation,
-} from '../../utils/reservationHelpers';
+import { findActiveStaffMember } from '../../utils/orderTakerScope';
 
-const BRAND = BRAND_PALETTE.burgundy;
+const FLOOR_CHANGE_PRESETS = [
+  { id: 'floor_manager', label: 'Floor Manager ke kehne pe', short: 'Floor Manager', icon: 'person-circle-outline' as const },
+  { id: 'general_manager', label: 'G. Manager ke kehne pe', short: 'G. Manager', icon: 'briefcase-outline' as const },
+  { id: 'admin', label: 'Admin ke kehne pe', short: 'Admin', icon: 'shield-checkmark-outline' as const },
+  { id: 'owner', label: 'Owner ke kehne pe', short: 'Owner', icon: 'ribbon-outline' as const },
+];
 
-function playFoodReadyChime() {
-  if (Platform.OS === 'web' && typeof window !== 'undefined') {
-    try {
-      const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
-      if (AudioCtx) {
-        const ctx = new AudioCtx();
-        const now = ctx.currentTime;
-        const osc = ctx.createOscillator();
-        const gain = ctx.createGain();
-        osc.type = 'triangle';
-        osc.frequency.setValueAtTime(523.25, now);
-        osc.frequency.setValueAtTime(659.25, now + 0.12);
-        osc.frequency.setValueAtTime(783.99, now + 0.24);
-        gain.gain.setValueAtTime(0.35, now);
-        gain.gain.exponentialRampToValueAtTime(0.01, now + 0.55);
-        osc.connect(gain);
-        gain.connect(ctx.destination);
-        osc.start(now);
-        osc.stop(now + 0.55);
-      }
-    } catch (_) { }
-  }
+type MinimalStatusFilter = 'all' | 'available' | 'occupied';
+
+interface TableCardItem {
+  table: Table;
+  isOccupied: boolean;
+  isBilled: boolean;
+  billAmount: number;
+  itemsCount: number;
 }
+
+const CleanTableCard = memo(function CleanTableCard({
+  item,
+  onPress,
+}: {
+  item: TableCardItem;
+  onPress: (tableId: string) => void;
+}) {
+  const { table, isOccupied, isBilled, billAmount, itemsCount } = item;
+
+  const accentColor = isBilled ? '#D97706' : isOccupied ? '#52171B' : '#059669';
+  const cardBg = isBilled ? '#FFFBEB' : isOccupied ? '#FDF2F4' : '#FFFFFF';
+  const borderColor = isBilled ? '#F59E0B' : isOccupied ? '#E9A8B3' : '#BBF7D0';
+  const badgeBg = isBilled ? '#FEF3C7' : isOccupied ? '#FCE7EB' : '#DCFCE7';
+  const badgeTextColor = isBilled ? '#B45309' : isOccupied ? '#7F1D1D' : '#166534';
+  const statusLabel = isBilled ? 'Bill Ready' : isOccupied ? 'Occupied' : 'Available';
+
+  return (
+    <TouchableOpacity
+      style={[styles.tableCard, { backgroundColor: cardBg, borderColor }]}
+      onPress={() => onPress(table.id)}
+      activeOpacity={0.78}
+    >
+      <View style={[styles.tableCardAccent, { backgroundColor: accentColor }]} />
+
+      <View style={styles.tableCardBody}>
+        <Text style={styles.tableNameText} numberOfLines={1}>
+          {table.name}
+        </Text>
+
+        <View style={[styles.statusPill, { backgroundColor: badgeBg }]}>
+          <View style={[styles.statusDot, { backgroundColor: accentColor }]} />
+          <Text style={[styles.statusPillText, { color: badgeTextColor }]}>{statusLabel}</Text>
+        </View>
+
+        {isOccupied || isBilled ? (
+          <View style={styles.billReadOnlyBox}>
+            <Text style={styles.billReadOnlyAmount} numberOfLines={1}>
+              Rs. {Math.round(billAmount).toLocaleString()}
+            </Text>
+            {itemsCount > 0 && (
+              <Text style={styles.billReadOnlyItems}>
+                {itemsCount} {itemsCount === 1 ? 'item' : 'items'}
+              </Text>
+            )}
+          </View>
+        ) : (
+          <Text style={styles.tapToOrderText}>Tap to Order</Text>
+        )}
+      </View>
+    </TouchableOpacity>
+  );
+});
 
 export default function OrderTakerScreen() {
   const router = useRouter();
   const { width } = useWindowDimensions();
-  const isMobile = width < 600;
-  const columns = width < 520 ? 1 : width < 860 ? 2 : width < 1250 ? 3 : 4;
+  const numColumns = width < 480 ? 2 : width < 760 ? 3 : width < 1080 ? 4 : 5;
 
-  // Stores
-  const tables = useRestaurantStore((state) => state.tables) || [];
-  const tickets = useRestaurantStore((state) => state.tickets) || [];
-  const reservations = useRestaurantStore((state) => state.reservations) || [];
-  const staff = useRestaurantStore((state) => state.staff) || [];
-  const dynamicFloors = useRestaurantStore((state) => state.floors) || [];
-  const settleBill = useRestaurantStore((state) => state.settleBill);
-  const serveTableTickets = useRestaurantStore((state) => state.serveTableTickets);
-  const transferTable = useRestaurantStore((state) => state.transferTable);
-  const lastBillPaidAlert = useRestaurantStore((state) => state.lastBillPaidAlert);
-  const clearBillPaidAlert = useRestaurantStore((state) => state.clearBillPaidAlert);
-  const lastFoodReadyAlert = useRestaurantStore((state) => state.lastFoodReadyAlert);
-  const foodReadyAlerts = useRestaurantStore((state) => state.foodReadyAlerts) || [];
-  const clearFoodReadyAlert = useRestaurantStore((state) => state.clearFoodReadyAlert);
-  const operationalDayStartAt = useRestaurantStore((state) => state.operationalDayStartAt) || 0;
+  // Lightweight targeted store subscriptions
+  const tables = useRestaurantStore((s) => s.tables);
+  const tickets = useRestaurantStore((s) => s.tickets);
+  const staff = useRestaurantStore((s) => s.staff);
+  const dynamicFloors = useRestaurantStore((s) => s.floors);
+  const operationalDayStartAt = useRestaurantStore((s) => s.operationalDayStartAt) || 0;
+  const activeShiftId = useShiftStore((s) => s.activeShiftId);
+  const shifts = useShiftStore((s) => s.shifts);
+  const user = useAuthStore((s) => s.user);
 
-  const user = useAuthStore((state) => state.user);
-  const systemSettings = useSettingsStore((state) => state.settings);
-  const { can } = useRolePermissions();
-  const canMoveTable = true;
-  const [movingSourceTable, setMovingSourceTable] = useState<Table | null>(null);
+  const currentStaff = useMemo(() => findActiveStaffMember(user, staff || []), [user, staff]);
+  const staffDisplayName = currentStaff?.name || user?.name || 'Order Taker';
+  const staffStorageKey = currentStaff?.id || user?.staffId || user?.username || user?.id || 'waiter';
 
-  // 1. Reactively lookup active staff member so floor assignment changes by Admin reflect immediately
-  const currentStaff = findActiveStaffMember(user, staff);
+  // Active shift record & scope key (changes whenever a new shift starts!)
+  const activeShift = useMemo(
+    () => (shifts || []).find((sh) => sh && sh.id === activeShiftId && sh.status === 'open') || null,
+    [shifts, activeShiftId]
+  );
 
-  // Strict per-Order-Taker scoping: Order Takers ONLY see their own placed orders & KDS status alerts
-  const isOrderTaker = useMemo(() => isOrderTakerUser(user, currentStaff), [user, currentStaff]);
+  const todayKey = useMemo(() => {
+    const d = new Date();
+    return `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`;
+  }, []);
 
-  // Scoped tickets: for Order Takers, strictly ONLY tickets they personally placed since current operational day start
-  const scopedTickets = useMemo(() => {
-    const activeDayTickets = operationalDayStartAt > 0
-      ? tickets.filter((t) => !t || Number(t.timePlaced || 0) >= operationalDayStartAt)
-      : tickets;
-    if (!isOrderTaker) return activeDayTickets;
-    return activeDayTickets.filter((t) =>
-      doesOrderBelongToUser({ server: t.server, serverId: t.serverId }, user, staff)
-    );
-  }, [tickets, operationalDayStartAt, isOrderTaker, user, staff]);
+  const shiftScopeId = activeShiftId || (operationalDayStartAt ? `day_${operationalDayStartAt}` : `date_${todayKey}`);
+  const floorStorageKey = `@sultan_ot_shift_floor::${staffStorageKey}::${shiftScopeId}`;
 
-  // 2. Resolve assigned floors
-  const assignedZonesList: string[] =
-    currentStaff?.assignedZones && currentStaff.assignedZones.length > 0
-      ? currentStaff.assignedZones
-      : currentStaff?.assignedZone
-        ? [currentStaff.assignedZone]
-        : user?.assignedZones && user.assignedZones.length > 0
-          ? user.assignedZones
-          : user?.assignedZone
-            ? [user.assignedZone]
-            : ['All Floors'];
-
-  const isAllFloors =
-    systemSettings.enableWaiterFloorLock === false ||
-    assignedZonesList.includes('All Floors') ||
-    assignedZonesList.length === 0;
-
-  // System-wide available floors from store
-  const systemFloors = useMemo(() => {
-    const configured = (dynamicFloors || []).map((f) => f.name.trim()).filter(Boolean);
-    if (configured.length > 0) return configured;
-    const discovered = Array.from(new Set(tables.map((t) => getTableFloor(t)).filter(Boolean)));
+  // Available floors from store/tables
+  const allFloors = useMemo(() => {
+    const configured = (dynamicFloors || []).map((f) => String(f?.name || '').trim()).filter(Boolean);
+    if (configured.length > 0) return sortFloors(Array.from(new Set(configured)));
+    const discovered = Array.from(new Set((tables || []).map((t) => getTableFloor(t)).filter(Boolean)));
     return sortFloors(discovered);
   }, [dynamicFloors, tables]);
 
-  // Authorized floors for this specific Order Taker
-  const authorizedFloors: string[] = isAllFloors ? systemFloors : assignedZonesList;
-
-  // Active Floor Filter Tab
-  const [selectedFloor, setSelectedFloor] = useState<string>('All');
-  // Active Seating Zone Filter (All, Tables, Couches, Majlis Cabins)
-  const [seatingTypeFilter, setSeatingTypeFilter] = useState<'all' | SeatingZoneType>('all');
-  // Active Status Filter Tab (All, Free, Occupied, Food Ready, Billed, Reserved)
-  const [statusFilter, setStatusFilter] = useState<'all' | 'available' | 'occupied' | 'ready' | 'billed' | 'reserved'>('all');
-  // Search query
-  const [search, setSearch] = useState<string>('');
-  // Manual sync feedback state
-  const [isSyncing, setIsSyncing] = useState(false);
-
-  // Persisted set of dismissed bill paid alert keys so tapping X permanently hides only that specific alert occurrence
-  const [dismissedAlerts, setDismissedAlerts] = useState<string[]>([]);
-
-  useEffect(() => {
-    if (operationalDayStartAt > 0) {
-      setDismissedAlerts([]);
-      AsyncStorage.removeItem('@sultan_dismissed_bill_alerts').catch(() => { });
+  // Floor table counts for clear selection UI
+  const floorCounts = useMemo(() => {
+    const map: Record<string, { total: number; occupied: number }> = {};
+    for (const t of tables || []) {
+      if (!t) continue;
+      const fl = getTableFloor(t);
+      if (!map[fl]) map[fl] = { total: 0, occupied: 0 };
+      map[fl].total += 1;
+      if (t.status === 'occupied' || t.status === 'billed') map[fl].occupied += 1;
     }
-  }, [operationalDayStartAt]);
+    return map;
+  }, [tables]);
 
-  const handlePullFreshDaySync = async (isNewDayPress = false) => {
-    setIsSyncing(true);
+  // Selected floor for THIS shift
+  const [selectedFloor, setSelectedFloor] = useState<string>('');
+  const [floorHydratedKey, setFloorHydratedKey] = useState<string>('');
+  const [showShiftFloorModal, setShowShiftFloorModal] = useState(false);
+
+  // Floor Change Reason Modal
+  const [showChangeFloorModal, setShowChangeFloorModal] = useState(false);
+  const [changeTargetFloor, setChangeTargetFloor] = useState<string>('');
+  const [changeReasonPreset, setChangeReasonPreset] = useState<string>('');
+  const [changeReasonText, setChangeReasonText] = useState<string>('');
+  const [changeReasonError, setChangeReasonError] = useState<string>('');
+
+  // Minimal filters: ONLY All / Available / Occupied + simple table search
+  const [statusFilter, setStatusFilter] = useState<MinimalStatusFilter>('all');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [isRefreshing, setIsRefreshing] = useState(false);
+
+  // Hydrate selected floor per shift — if new shift started, automatically ask Order Taker to select floor!
+  useEffect(() => {
+    let cancelled = false;
+    AsyncStorage.getItem(floorStorageKey)
+      .then((saved) => {
+        if (cancelled) return;
+        const cleanSaved = String(saved || '').trim();
+        if (cleanSaved && (allFloors.length === 0 || allFloors.some((f) => f.toLowerCase() === cleanSaved.toLowerCase()))) {
+          const matched = allFloors.find((f) => f.toLowerCase() === cleanSaved.toLowerCase()) || cleanSaved;
+          setSelectedFloor(matched);
+          setShowShiftFloorModal(false);
+        } else {
+          setSelectedFloor('');
+          setShowShiftFloorModal(true);
+        }
+        setFloorHydratedKey(floorStorageKey);
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setSelectedFloor('');
+          setShowShiftFloorModal(true);
+          setFloorHydratedKey(floorStorageKey);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [floorStorageKey, allFloors]);
+
+  const handleSelectInitialShiftFloor = async (floorName: string) => {
+    setSelectedFloor(floorName);
+    setShowShiftFloorModal(false);
+    try {
+      await AsyncStorage.setItem(floorStorageKey, floorName);
+    } catch {}
+  };
+
+  const handleOpenChangeFloorModal = () => {
+    const otherFloor = allFloors.find((f) => f.toLowerCase() !== selectedFloor.toLowerCase()) || '';
+    setChangeTargetFloor(otherFloor);
+    setChangeReasonPreset('');
+    setChangeReasonText('');
+    setChangeReasonError('');
+    setShowChangeFloorModal(true);
+  };
+
+  const handleConfirmFloorChange = async () => {
+    if (!changeTargetFloor) {
+      setChangeReasonError('Pehle naya floor select karein.');
+      return;
+    }
+    const presetObj = FLOOR_CHANGE_PRESETS.find((p) => p.id === changeReasonPreset);
+    const customTxt = changeReasonText.trim();
+    if (!presetObj && !customTxt) {
+      setChangeReasonError('Floor change karne ki wajah select karein ya neeche likhein.');
+      return;
+    }
+
+    const combinedReason = [presetObj?.label || '', customTxt].filter(Boolean).join(' — ');
+    const previousFloor = selectedFloor || 'Unassigned';
+
+    setSelectedFloor(changeTargetFloor);
+    setShowChangeFloorModal(false);
+    try {
+      await AsyncStorage.setItem(floorStorageKey, changeTargetFloor);
+    } catch {}
+
+    // Fire-and-forget lightweight audit log to Master LAN Server (non-blocking)
     try {
       const base = getActiveServerHttpUrl().replace(/\/+$/, '');
       if (base) {
-        const res = await fetch(`${base}/api/sync?t=${Date.now()}`, { headers: { 'Cache-Control': 'no-cache' } });
-        if (res.ok) {
-          const remote = await res.json();
-          if (remote && typeof remote === 'object') {
-            useRestaurantStore.getState().syncFromServer(remote);
-            useShiftStore.getState().syncFromServer(remote);
-          }
-        }
-      }
-      if (isNewDayPress) {
-        setDismissedAlerts([]);
-        await AsyncStorage.removeItem('@sultan_dismissed_bill_alerts').catch(() => { });
-        const dayResetTs = useRestaurantStore.getState().operationalDayStartAt || Date.now();
-        useRestaurantStore.getState().startNewDayReset(dayResetTs);
-      }
-      broadcastImmediately();
-      if (isNewDayPress) {
-        const msg = 'Order Taker refreshed for New Day — sab tables aur orders server ke mutabiq clean ho gaye.';
-        if (Platform.OS === 'web') window.alert(msg);
-        else Alert.alert('New Day Synced', msg);
-      }
-    } catch { }
-    finally {
-      setTimeout(() => setIsSyncing(false), 500);
-    }
-  };
-
-  useEffect(() => {
-    AsyncStorage.getItem('@sultan_dismissed_bill_alerts')
-      .then((val) => {
-        if (val) {
-          try {
-            const parsed = JSON.parse(val);
-            if (Array.isArray(parsed)) {
-              // Sanitize: filter out legacy raw table names/ids (e.g. 'table 1', 'tbl-1') which permanently muted tables
-              // Clean alert keys contain timestamp underscores (e.g. 'bill_1_1729800000000' or '1729800000000')
-              const clean = parsed.filter(
-                (k) => typeof k === 'string' && (k.includes('_') || /^\d{10,}$/.test(k))
-              );
-              setDismissedAlerts(clean);
-              AsyncStorage.setItem('@sultan_dismissed_bill_alerts', JSON.stringify(clean.slice(-60))).catch(() => { });
-            }
-          } catch (e) { }
-        }
-      })
-      .catch(() => { });
-  }, []);
-
-  const handleDismissBillPaidAlert = async () => {
-    if (!lastBillPaidAlert) {
-      clearBillPaidAlert();
-      broadcastImmediately();
-      return;
-    }
-
-    const alertKey = lastBillPaidAlert.id || (lastBillPaidAlert.time ? `bill_${lastBillPaidAlert.tableId}_${lastBillPaidAlert.time}` : '');
-    const newDismissed = Array.from(new Set([...dismissedAlerts, alertKey].filter(Boolean)));
-    setDismissedAlerts(newDismissed);
-
-    try {
-      await AsyncStorage.setItem('@sultan_dismissed_bill_alerts', JSON.stringify(newDismissed.slice(-60)));
-    } catch (e) { }
-
-    clearBillPaidAlert(lastBillPaidAlert.id || lastBillPaidAlert.tableId);
-    clearBillPaidAlert();
-    broadcastImmediately();
-  };
-
-  const handleReleaseTable = async (tableId: string, tableName: string) => {
-    settleBill(tableId);
-    clearBillPaidAlert(tableId);
-    clearBillPaidAlert(tableName);
-    clearBillPaidAlert();
-
-    // Only dismiss the specific active alert occurrence if it matches this table, NEVER the raw table ID or name!
-    if (
-      lastBillPaidAlert &&
-      (lastBillPaidAlert.tableId === tableId ||
-        lastBillPaidAlert.tableName.trim().toLowerCase() === tableName.trim().toLowerCase())
-    ) {
-      const alertKey = lastBillPaidAlert.id || (lastBillPaidAlert.time ? `bill_${tableId}_${lastBillPaidAlert.time}` : '');
-      if (alertKey) {
-        const newDismissed = Array.from(new Set([...dismissedAlerts, alertKey].filter(Boolean)));
-        setDismissedAlerts(newDismissed);
-        try {
-          await AsyncStorage.setItem('@sultan_dismissed_bill_alerts', JSON.stringify(newDismissed.slice(-60)));
-        } catch (e) { }
-      }
-    }
-
-    broadcastImmediately();
-  };
-
-  // Determine if the bill-paid alert banner should actually be shown
-  // Order Takers ONLY receive KDS status notifications for their own orders — NEVER Bill Paid or other alerts
-  const shouldShowBillPaidAlert = useMemo(() => {
-    if (isOrderTaker) return false;
-    if (!lastBillPaidAlert) return false;
-
-    const alertKey = lastBillPaidAlert.id || (lastBillPaidAlert.time ? `bill_${lastBillPaidAlert.tableId}_${lastBillPaidAlert.time}` : '');
-    const timeKey = lastBillPaidAlert.time ? String(lastBillPaidAlert.time) : '';
-
-    // If this specific alert instance was dismissed by user, do not show
-    if (
-      (alertKey && dismissedAlerts.includes(alertKey)) ||
-      (timeKey && dismissedAlerts.includes(timeKey))
-    ) {
-      return false;
-    }
-
-    // If alert is older than 30 minutes, do not show
-    if (lastBillPaidAlert.time && Math.abs(Date.now() - lastBillPaidAlert.time) > 30 * 60 * 1000) {
-      return false;
-    }
-
-    // Critical check: table MUST still exist and its current status MUST be 'billed' or 'isPaid'!
-    const matchingTable = tables.find(
-      (t) =>
-        t.id === lastBillPaidAlert.tableId ||
-        t.name.trim().toLowerCase() === (lastBillPaidAlert.tableName || '').trim().toLowerCase()
-    );
-
-    if (!matchingTable || (matchingTable.status !== 'billed' && !matchingTable.isPaid)) {
-      return false;
-    }
-
-    // If order taker has assigned floors, only show if table is on an authorized floor
-    if (!isAllFloors) {
-      const tableFloor = getTableFloor(matchingTable);
-      if (!authorizedFloors.some((af) => af.toLowerCase() === tableFloor.toLowerCase())) {
-        return false;
-      }
-    }
-
-    return true;
-  }, [isOrderTaker, lastBillPaidAlert, dismissedAlerts, tables, isAllFloors, authorizedFloors]);
-
-  // Pick the latest KDS Status alert strictly belonging to THIS Order Taker (never another Order Taker's order!)
-  const activeKdsAlert = useMemo(() => {
-    const candidates = [
-      ...(lastFoodReadyAlert ? [lastFoodReadyAlert] : []),
-      ...foodReadyAlerts,
-    ].filter((a, idx, arr) => a && a.id && arr.findIndex((x) => x.id === a.id) === idx);
-
-    candidates.sort((a, b) => (b.time || 0) - (a.time || 0));
-    const nowMs = Date.now();
-
-    return (
-      candidates.find((alert) => {
-        if (alert.time && Math.abs(nowMs - alert.time) > 25 * 60 * 1000) return false;
-
-        if (isOrderTaker) {
-          if (doesOrderBelongToUser({ server: alert.server, serverId: alert.serverId }, user, staff)) {
-            return true;
-          }
-          const matchedTicket = scopedTickets.find((tk) => tk.id === alert.ticketId);
-          return Boolean(matchedTicket);
-        }
-
-        const isNonTable = alert.tableId === 'takeaway' || alert.tableId === 'delivery';
-        if (isNonTable) return true;
-        const matchingTable = tables.find(
-          (t) =>
-            t.id === alert.tableId ||
-            t.name.trim().toLowerCase() === (alert.tableName || '').trim().toLowerCase()
-        );
-        if (!matchingTable) return false;
-        if (!isAllFloors) {
-          const tableFloor = getTableFloor(matchingTable);
-          if (!authorizedFloors.some((af) => af.toLowerCase() === tableFloor.toLowerCase())) {
-            return false;
-          }
-        }
-        return true;
-      }) || null
-    );
-  }, [lastFoodReadyAlert, foodReadyAlerts, isOrderTaker, user, staff, scopedTickets, tables, isAllFloors, authorizedFloors]);
-
-  const shouldShowFoodReadyAlert = Boolean(activeKdsAlert);
-
-  // Audio chime when kitchen/juice bar updates KDS status on THIS user's order
-  useEffect(() => {
-    if (shouldShowFoodReadyAlert && activeKdsAlert) {
-      playFoodReadyChime();
-    }
-  }, [activeKdsAlert?.id, activeKdsAlert?.time]);
-
-  // Effective active floor
-  const activeFloor =
-    !isAllFloors && authorizedFloors.length === 1
-      ? authorizedFloors[0]
-      : selectedFloor !== 'All' && authorizedFloors.includes(selectedFloor)
-        ? selectedFloor
-        : 'All';
-
-  // 3. Scoped tables by Floor authorization, seating zone toggles & selected floor tab
-  // CRITICAL: Every Order Taker on an authorized floor MUST see ALL tables/majlis/couches on that floor
-  // (whether free or occupied by any staff member) so table counts (e.g. 16 on Rooftop) are always 100% identical across all devices!
-  const scopedByFloorTables = useMemo(() => {
-    return tables.filter((t) => {
-      const tType = getTableSeatingType(t);
-      if (tType === 'majlis' && systemSettings.enableMajlisSeating === false) return false;
-      if (tType === 'couches' && systemSettings.enableCouchSeating === false) return false;
-      const tableFloor = getTableFloor(t);
-      if (!isAllFloors && !authorizedFloors.some((af) => af.toLowerCase() === tableFloor.toLowerCase())) {
-        return false;
-      }
-      if (activeFloor !== 'All' && tableFloor.toLowerCase() !== activeFloor.toLowerCase()) {
-        return false;
-      }
-      return true;
-    });
-  }, [tables, isAllFloors, authorizedFloors, activeFloor, systemSettings.enableMajlisSeating, systemSettings.enableCouchSeating]);
-
-  // 4. Zone Breakdown Summary (how many Tables, Couches, Majlis Cabins on this floor)
-  const zoneSummary = useMemo(() => {
-    const tablesList = scopedByFloorTables.filter((t) => getTableSeatingType(t) === 'tables');
-    const couchesList = scopedByFloorTables.filter((t) => getTableSeatingType(t) === 'couches');
-    const majlisList = scopedByFloorTables.filter((t) => getTableSeatingType(t) === 'majlis');
-
-    return {
-      tables: {
-        count: tablesList.length,
-        seats: tablesList.reduce((s, t) => s + t.seats, 0),
-        available: tablesList.filter((t) => t.status === 'available').length,
-      },
-      couches: {
-        count: couchesList.length,
-        seats: couchesList.reduce((s, t) => s + t.seats, 0),
-        available: couchesList.filter((t) => t.status === 'available').length,
-      },
-      majlis: {
-        cabinsCount: majlisList.length,
-        sittingCapacity: majlisList.reduce((s, t) => s + t.seats, 0),
-        availableCabins: majlisList.filter((t) => t.status === 'available').length,
-      },
-    };
-  }, [scopedByFloorTables]);
-
-  const isTicketReadyForPickup = (t: Ticket) => {
-    if (t.status === 'served') return false;
-    if (t.status === 'ready') return true;
-    if (t.stationStatuses?.main === 'ready' || t.stationStatuses?.juice === 'ready') return true;
-    if (Array.isArray(t.items) && t.items.some((i) => i.itemStatus === 'ready')) return true;
-    return false;
-  };
-
-  // Status breakdown counts on this scoped floor
-  const statusCounts = useMemo(() => {
-    let free = 0;
-    let occupied = 0;
-    let ready = 0;
-    let billed = 0;
-    let reserved = 0;
-
-    scopedByFloorTables.forEach((table) => {
-      const tableTickets = tickets.filter((t) => t.tableId === table.id && t.status !== 'served');
-      const isFoodReady = tableTickets.some(isTicketReadyForPickup);
-      const isTableBilled = table.status === 'billed' || table.isPaid;
-      if (isFoodReady) ready++;
-      else if (isTableBilled) billed++;
-      else if (table.status === 'reserved') reserved++;
-      else if (table.status === 'occupied') occupied++;
-      else if (table.status === 'available') free++;
-    });
-
-    return { free, occupied, ready, billed, reserved };
-  }, [scopedByFloorTables, tickets]);
-
-  // 5. Final Visible Tables filtered by Seating Type, Status Tab & Search
-  const visibleTables = useMemo(() => {
-    return scopedByFloorTables.filter((t) => {
-      const tType = getTableSeatingType(t);
-      if (seatingTypeFilter !== 'all' && tType !== seatingTypeFilter) {
-        return false;
-      }
-      if (search.trim()) {
-        const q = search.trim().toLowerCase();
-        const res = findTableReservation(t, reservations);
-        const matchName = t.name.toLowerCase().includes(q);
-        const matchGuest = Boolean(res?.customerName?.toLowerCase().includes(q));
-        if (!matchName && !matchGuest) return false;
-      }
-      if (statusFilter !== 'all') {
-        const tableTickets = tickets.filter((tk) => tk.tableId === t.id && tk.status !== 'served');
-        const isFoodReady = tableTickets.some(isTicketReadyForPickup);
-        const isTableBilled = t.status === 'billed' || t.isPaid;
-        const isOccupied = t.status === 'occupied';
-
-        if (statusFilter === 'ready' && !isFoodReady) return false;
-        if (statusFilter === 'billed' && !isTableBilled) return false;
-        if (statusFilter === 'reserved' && t.status !== 'reserved') return false;
-        if (statusFilter === 'occupied' && (!isOccupied || isFoodReady || isTableBilled)) return false;
-        if (statusFilter === 'available' && t.status !== 'available') return false;
-      }
-      return true;
-    });
-  }, [scopedByFloorTables, seatingTypeFilter, statusFilter, search, tickets, reservations]);
-
-  // 6. Filter ready tickets strictly to THIS Order Taker's orders (or authorized floors for Admin/Manager)
-  const readyTickets = scopedTickets.filter((t) => {
-    if (!isTicketReadyForPickup(t)) return false;
-    if (isOrderTaker) return true;
-    const targetTable = tables.find((tab) => tab.id === t.tableId);
-    if (!targetTable) return true;
-    const tableFloor = getTableFloor(targetTable);
-    if (!isAllFloors && !authorizedFloors.some((af) => af.toLowerCase() === tableFloor.toLowerCase())) return false;
-    return true;
-  });
-
-  // Active KDS tickets for the "My Placed Orders (Live KDS Status)" tracker strip
-  const myActiveKdsTickets = useMemo(() => {
-    return scopedTickets
-      .filter((t) => !t.isSettled && t.status !== 'served')
-      .sort((a, b) => (b.timePlaced || 0) - (a.timePlaced || 0));
-  }, [scopedTickets]);
-
-  const handleTablePress = (id: string) => {
-    const tapped = tables.find((t) => t.id === id);
-    if (!tapped) {
-      router.push(`/waiter/order/${id}`);
-      return;
-    }
-    const res = findTableReservation(tapped, reservations, ['confirmed', 'seated']);
-    if (tapped.status === 'reserved' && res && res.status === 'confirmed') {
-      const msg = `${tapped.name} is RESERVED for ${res.customerName} (${res.guestsCount} Guests at ${res.timeSlot}${res.occasion ? ` • ${res.occasion}` : ''
-        }).\n\nPlease confirm with the Floor Manager before seating walk-in guests. Open order anyway?`;
-      if (Platform.OS === 'web') {
-        if (!window.confirm(msg)) return;
-      } else {
-        Alert.alert('Reserved Table Notice', msg, [
-          { text: 'Cancel', style: 'cancel' },
-          { text: 'Open Order', onPress: () => router.push(`/waiter/order/${tapped.mergedInto || id}`) },
-        ]);
-        return;
-      }
-    }
-    // Route secondary joined tables to their primary table so the group order stays unified
-    router.push(`/waiter/order/${tapped.mergedInto || id}`);
-  };
-
-  const renderTable = ({ item }: { item: typeof tables[0] }) => {
-    const isOccupied = item.status === 'occupied';
-    const isBilled = item.status === 'billed' || item.isPaid;
-    const isTempBilled = item.status === 'billed' && !item.isPaid;
-    const isReserved = item.status === 'reserved';
-    const tableRes = findTableReservation(item, reservations, ['confirmed', 'seated']);
-    const isGroupRes = isGroupReservation(tableRes);
-    const primaryGroupTable = item.mergedInto ? tables.find((t) => t.id === item.mergedInto) : undefined;
-
-    const tableTickets = tickets.filter((t) => t.tableId === item.id && t.status !== 'served');
-    const isFoodReady = tableTickets.some(isTicketReadyForPickup);
-    const isCooking = tableTickets.some((t) => (t.status === 'pending' || t.status === 'cooking') && !isFoodReady);
-    const roundCount = tableTickets.length;
-
-    const assignedServer =
-      item.server || (tableTickets.length > 0 ? tableTickets[tableTickets.length - 1].server : null);
-
-    const seatingType = getTableSeatingType(item);
-    const floorName = getTableFloor(item);
-    const floorMeta = getFloorMeta(floorName, dynamicFloors);
-    const zoneMeta = SEATING_ZONES[seatingType];
-
-    const isMajlis = seatingType === 'majlis';
-    const isCouch = seatingType === 'couches';
-
-    let statusColor = '#34C759'; // Available: Green
-    if (isFoodReady) statusColor = '#007AFF'; // Food Ready: Blue
-    else if (isBilled) statusColor = '#E67E22'; // Billed/Paid: Orange/Amber
-    else if (isOccupied) statusColor = '#D64541'; // Occupied: Red
-    else if (item.status === 'reserved') statusColor = '#7D3C98'; // Reserved: Purple
-
-    return (
-      <TouchableOpacity
-        style={[
-          styles.tableCard,
-          columns === 1 && { marginBottom: 10 },
-          isMajlis && styles.majlisTableCard,
-          isCouch && styles.couchTableCard,
-          isFoodReady && styles.tableCardFoodReady,
-          isBilled && styles.tableCardBilled,
-          isOccupied && !isFoodReady && !isBilled && styles.tableCardOccupied,
-        ]}
-        onPress={() => handleTablePress(item.id)}
-        activeOpacity={0.84}
-      >
-        {/* Zone Top Accent Stripe */}
-        <View
-          style={[
-            styles.cardAccentStripe,
-            { backgroundColor: isMajlis ? '#D5A943' : isCouch ? '#E65100' : isFoodReady ? '#007AFF' : statusColor },
-          ]}
-        />
-
-        {/* Card Header */}
-        <View style={styles.cardHeader}>
-          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, flex: 1 }}>
-            <View
-              style={[
-                styles.seatingIconBubble,
-                isMajlis
-                  ? styles.majlisIconBubble
-                  : isCouch
-                    ? styles.couchIconBubble
-                    : styles.tableIconBubble,
-              ]}
-            >
-              <SeatingTypeIcon type={seatingType} size={20} color={isMajlis ? '#D5A943' : zoneMeta.color} />
-            </View>
-            <View style={{ flex: 1 }}>
-              <Text style={styles.tableName} numberOfLines={1}>{item.name}</Text>
-              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5, marginTop: 3 }}>
-                <View
-                  style={[
-                    styles.zoneMiniTag,
-                    isMajlis && { backgroundColor: 'rgba(213, 169, 67, 0.15)', borderColor: '#D5A943' },
-                    isCouch && { backgroundColor: 'rgba(230, 81, 0, 0.12)', borderColor: '#E65100' },
-                  ]}
-                >
-                  <Text
-                    style={[
-                      styles.zoneTypeBadge,
-                      { color: isMajlis ? '#8A5D00' : zoneMeta.color },
-                    ]}
-                  >
-                    {isMajlis ? 'Majlis Cabin' : isCouch ? 'Sofa Lounge' : 'Dining Table'}
-                  </Text>
-                </View>
-                <Text style={styles.dot}>•</Text>
-                <Ionicons name={floorMeta.icon || 'business-outline'} size={11} color={floorMeta.color || '#8E8E93'} />
-                <Text style={[styles.floorTagText, { color: floorMeta.color || '#8E8E93' }]} numberOfLines={1}>
-                  {floorName}
-                </Text>
-              </View>
-            </View>
-          </View>
-
-          {/* Status Indicator Pill with glowing dot */}
-          <View
-            style={[
-              styles.statusIndicator,
+        fetch(`${base}/api/system-logs/batch`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            logs: [
               {
-                backgroundColor:
-                  statusColor === '#34C759'
-                    ? '#E8F8EE'
-                    : statusColor === '#007AFF'
-                      ? '#E8F2FF'
-                      : statusColor === '#E67E22'
-                        ? '#FEF5E7'
-                        : statusColor === '#7D3C98'
-                          ? '#F3E8FF'
-                          : '#FDEDEC',
-                borderColor: statusColor + '55',
+                id: `flchg_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+                timestamp: Date.now(),
+                category: 'STAFF',
+                action: 'WAITER_FLOOR_CHANGE',
+                actorName: staffDisplayName,
+                actorRole: user?.role || 'waiter',
+                summary: `${staffDisplayName} changed floor: ${previousFloor} -> ${changeTargetFloor} (${combinedReason})`,
+                details: {
+                  shiftId: shiftScopeId,
+                  fromFloor: previousFloor,
+                  toFloor: changeTargetFloor,
+                  requestedBy: presetObj?.short || 'Custom',
+                  reason: combinedReason,
+                },
               },
-            ]}
-          >
-            <View style={[styles.statusDot, { backgroundColor: statusColor }]} />
-            <Text style={[styles.statusIndicatorText, { color: statusColor }]}>
-              {isFoodReady
-                ? 'READY'
-                : isTempBilled
-                  ? 'TEMP BILL'
-                  : isBilled
-                    ? 'BILLED'
-                    : isReserved && isGroupRes
-                      ? `GROUP ${tableRes?.guestsCount}G`
-                      : item.status.toUpperCase()}
-            </Text>
-          </View>
-        </View>
-
-        {/* Card Body */}
-        <View style={styles.cardBody}>
-          {/* Capacity and Guest Tag */}
-          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-            <View style={[styles.capacityRow, isMajlis && styles.majlisCapacityRow]}>
-              <Ionicons name="people" size={13} color={isMajlis ? '#4a121a' : '#555'} />
-              <Text style={[styles.capacityText, isMajlis && { color: '#4a121a', fontWeight: '800' }]}>
-                {isMajlis
-                  ? `Capacity: ${item.seats} Guests (Family Cabin)`
-                  : isCouch
-                    ? `Seating: ${item.seats} Guests (Lounge)`
-                    : `Seating: ${item.seats} Guests`}
-              </Text>
-            </View>
-
-            {(isOccupied || isBilled) && item.occupiedSince ? (
-              <View style={styles.seatedTimerPill}>
-                <Ionicons name="time-outline" size={11} color="#C0392B" style={{ marginRight: 3 }} />
-                <Text style={styles.seatedTimerText}>
-                  {Math.max(1, Math.floor((Date.now() - item.occupiedSince) / 60000))}m seated
-                </Text>
-              </View>
-            ) : null}
-          </View>
-
-          {/* Status Pill and Server Assigned (No Prices for Order Taker) */}
-          <View style={styles.billServerRow}>
-            {isReserved && tableRes ? (
-              <View style={[styles.freeNoticePill, { backgroundColor: '#F3E8FF', flex: 1 }]}>
-                <Ionicons name="calendar" size={12} color="#6D28D9" />
-                <Text style={[styles.freeNoticeText, { color: '#5B21B6', fontWeight: '800' }]} numberOfLines={1}>
-                  {tableRes.customerName} • {tableRes.guestsCount}G • {tableRes.timeSlot}
-                  {primaryGroupTable
-                    ? ` (Joined ${primaryGroupTable.name})`
-                    : getReservationTableCount(tableRes) > 1
-                      ? ` (${getReservationTableCount(tableRes)} units)`
-                      : ''}
-                </Text>
-              </View>
-            ) : item.status === 'occupied' || item.status === 'billed' ? (
-              <View style={[styles.freeNoticePill, { backgroundColor: 'rgba(217, 119, 6, 0.12)' }]}>
-                <Ionicons name="restaurant" size={12} color="#D97706" />
-                <Text style={[styles.freeNoticeText, { color: '#D97706', fontWeight: '800' }]}>
-                  {primaryGroupTable
-                    ? `Joined with ${primaryGroupTable.name}`
-                    : item.status === 'billed'
-                      ? 'Bill Requested'
-                      : tableRes && isGroupRes
-                        ? `Seated Group (${tableRes.guestsCount}G)`
-                        : 'Active Order'}
-                </Text>
-              </View>
-            ) : (
-              <View style={[styles.freeNoticePill, { backgroundColor: statusColor + '12' }]}>
-                <Ionicons
-                  name={item.status === 'available' ? 'sparkles' : 'time-outline'}
-                  size={12}
-                  color={statusColor}
-                />
-                <Text style={[styles.freeNoticeText, { color: statusColor }]}>
-                  Ready for Seating
-                </Text>
-              </View>
-            )}
-
-            {assignedServer && (isOccupied || isBilled) && (
-              <View style={styles.waiterBadge}>
-                <Ionicons name="person" size={11} color="#4a121a" style={{ marginRight: 3 }} />
-                <Text style={styles.waiterBadgeText} numberOfLines={1}>{assignedServer}</Text>
-              </View>
-            )}
-          </View>
-
-          {/* Kitchen Live Status Badges */}
-          {isFoodReady && !isBilled && (() => {
-            const readyItems = tableTickets.flatMap((t) => (t.items || []).filter((i) => i.itemStatus === 'ready'));
-            const isPartialItemReady = readyItems.length > 0 && tableTickets.every((t) => t.status !== 'ready');
-            const itemNames = readyItems.map((i) => `${i.qty > 1 ? `${i.qty}x ` : ''}${i.name}`).slice(0, 2).join(', ');
-            const extraCount = readyItems.length > 2 ? ` +${readyItems.length - 2} more` : '';
-            return (
-              <View style={styles.foodReadyPill}>
-                <Ionicons name="flash" size={12} color="#007AFF" />
-                <Text style={styles.foodReadyPillText} numberOfLines={1}>
-                  {isPartialItemReady
-                    ? `READY: ${itemNames}${extraCount}`
-                    : roundCount > 1
-                      ? `FOOD READY AT PASS (Round #${roundCount})`
-                      : 'FOOD READY AT PASS!'}
-                </Text>
-              </View>
-            );
-          })()}
-          {isCooking && !isFoodReady && !isBilled && (
-            <View style={styles.cookingPill}>
-              <Ionicons name="flame" size={12} color="#FF9500" />
-              <Text style={styles.cookingPillText}>
-                {roundCount > 1 ? `In Kitchen Prep (Round #${roundCount})` : 'Order Cooking in Kitchen...'}
-              </Text>
-            </View>
-          )}
-          {item.waiterPaymentCollection?.status === 'pending_cashier' && (
-            <View
-              style={{
-                flexDirection: 'row',
-                alignItems: 'center',
-                backgroundColor: '#FFFBEB',
-                borderWidth: 1,
-                borderColor: '#F59E0B',
-                borderRadius: 8,
-                paddingHorizontal: 8,
-                paddingVertical: 5,
-                marginTop: 6,
-                gap: 5,
-              }}
-            >
-              <Ionicons name="cash" size={13} color="#D97706" />
-              <Text style={{ fontSize: 11, fontWeight: '900', color: '#92400E', flex: 1 }} numberOfLines={2}>
-                Rs. {item.waiterPaymentCollection.totalAmount.toLocaleString()} Collected by{' '}
-                {item.waiterPaymentCollection.collectedByWaiter} • Pending Cashier Receive
-              </Text>
-            </View>
-          )}
-          {(isOccupied || isBilled) && item.lastMovedFrom && (
-            <View style={styles.movedNotePill}>
-              <Ionicons name="swap-horizontal" size={12} color="#52141C" />
-              <Text style={styles.movedNotePillText} numberOfLines={1}>
-                Moved from {item.lastMovedFrom}
-                {item.lastMoveNote ? ` • ${item.lastMoveNote}` : ''}
-              </Text>
-            </View>
-          )}
-        </View>
-
-        {/* Card Footer Actions */}
-        <View style={[styles.cardFooter, { backgroundColor: isMajlis ? 'rgba(213, 169, 67, 0.08)' : '#FAFAFA' }]}>
-          <View style={{ flex: 1 }}>
-            <Text
-              style={[
-                styles.tapToOrderPrompt,
-                isFoodReady && { color: '#007AFF' },
-                isOccupied && !isFoodReady && { color: '#C0392B' },
-              ]}
-            >
-              {isOccupied
-                ? 'View items / Add punch ➔'
-                : isBilled
-                  ? 'Guests Dining / Billed ➔'
-                  : 'Take customer order ➔'}
-            </Text>
-          </View>
-
-          {canMoveTable && (isOccupied || isBilled || tableTickets.length > 0 || (item.orders && item.orders.length > 0)) && (
-            <TouchableOpacity
-              style={styles.moveTableBtn}
-              onPress={(e) => {
-                e.stopPropagation?.();
-                setMovingSourceTable(item);
-              }}
-              activeOpacity={0.8}
-            >
-              <Ionicons name="swap-horizontal" size={13} color="#F3D179" />
-              <Text style={styles.moveTableBtnText}>Move</Text>
-            </TouchableOpacity>
-          )}
-
-          {isFoodReady && !isBilled && (
-            <TouchableOpacity
-              style={styles.serveNowBtn}
-              onPress={(e) => {
-                e.stopPropagation?.();
-                serveTableTickets(item.id);
-                broadcastImmediately();
-                const msg = `Food marked served for ${item.name}!`;
-                if (Platform.OS !== 'web') {
-                  Alert.alert('Served', msg);
-                }
-              }}
-              activeOpacity={0.8}
-            >
-              <Ionicons name="checkmark-done" size={14} color="#fff" style={{ marginRight: 4 }} />
-              <Text style={styles.serveNowBtnText}>Serve Now</Text>
-            </TouchableOpacity>
-          )}
-
-          {item.isPaid && (
-            <TouchableOpacity
-              style={styles.releaseTableBtn}
-              onPress={(e) => {
-                e.stopPropagation?.();
-                const msg = `Release ${item.name}? Table will become AVAILABLE for new guests.`;
-                if (Platform.OS === 'web') {
-                  if (window.confirm(msg)) handleReleaseTable(item.id, item.name);
-                } else {
-                  Alert.alert('Release Table', msg, [
-                    { text: 'Cancel', style: 'cancel' },
-                    { text: 'Release', style: 'destructive', onPress: () => handleReleaseTable(item.id, item.name) },
-                  ]);
-                }
-              }}
-              activeOpacity={0.7}
-            >
-              <Text style={styles.releaseTableBtnText}>Release</Text>
-            </TouchableOpacity>
-          )}
-        </View>
-      </TouchableOpacity>
-    );
+            ],
+          }),
+        }).catch(() => {});
+      }
+    } catch {}
   };
 
-  const displayName = currentStaff?.name || user?.name || 'Order Taker';
+  // Pre-compute active ticket items/totals per table in O(N) once
+  const activeTicketTotalsByTable = useMemo(() => {
+    const map = new Map<string, { total: number; itemsCount: number }>();
+    for (const tk of tickets || []) {
+      if (!tk || tk.isSettled || !tk.tableId) continue;
+      if (tk.tableId === 'SETTLED-HISTORY' || tk.tableId === 'SETTLED-ORDER') continue;
+      if (tk.isMinusKot || tk.kotType === 'MINUS') continue;
+      const prev = map.get(tk.tableId) || { total: 0, itemsCount: 0 };
+      for (const it of tk.items || []) {
+        if (!it) continue;
+        const q = Math.max(0, Number(it.qty || 1));
+        prev.itemsCount += q;
+        prev.total += q * Number(it.price || 0);
+      }
+      map.set(tk.tableId, prev);
+    }
+    return map;
+  }, [tickets]);
+
+  // Tables strictly belonging to the active selected floor
+  const floorTables = useMemo<TableCardItem[]>(() => {
+    if (!selectedFloor) return [];
+    const targetLower = selectedFloor.toLowerCase();
+    return (tables || [])
+      .filter((t) => t && getTableFloor(t).toLowerCase() === targetLower)
+      .sort((a, b) => String(a.name || '').localeCompare(String(b.name || ''), undefined, { numeric: true }))
+      .map((t) => {
+        const tkInfo = activeTicketTotalsByTable.get(t.id);
+        const orderItemsCount = Array.isArray(t.orders)
+          ? t.orders.reduce((s, it) => s + Math.max(0, Number(it?.qty || 1)), 0)
+          : 0;
+        const orderSubTotal = Array.isArray(t.orders)
+          ? t.orders.reduce((s, it) => s + Number(it?.price || 0) * Math.max(0, Number(it?.qty || 1)), 0)
+          : 0;
+        const isBilled = t.status === 'billed';
+        const isOccupied = t.status === 'occupied' || isBilled || (tkInfo ? tkInfo.itemsCount > 0 : false) || orderItemsCount > 0;
+        const billAmount = Math.max(Number(t.billTotal || 0), orderSubTotal, tkInfo?.total || 0);
+        const itemsCount = Math.max(orderItemsCount, tkInfo?.itemsCount || 0);
+        return { table: t, isOccupied, isBilled, billAmount, itemsCount };
+      });
+  }, [tables, selectedFloor, activeTicketTotalsByTable]);
+
+  const counts = useMemo(() => {
+    let available = 0;
+    let occupied = 0;
+    for (const item of floorTables) {
+      if (item.isOccupied) occupied += 1;
+      else available += 1;
+    }
+    return { all: floorTables.length, available, occupied };
+  }, [floorTables]);
+
+  const visibleTables = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return floorTables.filter((item) => {
+      if (statusFilter === 'available' && item.isOccupied) return false;
+      if (statusFilter === 'occupied' && !item.isOccupied) return false;
+      if (q && !String(item.table.name || '').toLowerCase().includes(q)) return false;
+      return true;
+    });
+  }, [floorTables, statusFilter, searchQuery]);
+
+  const handleOpenTable = useCallback(
+    (tableId: string) => {
+      router.push(`/waiter/order/${tableId}` as any);
+    },
+    [router]
+  );
+
+  const handleManualRefresh = async () => {
+    if (isRefreshing) return;
+    setIsRefreshing(true);
+    try {
+      await forceSyncNow();
+    } finally {
+      setTimeout(() => setIsRefreshing(false), 350);
+    }
+  };
+
+  const renderTableCard = useCallback(
+    ({ item }: { item: TableCardItem }) => <CleanTableCard item={item} onPress={handleOpenTable} />,
+    [handleOpenTable]
+  );
+
+  const keyExtractor = useCallback((item: TableCardItem) => item.table.id, []);
 
   return (
-    <SafeAreaView style={styles.safeContainer} edges={['top']}>
-      <View style={[styles.container, isMobile && { paddingHorizontal: 12 }]}>
-        {/* Compact High-Efficiency Order Taker Header */}
-      <View style={[styles.compactHeader, width < 420 && { flexWrap: 'wrap', gap: 8 }]}>
-        <View style={[styles.compactHeaderLeft, { marginRight: 6 }]}>
-          <View style={styles.waiterAvatar}>
-            <Ionicons name="person" size={13} color="#4a121a" />
+    <SafeAreaView style={styles.screen} edges={['top']}>
+      {/* TOP BAR */}
+      <View style={styles.header}>
+        <View style={styles.headerLeft}>
+          <View style={styles.avatarBadge}>
+            <Ionicons name="person" size={18} color="#F3D179" />
           </View>
           <View style={{ flex: 1 }}>
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-              <Text style={styles.waiterNameText} numberOfLines={1}>{displayName}</Text>
-              <View
-                style={[
-                  styles.compactFloorBadge,
-                  !isAllFloors ? styles.floorBadgeActive : styles.floorBadgeAll,
-                  { maxWidth: '100%' }
-                ]}
-              >
-                <Ionicons
-                  name={!isAllFloors ? 'location' : 'earth'}
-                  size={10}
-                  color={!isAllFloors ? '#2E7D32' : '#007AFF'}
-                />
-                <Text
-                  style={[
-                    styles.compactFloorBadgeText,
-                    !isAllFloors ? styles.floorBadgeTextActive : styles.floorBadgeTextAll,
-                  ]}
-                  numberOfLines={1}
-                >
-                  {!isAllFloors ? authorizedFloors.join(', ') : 'All Floors'}
-                </Text>
-              </View>
-            </View>
-            <Text style={styles.compactFloorCountText}>
-              {visibleTables.length} unit{visibleTables.length === 1 ? '' : 's'}{' '}
-              {activeFloor === 'All' ? 'authorized' : `on ${activeFloor}`}
+            <Text style={styles.staffName} numberOfLines={1}>
+              {staffDisplayName}
+            </Text>
+            <Text style={styles.shiftSub} numberOfLines={1}>
+              {activeShift ? `${activeShift.shiftType} Shift` : 'Order Taker'}
             </Text>
           </View>
         </View>
 
-        <View style={styles.compactHeaderRight}>
-          <SyncStatusBadge compact />
-          <FullscreenButton
-            variant={width < 420 ? 'compact' : 'pill'}
-            style={{
-              height: 28,
-              backgroundColor: '#4a121a',
-              borderColor: 'rgba(213, 169, 67, 0.4)',
-              paddingHorizontal: width < 420 ? 0 : 8,
-            }}
-          />
-
+        <View style={styles.headerRight}>
+          {/* Active Floor Switcher Pill */}
           <TouchableOpacity
-            style={[styles.compactSyncBtn, isSyncing && styles.compactSyncBtnActive]}
-            onPress={() => {
-              void handlePullFreshDaySync(false);
-            }}
-            activeOpacity={0.7}
-          >
-            <Ionicons
-              name="sync-outline"
-              size={13}
-              color={isSyncing ? '#D4AF37' : '#636366'}
-            />
-            <Text style={[styles.compactSyncText, isSyncing && { color: '#D4AF37' }]}>
-              {isSyncing ? 'Synced' : 'Sync'}
-            </Text>
-          </TouchableOpacity>
-
-          <TouchableOpacity
-            style={[styles.compactSyncBtn, { borderColor: '#F59E0B', backgroundColor: '#FFFBEB' }]}
-            onPress={() => {
-              const confirmMsg = 'Refresh tables for New Day? Purani local occupied tables / alerts hat kar server se fresh data aayega.';
-              if (Platform.OS === 'web') {
-                if (window.confirm(confirmMsg)) void handlePullFreshDaySync(true);
-              } else {
-                Alert.alert('New Day Refresh • نیا دن', confirmMsg, [
-                  { text: 'Cancel', style: 'cancel' },
-                  { text: 'Refresh Now', onPress: () => void handlePullFreshDaySync(true) },
-                ]);
-              }
-            }}
-            activeOpacity={0.7}
-          >
-            <Ionicons name="sunny-outline" size={13} color="#B45309" />
-            <Text style={[styles.compactSyncText, { color: '#92400E', fontWeight: '800' }]}>
-              New Day
-            </Text>
-          </TouchableOpacity>
-
-          <TouchableOpacity
-            style={styles.compactTakeawayBtn}
-            onPress={() => router.push('/waiter/order/takeaway')}
+            style={styles.floorBadgeBtn}
+            onPress={selectedFloor ? handleOpenChangeFloorModal : () => setShowShiftFloorModal(true)}
             activeOpacity={0.8}
           >
-            <Ionicons name="bag-handle" size={13} color="#D4AF37" style={{ marginRight: 4 }} />
-            <Text style={styles.compactTakeawayText}>Takeaway</Text>
+            <Ionicons name="business" size={15} color="#24050A" />
+            <Text style={styles.floorBadgeText} numberOfLines={1}>
+              {selectedFloor || 'Select Floor'}
+            </Text>
+            <Ionicons name="swap-horizontal" size={14} color="#24050A" />
           </TouchableOpacity>
+
+          <TouchableOpacity
+            style={styles.refreshBtn}
+            onPress={() => void handleManualRefresh()}
+            disabled={isRefreshing}
+            activeOpacity={0.75}
+          >
+            {isRefreshing ? (
+              <ActivityIndicator size="small" color="#F3D179" />
+            ) : (
+              <Ionicons name="refresh" size={18} color="#F3D179" />
+            )}
+          </TouchableOpacity>
+
+          <SyncStatusBadge compact />
         </View>
       </View>
 
-      {/* Compact Search Bar */}
-      {(() => {
-        const myPendingCashTables = tables.filter((t) => {
-          if (t.status === 'available' || t.waiterPaymentCollection?.status !== 'pending_cashier') return false;
-          if (!isOrderTaker) return true;
-          return (
-            doesOrderBelongToUser(
-              {
-                server: t.waiterPaymentCollection.collectedByWaiter,
-                serverId: t.waiterPaymentCollection.collectedByWaiterId,
-              },
-              user,
-              staff
-            ) || isTableOwnedByUser(t, scopedTickets, user, staff)
-          );
-        });
-        if (myPendingCashTables.length === 0) return null;
-        const totalPendingAmt = myPendingCashTables.reduce(
-          (s, t) => s + (t.waiterPaymentCollection?.totalAmount || 0),
-          0
-        );
-        return (
-          <View
-            style={{
-              backgroundColor: '#FFFBEB',
-              borderWidth: 1.5,
-              borderColor: '#F59E0B',
-              borderRadius: 12,
-              paddingHorizontal: 14,
-              paddingVertical: 10,
-              marginBottom: 10,
-              gap: 4,
-            }}
-          >
-            <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 6 }}>
-              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 7, flex: 1 }}>
-                <Ionicons name="cash" size={18} color="#D97706" />
-                <Text style={{ fontSize: 13, fontWeight: '900', color: '#92400E', flex: 1 }}>
-                  ⏳ Pending Payment in {displayName}&apos;s Name (Waiting for Cashier Receive): Rs.{' '}
-                  {totalPendingAmt.toLocaleString()}
-                </Text>
-              </View>
-              <View style={{ backgroundColor: '#D97706', paddingHorizontal: 10, paddingVertical: 3, borderRadius: 8 }}>
-                <Text style={{ color: '#FFFFFF', fontSize: 11.5, fontWeight: '900' }}>
-                  {myPendingCashTables.length} {myPendingCashTables.length === 1 ? 'Order' : 'Orders'} Pending
-                </Text>
-              </View>
-            </View>
-            <Text style={{ fontSize: 11.5, color: '#B45309', fontWeight: '700' }}>
-              Tables:{' '}
-              {myPendingCashTables
-                .map(
-                  (t) =>
-                    `${t.name} (Rs. ${(t.waiterPaymentCollection?.totalAmount || 0).toLocaleString()} • ${t.waiterPaymentCollection?.collectedByWaiter})`
-                )
-                .join('  •  ')}
-            </Text>
-          </View>
-        );
-      })()}
-      <View style={styles.compactSearchBar}>
-        <Ionicons name="search" size={15} color="#8E8E93" />
-        <TextInput
-          style={styles.compactSearchInput}
-          placeholder="Search tables, sofas, cabins by name..."
-          placeholderTextColor="#AEAEB2"
-          value={search}
-          onChangeText={setSearch}
-        />
-        {search.length > 0 && (
-          <TouchableOpacity onPress={() => setSearch('')} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
-            <Ionicons name="close-circle" size={15} color="#8E8E93" />
-          </TouchableOpacity>
-        )}
-      </View>
-
-      {/* Floor Filter Tabs */}
-      {(isAllFloors || authorizedFloors.length > 1) && (
-        <View style={{ marginBottom: 8 }}>
-          <ScrollView
-            horizontal
-            showsHorizontalScrollIndicator={false}
-            contentContainerStyle={styles.floorTabsContent}
-          >
-            <TouchableOpacity
-              style={[
-                styles.floorTab,
-                activeFloor === 'All' && styles.floorTabActive,
-              ]}
-              onPress={() => setSelectedFloor('All')}
-            >
-              <Ionicons
-                name="grid-outline"
-                size={13}
-                color={activeFloor === 'All' ? '#fff' : BRAND}
-              />
-              <Text
-                style={[
-                  styles.floorTabText,
-                  activeFloor === 'All' && styles.floorTabTextActive,
-                ]}
-              >
-                All Floors ({tables.filter((t) => {
-                  const tType = getTableSeatingType(t);
-                  if (tType === 'majlis' && systemSettings.enableMajlisSeating === false) return false;
-                  if (tType === 'couches' && systemSettings.enableCouchSeating === false) return false;
-                  if (!isAllFloors && !authorizedFloors.some((af) => af.toLowerCase() === getTableFloor(t).toLowerCase())) return false;
-                  return true;
-                }).length})
-              </Text>
-            </TouchableOpacity>
-
-            {authorizedFloors.map((floor) => {
-              const count = tables.filter((t) => {
-                const tType = getTableSeatingType(t);
-                if (tType === 'majlis' && systemSettings.enableMajlisSeating === false) return false;
-                if (tType === 'couches' && systemSettings.enableCouchSeating === false) return false;
-                if (getTableFloor(t).toLowerCase() !== floor.toLowerCase()) return false;
-                return true;
-              }).length;
-              const meta = getFloorMeta(floor, dynamicFloors);
-              const isActive = activeFloor.toLowerCase() === floor.toLowerCase();
-              return (
-                <TouchableOpacity
-                  key={floor}
-                  style={[
-                    styles.floorTab,
-                    isActive && {
-                      backgroundColor: meta.color || BRAND,
-                      borderColor: meta.color || BRAND,
-                    },
-                  ]}
-                  onPress={() => setSelectedFloor(floor)}
-                >
-                  <Ionicons
-                    name={meta.icon || 'business-outline'}
-                    size={13}
-                    color={isActive ? '#fff' : meta.color || BRAND}
-                  />
-                  <Text
-                    style={[
-                      styles.floorTabText,
-                      isActive && styles.floorTabTextActive,
-                    ]}
-                  >
-                    {floor} ({count})
-                  </Text>
-                </TouchableOpacity>
-              );
-            })}
-          </ScrollView>
-        </View>
-      )}
-
-      {/* Unified Single-Row Filter Toolbar (Status & Seating Types in One Line) */}
-      <View style={styles.singleFilterToolbar}>
-        <ScrollView
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          contentContainerStyle={styles.singleFilterContent}
-        >
-          {/* --- Status Filters Segment --- */}
-          <TouchableOpacity
-            style={[
-              styles.filterPill,
-              styles.filterPillAll,
-              statusFilter === 'all' && styles.filterPillActivePrimary,
-            ]}
-            onPress={() => setStatusFilter('all')}
-            activeOpacity={0.75}
-          >
-            <Text
-              style={[
-                styles.filterPillText,
-                statusFilter === 'all' && styles.filterPillTextActive,
-              ]}
-            >
-              All Status
-            </Text>
-            <View
-              style={[
-                styles.pillCountBadge,
-                statusFilter === 'all' ? styles.pillCountBadgeActive : styles.pillCountBadgeNeutral,
-              ]}
-            >
-              <Text
-                style={[
-                  styles.pillCountBadgeText,
-                  statusFilter === 'all' && styles.pillCountBadgeTextActive,
-                ]}
-              >
-                {scopedByFloorTables.length}
-              </Text>
-            </View>
-          </TouchableOpacity>
-
-          <TouchableOpacity
-            style={[
-              styles.filterPill,
-              styles.filterPillAvailable,
-              statusFilter === 'available' && styles.filterPillActiveAvailable,
-            ]}
-            onPress={() => setStatusFilter('available')}
-            activeOpacity={0.75}
-          >
-            <View
-              style={[
-                styles.filterDot,
-                { backgroundColor: statusFilter === 'available' ? '#fff' : '#16A34A' },
-              ]}
-            />
-            <Text
-              style={[
-                styles.filterPillText,
-                styles.filterPillTextAvailable,
-                statusFilter === 'available' && styles.filterPillTextActive,
-              ]}
-            >
-              Available
-            </Text>
-            <View
-              style={[
-                styles.pillCountBadge,
-                statusFilter === 'available'
-                  ? styles.pillCountBadgeActive
-                  : styles.pillCountBadgeAvailable,
-              ]}
-            >
-              <Text
-                style={[
-                  styles.pillCountBadgeText,
-                  styles.pillCountBadgeTextAvailable,
-                  statusFilter === 'available' && styles.pillCountBadgeTextActive,
-                ]}
-              >
-                {statusCounts.free}
-              </Text>
-            </View>
-          </TouchableOpacity>
-
-          <TouchableOpacity
-            style={[
-              styles.filterPill,
-              { borderColor: '#C4B5FD', backgroundColor: '#FAF5FF' },
-              statusFilter === 'reserved' && { backgroundColor: '#6D28D9', borderColor: '#6D28D9' },
-            ]}
-            onPress={() => setStatusFilter('reserved')}
-            activeOpacity={0.75}
-          >
-            <View
-              style={[
-                styles.filterDot,
-                { backgroundColor: statusFilter === 'reserved' ? '#fff' : '#7C3AED' },
-              ]}
-            />
-            <Text
-              style={[
-                styles.filterPillText,
-                { color: '#6D28D9' },
-                statusFilter === 'reserved' && styles.filterPillTextActive,
-              ]}
-            >
-              Reserved
-            </Text>
-            <View
-              style={[
-                styles.pillCountBadge,
-                statusFilter === 'reserved'
-                  ? styles.pillCountBadgeActive
-                  : { backgroundColor: '#EDE9FE' },
-              ]}
-            >
-              <Text
-                style={[
-                  styles.pillCountBadgeText,
-                  { color: '#6D28D9' },
-                  statusFilter === 'reserved' && styles.pillCountBadgeTextActive,
-                ]}
-              >
-                {statusCounts.reserved}
-              </Text>
-            </View>
-          </TouchableOpacity>
-
-          <TouchableOpacity
-            style={[
-              styles.filterPill,
-              styles.filterPillOccupied,
-              statusFilter === 'occupied' && styles.filterPillActiveOccupied,
-            ]}
-            onPress={() => setStatusFilter('occupied')}
-            activeOpacity={0.75}
-          >
-            <View
-              style={[
-                styles.filterDot,
-                { backgroundColor: statusFilter === 'occupied' ? '#fff' : '#DC2626' },
-              ]}
-            />
-            <Text
-              style={[
-                styles.filterPillText,
-                styles.filterPillTextOccupied,
-                statusFilter === 'occupied' && styles.filterPillTextActive,
-              ]}
-            >
-              Occupied
-            </Text>
-            <View
-              style={[
-                styles.pillCountBadge,
-                statusFilter === 'occupied'
-                  ? styles.pillCountBadgeActive
-                  : styles.pillCountBadgeOccupied,
-              ]}
-            >
-              <Text
-                style={[
-                  styles.pillCountBadgeText,
-                  styles.pillCountBadgeTextOccupied,
-                  statusFilter === 'occupied' && styles.pillCountBadgeTextActive,
-                ]}
-              >
-                {statusCounts.occupied}
-              </Text>
-            </View>
-          </TouchableOpacity>
-
-          <TouchableOpacity
-            style={[
-              styles.filterPill,
-              styles.filterPillReady,
-              statusFilter === 'ready' && styles.filterPillActiveReady,
-            ]}
-            onPress={() => setStatusFilter('ready')}
-            activeOpacity={0.75}
-          >
-            <Ionicons
-              name="notifications"
-              size={12}
-              color={statusFilter === 'ready' ? '#fff' : '#2563EB'}
-            />
-            <Text
-              style={[
-                styles.filterPillText,
-                styles.filterPillTextReady,
-                statusFilter === 'ready' && styles.filterPillTextActive,
-              ]}
-            >
-              Food Ready
-            </Text>
-            <View
-              style={[
-                styles.pillCountBadge,
-                statusFilter === 'ready'
-                  ? styles.pillCountBadgeActive
-                  : styles.pillCountBadgeReady,
-              ]}
-            >
-              <Text
-                style={[
-                  styles.pillCountBadgeText,
-                  styles.pillCountBadgeTextReady,
-                  statusFilter === 'ready' && styles.pillCountBadgeTextActive,
-                ]}
-              >
-                {statusCounts.ready}
-              </Text>
-            </View>
-          </TouchableOpacity>
-
-          <TouchableOpacity
-            style={[
-              styles.filterPill,
-              styles.filterPillBilled,
-              statusFilter === 'billed' && styles.filterPillActiveBilled,
-            ]}
-            onPress={() => setStatusFilter('billed')}
-            activeOpacity={0.75}
-          >
-            <View
-              style={[
-                styles.filterDot,
-                { backgroundColor: statusFilter === 'billed' ? '#fff' : '#D97706' },
-              ]}
-            />
-            <Text
-              style={[
-                styles.filterPillText,
-                styles.filterPillTextBilled,
-                statusFilter === 'billed' && styles.filterPillTextActive,
-              ]}
-            >
-              Billed
-            </Text>
-            <View
-              style={[
-                styles.pillCountBadge,
-                statusFilter === 'billed'
-                  ? styles.pillCountBadgeActive
-                  : styles.pillCountBadgeBilled,
-              ]}
-            >
-              <Text
-                style={[
-                  styles.pillCountBadgeText,
-                  styles.pillCountBadgeTextBilled,
-                  statusFilter === 'billed' && styles.pillCountBadgeTextActive,
-                ]}
-              >
-                {statusCounts.billed}
-              </Text>
-            </View>
-          </TouchableOpacity>
-
-          {/* Clean Vertical Divider */}
-          <View style={styles.filterVerticalDivider} />
-
-          {/* --- Seating Zone Type Segment --- */}
-          <TouchableOpacity
-            style={[
-              styles.filterPill,
-              styles.filterPillAll,
-              seatingTypeFilter === 'all' && styles.filterPillActivePrimary,
-            ]}
-            onPress={() => setSeatingTypeFilter('all')}
-            activeOpacity={0.75}
-          >
-            <Text
-              style={[
-                styles.filterPillText,
-                seatingTypeFilter === 'all' && styles.filterPillTextActive,
-              ]}
-            >
-              All Types
-            </Text>
-            <View
-              style={[
-                styles.pillCountBadge,
-                seatingTypeFilter === 'all' ? styles.pillCountBadgeActive : styles.pillCountBadgeNeutral,
-              ]}
-            >
-              <Text
-                style={[
-                  styles.pillCountBadgeText,
-                  seatingTypeFilter === 'all' && styles.pillCountBadgeTextActive,
-                ]}
-              >
-                {scopedByFloorTables.length}
-              </Text>
-            </View>
-          </TouchableOpacity>
-
-          {SEATING_ZONE_TYPES.filter((type) => {
-            if (type === 'majlis' && systemSettings.enableMajlisSeating === false) return false;
-            if (type === 'couches' && systemSettings.enableCouchSeating === false) return false;
-            return true;
-          }).map((type) => {
-            const meta = SEATING_ZONES[type];
-            const isActive = seatingTypeFilter === type;
-            const count = scopedByFloorTables.filter((t) => getTableSeatingType(t) === type).length;
-            const tintBg = type === 'tables' ? '#EFF6FF' : type === 'couches' ? '#FFF7ED' : '#FEFCE8';
-            const tintBorder = type === 'tables' ? '#BFDBFE' : type === 'couches' ? '#FED7AA' : '#FEF08A';
-            const tintText = type === 'tables' ? '#1D4ED8' : type === 'couches' ? '#C2410C' : '#A16207';
+      {/* MINIMAL FILTERS BAR: ONLY ALL / AVAILABLE / OCCUPIED + SEARCH */}
+      <View style={styles.filterBar}>
+        <View style={styles.filterPillsRow}>
+          {(
+            [
+              { key: 'all', label: `All (${counts.all})`, activeBg: '#52171B', activeTxt: '#F3D179' },
+              { key: 'available', label: `Available (${counts.available})`, activeBg: '#059669', activeTxt: '#FFFFFF' },
+              { key: 'occupied', label: `Occupied (${counts.occupied})`, activeBg: '#B45309', activeTxt: '#FFFFFF' },
+            ] as const
+          ).map((f) => {
+            const active = statusFilter === f.key;
             return (
               <TouchableOpacity
-                key={type}
+                key={f.key}
                 style={[
                   styles.filterPill,
-                  { backgroundColor: tintBg, borderColor: tintBorder },
-                  isActive && { backgroundColor: meta.color, borderColor: meta.color },
+                  active && { backgroundColor: f.activeBg, borderColor: f.activeBg },
                 ]}
-                onPress={() => setSeatingTypeFilter(type)}
-                activeOpacity={0.75}
+                onPress={() => setStatusFilter(f.key)}
+                activeOpacity={0.8}
               >
-                <SeatingTypeIcon type={type} size={13} color={isActive ? '#fff' : tintText} />
-                <Text
-                  style={[
-                    styles.filterPillText,
-                    { color: tintText },
-                    isActive && styles.filterPillTextActive,
-                  ]}
-                >
-                  {meta.label}
+                <Text style={[styles.filterPillText, active && { color: f.activeTxt }]}>
+                  {f.label}
                 </Text>
-                <View
-                  style={[
-                    styles.pillCountBadge,
-                    { backgroundColor: isActive ? 'rgba(255,255,255,0.28)' : 'rgba(0,0,0,0.06)' },
-                  ]}
-                >
-                  <Text
-                    style={[
-                      styles.pillCountBadgeText,
-                      { color: isActive ? '#fff' : tintText },
-                    ]}
-                  >
-                    {count}
-                  </Text>
-                </View>
               </TouchableOpacity>
             );
           })}
-        </ScrollView>
+        </View>
+
+        <View style={styles.searchWrap}>
+          <Ionicons name="search" size={16} color="#64748B" />
+          <TextInput
+            style={styles.searchInput}
+            value={searchQuery}
+            onChangeText={setSearchQuery}
+            placeholder="Search table #..."
+            placeholderTextColor="#94A3B8"
+          />
+          {searchQuery.length > 0 && (
+            <TouchableOpacity onPress={() => setSearchQuery('')}>
+              <Ionicons name="close-circle" size={17} color="#94A3B8" />
+            </TouchableOpacity>
+          )}
+        </View>
       </View>
 
-      {/* Real-time KDS Status Alert Banner (Strictly ONLY for this Order Taker's own orders) */}
-      {shouldShowFoodReadyAlert && activeKdsAlert && (
-        <View
-          style={[
-            styles.billPaidAlertBanner,
-            activeKdsAlert.type === 'cooking_started'
-              ? { backgroundColor: '#FFFBEB', borderColor: '#FCD34D' }
-              : { backgroundColor: '#F0FDF4', borderColor: '#86EFAC' },
-          ]}
-        >
-          <View
-            style={[
-              styles.billPaidIconBox,
-              activeKdsAlert.type === 'cooking_started'
-                ? { backgroundColor: '#FEF3C7' }
-                : { backgroundColor: '#DCFCE7' },
-            ]}
-          >
-            <Ionicons
-              name={activeKdsAlert.type === 'cooking_started' ? 'flame' : 'restaurant'}
-              size={20}
-              color={activeKdsAlert.type === 'cooking_started' ? '#D97706' : '#16A34A'}
-            />
-          </View>
-          <View style={{ flex: 1 }}>
-            <Text
-              style={[
-                styles.billPaidAlertTitle,
-                { color: activeKdsAlert.type === 'cooking_started' ? '#B45309' : '#15803D' },
-              ]}
-            >
-              {activeKdsAlert.type === 'cooking_started'
-                ? `KDS Cooking Started: ${activeKdsAlert.tableName}`
-                : activeKdsAlert.type === 'item_ready'
-                  ? `KDS Dish Ready: ${activeKdsAlert.tableName}`
-                  : `KDS Order Ready: ${activeKdsAlert.tableName}`}
-            </Text>
-            <Text
-              style={[
-                styles.billPaidAlertDesc,
-                { color: activeKdsAlert.type === 'cooking_started' ? '#92400E' : '#166534' },
-              ]}
-            >
-              {activeKdsAlert.station === 'juice' ? 'Juice Bar KDS' : 'Kitchen KDS'}:{' '}
-              <Text style={{ fontWeight: '700' }}>
-                {activeKdsAlert.singleItemName || activeKdsAlert.itemsSummary}
-              </Text>
-            </Text>
-          </View>
+      {/* CLEAN TABLES GRID */}
+      {floorHydratedKey !== floorStorageKey ? (
+        <View style={styles.centerBox}>
+          <ActivityIndicator size="large" color="#52171B" />
+        </View>
+      ) : !selectedFloor ? (
+        <View style={styles.centerBox}>
+          <Ionicons name="business-outline" size={46} color="#94A3B8" />
+          <Text style={styles.emptyTitle}>Select Your Floor</Text>
           <TouchableOpacity
-            style={{
-              backgroundColor: activeKdsAlert.type === 'cooking_started' ? '#D97706' : '#16A34A',
-              paddingHorizontal: 12,
-              paddingVertical: 7,
-              borderRadius: 8,
-              marginRight: 6,
-            }}
-            onPress={() => router.push(`/waiter/order/${activeKdsAlert.tableId}` as any)}
+            style={styles.primaryGoldBtn}
+            onPress={() => setShowShiftFloorModal(true)}
           >
-            <Text style={{ color: '#FFF', fontSize: 12, fontWeight: '700' }}>View ➔</Text>
-          </TouchableOpacity>
-          <TouchableOpacity
-            style={styles.billPaidDismissBtn}
-            onPress={() => clearFoodReadyAlert(activeKdsAlert.id)}
-          >
-            <Ionicons
-              name="close"
-              size={18}
-              color={activeKdsAlert.type === 'cooking_started' ? '#92400E' : '#166534'}
-            />
+            <Text style={styles.primaryGoldBtnText}>Choose Floor Now</Text>
           </TouchableOpacity>
         </View>
+      ) : (
+        <FlatList
+          key={`cols_${numColumns}`}
+          data={visibleTables}
+          renderItem={renderTableCard}
+          keyExtractor={keyExtractor}
+          numColumns={numColumns}
+          contentContainerStyle={styles.gridContent}
+          columnWrapperStyle={styles.gridRow}
+          showsVerticalScrollIndicator={false}
+          removeClippedSubviews={Platform.OS === 'android'}
+          initialNumToRender={16}
+          maxToRenderPerBatch={12}
+          windowSize={5}
+          ListEmptyComponent={
+            <View style={styles.centerBox}>
+              <Ionicons name="grid-outline" size={44} color="#CBD5E1" />
+              <Text style={styles.emptyTitle}>No tables match filter</Text>
+            </View>
+          }
+        />
       )}
 
-      {/* My Placed Orders — Live KDS Status Tracker (Strictly this Order Taker's own orders) */}
-      {myActiveKdsTickets.length > 0 && (
-        <View
-          style={{
-            backgroundColor: '#FFFFFF',
-            borderRadius: 12,
-            borderWidth: 1.5,
-            borderColor: '#E2E8F0',
-            padding: 10,
-            marginBottom: 8,
-            gap: 8,
-          }}
-        >
-          <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-              <Ionicons name="flame" size={16} color="#D97706" />
-              <Text style={{ fontSize: 12.5, fontWeight: '900', color: '#0F172A' }}>
-                {isOrderTaker ? 'MY PLACED ORDERS — LIVE KDS STATUS' : 'ACTIVE ORDERS — LIVE KDS STATUS'} ({myActiveKdsTickets.length})
-              </Text>
+      {/* ============================================================ */}
+      {/* MODAL 1: NEW SHIFT FLOOR SELECTION (ON LOGIN / NEW SHIFT)    */}
+      {/* ============================================================ */}
+      <Modal
+        visible={showShiftFloorModal && allFloors.length > 0}
+        transparent
+        animationType="fade"
+        onRequestClose={() => {
+          if (selectedFloor) setShowShiftFloorModal(false);
+        }}
+      >
+        <View style={styles.modalBackdrop}>
+          <View style={styles.modalCard}>
+            <View style={styles.modalHeader}>
+              <Ionicons name="business" size={24} color="#F3D179" />
+              <View style={{ flex: 1 }}>
+                <Text style={styles.modalHeaderTitle}>Select Your Floor</Text>
+                <Text style={styles.modalHeaderSub}>
+                  Apni shift ka floor select karein • اپنا فلور منتخب کریں
+                </Text>
+              </View>
             </View>
-            <Text style={{ fontSize: 11, fontWeight: '700', color: '#64748B' }}>
-              Live Kitchen Updates
-            </Text>
-          </View>
-          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8 }}>
-            {myActiveKdsTickets.map((tk) => {
-              const tkReady = isTicketReadyForPickup(tk);
-              const tkCooking = !tkReady && (tk.status === 'cooking' || tk.stationStatuses?.main === 'cooking' || tk.stationStatuses?.juice === 'cooking');
-              const statusBg = tkReady ? '#DCFCE7' : tkCooking ? '#FEF3C7' : '#F1F5F9';
-              const statusColor = tkReady ? '#15803D' : tkCooking ? '#B45309' : '#475569';
-              const statusLabel = tkReady ? 'READY AT PASS' : tkCooking ? 'COOKING IN KDS' : 'PENDING IN KDS';
-              const itemsPreview = (tk.items || []).map((i) => `${i.qty}x ${i.name}`).join(', ');
-              const elapsedMin = Math.max(0, Math.floor((Date.now() - (tk.timePlaced || Date.now())) / 60000));
-              return (
-                <TouchableOpacity
-                  key={tk.id}
-                  style={{
-                    width: 240,
-                    backgroundColor: tkReady ? '#F0FDF4' : '#F8FAFC',
-                    borderWidth: 1.5,
-                    borderColor: tkReady ? '#22C55E' : tkCooking ? '#F59E0B' : '#CBD5E1',
-                    borderRadius: 10,
-                    padding: 10,
-                    gap: 5,
-                  }}
-                  onPress={() => router.push(`/waiter/order/${tk.tableId}` as any)}
-                  activeOpacity={0.8}
-                >
-                  <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
-                    <Text style={{ fontSize: 13.5, fontWeight: '900', color: '#0F172A', flex: 1 }} numberOfLines={1}>
-                      {tk.tableName}
-                    </Text>
-                    <View style={{ backgroundColor: statusBg, paddingHorizontal: 7, paddingVertical: 2, borderRadius: 6 }}>
-                      <Text style={{ fontSize: 10, fontWeight: '900', color: statusColor }}>
-                        {statusLabel}
+
+            <ScrollView style={{ maxHeight: 420 }} contentContainerStyle={{ padding: 16, gap: 10 }}>
+              {allFloors.map((fl) => {
+                const stat = floorCounts[fl] || { total: 0, occupied: 0 };
+                return (
+                  <TouchableOpacity
+                    key={fl}
+                    style={styles.floorSelectOption}
+                    onPress={() => void handleSelectInitialShiftFloor(fl)}
+                    activeOpacity={0.8}
+                  >
+                    <View style={styles.floorSelectIconWrap}>
+                      <Ionicons name="layers" size={22} color="#52171B" />
+                    </View>
+                    <View style={{ flex: 1 }}>
+                      <Text style={styles.floorSelectTitle}>{fl}</Text>
+                      <Text style={styles.floorSelectMeta}>
+                        {stat.total} Tables • {stat.occupied} Occupied
                       </Text>
                     </View>
-                  </View>
-                  <Text style={{ fontSize: 11.5, color: '#475569', fontWeight: '600' }} numberOfLines={1}>
-                    {itemsPreview}
-                  </Text>
-                  <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
-                    <Text style={{ fontSize: 10.5, color: '#64748B', fontWeight: '700' }}>
-                      #{tk.id.slice(-4)} • {elapsedMin}m ago
-                    </Text>
-                    {tkReady && (
+                    <Ionicons name="chevron-forward" size={22} color="#52171B" />
+                  </TouchableOpacity>
+                );
+              })}
+            </ScrollView>
+          </View>
+        </View>
+      </Modal>
+
+      {/* ============================================================ */}
+      {/* MODAL 2: FLOOR CHANGE REASON POPUP (4 ROLE BUTTONS + INPUT)  */}
+      {/* ============================================================ */}
+      <Modal
+        visible={showChangeFloorModal}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setShowChangeFloorModal(false)}
+      >
+        <View style={styles.modalBackdrop}>
+          <View style={[styles.modalCard, { maxWidth: 500 }]}>
+            <View style={styles.modalHeader}>
+              <Ionicons name="swap-horizontal" size={22} color="#F3D179" />
+              <View style={{ flex: 1 }}>
+                <Text style={styles.modalHeaderTitle}>Change Floor • فلور تبدیل کریں</Text>
+                <Text style={styles.modalHeaderSub}>
+                  Current: {selectedFloor || 'None'} — Reason select kar ke confirm karein
+                </Text>
+              </View>
+              <TouchableOpacity onPress={() => setShowChangeFloorModal(false)} style={{ padding: 4 }}>
+                <Ionicons name="close" size={22} color="#FFFFFF" />
+              </TouchableOpacity>
+            </View>
+
+            <ScrollView style={{ maxHeight: 500 }} contentContainerStyle={{ padding: 16, gap: 14 }}>
+              {/* Step 1: Target Floor */}
+              <View style={{ gap: 8 }}>
+                <Text style={styles.fieldLabel}>1. Select New Floor (نیا فلور منتخب کریں)</Text>
+                <View style={styles.chipGrid}>
+                  {allFloors.map((fl) => {
+                    const isCurrent = fl.toLowerCase() === selectedFloor.toLowerCase();
+                    const isPicked = changeTargetFloor === fl;
+                    return (
                       <TouchableOpacity
-                        style={{ backgroundColor: '#16A34A', paddingHorizontal: 8, paddingVertical: 3, borderRadius: 6 }}
-                        onPress={(e) => {
-                          e.stopPropagation?.();
-                          serveTableTickets(tk.tableId);
-                          clearFoodReadyAlert(tk.id);
-                          broadcastImmediately();
+                        key={fl}
+                        disabled={isCurrent}
+                        onPress={() => {
+                          setChangeTargetFloor(fl);
+                          setChangeReasonError('');
                         }}
+                        style={[
+                          styles.choiceChip,
+                          isPicked && styles.choiceChipActive,
+                          isCurrent && { opacity: 0.45 },
+                        ]}
                       >
-                        <Text style={{ color: '#FFFFFF', fontSize: 10.5, fontWeight: '800' }}>Serve Now</Text>
+                        <Text
+                          style={[
+                            styles.choiceChipText,
+                            isPicked && styles.choiceChipTextActive,
+                          ]}
+                        >
+                          {fl}{isCurrent ? ' (Current)' : ''}
+                        </Text>
                       </TouchableOpacity>
-                    )}
-                  </View>
+                    );
+                  })}
+                </View>
+              </View>
+
+              {/* Step 2: Quick Reason Role Buttons */}
+              <View style={{ gap: 8 }}>
+                <Text style={styles.fieldLabel}>2. Kis ke kehne par floor change kar rahe hain?</Text>
+                <View style={styles.reasonBtnGrid}>
+                  {FLOOR_CHANGE_PRESETS.map((preset) => {
+                    const active = changeReasonPreset === preset.id;
+                    return (
+                      <TouchableOpacity
+                        key={preset.id}
+                        onPress={() => {
+                          setChangeReasonPreset(active ? '' : preset.id);
+                          setChangeReasonError('');
+                        }}
+                        style={[styles.reasonBtn, active && styles.reasonBtnActive]}
+                        activeOpacity={0.8}
+                      >
+                        <Ionicons
+                          name={preset.icon}
+                          size={18}
+                          color={active ? '#F3D179' : '#52171B'}
+                        />
+                        <Text style={[styles.reasonBtnText, active && styles.reasonBtnTextActive]}>
+                          {preset.label}
+                        </Text>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </View>
+              </View>
+
+              {/* Step 3: Text Box below quick buttons */}
+              <View style={{ gap: 6 }}>
+                <Text style={styles.fieldLabel}>3. Reason / Note (وجہ لکھیں)</Text>
+                <TextInput
+                  style={styles.reasonTextInput}
+                  value={changeReasonText}
+                  onChangeText={(txt) => {
+                    setChangeReasonText(txt);
+                    setChangeReasonError('');
+                  }}
+                  placeholder="Floor change karne ki wajah ya detail likhein..."
+                  placeholderTextColor="#94A3B8"
+                  multiline
+                  numberOfLines={3}
+                  textAlignVertical="top"
+                />
+              </View>
+
+              {changeReasonError ? (
+                <Text style={styles.errorText}>{changeReasonError}</Text>
+              ) : null}
+
+              <View style={styles.modalFooterRow}>
+                <TouchableOpacity
+                  style={styles.cancelBtn}
+                  onPress={() => setShowChangeFloorModal(false)}
+                >
+                  <Text style={styles.cancelBtnText}>Cancel</Text>
                 </TouchableOpacity>
-              );
-            })}
-          </ScrollView>
-        </View>
-      )}
-
-      {/* Real-time Bill Paid Alert Banner */}
-      {shouldShowBillPaidAlert && lastBillPaidAlert && (
-        <View style={styles.billPaidAlertBanner}>
-          <View style={styles.billPaidIconBox}>
-            <Ionicons name="card" size={20} color="#E67E22" />
+                <TouchableOpacity
+                  style={styles.confirmBtn}
+                  onPress={() => void handleConfirmFloorChange()}
+                  activeOpacity={0.85}
+                >
+                  <Ionicons name="checkmark-circle" size={18} color="#FFFFFF" />
+                  <Text style={styles.confirmBtnText}>Confirm Floor Change</Text>
+                </TouchableOpacity>
+              </View>
+            </ScrollView>
           </View>
-          <View style={{ flex: 1 }}>
-            <Text style={styles.billPaidAlertTitle}>
-              Bill Paid: {lastBillPaidAlert.tableName}!
-            </Text>
-            <Text style={styles.billPaidAlertDesc}>
-              Bill settled at Cashier counter. Guests are still seated — tap Release below when vacated.
-            </Text>
-          </View>
-          <TouchableOpacity style={styles.billPaidDismissBtn} onPress={handleDismissBillPaidAlert}>
-            <Ionicons name="close" size={18} color="#666" />
-          </TouchableOpacity>
         </View>
-      )}
-
-      {/* Notification banner if food is ready for this Order Taker's tables */}
-      {readyTickets.length > 0 && (
-        <View style={styles.readyAlertBanner}>
-          <Ionicons name="notifications" size={22} color="#007AFF" />
-          <View style={{ flex: 1, marginLeft: 6 }}>
-            <Text style={styles.readyAlertTitle}>
-              {readyTickets.length} Order{readyTickets.length > 1 ? 's' : ''} Ready for Pickup!
-            </Text>
-            <Text style={styles.readyAlertDesc}>
-              {Array.from(new Set(readyTickets.map((t) => t.tableName))).join(', ')} ready at the pass.
-            </Text>
-          </View>
-          <TouchableOpacity
-            style={{
-              backgroundColor: '#007AFF',
-              paddingHorizontal: 12,
-              paddingVertical: 7,
-              borderRadius: 8,
-              flexDirection: 'row',
-              alignItems: 'center',
-              gap: 4,
-            }}
-            onPress={() => {
-              readyTickets.forEach((t) => serveTableTickets(t.tableId));
-              broadcastImmediately();
-              const msg = 'All ready orders marked served!';
-              if (Platform.OS !== 'web') Alert.alert('Served', msg);
-            }}
-            activeOpacity={0.8}
-          >
-            <Ionicons name="checkmark-done" size={14} color="#fff" />
-            <Text style={{ color: '#fff', fontSize: 12, fontWeight: '700' }}>Serve All</Text>
-          </TouchableOpacity>
-        </View>
-      )}
-
-      {/* Tables & Cabins Grid */}
-      {visibleTables.length > 0 ? (
-        <FlatList
-          data={visibleTables}
-          keyExtractor={(item) => item.id}
-          renderItem={renderTable}
-          numColumns={columns}
-          key={`waiter-cols-${columns}`}
-          contentContainerStyle={styles.listContent}
-          columnWrapperStyle={columns > 1 ? styles.rowWrapper : undefined}
-          showsVerticalScrollIndicator={false}
-        />
-      ) : (
-        <View style={styles.emptyState}>
-          <Ionicons name="business-outline" size={48} color="#C7C7CC" />
-          <Text style={styles.emptyTitle}>No units found</Text>
-          <Text style={styles.emptySubtitle}>
-            No tables or cabins match the selected filters on{' '}
-            <Text style={{ fontWeight: '700', color: '#1C1C1E' }}>
-              {activeFloor === 'All' ? authorizedFloors.join(', ') : activeFloor}
-            </Text>.
-          </Text>
-        </View>
-      )}
-      </View>
-
-      {/* Move / Transfer Table Modal with Required Note & System Audit Log */}
-      <MoveTableModal
-        visible={!!movingSourceTable}
-        sourceTable={movingSourceTable}
-        availableTables={tables.filter(
-          (t) => t.id !== movingSourceTable?.id && t.status === 'available'
-        )}
-        onClose={() => setMovingSourceTable(null)}
-        onConfirmMove={(targetTable, note) => {
-          if (!movingSourceTable || !canMoveTable) return;
-          const fromName = movingSourceTable.name;
-          transferTable(movingSourceTable.id, targetTable.id, note, displayName);
-          broadcastImmediately();
-          setMovingSourceTable(null);
-          const msg = `Moved ${fromName} ➔ ${targetTable.name}\nNote: ${note} (Logged in System Logs)`;
-          if (Platform.OS === 'web') window.alert(msg);
-          else Alert.alert('Table Moved', msg);
-        }}
-      />
+      </Modal>
     </SafeAreaView>
   );
 }
 
 const styles = StyleSheet.create({
-  safeContainer: {
-    flex: 1,
-    backgroundColor: '#F8F9FA',
-  },
-  container: {
-    flex: 1,
-    paddingHorizontal: 14,
-    paddingTop: 4,
-    backgroundColor: '#F8F9FA',
-  },
+  screen: { flex: 1, backgroundColor: '#F3F5F8' },
   header: {
-    marginBottom: 8,
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-  },
-  screenTitle: {
-    fontSize: 20,
-    fontWeight: '900',
-    color: '#1C1C1E',
-  },
-  terminalBadge: {
-    backgroundColor: '#4a121a15',
-    paddingHorizontal: 7,
-    paddingVertical: 2,
-    borderRadius: 6,
-    borderWidth: 1,
-    borderColor: '#4a121a30',
-  },
-  terminalBadgeText: {
-    fontSize: 10,
-    fontWeight: '800',
-    color: '#4a121a',
-    letterSpacing: 0.5,
-  },
-  screenSubtitle: {
-    fontSize: 12,
-    color: '#8E8E93',
-    marginTop: 2,
-  },
-
-  // Compact Header
-  compactHeader: {
+    backgroundColor: '#3A0F12',
+    paddingHorizontal: 14,
+    paddingVertical: 11,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    backgroundColor: '#fff',
-    borderRadius: 10,
-    paddingHorizontal: 12,
-    paddingVertical: 7,
-    marginBottom: 6,
-    borderWidth: 1,
-    borderColor: '#E5E5EA',
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 1 },
-    shadowOpacity: 0.04,
-    shadowRadius: 2,
-    elevation: 1,
+    gap: 10,
   },
-  compactHeaderLeft: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    flex: 1,
-  },
-  waiterAvatar: {
-    width: 28,
-    height: 28,
-    borderRadius: 14,
-    backgroundColor: '#4a121a',
-    alignItems: 'center',
-    justifyContent: 'center',
-    borderWidth: 1.5,
-    borderColor: '#D4AF37',
-  },
-  waiterNameText: {
-    fontSize: 13,
-    fontWeight: '800',
-    color: '#1C1C1E',
-  },
-  compactFloorBadge: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 3,
-    paddingHorizontal: 6,
-    paddingVertical: 2,
-    borderRadius: 6,
-  },
-  floorBadgeActive: {
-    backgroundColor: '#E8F5E9',
-    borderWidth: 1,
-    borderColor: '#C8E6C9',
-  },
-  floorBadgeAll: {
-    backgroundColor: '#EBF3FF',
-    borderWidth: 1,
-    borderColor: '#D4E2F6',
-  },
-  compactFloorBadgeText: {
-    fontSize: 10,
-    fontWeight: '700',
-  },
-  floorBadgeTextActive: {
-    color: '#2E7D32',
-  },
-  floorBadgeTextAll: {
-    color: '#007AFF',
-  },
-  compactFloorCountText: {
-    fontSize: 11,
-    color: '#8E8E93',
-    fontWeight: '500',
-  },
-  compactHeaderRight: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-  },
-  compactSyncBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-    paddingHorizontal: 8,
-    paddingVertical: 5,
-    borderRadius: 6,
-    backgroundColor: '#F2F2F7',
-    borderWidth: 1,
-    borderColor: '#E5E5EA',
-  },
-  compactSyncBtnActive: {
-    backgroundColor: '#FFF9E6',
-    borderColor: '#D4AF37',
-  },
-  compactSyncText: {
-    fontSize: 11,
-    fontWeight: '700',
-    color: '#636366',
-  },
-  compactTakeawayBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: '#4a121a',
-    paddingHorizontal: 10,
-    paddingVertical: 5,
-    borderRadius: 6,
-    borderWidth: 1,
-    borderColor: '#D4AF37',
-  },
-  compactTakeawayText: {
-    color: '#D4AF37',
-    fontSize: 11,
-    fontWeight: '800',
-  },
-
-  // Compact Search Bar
-  compactSearchBar: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: '#fff',
-    borderWidth: 1,
-    borderColor: '#E2E8F0',
-    borderRadius: 8,
-    paddingHorizontal: 10,
-    paddingVertical: 5,
-    marginBottom: 7,
-    gap: 6,
+  headerLeft: { flexDirection: 'row', alignItems: 'center', gap: 10, flex: 1 },
+  avatarBadge: {
+    width: 36,
     height: 36,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 1 },
-    shadowOpacity: 0.02,
-    shadowRadius: 2,
-    elevation: 1,
-  },
-  compactSearchInput: {
-    flex: 1,
-    fontSize: 12,
-    color: '#1C1C1E',
-    padding: 0,
-  },
-
-  floorTabsContent: {
-    gap: 6,
-    paddingHorizontal: 2,
-  },
-  floorTab: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-    paddingHorizontal: 10,
-    paddingVertical: 5,
-    borderRadius: 6,
-    backgroundColor: '#fff',
+    borderRadius: 18,
+    backgroundColor: 'rgba(243, 209, 121, 0.16)',
     borderWidth: 1,
-    borderColor: '#E5E5EA',
-  },
-  floorTabActive: {
-    backgroundColor: BRAND,
-    borderColor: BRAND,
-  },
-  floorTabText: {
-    fontSize: 11,
-    fontWeight: '700',
-    color: BRAND,
-  },
-  floorTabTextActive: {
-    color: '#fff',
-  },
-
-  // Unified Filter Toolbar
-  singleFilterToolbar: {
-    marginBottom: 8,
-  },
-  singleFilterContent: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    paddingHorizontal: 2,
-    paddingVertical: 2,
-  },
-  filterPill: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 5,
-    paddingLeft: 9,
-    paddingRight: 6,
-    paddingVertical: 5,
-    borderRadius: 8,
-    backgroundColor: '#FFFFFF',
-    borderWidth: 1,
-    borderColor: '#E5E5EA',
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 1 },
-    shadowOpacity: 0.03,
-    shadowRadius: 1,
-    elevation: 1,
-  },
-  filterPillAll: {
-    backgroundColor: '#F7F7F9',
-    borderColor: '#E5E5EA',
-  },
-  filterPillAvailable: {
-    backgroundColor: '#F0FDF4',
-    borderColor: '#DCFCE7',
-  },
-  filterPillOccupied: {
-    backgroundColor: '#FEF2F2',
-    borderColor: '#FEE2E2',
-  },
-  filterPillReady: {
-    backgroundColor: '#EFF6FF',
-    borderColor: '#DBEAFE',
-  },
-  filterPillBilled: {
-    backgroundColor: '#FFFBEB',
-    borderColor: '#FEF3C7',
-  },
-
-  filterPillActivePrimary: {
-    backgroundColor: '#4a121a',
-    borderColor: '#4a121a',
-  },
-  filterPillActiveAvailable: {
-    backgroundColor: '#16A34A',
-    borderColor: '#16A34A',
-  },
-  filterPillActiveOccupied: {
-    backgroundColor: '#DC2626',
-    borderColor: '#DC2626',
-  },
-  filterPillActiveReady: {
-    backgroundColor: '#2563EB',
-    borderColor: '#2563EB',
-  },
-  filterPillActiveBilled: {
-    backgroundColor: '#D97706',
-    borderColor: '#D97706',
-  },
-
-  filterPillText: {
-    fontSize: 13,
-    fontWeight: '700',
-    color: '#374151',
-  },
-  filterPillTextAvailable: {
-    color: '#15803D',
-  },
-  filterPillTextOccupied: {
-    color: '#B91C1C',
-  },
-  filterPillTextReady: {
-    color: '#1D4ED8',
-  },
-  filterPillTextBilled: {
-    color: '#B45309',
-  },
-  filterPillTextActive: {
-    color: '#FFFFFF',
-    fontWeight: '800',
-  },
-
-  // Count Badges inside Pills
-  pillCountBadge: {
-    paddingHorizontal: 6,
-    paddingVertical: 2,
-    borderRadius: 8,
-    marginLeft: 3,
-  },
-  pillCountBadgeNeutral: {
-    backgroundColor: '#E5E7EB',
-  },
-  pillCountBadgeAvailable: {
-    backgroundColor: '#DCFCE7',
-  },
-  pillCountBadgeOccupied: {
-    backgroundColor: '#FEE2E2',
-  },
-  pillCountBadgeReady: {
-    backgroundColor: '#DBEAFE',
-  },
-  pillCountBadgeBilled: {
-    backgroundColor: '#FEF3C7',
-  },
-  pillCountBadgeActive: {
-    backgroundColor: 'rgba(255,255,255,0.25)',
-  },
-
-  pillCountBadgeText: {
-    fontSize: 12,
-    fontWeight: '800',
-    color: '#374151',
-  },
-  pillCountBadgeTextAvailable: {
-    color: '#15803D',
-  },
-  pillCountBadgeTextOccupied: {
-    color: '#B91C1C',
-  },
-  pillCountBadgeTextReady: {
-    color: '#1D4ED8',
-  },
-  pillCountBadgeTextBilled: {
-    color: '#B45309',
-  },
-  pillCountBadgeTextActive: {
-    color: '#FFFFFF',
-    fontWeight: '800',
-  },
-
-  filterDot: {
-    width: 7,
-    height: 7,
-    borderRadius: 3.5,
-  },
-  filterVerticalDivider: {
-    width: 1.5,
-    height: 18,
-    backgroundColor: '#D1D5DB',
-    marginHorizontal: 3,
-  },
-
-  readyAlertBanner: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: '#E8F2FF',
-    borderWidth: 1.5,
-    borderColor: '#B8D7FF',
-    borderRadius: 12,
-    padding: 12,
-    gap: 12,
-    marginBottom: 12,
-  },
-  readyAlertTitle: {
-    fontSize: 14.5,
-    fontWeight: '800',
-    color: '#007AFF',
-  },
-  readyAlertDesc: {
-    fontSize: 13.5,
-    color: '#0051A8',
-    marginTop: 2,
-  },
-  billPaidAlertBanner: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: '#FFF8E1',
-    borderWidth: 1.5,
-    borderColor: '#FFE082',
-    borderRadius: 12,
-    padding: 12,
-    gap: 12,
-    marginBottom: 12,
-  },
-  billPaidIconBox: {
-    width: 38,
-    height: 38,
-    borderRadius: 19,
-    backgroundColor: '#FFF3E0',
+    borderColor: '#D4AF37',
     alignItems: 'center',
     justifyContent: 'center',
   },
-  billPaidAlertTitle: {
-    fontSize: 14.5,
-    fontWeight: '800',
-    color: '#E67E22',
-  },
-  billPaidAlertDesc: {
-    fontSize: 13.5,
-    color: '#8D6E63',
-    marginTop: 2,
-    lineHeight: 18,
-  },
-  billPaidDismissBtn: {
-    padding: 6,
-  },
-
-  listContent: {
-    paddingBottom: 110,
-  },
-  rowWrapper: {
-    justifyContent: 'space-between',
-    gap: 12,
-    marginBottom: 12,
-  },
-
-  // Table & Cabin Cards
-  tableCard: {
-    flex: 1,
-    backgroundColor: '#fff',
-    borderRadius: 16,
-    borderWidth: 1.5,
-    borderColor: '#E8E5DD',
-    overflow: 'hidden',
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 3 },
-    shadowOpacity: 0.05,
-    shadowRadius: 6,
-    elevation: 3,
-  },
-  cardAccentStripe: {
-    height: 4,
-    width: '100%',
-  },
-  majlisTableCard: {
-    backgroundColor: '#FCFAF6',
-    borderColor: 'rgba(213, 169, 67, 0.45)',
-  },
-  couchTableCard: {
-    backgroundColor: '#FFFDFB',
-    borderColor: 'rgba(230, 81, 0, 0.35)',
-  },
-  tableCardOccupied: {
-    borderColor: 'rgba(214, 69, 65, 0.45)',
-  },
-  tableCardFoodReady: {
-    borderColor: '#007AFF',
-    borderWidth: 2,
-    shadowColor: '#007AFF',
-    shadowOpacity: 0.15,
-  },
-  tableCardBilled: {
-    borderColor: '#E67E22',
-    borderWidth: 2,
-  },
-
-  cardHeader: {
+  staffName: { color: '#FFFFFF', fontSize: 15, fontWeight: '900' },
+  shiftSub: { color: '#F3D179', fontSize: 11.5, fontWeight: '700' },
+  headerRight: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  floorBadgeBtn: {
     flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'flex-start',
-    padding: 12,
-    paddingBottom: 6,
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: '#F3D179',
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: 10,
+    maxWidth: 180,
   },
-  seatingIconBubble: {
+  floorBadgeText: { color: '#24050A', fontSize: 13, fontWeight: '900' },
+  refreshBtn: {
     width: 36,
     height: 36,
     borderRadius: 10,
+    backgroundColor: 'rgba(255,255,255,0.12)',
     alignItems: 'center',
     justifyContent: 'center',
   },
-  majlisIconBubble: {
-    backgroundColor: 'rgba(213, 169, 67, 0.18)',
-    borderWidth: 1,
-    borderColor: 'rgba(213, 169, 67, 0.35)',
+  filterBar: {
+    backgroundColor: '#FFFFFF',
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    borderBottomWidth: 1,
+    borderBottomColor: '#E2E8F0',
+    gap: 10,
   },
-  couchIconBubble: {
-    backgroundColor: 'rgba(230, 81, 0, 0.12)',
-    borderWidth: 1,
-    borderColor: 'rgba(230, 81, 0, 0.25)',
+  filterPillsRow: { flexDirection: 'row', gap: 8 },
+  filterPill: {
+    flex: 1,
+    paddingVertical: 10,
+    borderRadius: 10,
+    backgroundColor: '#F8FAFC',
+    borderWidth: 1.5,
+    borderColor: '#CBD5E1',
+    alignItems: 'center',
   },
-  tableIconBubble: {
-    backgroundColor: 'rgba(25, 118, 210, 0.12)',
-    borderWidth: 1,
-    borderColor: 'rgba(25, 118, 210, 0.25)',
-  },
-  tableName: {
-    fontSize: 18,
-    fontWeight: '900',
-    color: '#1C1C1E',
-  },
-  zoneMiniTag: {
-    paddingHorizontal: 6,
-    paddingVertical: 2,
-    borderRadius: 4,
-    borderWidth: 1,
-    borderColor: 'transparent',
-  },
-  zoneTypeBadge: {
-    fontSize: 12,
-    fontWeight: '800',
-  },
-  dot: {
-    fontSize: 12,
-    color: '#CBD5E1',
-  },
-  floorTagText: {
-    fontSize: 12,
-    color: '#475569',
-    fontWeight: '700',
-  },
-
-  statusIndicator: {
+  filterPillText: { fontSize: 13.5, fontWeight: '900', color: '#334155' },
+  searchWrap: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 5,
-    paddingHorizontal: 9,
-    paddingVertical: 5,
-    borderRadius: 8,
-    borderWidth: 1.2,
-  },
-  statusDot: {
-    width: 7,
-    height: 7,
-    borderRadius: 3.5,
-  },
-  statusIndicatorText: {
-    fontSize: 12,
-    fontWeight: '900',
-    letterSpacing: 0.4,
-  },
-
-  cardBody: {
+    gap: 8,
+    backgroundColor: '#F8FAFC',
+    borderWidth: 1,
+    borderColor: '#CBD5E1',
+    borderRadius: 10,
     paddingHorizontal: 12,
-    paddingBottom: 8,
-    gap: 6,
+    height: 40,
   },
-  capacityRow: {
+  searchInput: { flex: 1, fontSize: 14, fontWeight: '700', color: '#0F172A' },
+  gridContent: { padding: 12, paddingBottom: 95, gap: 12 },
+  gridRow: { gap: 12 },
+  tableCard: {
+    flex: 1,
+    minHeight: 126,
+    borderRadius: 16,
+    borderWidth: 2,
+    overflow: 'hidden',
+    elevation: 2,
+  },
+  tableCardAccent: { height: 7, width: '100%' },
+  tableCardBody: {
+    flex: 1,
+    padding: 12,
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+  },
+  tableNameText: { fontSize: 22, fontWeight: '900', color: '#0F172A', letterSpacing: 0.3 },
+  statusPill: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
-    backgroundColor: '#F5F5F7',
-    paddingHorizontal: 8,
-    paddingVertical: 5,
-    borderRadius: 8,
-    alignSelf: 'flex-start',
-  },
-  majlisCapacityRow: {
-    backgroundColor: 'rgba(213, 169, 67, 0.14)',
-  },
-  capacityText: {
-    fontSize: 13,
-    color: '#334155',
-    fontWeight: '700',
-  },
-  seatedTimerPill: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: '#FEF2F2',
-    paddingHorizontal: 8,
+    paddingHorizontal: 11,
     paddingVertical: 4,
-    borderRadius: 8,
-    borderWidth: 1,
-    borderColor: '#FEE2E2',
-    alignSelf: 'flex-start',
+    borderRadius: 999,
   },
-  seatedTimerText: {
-    fontSize: 12.5,
-    fontWeight: '800',
-    color: '#C0392B',
+  statusDot: { width: 8, height: 8, borderRadius: 4 },
+  statusPillText: { fontSize: 12, fontWeight: '900' },
+  billReadOnlyBox: { alignItems: 'center', marginTop: 2 },
+  billReadOnlyAmount: { fontSize: 16, fontWeight: '900', color: '#52171B' },
+  billReadOnlyItems: { fontSize: 11.5, fontWeight: '700', color: '#64748B', marginTop: 1 },
+  tapToOrderText: { fontSize: 12, fontWeight: '700', color: '#64748B', marginTop: 2 },
+  centerBox: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: 32, gap: 12 },
+  emptyTitle: { fontSize: 16, fontWeight: '800', color: '#475569' },
+  primaryGoldBtn: {
+    backgroundColor: '#52171B',
+    paddingHorizontal: 20,
+    paddingVertical: 12,
+    borderRadius: 10,
   },
-
-  billServerRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    marginTop: 4,
-  },
-  billBadge: {
-    flexDirection: 'row',
-    alignItems: 'baseline',
-    gap: 3,
-  },
-  billCurrency: {
-    fontSize: 13.5,
-    fontWeight: '800',
-    color: '#D5A943',
-  },
-  billText: {
-    fontSize: 19,
-    fontWeight: '900',
-    color: '#1C1C1E',
-  },
-  freeNoticePill: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-    paddingHorizontal: 8,
-    paddingVertical: 3,
-    borderRadius: 6,
-  },
-  freeNoticeText: {
-    fontSize: 12.5,
-    fontWeight: '700',
-  },
-
-  waiterBadge: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: '#F9F4EC',
-    borderWidth: 1,
-    borderColor: '#D5A943',
-    borderRadius: 6,
-    paddingHorizontal: 8,
-    paddingVertical: 4,
-  },
-  waiterBadgeText: {
-    fontSize: 12,
-    fontWeight: '700',
-    color: '#4a121a',
-  },
-
-  foodReadyPill: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 5,
-    backgroundColor: '#E8F2FF',
-    borderWidth: 1.2,
-    borderColor: '#B8D7FF',
-    paddingHorizontal: 8,
-    paddingVertical: 4,
-    borderRadius: 8,
-    marginTop: 4,
-  },
-  foodReadyPillText: {
-    fontSize: 12,
-    fontWeight: '800',
-    color: '#007AFF',
-  },
-  cookingPill: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 5,
-    backgroundColor: '#FFF3E0',
-    borderWidth: 1.2,
-    borderColor: '#FFE0B2',
-    paddingHorizontal: 8,
-    paddingVertical: 4,
-    borderRadius: 8,
-    marginTop: 4,
-  },
-  cookingPillText: {
-    fontSize: 12,
-    fontWeight: '800',
-    color: '#FF9500',
-  },
-
-  cardFooter: {
-    paddingVertical: 8,
-    paddingHorizontal: 12,
-    flexDirection: 'row',
-    alignItems: 'center',
-    borderTopWidth: 1,
-    borderTopColor: '#F0ECE3',
-  },
-  tapToOrderPrompt: {
-    fontSize: 13,
-    fontWeight: '700',
-    color: BRAND,
-  },
-  serveNowBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: '#007AFF',
-    paddingHorizontal: 12,
-    paddingVertical: 8,
-    borderRadius: 8,
-    minHeight: 36,
-  },
-  serveNowBtnText: {
-    color: '#fff',
-    fontSize: 13.5,
-    fontWeight: '800',
-  },
-  releaseTableBtn: {
-    backgroundColor: '#E67E22',
-    paddingHorizontal: 12,
-    paddingVertical: 8,
-    borderRadius: 8,
-    minHeight: 36,
+  primaryGoldBtnText: { color: '#F3D179', fontSize: 14, fontWeight: '900' },
+  modalBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(15, 23, 42, 0.72)',
     justifyContent: 'center',
     alignItems: 'center',
+    padding: 16,
   },
-  releaseTableBtnText: {
-    color: '#fff',
-    fontSize: 13.5,
-    fontWeight: '800',
-  },
-  moveTableBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-    backgroundColor: '#52141C',
-    borderWidth: 1,
+  modalCard: {
+    width: '100%',
+    maxWidth: 460,
+    backgroundColor: '#FFFFFF',
+    borderRadius: 18,
+    overflow: 'hidden',
+    borderWidth: 1.5,
     borderColor: '#D4AF37',
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-    borderRadius: 8,
-    marginRight: 6,
   },
-  moveTableBtnText: {
-    color: '#F3D179',
-    fontSize: 12,
-    fontWeight: '800',
-  },
-  movedNotePill: {
+  modalHeader: {
+    backgroundColor: '#3A0F12',
+    paddingHorizontal: 16,
+    paddingVertical: 14,
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 5,
+    gap: 10,
+  },
+  modalHeaderTitle: { color: '#F3D179', fontSize: 16.5, fontWeight: '900' },
+  modalHeaderSub: { color: '#E2E8F0', fontSize: 12, marginTop: 2 },
+  floorSelectOption: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    backgroundColor: '#F8FAFC',
+    borderWidth: 1.5,
+    borderColor: '#CBD5E1',
+    borderRadius: 14,
+    padding: 14,
+  },
+  floorSelectIconWrap: {
+    width: 44,
+    height: 44,
+    borderRadius: 12,
     backgroundColor: '#FEF3C7',
-    borderWidth: 1,
-    borderColor: '#FCD34D',
-    paddingHorizontal: 8,
-    paddingVertical: 4,
-    borderRadius: 7,
-    marginTop: 4,
-  },
-  movedNotePillText: {
-    fontSize: 11,
-    fontWeight: '700',
-    color: '#78350F',
-    flex: 1,
-  },
-
-  emptyState: {
-    flex: 1,
     alignItems: 'center',
     justifyContent: 'center',
-    paddingHorizontal: 32,
-    paddingVertical: 60,
   },
-  emptyTitle: {
-    fontSize: 18,
-    fontWeight: '800',
-    color: '#1C1C1E',
-    marginTop: 14,
+  floorSelectTitle: { fontSize: 17, fontWeight: '900', color: '#0F172A' },
+  floorSelectMeta: { fontSize: 12.5, fontWeight: '700', color: '#64748B', marginTop: 2 },
+  fieldLabel: { fontSize: 13, fontWeight: '900', color: '#1E293B' },
+  chipGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  choiceChip: {
+    paddingHorizontal: 13,
+    paddingVertical: 9,
+    borderRadius: 10,
+    backgroundColor: '#F8FAFC',
+    borderWidth: 1.5,
+    borderColor: '#CBD5E1',
   },
-  emptySubtitle: {
-    fontSize: 14,
-    color: '#475569',
-    textAlign: 'center',
-    marginTop: 6,
-    lineHeight: 18,
+  choiceChipActive: { backgroundColor: '#52171B', borderColor: '#D4AF37' },
+  choiceChipText: { fontSize: 13, fontWeight: '800', color: '#334155' },
+  choiceChipTextActive: { color: '#F3D179' },
+  reasonBtnGrid: { gap: 8 },
+  reasonBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+    borderRadius: 11,
+    backgroundColor: '#F8FAFC',
+    borderWidth: 1.5,
+    borderColor: '#CBD5E1',
   },
+  reasonBtnActive: { backgroundColor: '#52171B', borderColor: '#D4AF37' },
+  reasonBtnText: { fontSize: 13.5, fontWeight: '800', color: '#0F172A' },
+  reasonBtnTextActive: { color: '#FFFFFF' },
+  reasonTextInput: {
+    borderWidth: 1.5,
+    borderColor: '#CBD5E1',
+    borderRadius: 11,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    fontSize: 13.5,
+    color: '#0F172A',
+    backgroundColor: '#F8FAFC',
+    minHeight: 74,
+  },
+  errorText: { fontSize: 12.5, fontWeight: '800', color: '#DC2626' },
+  modalFooterRow: { flexDirection: 'row', gap: 10, marginTop: 4 },
+  cancelBtn: {
+    flex: 1,
+    paddingVertical: 12,
+    borderRadius: 11,
+    borderWidth: 1.5,
+    borderColor: '#CBD5E1',
+    alignItems: 'center',
+    backgroundColor: '#F8FAFC',
+  },
+  cancelBtnText: { fontSize: 13.5, fontWeight: '800', color: '#475569' },
+  confirmBtn: {
+    flex: 1.7,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    paddingVertical: 12,
+    borderRadius: 11,
+    backgroundColor: '#059669',
+  },
+  confirmBtnText: { fontSize: 13.5, fontWeight: '900', color: '#FFFFFF' },
 });

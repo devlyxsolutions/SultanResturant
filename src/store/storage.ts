@@ -108,6 +108,34 @@ const webPerTabAuthStorage: StateStorage = {
   },
 };
 
+/** Debounced native AsyncStorage wrapper so heavy restaurant/ops/kitchen sync updates never block Android tablet UI threads */
+const nativePendingWrites = new Map<string, ReturnType<typeof setTimeout>>();
+const nativeDebouncedStorage: StateStorage = {
+  getItem: (name: string) => AsyncStorage.getItem(name),
+  setItem: (name: string, value: string) => {
+    if (name === 'auth-storage') {
+      return AsyncStorage.setItem(name, value);
+    }
+    const existing = nativePendingWrites.get(name);
+    if (existing) clearTimeout(existing);
+    nativePendingWrites.set(
+      name,
+      setTimeout(() => {
+        nativePendingWrites.delete(name);
+        AsyncStorage.setItem(name, value).catch(() => {});
+      }, 800)
+    );
+  },
+  removeItem: (name: string) => {
+    const existing = nativePendingWrites.get(name);
+    if (existing) {
+      clearTimeout(existing);
+      nativePendingWrites.delete(name);
+    }
+    return AsyncStorage.removeItem(name);
+  },
+};
+
 /** SSR-safe ultra-fast persistent storage shared by all Zustand data stores. */
 export const appStorage = createJSONStorage(() => {
   if (Platform.OS === 'web') {
@@ -116,7 +144,7 @@ export const appStorage = createJSONStorage(() => {
     }
     return noopStorage;
   }
-  return AsyncStorage;
+  return nativeDebouncedStorage;
 });
 
 /** Per-tab isolated storage for `useAuthStore` so multi-tab / multi-account logins never overwrite each other. */

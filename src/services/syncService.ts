@@ -21,6 +21,22 @@ import { FIREBASE_REST_BASE_URL, getFirebaseDb, getFirestoreDb, isFirebaseConfig
 
 export type SyncStatus = 'connected' | 'connecting' | 'offline';
 
+// Order Taker Android/iOS tablets communicate 100% EXCLUSIVELY with the local LAN Master Server
+// (ZERO Firebase/Firestore/RTDB reads, writes, listeners, or internet polling — eliminates tablet hangs!)
+const IS_NATIVE_LOCAL_ONLY = Platform.OS !== 'web';
+
+function isNativeWaiterSession(): boolean {
+  if (!IS_NATIVE_LOCAL_ONLY) return false;
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const { useAuthStore } = require('../store/authStore');
+    const role = String(useAuthStore?.getState?.()?.user?.role || '').toLowerCase();
+    return role === 'waiter' || role === 'order taker' || role === 'ordertaker';
+  } catch {
+    return false;
+  }
+}
+
 export interface SyncInfo {
   status: SyncStatus;
   serverIp: string;
@@ -555,7 +571,8 @@ async function fetchInitialFirebaseState() {
   }
 
   // 1. Direct Cloud Firestore state fetch (<100ms when internet is available, only if LAN didn't load)
-  if (!loadedRemotely) {
+  // Native Android/iOS tablets are strictly LAN-only (never touch Firebase)
+  if (!loadedRemotely && !IS_NATIVE_LOCAL_ONLY) {
     const firestoreDb = getFirestoreDb();
     if (firestoreDb) {
       try {
@@ -577,7 +594,7 @@ async function fetchInitialFirebaseState() {
   }
 
   // 2. Fallback to Firebase REST only if neither LAN nor Firestore loaded
-  if (!loadedRemotely) {
+  if (!loadedRemotely && !IS_NATIVE_LOCAL_ONLY) {
     try {
       const res = await fetch(FIREBASE_REST_URL);
       if (res.ok) {
@@ -673,6 +690,7 @@ async function pollFirebaseUpdates() {
 
 /** Initialize Firebase Realtime sync channel with multi-tier real-time pipeline */
 function initFirebaseSync() {
+  if (IS_NATIVE_LOCAL_ONLY) return;
   syncStatus = 'connecting';
   notifyListeners();
 
@@ -1012,6 +1030,7 @@ function openVerifiedWebSocket(wsUrl: string) {
         if (data.senderId === DEVICE_ID) return;
 
         if (data.type === 'SYSTEM_LOG_BATCH' && Array.isArray(data.logs) && data.logs.length > 0) {
+          if (IS_NATIVE_LOCAL_ONLY) return;
           try {
             // eslint-disable-next-line @typescript-eslint/no-require-imports
             const { useSystemLogStore } = require('../store/systemLogStore');
@@ -1199,6 +1218,10 @@ function openVerifiedWebSocket(wsUrl: string) {
 
 export function reconnect() {
   connectWebSocket(true);
+  if (IS_NATIVE_LOCAL_ONLY) {
+    pollLocalLanFallback(true).catch(() => { });
+    return;
+  }
   if (isFirebaseConfigured) {
     initFirebaseSync();
   }
@@ -1210,8 +1233,8 @@ function broadcastLocalState(force = false) {
   // Never allow public customer browsers on Netlify/4G (/menu or /feedback) to overwrite POS live_state!
   if (isCustomerPortalRoute() && isPublicCloudHost()) return;
   hasUnsyncedLocalChanges = true;
-  // Keep public cloud menu snapshot fresh for customer phones scanning QR codes over 4G/5G
-  if (!isCustomerPortalRoute()) {
+  // Keep public cloud menu snapshot fresh for customer phones scanning QR codes over 4G/5G (Web/Desktop only — NEVER on Android tablets!)
+  if (!IS_NATIVE_LOCAL_ONLY && !isCustomerPortalRoute()) {
     publishPublicMenuToCloud();
   }
 
@@ -1240,49 +1263,64 @@ function broadcastLocalState(force = false) {
     }
   }
 
+  // Ultra-light ~20KB waiter-only payload on native Android tablets (never serializes 639 invoices/inventory/recipes!)
+  const leanWaiterMode = isNativeWaiterSession();
   const payload = {
     type: 'CLIENT_UPDATE',
     senderId: DEVICE_ID,
     packetId,
     timestamp: now,
-    state: {
-      tables: state.tables,
-      deletedTableIds: state.deletedTableIds || [],
-      deletedFloorIds: state.deletedFloorIds || [],
-      floors: state.floors || [],
-      tickets: state.tickets,
-      pendingTakeaways: state.pendingTakeaways || [],
-      deletedTicketIds: state.deletedTicketIds || [],
-      operationalDayStartAt: state.operationalDayStartAt || 0,
-      invoiceSequenceState: state.invoiceSequenceState,
-      invoices: state.invoices,
-      customers: state.customers,
-      menuItems: state.menuItems,
-      categories: state.categories,
-      regions: state.regions,
-      zones: state.zones,
-      staff: state.staff,
-      attendance: state.attendance || [],
-      salaryPayments: state.salaryPayments || [],
-      feedbacks: state.feedbacks || [],
-      salesReturns: state.salesReturns || [],
-      reservations: state.reservations,
-      onlineOrders: state.onlineOrders,
-      pendingFloorOrderAlert: state.pendingFloorOrderAlert,
-      lastBillPaidAlert: state.lastBillPaidAlert,
-      lastFoodReadyAlert: state.lastFoodReadyAlert,
-      foodReadyAlerts: state.foodReadyAlerts || [],
-      roles: roleState.roles,
-      shifts: shiftState.shifts,
-      activeShiftId: shiftState.activeShiftId,
-      systemSettings: useSettingsStore.getState().settings,
-      activeStaffSessions: state.activeStaffSessions || [],
-      revokedSessions: state.revokedSessions || {},
-      revokedDeviceIds: state.revokedDeviceIds || {},
-      forceLogoutAll: state.forceLogoutAll || null,
-      ...safeOpsPayload,
-      ...safeKitchenPayload,
-    },
+    state: leanWaiterMode
+      ? {
+        tables: state.tables,
+        tickets: state.tickets,
+        deletedTicketIds: state.deletedTicketIds || [],
+        tableMoveLogs: (state.tableMoveLogs || []).slice(0, 30),
+        lastTableMoveAlert: state.lastTableMoveAlert || null,
+        cancelledOrderLogs: (state.cancelledOrderLogs || []).slice(0, 30),
+        lastOrderCancelledAlert: state.lastOrderCancelledAlert || null,
+        lastFoodReadyAlert: state.lastFoodReadyAlert,
+        foodReadyAlerts: state.foodReadyAlerts || [],
+        activeStaffSessions: state.activeStaffSessions || [],
+      }
+      : {
+        tables: state.tables,
+        deletedTableIds: state.deletedTableIds || [],
+        deletedFloorIds: state.deletedFloorIds || [],
+        floors: state.floors || [],
+        tickets: state.tickets,
+        pendingTakeaways: state.pendingTakeaways || [],
+        deletedTicketIds: state.deletedTicketIds || [],
+        operationalDayStartAt: state.operationalDayStartAt || 0,
+        invoiceSequenceState: state.invoiceSequenceState,
+        invoices: state.invoices,
+        customers: state.customers,
+        menuItems: state.menuItems,
+        categories: state.categories,
+        regions: state.regions,
+        zones: state.zones,
+        staff: state.staff,
+        attendance: state.attendance || [],
+        salaryPayments: state.salaryPayments || [],
+        feedbacks: state.feedbacks || [],
+        salesReturns: state.salesReturns || [],
+        reservations: state.reservations,
+        onlineOrders: state.onlineOrders,
+        pendingFloorOrderAlert: state.pendingFloorOrderAlert,
+        lastBillPaidAlert: state.lastBillPaidAlert,
+        lastFoodReadyAlert: state.lastFoodReadyAlert,
+        foodReadyAlerts: state.foodReadyAlerts || [],
+        roles: roleState.roles,
+        shifts: shiftState.shifts,
+        activeShiftId: shiftState.activeShiftId,
+        systemSettings: useSettingsStore.getState().settings,
+        activeStaffSessions: state.activeStaffSessions || [],
+        revokedSessions: state.revokedSessions || {},
+        revokedDeviceIds: state.revokedDeviceIds || {},
+        forceLogoutAll: state.forceLogoutAll || null,
+        ...safeOpsPayload,
+        ...safeKitchenPayload,
+      },
   };
 
   unackedPacketId = packetId;
@@ -1395,10 +1433,8 @@ function broadcastLocalState(force = false) {
     sendSingleFlightHttpSync();
   }
 
-  // 3. Cloud Firebase (Fallback only when LAN is disconnected / offline)
-  // When connected to local LAN Server, clients do NOT send writes or attach listeners to Firebase,
-  // because the local server authoritatively manages all clients and syncs to Firebase periodically.
-  if (isFirebaseConfigured && !isLanConnected && (!isPublicCloudHost() || hasReceivedInitialSync)) {
+  // 3. Cloud Firebase (Web/Desktop fallback ONLY — Native Android/iOS tablets strictly use Local LAN Server ONLY!)
+  if (!IS_NATIVE_LOCAL_ONLY && isFirebaseConfigured && !isLanConnected && (!isPublicCloudHost() || hasReceivedInitialSync)) {
     // Abort any older in-flight HTTP PUT so an older packet can never finish after a newer packet
     if (activePutAbortController) {
       try {
@@ -1516,15 +1552,22 @@ export async function initSyncService() {
   } catch { }
   if (!isPublicCloudHost()) {
     connectWebSocket();
+    if (IS_NATIVE_LOCAL_ONLY) {
+      // Immediate LAN-only bootstrap for Android tablets (zero Firebase delay)
+      fetchInitialFirebaseState().catch(() => { });
+      setTimeout(() => {
+        hasReceivedInitialSync = true;
+      }, 2000);
+    }
     discoverLocalServerIp().catch(() => { });
     if (lanHttpPollTimer) clearInterval(lanHttpPollTimer);
-    lanHttpPollTimer = setInterval(pollLocalLanFallback, 2200);
+    lanHttpPollTimer = setInterval(pollLocalLanFallback, IS_NATIVE_LOCAL_ONLY ? 3500 : 2200);
     if (pendingFlushTimer) clearInterval(pendingFlushTimer);
     pendingFlushTimer = setInterval(() => {
       if (hasUnsyncedLocalChanges && !isApplyingRemoteUpdate) {
         broadcastLocalState(true);
       }
-    }, 2500);
+    }, IS_NATIVE_LOCAL_ONLY ? 3500 : 2500);
     if (Platform.OS === 'web' && typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
       window.addEventListener('online', () => {
         connectWebSocket(true);
@@ -1536,7 +1579,7 @@ export async function initSyncService() {
     }
   }
 
-  if (isFirebaseConfigured) {
+  if (!IS_NATIVE_LOCAL_ONLY && isFirebaseConfigured) {
     initFirebaseSync();
     // Restaurant staff devices listen in real time for customer 4G/5G QR orders from Firestore
     if (!isCustomerPortalRoute()) {
@@ -1619,8 +1662,8 @@ export async function forceSyncNow(): Promise<boolean> {
     }
   }
 
-  // 3. Fallback to Cloud Firestore / Firebase Realtime DB if internet is available
-  if (isFirebaseConfigured) {
+  // 3. Fallback to Cloud Firestore / Firebase Realtime DB if internet is available (Web/Desktop ONLY — never on Android tablets!)
+  if (!IS_NATIVE_LOCAL_ONLY && isFirebaseConfigured) {
     const firestoreDb = getFirestoreDb();
     if (firestoreDb) {
       try {
