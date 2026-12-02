@@ -1767,7 +1767,64 @@ async function runTests() {
     assert.strictEqual(Array.isArray(soupAfterStale?.variants) ? soupAfterStale.variants.length : 0, 2, 'Stale cashier sync MUST NOT wipe saved Soup variants');
     assert.ok(riceAfterStale && riceAfterStale.price === 599, 'Stale cashier sync MUST NOT drop newly added Mandi Rice dish');
 
-    console.log('ALL 35 MULTI-FLOOR SYNC, DUAL-CASHIER SIMULTANEOUS KOT, SESSION PERSISTENCE, ANTI-LOOP, PAID-GUARD, ANTI-GHOST, SINGLE-PRINT & MENU-MERGE TESTS PASSED!');
+    // 36. Phase 1: Duplicate KOT Reprint Stamp — first print MUST NOT say DUPLICATE; reprint MUST stamp DUPLICATE on ESC/POS + plainText; TEST slips stay clean
+    const printerHelperMod = require(path.join(__dirname, '..', 'printerHelper.js'));
+    const sampleTicket36 = {
+      id: 'KOT-3601',
+      tableId: 't-f-02',
+      tableName: 'F-02',
+      server: 'Sharjeel (Cashier)',
+      invoiceNumber: 'INV-3601',
+      unifiedOrderSeq: 3601,
+      timePlaced: Date.now(),
+      items: [{ id: 'slt-mnd-dajaj', name: 'Dajaj Mandi', qty: 1, price: 3199, station: 'main' }],
+    };
+    const origBuf36 = printerHelperMod.buildEscPosKotBuffer(sampleTicket36, 'main').toString('ascii');
+    const origTxt36 = printerHelperMod.buildPlainTextKot(sampleTicket36, 'main');
+    assert.ok(!origBuf36.includes('DUPLICATE'), 'First-time thermal KOT MUST NOT contain DUPLICATE');
+    assert.ok(!origTxt36.includes('DUPLICATE'), 'First-time plainText KOT MUST NOT contain DUPLICATE');
+
+    const dupBuf36 = printerHelperMod.buildEscPosKotBuffer({ ...sampleTicket36, isDuplicate: true }, 'main').toString('ascii');
+    const dupTxt36 = printerHelperMod.buildPlainTextKot({ ...sampleTicket36, isReprint: true }, 'main');
+    assert.ok(dupBuf36.includes('DUPLICATE') && dupBuf36.includes('REPRINT'), 'Reprinted thermal KOT MUST contain DUPLICATE and REPRINT');
+    assert.ok(dupTxt36.includes('DUPLICATE') && dupTxt36.includes('REPRINT'), 'Reprinted plainText KOT MUST contain DUPLICATE and REPRINT');
+
+    // Verify end-to-end via live server /api/print/kot (forceReprint=true vs TEST slip)
+    await fetch(`${baseUrl}/api/print/kot`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ticket: sampleTicket36, station: 'main', forceReprint: true }),
+    });
+    const dupJob36 = await (await fetch(`${baseUrl}/api/print-agent/poll?station=main&pc=DESKTOP-FOH32OM&printer=POS-80&hello=1`)).json();
+    assert.ok(dupJob36 && dupJob36.jobId, 'Reprint job for KOT-3601 should be queued for station agent');
+    const dupRawAscii36 = Buffer.from(dupJob36.rawBase64 || '', 'base64').toString('ascii');
+    assert.ok(dupRawAscii36.includes('DUPLICATE'), 'Queued reprint rawBase64 MUST carry DUPLICATE banner');
+    assert.ok(String(dupJob36.plainText || '').includes('DUPLICATE'), 'Queued reprint plainText MUST carry DUPLICATE banner');
+    await fetch(`${baseUrl}/api/print-agent/ack`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ jobId: dupJob36.jobId, ticketId: dupJob36.ticketId, station: 'main', success: true, printer: 'POS-80', pcName: 'DESKTOP-FOH32OM' }),
+    });
+
+    await fetch(`${baseUrl}/api/print/kot`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        ticket: { ...sampleTicket36, id: 'TEST-MAIN-36', tableName: 'PRINTER TEST' },
+        station: 'main',
+        forceReprint: true,
+      }),
+    });
+    const testJob36 = await (await fetch(`${baseUrl}/api/print-agent/poll?station=main&pc=DESKTOP-FOH32OM&printer=POS-80&hello=1`)).json();
+    assert.ok(testJob36 && testJob36.jobId, 'Test print slip should be queued');
+    assert.ok(!String(testJob36.plainText || '').includes('DUPLICATE'), 'Printer TEST slip MUST NOT be stamped DUPLICATE');
+    await fetch(`${baseUrl}/api/print-agent/ack`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ jobId: testJob36.jobId, ticketId: testJob36.ticketId, station: 'main', success: true, printer: 'POS-80', pcName: 'DESKTOP-FOH32OM' }),
+    });
+
+    console.log('ALL 36 MULTI-FLOOR SYNC, DUAL-CASHIER SIMULTANEOUS KOT, SESSION PERSISTENCE, ANTI-LOOP, PAID-GUARD, ANTI-GHOST, SINGLE-PRINT, MENU-MERGE & DUPLICATE-REPRINT TESTS PASSED!');
   } finally {
     try { if (wsKds) wsKds.close(); } catch (_) { }
     try { srvProc.kill('SIGKILL'); } catch (_) { }

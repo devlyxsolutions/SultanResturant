@@ -221,6 +221,7 @@ function buildEscPosKotBuffer(ticket, station = 'all') {
     String(ticket.id || '').toUpperCase().startsWith('CANCEL')
   );
   const isAdd = !isMinus && !!(ticket.isAddOn || ticket.kotType === 'ADD');
+  const isDuplicate = !!(ticket.isDuplicate || ticket.isReprint);
 
   const kotId = String(ticket.id || 'N/A').toUpperCase().substring(0, 14);
   const stationSeq = station === 'juice' ? Number(ticket.juiceKotSeq || 0) : Number(ticket.kitchenKotSeq || 0);
@@ -244,6 +245,14 @@ function buildEscPosKotBuffer(ticket, station = 'all') {
 
   // Center: Station Title
   parts.push(Buffer.from(esc + 'a\x01', 'ascii')); // Align center
+  if (isDuplicate) {
+    parts.push(Buffer.from(gs + 'B\x01', 'ascii')); // White-on-Black Reverse Print ON
+    parts.push(Buffer.from(esc + '!\x38', 'ascii')); // Double-Width + Double-Height + Bold
+    parts.push(Buffer.from('  *** DUPLICATE ***  \n', 'ascii'));
+    parts.push(Buffer.from(gs + 'B\x00', 'ascii')); // Reverse Print OFF
+    parts.push(Buffer.from(esc + '!\x18', 'ascii'));
+    parts.push(Buffer.from('*** REPRINT COPY ***\n', 'ascii'));
+  }
   parts.push(Buffer.from(esc + '!\x18', 'ascii')); // Double-height + Bold
   let stationTitle = 'KITCHEN KOT';
   if (station === 'juice') stationTitle = 'JUICE BAR KOT';
@@ -289,6 +298,9 @@ function buildEscPosKotBuffer(ticket, station = 'all') {
   parts.push(Buffer.from(esc + '!\x18', 'ascii')); // Medium-Large Double-Height + Bold
   parts.push(Buffer.from(`INVOICE : ${invoiceLabel}\n`, 'ascii'));
   parts.push(Buffer.from(`TAKER   : ${orderTakerName}\n`, 'ascii'));
+  if (isDuplicate) {
+    parts.push(Buffer.from(`COPY    : DUPLICATE (REPRINT)\n`, 'ascii'));
+  }
   if (isAdd) {
     parts.push(Buffer.from(`TYPE    : + ITEM ADDED\n`, 'ascii'));
   } else if (isMinus) {
@@ -360,6 +372,9 @@ function buildEscPosKotBuffer(ticket, station = 'all') {
       ? `ADDED QTY: +${totalQty}`
       : `TOTAL QTY: ${totalQty}`;
   parts.push(Buffer.from(`${totalLabel}\n`, 'ascii'));
+  if (isDuplicate) {
+    parts.push(Buffer.from('*** DUPLICATE COPY ***\n', 'ascii'));
+  }
   parts.push(Buffer.from(esc + '!\x08', 'ascii'));
   parts.push(Buffer.from('Sultan Restaurant POS\n', 'ascii'));
 
@@ -393,6 +408,7 @@ function buildPlainTextKot(ticket, station = 'all') {
     String(ticket.id || '').toUpperCase().startsWith('CANCEL')
   );
   const isAdd = !isMinus && !!(ticket.isAddOn || ticket.kotType === 'ADD');
+  const isDuplicate = !!(ticket.isDuplicate || ticket.isReprint);
 
   const tableText = String(ticket.tableName || ticket.tableId || 'Takeaway')
     .replace(/\s*\(Add-on\s*#\d+\)\s*/i, '')
@@ -419,6 +435,7 @@ function buildPlainTextKot(ticket, station = 'all') {
   const totalQty = activeItems.reduce((sum, it) => sum + (it?.qty || 1), 0);
 
   const lines = [
+    ...(isDuplicate ? ['*** [ DUPLICATE KOT ] ***', '*** REPRINT COPY ***'] : []),
     stationTitle,
     isMinus
       ? '*** [ ITEM CANCELLED ] ***'
@@ -432,6 +449,7 @@ function buildPlainTextKot(ticket, station = 'all') {
     '------------------------------------',
     `INVOICE : ${invoiceLabel}`,
     `TAKER   : ${orderTakerName}`,
+    ...(isDuplicate ? ['COPY    : DUPLICATE (REPRINT)'] : []),
     ...(isAdd ? ['TYPE    : + ITEM ADDED'] : isMinus ? ['TYPE    : X ITEM CANCELLED'] : []),
     `Time: ${dateStr}  Qty: ${isMinus ? '-' : isAdd ? '+' : ''}${totalQty}`,
     ...(ticket.notes && String(ticket.notes).trim()
@@ -469,6 +487,9 @@ function buildPlainTextKot(ticket, station = 'all') {
         ? `ADDED QTY: +${totalQty}`
         : `TOTAL QTY: ${totalQty}`
   );
+  if (isDuplicate) {
+    lines.push('*** DUPLICATE COPY ***');
+  }
   lines.push('Sultan Restaurant POS');
 
   return lines.join('\n');

@@ -399,6 +399,22 @@ export default function POSTerminalScreen({
   const isFlushingKotOutboxRef = useRef<boolean>(false);
   const [activeDeliverySessionId, setActiveDeliverySessionId] = useState<string | null>(null);
   const [pendingOutboxCount, setPendingOutboxCount] = useState<number>(0);
+  const [kotSentPopup, setKotSentPopup] = useState<{
+    kotSeq: number;
+    invoiceLabel: string;
+    targetLabel: string;
+    stationSummary: string;
+    itemSummary: string;
+    prepMins: number;
+    isAddOn: boolean;
+    isCancelOnly: boolean;
+  } | null>(null);
+  const kotSentPopupTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [kotBlockedModal, setKotBlockedModal] = useState<{
+    actionLabel: string;
+    unsentCount: number;
+    isAddOn: boolean;
+  } | null>(null);
 
   const ITEM_NOTE_PRESETS = [
     'Less Spicy',
@@ -1993,6 +2009,10 @@ export default function POSTerminalScreen({
     }
     return () => {
       clearInterval(timer);
+      if (kotSentPopupTimerRef.current) {
+        clearTimeout(kotSentPopupTimerRef.current);
+        kotSentPopupTimerRef.current = null;
+      }
       if (Platform.OS === 'web' && typeof window !== 'undefined') {
         window.removeEventListener('online', onOnline);
       }
@@ -2153,11 +2173,20 @@ export default function POSTerminalScreen({
     setPendingOrdersModalVisible(false);
 
     if (autoOpenCheckout) {
-      setTimeout(() => {
-        setPayments([{ type: 'cash', amount: Math.round(tw.total || 0) }]);
-        setActivePaymentIndex(0);
-        setCheckoutModalVisible(true);
-      }, 120);
+      if (!tw.hasKotSent && systemSettings.enableKdsModule !== false && systemSettings.autoSendKdsOnOrder !== false) {
+        setMobileTab('cart');
+        setKotBlockedModal({
+          actionLabel: 'Pay & Generate Bill',
+          unsentCount: itemsCopy.reduce((sum, x) => sum + (x.qty || 1), 0),
+          isAddOn: false,
+        });
+      } else {
+        setTimeout(() => {
+          setPayments([{ type: 'cash', amount: Math.round(tw.total || 0) }]);
+          setActivePaymentIndex(0);
+          setCheckoutModalVisible(true);
+        }, 120);
+      }
     } else {
       setMobileTab('cart');
     }
@@ -2472,13 +2501,48 @@ export default function POSTerminalScreen({
     if (minusKotItems.length > 0) {
       deltaSummaryParts.push(`CANCEL -${minusKotItems.reduce((s, i) => s + i.qty, 0)}`);
     }
-    showKdsToast(
+    const toastSummary =
       orderType === 'takeaway' && takeawayName
         ? `KOT #${unifiedSeq} (INV-${unifiedSeq}) sent to ${stationSummary} for "${takeawayName}"`
         : minusKotItems.length > 0 || hasPriorSentOrder
           ? `KOT #${unifiedSeq} (${deltaSummaryParts.join(' / ')}) sent to ${stationSummary} (${targetTableName})`
-          : `KOT #${unifiedSeq} (INV-${unifiedSeq}) sent to ${stationSummary} (${targetTableName}) • ⏱️ ~${sentPrepEst.totalPrepMins}m`
-    );
+          : `KOT #${unifiedSeq} (INV-${unifiedSeq}) sent to ${stationSummary} (${targetTableName}) • ⏱️ ~${sentPrepEst.totalPrepMins}m`;
+    showKdsToast(toastSummary);
+    if (kotSentPopupTimerRef.current) {
+      clearTimeout(kotSentPopupTimerRef.current);
+    }
+    setKotSentPopup({
+      kotSeq: unifiedSeq,
+      invoiceLabel: `INV-${unifiedSeq}`,
+      targetLabel: orderType === 'takeaway' && takeawayName ? `Takeaway • ${takeawayName}` : targetTableName,
+      stationSummary,
+      itemSummary: deltaSummaryParts.length > 0 ? `${deltaSummaryParts.join(' / ')} item(s)` : `${changedItems.reduce((s, i) => s + i.qty, 0)} item(s)`,
+      prepMins: sentPrepEst.totalPrepMins,
+      isAddOn: Boolean(hasPriorSentOrder && addedKotItems.length > 0),
+      isCancelOnly: addedKotItems.length === 0 && minusKotItems.length > 0,
+    });
+    kotSentPopupTimerRef.current = setTimeout(() => {
+      setKotSentPopup(null);
+      kotSentPopupTimerRef.current = null;
+    }, 2400);
+  };
+
+  const ensureKotSentBeforeBilling = (actionLabel: string): boolean => {
+    if (systemSettings.enableKdsModule === false || systemSettings.autoSendKdsOnOrder === false) {
+      return true;
+    }
+    if (cart.length === 0) return true;
+    const { addedKotItems, hasPriorSentOrder } = buildCartDeltas();
+    if (!hasPriorSentOrder || addedKotItems.length > 0) {
+      const unsentQty = addedKotItems.reduce((sum, x) => sum + (x.qty || 1), 0);
+      setKotBlockedModal({
+        actionLabel,
+        unsentCount: unsentQty > 0 ? unsentQty : cart.reduce((sum, x) => sum + (x.qty || 1), 0),
+        isAddOn: Boolean(hasPriorSentOrder && addedKotItems.length > 0),
+      });
+      return false;
+    }
+    return true;
   };
 
   const openCheckout = () => {
@@ -2500,6 +2564,7 @@ export default function POSTerminalScreen({
       setCustomerModalVisible(true);
       return;
     }
+    if (!ensureKotSentBeforeBilling('Pay & Generate Bill')) return;
     setPayments([{ type: 'cash', amount: Math.round(total) }]);
     setActivePaymentIndex(0);
     setCheckoutModalVisible(true);
@@ -2923,6 +2988,7 @@ export default function POSTerminalScreen({
       showKdsToast('Please select the table first before printing Temporary / Pending Bill.');
       return;
     }
+    if (!ensureKotSentBeforeBilling('Pending / Temporary Bill')) return;
 
     let takeawayName = '';
     let takeawayId = activeTakeawayPendingId;
@@ -7033,6 +7099,162 @@ export default function POSTerminalScreen({
                 </Text>
               </TouchableOpacity>
             </View>
+          </View>
+        </View>
+      </Modal>
+
+      {/* KOT Required Before Billing Guard Modal */}
+      <Modal
+        visible={Boolean(kotBlockedModal)}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setKotBlockedModal(null)}
+      >
+        <View style={[styles.modalBackdrop, { justifyContent: 'center', alignItems: 'center', padding: 16 }]}>
+          <View style={[styles.modalCard, { maxWidth: 440, width: '100%', padding: 22, gap: 14, borderWidth: 2, borderColor: '#F59E0B' }]}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
+              <View style={{ width: 46, height: 46, borderRadius: 12, backgroundColor: '#FEF3C7', alignItems: 'center', justifyContent: 'center' }}>
+                <Ionicons name="warning" size={26} color="#D97706" />
+              </View>
+              <View style={{ flex: 1 }}>
+                <Text style={{ fontSize: 17, fontWeight: '900', color: '#1E293B' }}>
+                  Send KOT Required First
+                </Text>
+                <Text style={{ fontSize: 13, fontWeight: '700', color: '#B45309', marginTop: 2 }}>
+                  بل سے پہلے KOT بھیجنا ضروری ہے
+                </Text>
+              </View>
+            </View>
+
+            <View style={{ backgroundColor: '#FFFBEB', borderRadius: 10, padding: 12, borderWidth: 1, borderColor: '#FDE68A' }}>
+              <Text style={{ fontSize: 13.5, color: '#78350F', lineHeight: 20, fontWeight: '600' }}>
+                {kotBlockedModal?.isAddOn
+                  ? `Is order mein ${kotBlockedModal.unsentCount} naye Add-On item(s) hain jin ki KOT abhi Kitchen / Juice Bar ko send nahi hui. "${kotBlockedModal.actionLabel}" se pehle Send KOT (F8) karein.`
+                  : `Is order ke ${kotBlockedModal?.unsentCount || 0} item(s) ki KOT abhi Kitchen / Juice Bar ko send nahi hui. "${kotBlockedModal?.actionLabel || 'Bill'}" generate karne se pehle Send KOT (F8) karein.`}
+              </Text>
+            </View>
+
+            <View style={{ flexDirection: 'row', gap: 10, marginTop: 2 }}>
+              <TouchableOpacity
+                style={[styles.modalPrimaryBtn, { flex: 1, backgroundColor: '#E2E8F0' }]}
+                onPress={() => setKotBlockedModal(null)}
+              >
+                <Text style={[styles.modalPrimaryBtnText, { color: '#334155' }]}>Cancel</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={[styles.modalPrimaryBtn, { flex: 2, backgroundColor: '#D97706', flexDirection: 'row', justifyContent: 'center', alignItems: 'center', gap: 6 }]}
+                onPress={() => {
+                  setKotBlockedModal(null);
+                  sendToKitchen();
+                }}
+              >
+                <Ionicons name="paper-plane" size={16} color="#FFFFFF" />
+                <Text style={styles.modalPrimaryBtnText}>Send KOT Now (F8)</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      </Modal>
+
+      {/* KOT Sent Confirmation Popup Modal */}
+      <Modal
+        visible={Boolean(kotSentPopup)}
+        transparent
+        animationType="fade"
+        onRequestClose={() => {
+          if (kotSentPopupTimerRef.current) {
+            clearTimeout(kotSentPopupTimerRef.current);
+            kotSentPopupTimerRef.current = null;
+          }
+          setKotSentPopup(null);
+        }}
+      >
+        <View style={[styles.modalBackdrop, { justifyContent: 'center', alignItems: 'center', padding: 16 }]}>
+          <View
+            style={[
+              styles.modalCard,
+              {
+                maxWidth: 400,
+                width: '100%',
+                padding: 22,
+                alignItems: 'center',
+                gap: 10,
+                borderWidth: 2,
+                borderColor: kotSentPopup?.isCancelOnly ? '#DC2626' : kotSentPopup?.isAddOn ? '#D97706' : '#16A34A',
+              },
+            ]}
+          >
+            <View
+              style={{
+                width: 58,
+                height: 58,
+                borderRadius: 29,
+                backgroundColor: kotSentPopup?.isCancelOnly ? '#FEE2E2' : kotSentPopup?.isAddOn ? '#FEF3C7' : '#DCFCE7',
+                alignItems: 'center',
+                justifyContent: 'center',
+              }}
+            >
+              <Ionicons
+                name={kotSentPopup?.isCancelOnly ? 'close-circle' : kotSentPopup?.isAddOn ? 'add-circle' : 'checkmark-circle'}
+                size={38}
+                color={kotSentPopup?.isCancelOnly ? '#DC2626' : kotSentPopup?.isAddOn ? '#D97706' : '#16A34A'}
+              />
+            </View>
+
+            <Text style={{ fontSize: 20, fontWeight: '900', color: '#0F172A', textAlign: 'center' }}>
+              {kotSentPopup?.isCancelOnly
+                ? `Cancel KOT #${kotSentPopup.kotSeq} Sent!`
+                : kotSentPopup?.isAddOn
+                  ? `Add-On KOT #${kotSentPopup.kotSeq} Sent!`
+                  : `KOT #${kotSentPopup?.kotSeq || ''} Sent!`}
+            </Text>
+            <Text style={{ fontSize: 13, fontWeight: '700', color: '#15803D', textAlign: 'center' }}>
+              KOT کامیابی سے بھیج دی گئی
+            </Text>
+
+            <View
+              style={{
+                width: '100%',
+                backgroundColor: '#F8FAFC',
+                borderRadius: 10,
+                padding: 12,
+                borderWidth: 1,
+                borderColor: '#E2E8F0',
+                gap: 5,
+              }}
+            >
+              <Text style={{ fontSize: 14, fontWeight: '800', color: '#1E293B', textAlign: 'center' }}>
+                {kotSentPopup?.targetLabel}  •  {kotSentPopup?.invoiceLabel}
+              </Text>
+              <Text style={{ fontSize: 13, fontWeight: '700', color: '#475569', textAlign: 'center' }}>
+                {kotSentPopup?.stationSummary}  •  {kotSentPopup?.itemSummary}
+              </Text>
+              {!kotSentPopup?.isCancelOnly && (kotSentPopup?.prepMins || 0) > 0 && (
+                <Text style={{ fontSize: 12, fontWeight: '600', color: '#64748B', textAlign: 'center' }}>
+                  Est. Prep Time: ~{kotSentPopup?.prepMins} min
+                </Text>
+              )}
+            </View>
+
+            <TouchableOpacity
+              style={[
+                styles.modalPrimaryBtn,
+                {
+                  width: '100%',
+                  marginTop: 4,
+                  backgroundColor: kotSentPopup?.isCancelOnly ? '#DC2626' : kotSentPopup?.isAddOn ? '#D97706' : '#16A34A',
+                },
+              ]}
+              onPress={() => {
+                if (kotSentPopupTimerRef.current) {
+                  clearTimeout(kotSentPopupTimerRef.current);
+                  kotSentPopupTimerRef.current = null;
+                }
+                setKotSentPopup(null);
+              }}
+            >
+              <Text style={styles.modalPrimaryBtnText}>OK</Text>
+            </TouchableOpacity>
           </View>
         </View>
       </Modal>

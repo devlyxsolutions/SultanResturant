@@ -4038,6 +4038,18 @@ function dispatchStationPrint(ticket, station, options = {}) {
     ...ticket,
     items: Array.isArray(ticket.items) ? ticket.items.map((it) => ({ ...it })) : [],
   };
+  const isPrinterTestSlip = String(ticketClone.id || '').toUpperCase().startsWith('TEST-');
+  const existingServerTicket = Array.isArray(serverState.tickets)
+    ? serverState.tickets.find((t) => t && t.id === ticketClone.id)
+    : null;
+  const alreadyPrintedOnStation = Boolean(
+    ticketClone.kotDelivery?.[targetStation]?.status === 'printed' ||
+    existingServerTicket?.kotDelivery?.[targetStation]?.status === 'printed'
+  );
+  if (!isPrinterTestSlip && (options.forceReprint || ticketClone.isReprint || ticketClone.isDuplicate || alreadyPrintedOnStation)) {
+    ticketClone.isDuplicate = true;
+    ticketClone.isReprint = true;
+  }
   if (typeof printerHelper.normalizeTicketStations === 'function') {
     printerHelper.normalizeTicketStations(ticketClone, serverState.menuItems || [], true);
   }
@@ -7028,7 +7040,7 @@ async function handleRequest(req, res) {
       const ua = String(req.headers['user-agent'] || '');
       const isAndroidClient = /android|okhttp|dalvik/i.test(ua);
       const clientWebVer = Number(url.searchParams.get('webVer') || '0');
-      const targetWebVer = 76;
+      const targetWebVer = 77;
       const targetApkVer = 45;
       const reportedApkVersion = !isAndroidClient && clientWebVer < targetWebVer ? targetWebVer : targetApkVer;
 
