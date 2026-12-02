@@ -1,5 +1,9 @@
-import type { Invoice, StaffMember } from '../store/restaurantStore';
+import { SULTAN_LOGO_BASE64 } from '../constants/logoBase64';
+import { getTableFloor } from '../constants/floors';
+import type { CancelledOrderLog, Invoice, SalesReturn, StaffMember, Table, Ticket } from '../store/restaurantStore';
+import type { ChillerHandoverRecord, DamageRecord, Expense, InventoryItem } from '../store/opsStore';
 import type { CashierDrawerEntry, ShiftRecord } from '../store/shiftStore';
+import type { CashEntry, ConsumptionEntry, KitchenSession, ManualUsage } from '../types/kitchen';
 
 export interface CashierShiftSummaryRow {
   cashierKey: string;
@@ -17,6 +21,93 @@ export interface CashierShiftSummaryRow {
   totalSales: number;
   discounts: number;
   expectedCash: number;
+}
+
+export interface FloorChannelSummaryRow {
+  label: string;
+  ordersCount: number;
+  revenue: number;
+}
+
+export interface DishProductionRow {
+  name: string;
+  station: 'main' | 'juice';
+  qty: number;
+  revenue: number;
+  kotCount: number;
+}
+
+export interface IngredientConsumptionRow {
+  itemId: string;
+  name: string;
+  unit: string;
+  recipeQty: number;
+  manualDelta: number;
+  netQty: number;
+  estCost: number;
+}
+
+export interface KitchenAnalyticsSummary {
+  windowLabel: string;
+  startAt: number;
+  endAt: number;
+  totalKots: number;
+  mainKots: number;
+  juiceKots: number;
+  addOnKots: number;
+  cancelKots: number;
+  totalItemsPrepared: number;
+  mainItemsPrepared: number;
+  juiceItemsPrepared: number;
+  avgPrepMins: number;
+  prepSampleCount: number;
+  consumptionEntriesCount: number;
+  theoreticalFoodCost: number;
+  consumptionRevenue: number;
+  manualUsageCount: number;
+  spoilageSpillCount: number;
+  recookCount: number;
+  kitchenCashSpent: number;
+  kitchenCashEntries: CashEntry[];
+  sessions: KitchenSession[];
+  chillerHandovers: ChillerHandoverRecord[];
+  damages: DamageRecord[];
+  totalDamageLoss: number;
+  cancelledLogs: CancelledOrderLog[];
+  cancelledAmount: number;
+  dishes: DishProductionRow[];
+  ingredients: IngredientConsumptionRow[];
+  manualEntries: ManualUsage[];
+}
+
+export interface FullShiftDetailedReport {
+  shift: ShiftRecord;
+  startAt: number;
+  endAt: number;
+  grossSubTotal: number;
+  totalDiscounts: number;
+  totalTax: number;
+  totalServiceCharge: number;
+  totalExtraCharge: number;
+  netRevenue: number;
+  cashSales: number;
+  cardSales: number;
+  onlineSales: number;
+  returnsCount: number;
+  returnsTotal: number;
+  cashExpenses: Expense[];
+  allExpenses: Expense[];
+  cashPayouts: number;
+  totalExpenses: number;
+  totalOpeningFloat: number;
+  expectedCash: number;
+  countedCash?: number;
+  variance?: number;
+  invoices: Invoice[];
+  cashierReport: ReturnType<typeof computeCashierWiseShiftReport>;
+  floorBreakdown: FloorChannelSummaryRow[];
+  topDishes: { name: string; qty: number; revenue: number }[];
+  kitchen: KitchenAnalyticsSummary;
 }
 
 export function normalizeCashierPersonKey(val?: string | null): string {
@@ -82,9 +173,7 @@ export function hasCashierOpenedDrawerInShift(
   });
 }
 
-export function getStaffAssignedFloors(
-  member?: StaffMember | null
-): string[] {
+export function getStaffAssignedFloors(member?: StaffMember | null): string[] {
   if (!member) return [];
   const zones =
     Array.isArray(member.assignedZones) && member.assignedZones.length > 0
@@ -149,7 +238,6 @@ export function computeCashierWiseShiftReport(
     return undefined;
   };
 
-  // 1. Seed every cashier who opened a drawer in this shift
   const drawers = getEffectiveShiftDrawers(shift);
   for (const d of drawers) {
     const matched = findStaffForCashier(d.cashierId, d.cashierName, d.username);
@@ -177,7 +265,6 @@ export function computeCashierWiseShiftReport(
     });
   }
 
-  // 2. Attribute every settled invoice within this shift window to its exact cashier
   const shiftInvoices = (invoices || []).filter((inv) => {
     if (!inv || inv.status === 'voided' || inv.isUnpaidBill || inv.status === 'unpaid') return false;
     const t = Number(inv.timeSettled || inv.timePlaced || 0);
@@ -240,4 +327,603 @@ export function computeCashierWiseShiftReport(
     totalOrders: rows.reduce((s, r) => s + r.ordersCount, 0),
     totalDiscounts: rows.reduce((s, r) => s + r.discounts, 0),
   };
+}
+
+export function buildKitchenAnalyticsReport(params: {
+  windowLabel: string;
+  startAt: number;
+  endAt: number;
+  tickets: Ticket[];
+  kitchenConsumption: ConsumptionEntry[];
+  kitchenManualUsage: ManualUsage[];
+  kitchenCash: CashEntry[];
+  kitchenSessions: KitchenSession[];
+  chillerHandovers: ChillerHandoverRecord[];
+  damageRecords: DamageRecord[];
+  cancelledOrderLogs: CancelledOrderLog[];
+  inventory: InventoryItem[];
+}): KitchenAnalyticsSummary {
+  const { windowLabel, startAt, endAt } = params;
+  const inRange = (ts?: number) => {
+    const n = Number(ts || 0);
+    return n >= startAt && n <= endAt;
+  };
+
+  const windowTickets = (params.tickets || []).filter((tk) => tk && inRange(tk.timePlaced));
+  let mainKots = 0;
+  let juiceKots = 0;
+  let addOnKots = 0;
+  let cancelKots = 0;
+  let mainItemsPrepared = 0;
+  let juiceItemsPrepared = 0;
+  const prepDurationsMin: number[] = [];
+  const dishMap = new Map<string, DishProductionRow>();
+
+  for (const tk of windowTickets) {
+    const isCancel = Boolean(
+      tk.isMinusKot ||
+      tk.kotType === 'MINUS' ||
+      String(tk.id || '').toUpperCase().startsWith('CANCEL') ||
+      String(tk.id || '').toUpperCase().startsWith('MINUS')
+    );
+    if (isCancel) {
+      cancelKots += 1;
+      continue;
+    }
+    if (tk.isAddOn || tk.kotType === 'ADD') addOnKots += 1;
+
+    const items = Array.isArray(tk.items) ? tk.items : [];
+    const hasMain = items.some((it) => (it?.station || 'main') !== 'juice');
+    const hasJuice = items.some((it) => it?.station === 'juice');
+    if (hasMain) mainKots += 1;
+    if (hasJuice) juiceKots += 1;
+
+    if (tk.readyAt && tk.timePlaced && tk.readyAt > tk.timePlaced) {
+      const mins = (tk.readyAt - tk.timePlaced) / 60000;
+      if (mins >= 0.5 && mins <= 120) prepDurationsMin.push(mins);
+    }
+
+    const seenInTicket = new Set<string>();
+    for (const it of items) {
+      if (!it || !it.name) continue;
+      const st: 'main' | 'juice' = it.station === 'juice' ? 'juice' : 'main';
+      const qty = Math.max(0, Number(it.qty || 1));
+      const lineRev = qty * Number(it.price || 0);
+      if (st === 'juice') juiceItemsPrepared += qty;
+      else mainItemsPrepared += qty;
+
+      const dKey = `${st}::${String(it.name).trim().toLowerCase()}`;
+      const existing = dishMap.get(dKey);
+      if (existing) {
+        existing.qty += qty;
+        existing.revenue += lineRev;
+        if (!seenInTicket.has(dKey)) {
+          existing.kotCount += 1;
+          seenInTicket.add(dKey);
+        }
+      } else {
+        dishMap.set(dKey, {
+          name: String(it.name).trim(),
+          station: st,
+          qty,
+          revenue: lineRev,
+          kotCount: 1,
+        });
+        seenInTicket.add(dKey);
+      }
+    }
+  }
+
+  const consumptionList = (params.kitchenConsumption || []).filter((c) => c && inRange(c.at));
+  const manualList = (params.kitchenManualUsage || []).filter((m) => m && inRange(m.at));
+  const cashList = (params.kitchenCash || []).filter((c) => c && inRange(c.at));
+  const sessionsList = (params.kitchenSessions || []).filter(
+    (s) => s && (inRange(s.issuedAt) || inRange(s.createdAt) || inRange(s.closingSubmittedAt))
+  );
+  const chillerList = (params.chillerHandovers || []).filter((c) => c && inRange(c.at));
+  const damagesList = (params.damageRecords || []).filter(
+    (d) => d && (inRange(d.incidentDate) || inRange(d.createdAt))
+  );
+  const cancelledList = (params.cancelledOrderLogs || []).filter((c) => c && inRange(c.cancelledAt));
+
+  const invById = new Map<string, InventoryItem>();
+  for (const inv of params.inventory || []) {
+    if (inv && inv.id) invById.set(inv.id, inv);
+  }
+
+  const ingMap = new Map<string, IngredientConsumptionRow>();
+  for (const c of consumptionList) {
+    for (const u of c.usage || []) {
+      if (!u || !u.itemId) continue;
+      const inv = invById.get(u.itemId);
+      const qty = Number(u.qty || 0);
+      const prev = ingMap.get(u.itemId);
+      if (prev) {
+        prev.recipeQty += qty;
+        prev.netQty = prev.recipeQty + prev.manualDelta;
+        prev.estCost = Math.max(0, prev.netQty) * Number(inv?.costPerUnit || 0);
+      } else {
+        ingMap.set(u.itemId, {
+          itemId: u.itemId,
+          name: inv?.name || u.itemId,
+          unit: inv?.unit || 'unit',
+          recipeQty: qty,
+          manualDelta: 0,
+          netQty: qty,
+          estCost: Math.max(0, qty) * Number(inv?.costPerUnit || 0),
+        });
+      }
+    }
+  }
+  for (const m of manualList) {
+    if (!m || !m.itemId) continue;
+    const inv = invById.get(m.itemId);
+    const delta = Number(m.delta || 0);
+    const prev = ingMap.get(m.itemId);
+    if (prev) {
+      prev.manualDelta += delta;
+      prev.netQty = prev.recipeQty + prev.manualDelta;
+      prev.estCost = Math.max(0, prev.netQty) * Number(inv?.costPerUnit || 0);
+    } else {
+      ingMap.set(m.itemId, {
+        itemId: m.itemId,
+        name: m.itemName || inv?.name || m.itemId,
+        unit: inv?.unit || 'unit',
+        recipeQty: 0,
+        manualDelta: delta,
+        netQty: delta,
+        estCost: Math.max(0, delta) * Number(inv?.costPerUnit || 0),
+      });
+    }
+  }
+
+  const avgPrepMins =
+    prepDurationsMin.length > 0
+      ? Math.round((prepDurationsMin.reduce((s, v) => s + v, 0) / prepDurationsMin.length) * 10) / 10
+      : 0;
+
+  return {
+    windowLabel,
+    startAt,
+    endAt,
+    totalKots: windowTickets.length - cancelKots,
+    mainKots,
+    juiceKots,
+    addOnKots,
+    cancelKots,
+    totalItemsPrepared: mainItemsPrepared + juiceItemsPrepared,
+    mainItemsPrepared,
+    juiceItemsPrepared,
+    avgPrepMins,
+    prepSampleCount: prepDurationsMin.length,
+    consumptionEntriesCount: consumptionList.length,
+    theoreticalFoodCost: Math.round(consumptionList.reduce((s, c) => s + Number(c.cost || 0), 0)),
+    consumptionRevenue: Math.round(consumptionList.reduce((s, c) => s + Number(c.revenue || 0), 0)),
+    manualUsageCount: manualList.length,
+    spoilageSpillCount: manualList.filter((m) => m.reason === 'spoilage' || m.reason === 'spill').length,
+    recookCount: manualList.filter((m) => m.reason === 'recook').length,
+    kitchenCashSpent: Math.round(cashList.reduce((s, c) => s + Number(c.amount || 0), 0)),
+    kitchenCashEntries: cashList,
+    sessions: sessionsList,
+    chillerHandovers: chillerList,
+    damages: damagesList,
+    totalDamageLoss: Math.round(damagesList.reduce((s, d) => s + Number(d.netLoss ?? d.totalLoss ?? 0), 0)),
+    cancelledLogs: cancelledList,
+    cancelledAmount: Math.round(cancelledList.reduce((s, c) => s + Number(c.totalAmount || 0), 0)),
+    dishes: Array.from(dishMap.values()).sort((a, b) => b.qty - a.qty || b.revenue - a.revenue),
+    ingredients: Array.from(ingMap.values()).sort((a, b) => b.estCost - a.estCost || Math.abs(b.netQty) - Math.abs(a.netQty)),
+    manualEntries: manualList,
+  };
+}
+
+export function buildFullShiftDetailedReport(params: {
+  shift: ShiftRecord;
+  invoices: Invoice[];
+  tables: Table[];
+  tickets: Ticket[];
+  staff: StaffMember[];
+  salesReturns: SalesReturn[];
+  cancelledOrderLogs: CancelledOrderLog[];
+  expenses: Expense[];
+  kitchenConsumption: ConsumptionEntry[];
+  kitchenManualUsage: ManualUsage[];
+  kitchenCash: CashEntry[];
+  kitchenSessions: KitchenSession[];
+  chillerHandovers: ChillerHandoverRecord[];
+  damageRecords: DamageRecord[];
+  inventory: InventoryItem[];
+}): FullShiftDetailedReport {
+  const { shift } = params;
+  const startAt = Number(shift.openedAt || 0);
+  const endAt = Number(shift.closedAt || Date.now());
+
+  const shiftInvoices = (params.invoices || [])
+    .filter((inv) => {
+      if (!inv || inv.status === 'voided' || inv.isUnpaidBill || inv.status === 'unpaid') return false;
+      const t = Number(inv.timeSettled || inv.timePlaced || 0);
+      return t >= startAt && t <= endAt;
+    })
+    .sort((a, b) => Number(b.timeSettled || b.timePlaced || 0) - Number(a.timeSettled || a.timePlaced || 0));
+
+  let grossSubTotal = 0;
+  let totalDiscounts = 0;
+  let totalTax = 0;
+  let totalServiceCharge = 0;
+  let totalExtraCharge = 0;
+  let cashSales = 0;
+  let cardSales = 0;
+  let onlineSales = 0;
+
+  const tableById = new Map<string, Table>();
+  const tableByName = new Map<string, Table>();
+  for (const t of params.tables || []) {
+    if (!t) continue;
+    if (t.id) tableById.set(t.id, t);
+    if (t.name) tableByName.set(t.name.trim().toLowerCase(), t);
+  }
+
+  const floorMap = new Map<string, FloorChannelSummaryRow>();
+  const dishMap = new Map<string, { name: string; qty: number; revenue: number }>();
+
+  for (const inv of shiftInvoices) {
+    grossSubTotal += Number(inv.subTotal || 0);
+    totalDiscounts += Number(inv.discount || 0);
+    totalTax += Number(inv.tax || 0);
+    totalServiceCharge += Number(inv.serviceCharge || 0);
+    totalExtraCharge += Number(inv.extraCharge || 0);
+
+    if (Array.isArray(inv.payments) && inv.payments.length > 0) {
+      for (const p of inv.payments) {
+        const amt = Number(p?.amount || 0);
+        if (p.type === 'cash') cashSales += amt;
+        else if (p.type === 'card') cardSales += amt;
+        else if (p.type === 'online') onlineSales += amt;
+        else cashSales += amt;
+      }
+    } else {
+      cashSales += Number(inv.total || 0);
+    }
+
+    let channelLabel = 'Takeaway';
+    if (inv.orderType === 'delivery') {
+      channelLabel = 'Delivery';
+    } else if (inv.orderType === 'takeaway') {
+      channelLabel = 'Takeaway';
+    } else {
+      const tRec =
+        (inv.tableId ? tableById.get(inv.tableId) : undefined) ||
+        (inv.tableName ? tableByName.get(inv.tableName.trim().toLowerCase()) : undefined);
+      channelLabel = tRec ? getTableFloor(tRec) : 'Dine-In';
+    }
+    const prevFl = floorMap.get(channelLabel);
+    if (prevFl) {
+      prevFl.ordersCount += 1;
+      prevFl.revenue += Number(inv.total || 0);
+    } else {
+      floorMap.set(channelLabel, { label: channelLabel, ordersCount: 1, revenue: Number(inv.total || 0) });
+    }
+
+    for (const it of inv.items || []) {
+      if (!it || !it.name) continue;
+      const k = String(it.name).trim().toLowerCase();
+      const q = Number(it.qty || 1);
+      const rev = q * Number(it.price || 0);
+      const prevD = dishMap.get(k);
+      if (prevD) {
+        prevD.qty += q;
+        prevD.revenue += rev;
+      } else {
+        dishMap.set(k, { name: String(it.name).trim(), qty: q, revenue: rev });
+      }
+    }
+  }
+
+  const shiftReturns = (params.salesReturns || []).filter((r) => {
+    const t = Number(r?.returnedAt || 0);
+    return t >= startAt && t <= endAt;
+  });
+  const returnsTotal = shiftReturns.reduce((s, r) => s + Number(r.refundAmount || 0), 0);
+
+  const allExpenses = (params.expenses || []).filter((e) => e && e.at >= startAt && e.at <= endAt);
+  const cashExpenses = allExpenses.filter((e) => e.method === 'cash');
+  const cashPayouts = cashExpenses.reduce((s, e) => s + Number(e.amount || 0), 0);
+  const totalExpenses = allExpenses.reduce((s, e) => s + Number(e.amount || 0), 0);
+
+  const cashierReport = computeCashierWiseShiftReport(shift, shiftInvoices, params.staff);
+  const totalOpeningFloat = getTotalShiftOpeningFloat(shift);
+  const expectedCash = totalOpeningFloat + cashSales - cashPayouts;
+  const countedCash = typeof shift.actualCountedCash === 'number' ? shift.actualCountedCash : undefined;
+  const variance = typeof countedCash === 'number' ? countedCash - expectedCash : undefined;
+
+  const kitchen = buildKitchenAnalyticsReport({
+    windowLabel: `Shift ${shift.id}`,
+    startAt,
+    endAt,
+    tickets: params.tickets,
+    kitchenConsumption: params.kitchenConsumption,
+    kitchenManualUsage: params.kitchenManualUsage,
+    kitchenCash: params.kitchenCash,
+    kitchenSessions: params.kitchenSessions,
+    chillerHandovers: params.chillerHandovers,
+    damageRecords: params.damageRecords,
+    cancelledOrderLogs: params.cancelledOrderLogs,
+    inventory: params.inventory,
+  });
+
+  return {
+    shift,
+    startAt,
+    endAt,
+    grossSubTotal,
+    totalDiscounts,
+    totalTax,
+    totalServiceCharge,
+    totalExtraCharge,
+    netRevenue: cashSales + cardSales + onlineSales,
+    cashSales,
+    cardSales,
+    onlineSales,
+    returnsCount: shiftReturns.length,
+    returnsTotal,
+    cashExpenses,
+    allExpenses,
+    cashPayouts,
+    totalExpenses,
+    totalOpeningFloat,
+    expectedCash,
+    countedCash,
+    variance,
+    invoices: shiftInvoices,
+    cashierReport,
+    floorBreakdown: Array.from(floorMap.values()).sort((a, b) => b.revenue - a.revenue),
+    topDishes: Array.from(dishMap.values()).sort((a, b) => b.revenue - a.revenue || b.qty - a.qty),
+    kitchen,
+  };
+}
+
+function escapeHtml(str: string): string {
+  return String(str || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+export function buildFullShiftReportPrintHtml(report: FullShiftDetailedReport): string {
+  const { shift, cashierReport, floorBreakdown, invoices, topDishes, kitchen, cashExpenses } = report;
+  const fmtRs = (n: number) => `Rs. ${Math.round(Number(n || 0)).toLocaleString()}`;
+  const fmtTime = (ts?: number) => (ts ? new Date(ts).toLocaleString('en-PK', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' }) : 'Active');
+
+  const cashierRows = cashierReport.rows
+    .map(
+      (r) => `<tr>
+        <td><b>${escapeHtml(r.cashierName)}</b></td>
+        <td>${escapeHtml(r.assignedFloors.length > 0 ? r.assignedFloors.join(', ') : 'All Floors')}</td>
+        <td class="num">${fmtRs(r.openingFloat)}</td>
+        <td class="num">${r.ordersCount}</td>
+        <td class="num">${fmtRs(r.cashSales)}</td>
+        <td class="num">${fmtRs(r.cardSales + r.onlineSales)}</td>
+        <td class="num"><b>${fmtRs(r.totalSales)}</b></td>
+        <td class="num"><b>${fmtRs(r.expectedCash)}</b></td>
+      </tr>`
+    )
+    .join('');
+
+  const floorRows = floorBreakdown
+    .map(
+      (f) => `<tr>
+        <td><b>${escapeHtml(f.label)}</b></td>
+        <td class="num">${f.ordersCount}</td>
+        <td class="num"><b>${fmtRs(f.revenue)}</b></td>
+      </tr>`
+    )
+    .join('');
+
+  const invoiceRows = invoices
+    .map((inv) => {
+      const payLabel =
+        Array.isArray(inv.payments) && inv.payments.length > 0
+          ? inv.payments.map((p) => `${String(p.type || 'cash').toUpperCase()} ${fmtRs(p.amount)}`).join(', ')
+          : 'CASH';
+      return `<tr>
+        <td><b>${escapeHtml(inv.dailyInvoiceNumber || inv.id)}</b></td>
+        <td>${escapeHtml(new Date(inv.timeSettled || inv.timePlaced).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }))}</td>
+        <td>${escapeHtml(inv.tableName || inv.orderType || 'POS')}</td>
+        <td>${escapeHtml(inv.cashier || inv.server || '-')}</td>
+        <td>${escapeHtml(payLabel)}</td>
+        <td class="num">${(inv.items || []).reduce((s, it) => s + Number(it?.qty || 1), 0)}</td>
+        <td class="num">${Number(inv.discount || 0) > 0 ? fmtRs(inv.discount) : '-'}</td>
+        <td class="num"><b>${fmtRs(inv.total)}</b></td>
+      </tr>`;
+    })
+    .join('');
+
+  const dishRows = topDishes
+    .slice(0, 25)
+    .map(
+      (d, idx) => `<tr>
+        <td>${idx + 1}</td>
+        <td><b>${escapeHtml(d.name)}</b></td>
+        <td class="num">${d.qty}</td>
+        <td class="num"><b>${fmtRs(d.revenue)}</b></td>
+      </tr>`
+    )
+    .join('');
+
+  const expenseRows = cashExpenses
+    .map(
+      (e) => `<tr>
+        <td>${escapeHtml(new Date(e.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }))}</td>
+        <td><b>${escapeHtml(e.category)}</b></td>
+        <td>${escapeHtml(e.note || '-')}</td>
+        <td>${escapeHtml(e.paidBy || '-')}</td>
+        <td class="num"><b>${fmtRs(e.amount)}</b></td>
+      </tr>`
+    )
+    .join('');
+
+  const cancelRows = kitchen.cancelledLogs
+    .slice(0, 30)
+    .map(
+      (c) => `<tr>
+        <td>${escapeHtml(new Date(c.cancelledAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }))}</td>
+        <td><b>${escapeHtml(c.tableName || c.ticketId)}</b></td>
+        <td>${escapeHtml(c.cancelledBy)}</td>
+        <td>${escapeHtml(c.reason || '-')}</td>
+        <td class="num">${c.totalQty}</td>
+        <td class="num"><b>${fmtRs(c.totalAmount)}</b></td>
+      </tr>`
+    )
+    .join('');
+
+  return `<!DOCTYPE html><html><head><meta charset="utf-8"><title>Shift Full Report - ${escapeHtml(shift.id)}</title><style>
+    @page { size: A4; margin: 12mm; }
+    * { box-sizing: border-box; }
+    body { font-family: 'Segoe UI', Arial, sans-serif; color: #0F172A; margin: 0; font-size: 11px; }
+    .hdr { display: flex; justify-content: space-between; align-items: center; border-bottom: 2px solid #52171B; padding-bottom: 10px; margin-bottom: 14px; }
+    .hdr-left { display: flex; align-items: center; gap: 12px; }
+    .logo { width: 58px; height: 58px; object-fit: contain; }
+    h1 { margin: 0; font-size: 18px; color: #52171B; }
+    .sub { color: #475569; font-size: 11px; margin-top: 2px; }
+    .kpi-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-bottom: 14px; }
+    .kpi { border: 1px solid #CBD5E1; border-radius: 8px; padding: 8px 10px; background: #F8FAFC; }
+    .kpi-lbl { font-size: 10px; color: #64748B; font-weight: 700; text-transform: uppercase; }
+    .kpi-val { font-size: 15px; font-weight: 900; color: #0F172A; margin-top: 2px; }
+    h2 { font-size: 13px; color: #52171B; border-left: 4px solid #D4AF37; padding-left: 8px; margin: 14px 0 6px 0; text-transform: uppercase; }
+    table { width: 100%; border-collapse: collapse; margin-bottom: 10px; font-size: 10.5px; }
+    th, td { border: 1px solid #CBD5E1; padding: 5px 7px; text-align: left; }
+    th { background: #F1F5F9; font-weight: 800; color: #334155; }
+    .num { text-align: right; white-space: nowrap; }
+    .footer { margin-top: 16px; border-top: 1px dashed #94A3B8; padding-top: 8px; text-align: center; font-size: 10px; color: #475569; }
+  </style></head><body>
+    <div class="hdr">
+      <div class="hdr-left">
+        <img src="${SULTAN_LOGO_BASE64}" class="logo" alt="Sultan" />
+        <div>
+          <h1>SULTAN RESTAURANT — FULL SHIFT CLOSING REPORT</h1>
+          <div class="sub">Shift: <b>${escapeHtml(shift.id)}</b> (${escapeHtml(shift.shiftType)}) • Opened: ${escapeHtml(fmtTime(report.startAt))} • Closed: ${escapeHtml(fmtTime(shift.closedAt))}</div>
+          <div class="sub">Opened By: ${escapeHtml(shift.openedBy)} • Status: <b>${escapeHtml(shift.status.toUpperCase())}</b></div>
+        </div>
+      </div>
+      <div style="text-align:right;font-size:10.5px;">
+        <div>Printed: ${escapeHtml(new Date().toLocaleString())}</div>
+        <div><b>${invoices.length} Paid Invoices</b></div>
+      </div>
+    </div>
+
+    <div class="kpi-grid">
+      <div class="kpi"><div class="kpi-lbl">Net Revenue</div><div class="kpi-val">${fmtRs(report.netRevenue)}</div></div>
+      <div class="kpi"><div class="kpi-lbl">Cash Sales</div><div class="kpi-val" style="color:#047857">${fmtRs(report.cashSales)}</div></div>
+      <div class="kpi"><div class="kpi-lbl">Card & Online</div><div class="kpi-val" style="color:#1D4ED8">${fmtRs(report.cardSales + report.onlineSales)}</div></div>
+      <div class="kpi"><div class="kpi-lbl">Discounts / Returns</div><div class="kpi-val" style="color:#B45309">${fmtRs(report.totalDiscounts)} / ${fmtRs(report.returnsTotal)}</div></div>
+      <div class="kpi"><div class="kpi-lbl">Total Opening Float</div><div class="kpi-val">${fmtRs(report.totalOpeningFloat)}</div></div>
+      <div class="kpi"><div class="kpi-lbl">Cash Expenses</div><div class="kpi-val" style="color:#DC2626">-${fmtRs(report.cashPayouts)}</div></div>
+      <div class="kpi"><div class="kpi-lbl">Expected Cash</div><div class="kpi-val" style="color:#52171B">${fmtRs(report.expectedCash)}</div></div>
+      <div class="kpi"><div class="kpi-lbl">Counted / Variance</div><div class="kpi-val">${report.countedCash !== undefined ? `${fmtRs(report.countedCash)} (${(report.variance || 0) >= 0 ? '+' : ''}${fmtRs(report.variance || 0)})` : 'Live Shift'}</div></div>
+    </div>
+
+    <h2>1. Cashier-Wise Breakdown (${cashierReport.rows.length})</h2>
+    <table><thead><tr><th>Cashier</th><th>Assigned Floor</th><th class="num">Opening Float</th><th class="num">Orders</th><th class="num">Cash Sales</th><th class="num">Card / Online</th><th class="num">Total Sales</th><th class="num">Expected Cash</th></tr></thead><tbody>${cashierRows || '<tr><td colspan="8">No cashier records</td></tr>'}</tbody></table>
+
+    <h2>2. Floor & Channel Sales Summary</h2>
+    <table><thead><tr><th>Floor / Channel</th><th class="num">Invoices</th><th class="num">Revenue</th></tr></thead><tbody>${floorRows || '<tr><td colspan="3">No sales</td></tr>'}</tbody></table>
+
+    <h2>3. Kitchen & Juice Bar Operations Summary</h2>
+    <div class="kpi-grid">
+      <div class="kpi"><div class="kpi-lbl">Total KOTs (Main / Juice)</div><div class="kpi-val">${kitchen.totalKots} (${kitchen.mainKots} / ${kitchen.juiceKots})</div></div>
+      <div class="kpi"><div class="kpi-lbl">Items Prepared</div><div class="kpi-val">${kitchen.totalItemsPrepared} (M:${kitchen.mainItemsPrepared} • J:${kitchen.juiceItemsPrepared})</div></div>
+      <div class="kpi"><div class="kpi-lbl">Avg Prep / Food Cost</div><div class="kpi-val">${kitchen.avgPrepMins}m • ${fmtRs(kitchen.theoreticalFoodCost)}</div></div>
+      <div class="kpi"><div class="kpi-lbl">Kitchen Cash / Damage</div><div class="kpi-val">${fmtRs(kitchen.kitchenCashSpent)} / ${fmtRs(kitchen.totalDamageLoss)}</div></div>
+    </div>
+
+    <h2>4. Top Dishes Sold (${topDishes.length} unique items)</h2>
+    <table><thead><tr><th>#</th><th>Dish Name</th><th class="num">Qty Sold</th><th class="num">Revenue</th></tr></thead><tbody>${dishRows || '<tr><td colspan="4">No dishes sold</td></tr>'}</tbody></table>
+
+    ${cashExpenses.length > 0 ? `<h2>5. Cash Expenses & Payouts (${cashExpenses.length})</h2><table><thead><tr><th>Time</th><th>Category</th><th>Note</th><th>Paid By</th><th class="num">Amount</th></tr></thead><tbody>${expenseRows}</tbody></table>` : ''}
+
+    ${kitchen.cancelledLogs.length > 0 ? `<h2>6. Cancelled Orders / Unpaid Releases Audit (${kitchen.cancelledLogs.length} • ${fmtRs(kitchen.cancelledAmount)})</h2><table><thead><tr><th>Time</th><th>Table / KOT</th><th>Cancelled By</th><th>Reason</th><th class="num">Qty</th><th class="num">Value</th></tr></thead><tbody>${cancelRows}</tbody></table>` : ''}
+
+    <h2>7. Complete Invoices Ledger (${invoices.length})</h2>
+    <table><thead><tr><th>Invoice #</th><th>Time</th><th>Table / Type</th><th>Cashier</th><th>Payment</th><th class="num">Items</th><th class="num">Disc</th><th class="num">Total</th></tr></thead><tbody>${invoiceRows || '<tr><td colspan="8">No invoices</td></tr>'}</tbody></table>
+
+    <div class="footer">Sultan Restaurant POS — Powered &amp; Designed by Nizaam Digital Solution</div>
+  </body></html>`;
+}
+
+export function buildKitchenReportPrintHtml(report: KitchenAnalyticsSummary): string {
+  const fmtRs = (n: number) => `Rs. ${Math.round(Number(n || 0)).toLocaleString()}`;
+  const dishRows = report.dishes
+    .slice(0, 60)
+    .map(
+      (d, idx) => `<tr>
+        <td>${idx + 1}</td>
+        <td><b>${escapeHtml(d.name)}</b></td>
+        <td>${d.station === 'juice' ? 'Juice Bar' : 'Main Kitchen'}</td>
+        <td class="num">${d.kotCount}</td>
+        <td class="num"><b>${d.qty}</b></td>
+        <td class="num">${fmtRs(d.revenue)}</td>
+      </tr>`
+    )
+    .join('');
+
+  const ingRows = report.ingredients
+    .slice(0, 50)
+    .map(
+      (ing) => `<tr>
+        <td><b>${escapeHtml(ing.name)}</b></td>
+        <td class="num">${ing.recipeQty.toFixed(2)} ${escapeHtml(ing.unit)}</td>
+        <td class="num">${ing.manualDelta >= 0 ? '+' : ''}${ing.manualDelta.toFixed(2)} ${escapeHtml(ing.unit)}</td>
+        <td class="num"><b>${ing.netQty.toFixed(2)} ${escapeHtml(ing.unit)}</b></td>
+        <td class="num">${fmtRs(ing.estCost)}</td>
+      </tr>`
+    )
+    .join('');
+
+  return `<!DOCTYPE html><html><head><meta charset="utf-8"><title>Kitchen Report - ${escapeHtml(report.windowLabel)}</title><style>
+    @page { size: A4; margin: 12mm; }
+    * { box-sizing: border-box; }
+    body { font-family: 'Segoe UI', Arial, sans-serif; color: #0F172A; margin: 0; font-size: 11px; }
+    .hdr { display: flex; justify-content: space-between; align-items: center; border-bottom: 2px solid #52171B; padding-bottom: 10px; margin-bottom: 14px; }
+    .hdr-left { display: flex; align-items: center; gap: 12px; }
+    .logo { width: 54px; height: 54px; object-fit: contain; }
+    h1 { margin: 0; font-size: 18px; color: #52171B; }
+    .kpi-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-bottom: 14px; }
+    .kpi { border: 1px solid #CBD5E1; border-radius: 8px; padding: 8px 10px; background: #F8FAFC; }
+    .kpi-lbl { font-size: 10px; color: #64748B; font-weight: 700; text-transform: uppercase; }
+    .kpi-val { font-size: 15px; font-weight: 900; color: #0F172A; margin-top: 2px; }
+    h2 { font-size: 13px; color: #52171B; border-left: 4px solid #D4AF37; padding-left: 8px; margin: 14px 0 6px 0; text-transform: uppercase; }
+    table { width: 100%; border-collapse: collapse; margin-bottom: 10px; font-size: 10.5px; }
+    th, td { border: 1px solid #CBD5E1; padding: 5px 7px; text-align: left; }
+    th { background: #F1F5F9; font-weight: 800; color: #334155; }
+    .num { text-align: right; white-space: nowrap; }
+    .footer { margin-top: 16px; border-top: 1px dashed #94A3B8; padding-top: 8px; text-align: center; font-size: 10px; color: #475569; }
+  </style></head><body>
+    <div class="hdr">
+      <div class="hdr-left">
+        <img src="${SULTAN_LOGO_BASE64}" class="logo" alt="Sultan" />
+        <div>
+          <h1>SULTAN RESTAURANT — KITCHEN OPERATIONS REPORT</h1>
+          <div style="color:#475569;">Period: <b>${escapeHtml(report.windowLabel)}</b> • Printed: ${escapeHtml(new Date().toLocaleString())}</div>
+        </div>
+      </div>
+    </div>
+
+    <div class="kpi-grid">
+      <div class="kpi"><div class="kpi-lbl">Total KOTs</div><div class="kpi-val">${report.totalKots} (Main:${report.mainKots} • Juice:${report.juiceKots})</div></div>
+      <div class="kpi"><div class="kpi-lbl">Items Prepared</div><div class="kpi-val">${report.totalItemsPrepared}</div></div>
+      <div class="kpi"><div class="kpi-lbl">Avg Prep Time</div><div class="kpi-val">${report.avgPrepMins} min</div></div>
+      <div class="kpi"><div class="kpi-lbl">BOM Food Cost</div><div class="kpi-val">${fmtRs(report.theoreticalFoodCost)}</div></div>
+      <div class="kpi"><div class="kpi-lbl">Kitchen Cash Spent</div><div class="kpi-val">${fmtRs(report.kitchenCashSpent)}</div></div>
+      <div class="kpi"><div class="kpi-lbl">Manual Adjustments</div><div class="kpi-val">${report.manualUsageCount} (Waste:${report.spoilageSpillCount})</div></div>
+      <div class="kpi"><div class="kpi-lbl">Damage / Loss</div><div class="kpi-val" style="color:#DC2626">${fmtRs(report.totalDamageLoss)}</div></div>
+      <div class="kpi"><div class="kpi-lbl">Cancelled KOT Value</div><div class="kpi-val" style="color:#B45309">${fmtRs(report.cancelledAmount)}</div></div>
+    </div>
+
+    <h2>1. Station & Dish-Wise Production (${report.dishes.length} dishes)</h2>
+    <table><thead><tr><th>#</th><th>Dish Name</th><th>Station</th><th class="num">KOTs</th><th class="num">Qty Prepared</th><th class="num">Revenue</th></tr></thead><tbody>${dishRows || '<tr><td colspan="6">No dishes in this period</td></tr>'}</tbody></table>
+
+    ${report.ingredients.length > 0 ? `<h2>2. Raw Material Consumption & Manual Usage (${report.ingredients.length} items)</h2><table><thead><tr><th>Ingredient</th><th class="num">Recipe Qty</th><th class="num">Manual Adj</th><th class="num">Net Used</th><th class="num">Est. Cost</th></tr></thead><tbody>${ingRows}</tbody></table>` : ''}
+
+    <div class="footer">Sultan Restaurant POS — Kitchen Intelligence Report • Nizaam Digital Solution</div>
+  </body></html>`;
 }

@@ -19,6 +19,7 @@ import { SULTAN_LOGO_BASE64 } from '../constants/logoBase64';
 import { TouchNumericKeypad } from '../components/TouchNumericKeypad';
 import { broadcastImmediately, getActiveServerHttpUrl } from '../services/syncService';
 import { useAuthStore } from '../store/authStore';
+import { useKitchenStore } from '../store/kitchenStore';
 import { useOpsStore } from '../store/opsStore';
 import { useRestaurantStore } from '../store/restaurantStore';
 import { useRolePermissions } from '../store/roleStore';
@@ -32,6 +33,8 @@ import {
 } from '../store/shiftStore';
 import { findActiveStaffMember } from '../utils/orderTakerScope';
 import {
+  buildFullShiftDetailedReport,
+  buildFullShiftReportPrintHtml,
   computeCashierWiseShiftReport,
   getStaffAssignedFloors,
   getTotalShiftOpeningFloat,
@@ -63,10 +66,26 @@ export default function ShiftManagementScreen() {
   const user = useAuthStore((s) => s.user);
   const staff = useRestaurantStore((s) => s.staff) || [];
   const invoices = useRestaurantStore((s) => s.invoices) || [];
+  const tables = useRestaurantStore((s) => s.tables) || [];
+  const tickets = useRestaurantStore((s) => s.tickets) || [];
+  const salesReturns = useRestaurantStore((s) => s.salesReturns) || [];
+  const cancelledOrderLogs = useRestaurantStore((s) => s.cancelledOrderLogs) || [];
   const operationalDayStartAt = useRestaurantStore((s) => s.operationalDayStartAt) || 0;
   const startNewDayReset = useRestaurantStore((s) => s.startNewDayReset);
   const expenses = useOpsStore((s) => s.expenses) || [];
+  const inventory = useOpsStore((s) => s.inventory) || [];
+  const chillerHandovers = useOpsStore((s) => s.chillerHandovers) || [];
+  const damageRecords = useOpsStore((s) => s.damageRecords) || [];
+  const kitchenConsumption = useKitchenStore((s) => s.kitchenConsumption) || [];
+  const kitchenManualUsage = useKitchenStore((s) => s.kitchenManualUsage) || [];
+  const kitchenCash = useKitchenStore((s) => s.kitchenCash) || [];
+  const kitchenSessions = useKitchenStore((s) => s.kitchenSessions) || [];
   const [isStartingNewDay, setIsStartingNewDay] = useState(false);
+
+  // Full Detailed Shift Report Modal State
+  const [fullReportShift, setFullReportShift] = useState<ShiftRecord | null>(null);
+  const [fullReportTab, setFullReportTab] = useState<'overview' | 'invoices' | 'dishes' | 'kitchen'>('overview');
+  const [fullReportSearch, setFullReportSearch] = useState('');
 
   const shifts = useShiftStore((s) => s.shifts) || [];
   const activeShiftId = useShiftStore((s) => s.activeShiftId);
@@ -260,6 +279,94 @@ export default function ShiftManagementScreen() {
     [selectedShiftForDetail, activeShift, invoices, staff]
   );
 
+  const fullShiftReport = useMemo(() => {
+    if (!fullReportShift) return null;
+    return buildFullShiftDetailedReport({
+      shift: fullReportShift,
+      invoices,
+      tables,
+      tickets,
+      staff,
+      salesReturns,
+      cancelledOrderLogs,
+      expenses,
+      kitchenConsumption,
+      kitchenManualUsage,
+      kitchenCash,
+      kitchenSessions,
+      chillerHandovers,
+      damageRecords,
+      inventory,
+    });
+  }, [
+    fullReportShift,
+    invoices,
+    tables,
+    tickets,
+    staff,
+    salesReturns,
+    cancelledOrderLogs,
+    expenses,
+    kitchenConsumption,
+    kitchenManualUsage,
+    kitchenCash,
+    kitchenSessions,
+    chillerHandovers,
+    damageRecords,
+    inventory,
+  ]);
+
+  const filteredFullReportInvoices = useMemo(() => {
+    if (!fullShiftReport) return [];
+    const q = fullReportSearch.trim().toLowerCase();
+    if (!q) return fullShiftReport.invoices;
+    return fullShiftReport.invoices.filter((inv) => {
+      const invNo = String(inv.dailyInvoiceNumber || inv.id || '').toLowerCase();
+      const tbl = String(inv.tableName || inv.orderType || '').toLowerCase();
+      const csh = String(inv.cashier || inv.server || '').toLowerCase();
+      const itemsText = (inv.items || []).map((it) => String(it?.name || '')).join(' ').toLowerCase();
+      return invNo.includes(q) || tbl.includes(q) || csh.includes(q) || itemsText.includes(q);
+    });
+  }, [fullShiftReport, fullReportSearch]);
+
+  const openFullShiftReport = (shift: ShiftRecord) => {
+    setFullReportShift(shift);
+    setFullReportTab('overview');
+    setFullReportSearch('');
+  };
+
+  const handlePrintFullShiftReport = () => {
+    if (!fullShiftReport) return;
+    if (Platform.OS === 'web' && typeof window !== 'undefined') {
+      const html = buildFullShiftReportPrintHtml(fullShiftReport);
+      const old = document.getElementById('shift-full-report-print-frame');
+      if (old) old.remove();
+      const iframe = document.createElement('iframe');
+      iframe.id = 'shift-full-report-print-frame';
+      iframe.style.position = 'fixed';
+      iframe.style.top = '-9999px';
+      iframe.style.left = '-9999px';
+      iframe.style.width = '210mm';
+      iframe.style.height = '297mm';
+      document.body.appendChild(iframe);
+      const doc = iframe.contentWindow?.document;
+      if (doc) {
+        doc.open();
+        doc.write(html);
+        doc.close();
+        setTimeout(() => {
+          iframe.contentWindow?.focus();
+          iframe.contentWindow?.print();
+        }, 220);
+      }
+    } else {
+      Alert.alert(
+        'Print Full Shift Report',
+        'A4 PDF/Print is supported on the desktop web POS terminal.'
+      );
+    }
+  };
+
   const hasCurrentCashierDrawer = useMemo(() => {
     if (!activeShift || !user) return true;
     return hasCashierOpenedDrawerInShift(
@@ -405,8 +512,12 @@ export default function ShiftManagementScreen() {
       broadcastImmediately();
       setSelectedShiftForDetail(closed);
       setReportModalType('Z-Report');
-      setShowReportModal(true);
       setActiveTab('history');
+      if (!isCashierPrivacy) {
+        openFullShiftReport(closed);
+      } else {
+        setShowReportModal(true);
+      }
     }
   };
 
@@ -861,14 +972,29 @@ export default function ShiftManagementScreen() {
                         </TouchableOpacity>
                       )}
                       {!isCashierPrivacy && (
-                        <TouchableOpacity
-                          style={styles.heroReportBtn}
-                          onPress={() => openReport('X-Report', activeShift)}
-                          activeOpacity={0.8}
-                        >
-                          <Ionicons name="receipt-outline" size={16} color="#D5A943" />
-                          <Text style={styles.heroReportBtnText}>Mid-Shift X-Report</Text>
-                        </TouchableOpacity>
+                        <>
+                          <TouchableOpacity
+                            style={styles.heroReportBtn}
+                            onPress={() => openReport('X-Report', activeShift)}
+                            activeOpacity={0.8}
+                          >
+                            <Ionicons name="receipt-outline" size={16} color="#D5A943" />
+                            <Text style={styles.heroReportBtnText}>Mid-Shift X-Report</Text>
+                          </TouchableOpacity>
+                          <TouchableOpacity
+                            style={[
+                              styles.heroReportBtn,
+                              { backgroundColor: '#D5A943', borderColor: '#F3D179' },
+                            ]}
+                            onPress={() => openFullShiftReport(activeShift)}
+                            activeOpacity={0.85}
+                          >
+                            <Ionicons name="document-text" size={16} color="#24050A" />
+                            <Text style={[styles.heroReportBtnText, { color: '#24050A', fontWeight: '900' }]}>
+                              Full Shift Report
+                            </Text>
+                          </TouchableOpacity>
+                        </>
                       )}
                     </View>
                   </View>
@@ -1374,7 +1500,7 @@ export default function ShiftManagementScreen() {
                         </Text>
                       </View>
 
-                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
                         {isAdminUser && (
                           <TouchableOpacity
                             style={[styles.viewSlipBtn, { backgroundColor: '#FFFBEB', borderColor: '#F59E0B' }]}
@@ -1383,6 +1509,16 @@ export default function ShiftManagementScreen() {
                           >
                             <Ionicons name="create-outline" size={14} color="#B45309" />
                             <Text style={[styles.viewSlipBtnText, { color: '#B45309' }]}>Edit Float</Text>
+                          </TouchableOpacity>
+                        )}
+                        {!isCashierPrivacy && (
+                          <TouchableOpacity
+                            style={[styles.viewSlipBtn, { backgroundColor: '#52171B', borderColor: '#52171B' }]}
+                            onPress={() => openFullShiftReport(s)}
+                            activeOpacity={0.85}
+                          >
+                            <Ionicons name="stats-chart" size={14} color="#F3D179" />
+                            <Text style={[styles.viewSlipBtnText, { color: '#F3D179' }]}>Full Report</Text>
                           </TouchableOpacity>
                         )}
                         <TouchableOpacity
@@ -1724,13 +1860,29 @@ export default function ShiftManagementScreen() {
             </Text>
 
             {/* Actions */}
-            <View style={styles.receiptActions}>
+            <View style={[styles.receiptActions, { flexWrap: 'wrap' }]}>
               <TouchableOpacity
                 style={styles.receiptCloseBtn}
                 onPress={() => setShowReportModal(false)}
               >
                 <Text style={styles.receiptCloseBtnText}>Close</Text>
               </TouchableOpacity>
+
+              {!isCashierPrivacy && (selectedShiftForDetail || activeShift) && (
+                <TouchableOpacity
+                  style={[styles.receiptPrintBtn, { backgroundColor: '#D5A943' }]}
+                  onPress={() => {
+                    const target = selectedShiftForDetail || activeShift;
+                    setShowReportModal(false);
+                    if (target) openFullShiftReport(target);
+                  }}
+                >
+                  <Ionicons name="stats-chart" size={15} color="#24050A" />
+                  <Text style={[styles.receiptPrintBtnText, { color: '#24050A', fontWeight: '900' }]}>
+                    Full Report
+                  </Text>
+                </TouchableOpacity>
+              )}
 
               <TouchableOpacity
                 style={styles.receiptPrintBtn}
@@ -1846,6 +1998,759 @@ export default function ShiftManagementScreen() {
               </TouchableOpacity>
             </View>
           </View>
+        </View>
+      </Modal>
+
+      {/* ======================================================== */}
+      {/* FULL DETAILED SHIFT CLOSING REPORT MODAL (A4 + TABS)     */}
+      {/* ======================================================== */}
+      <Modal
+        visible={Boolean(fullReportShift && fullShiftReport)}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setFullReportShift(null)}
+      >
+        <View style={styles.modalOverlay}>
+          {fullShiftReport && (
+            <View
+              style={{
+                width: isMobile ? '96%' : '92%',
+                maxWidth: 1020,
+                maxHeight: '92%',
+                backgroundColor: '#FFFFFF',
+                borderRadius: 18,
+                overflow: 'hidden',
+                borderWidth: 1.5,
+                borderColor: '#D5A943',
+              }}
+            >
+              {/* TOP BURGUNDY HEADER */}
+              <View
+                style={{
+                  backgroundColor: '#3A0F12',
+                  paddingHorizontal: 18,
+                  paddingVertical: 14,
+                  flexDirection: isMobile ? 'column' : 'row',
+                  alignItems: isMobile ? 'stretch' : 'center',
+                  justifyContent: 'space-between',
+                  gap: 10,
+                }}
+              >
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12, flex: 1 }}>
+                  <Image
+                    source={{ uri: SULTAN_LOGO_BASE64 }}
+                    style={{ width: 44, height: 44 }}
+                    resizeMode="contain"
+                  />
+                  <View style={{ flex: 1 }}>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                      <Text style={{ color: '#F3D179', fontSize: 16, fontWeight: '900' }}>
+                        FULL SHIFT CLOSING REPORT
+                      </Text>
+                      <View
+                        style={{
+                          paddingHorizontal: 8,
+                          paddingVertical: 2,
+                          borderRadius: 999,
+                          backgroundColor:
+                            fullShiftReport.shift.status === 'open'
+                              ? '#065F46'
+                              : (fullShiftReport.variance ?? 0) === 0
+                                ? '#047857'
+                                : (fullShiftReport.variance ?? 0) < 0
+                                  ? '#B91C1C'
+                                  : '#1D4ED8',
+                        }}
+                      >
+                        <Text style={{ color: '#FFFFFF', fontSize: 10, fontWeight: '900' }}>
+                          {fullShiftReport.shift.status === 'open'
+                            ? 'LIVE SHIFT'
+                            : (fullShiftReport.variance ?? 0) === 0
+                              ? 'CLOSED • BALANCED'
+                              : (fullShiftReport.variance ?? 0) < 0
+                                ? `SHORT (-Rs. ${Math.abs(fullShiftReport.variance || 0).toLocaleString()})`
+                                : `OVER (+Rs. ${(fullShiftReport.variance || 0).toLocaleString()})`}
+                        </Text>
+                      </View>
+                    </View>
+                    <Text style={{ color: '#E2E8F0', fontSize: 11.5, marginTop: 2 }}>
+                      {fullShiftReport.shift.id} ({fullShiftReport.shift.shiftType}) • Opened{' '}
+                      {new Date(fullShiftReport.startAt).toLocaleString([], {
+                        day: '2-digit',
+                        month: 'short',
+                        hour: '2-digit',
+                        minute: '2-digit',
+                      })}
+                      {fullShiftReport.shift.closedAt
+                        ? ` → Closed ${new Date(fullShiftReport.shift.closedAt).toLocaleTimeString([], {
+                            hour: '2-digit',
+                            minute: '2-digit',
+                          })}`
+                        : ' • Currently Active'}
+                    </Text>
+                  </View>
+                </View>
+
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                  <TouchableOpacity
+                    onPress={handlePrintFullShiftReport}
+                    style={{
+                      flexDirection: 'row',
+                      alignItems: 'center',
+                      gap: 6,
+                      backgroundColor: '#D5A943',
+                      paddingHorizontal: 12,
+                      paddingVertical: 8,
+                      borderRadius: 9,
+                    }}
+                    activeOpacity={0.85}
+                  >
+                    <Ionicons name="print" size={15} color="#24050A" />
+                    <Text style={{ color: '#24050A', fontSize: 12, fontWeight: '900' }}>
+                      Print / Save A4 Report
+                    </Text>
+                  </TouchableOpacity>
+
+                  <TouchableOpacity
+                    onPress={() => {
+                      const target = fullShiftReport.shift;
+                      setFullReportShift(null);
+                      openReport(target.status === 'open' ? 'X-Report' : 'Z-Report', target);
+                    }}
+                    style={{
+                      flexDirection: 'row',
+                      alignItems: 'center',
+                      gap: 5,
+                      backgroundColor: 'rgba(255,255,255,0.12)',
+                      borderWidth: 1,
+                      borderColor: 'rgba(243,209,121,0.45)',
+                      paddingHorizontal: 10,
+                      paddingVertical: 8,
+                      borderRadius: 9,
+                    }}
+                    activeOpacity={0.8}
+                  >
+                    <Ionicons name="receipt-outline" size={14} color="#F3D179" />
+                    <Text style={{ color: '#F3D179', fontSize: 12, fontWeight: '800' }}>Thermal Slip</Text>
+                  </TouchableOpacity>
+
+                  <TouchableOpacity
+                    onPress={() => setFullReportShift(null)}
+                    style={{
+                      width: 34,
+                      height: 34,
+                      borderRadius: 9,
+                      backgroundColor: 'rgba(255,255,255,0.12)',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                    }}
+                  >
+                    <Ionicons name="close" size={20} color="#FFFFFF" />
+                  </TouchableOpacity>
+                </View>
+              </View>
+
+              {/* SECTION TABS */}
+              <View
+                style={{
+                  flexDirection: 'row',
+                  backgroundColor: '#F8FAFC',
+                  borderBottomWidth: 1,
+                  borderBottomColor: '#E2E8F0',
+                  paddingHorizontal: 12,
+                  flexWrap: 'wrap',
+                }}
+              >
+                {(
+                  [
+                    { key: 'overview', label: 'Overview & Cashiers', icon: 'pie-chart-outline' },
+                    { key: 'invoices', label: `Invoices (${fullShiftReport.invoices.length})`, icon: 'receipt-outline' },
+                    { key: 'dishes', label: `Top Dishes (${fullShiftReport.topDishes.length})`, icon: 'restaurant-outline' },
+                    { key: 'kitchen', label: `Kitchen & Audit (${fullShiftReport.kitchen.totalKots} KOT)`, icon: 'flame-outline' },
+                  ] as const
+                ).map((t) => {
+                  const active = fullReportTab === t.key;
+                  return (
+                    <TouchableOpacity
+                      key={t.key}
+                      onPress={() => setFullReportTab(t.key)}
+                      style={{
+                        flexDirection: 'row',
+                        alignItems: 'center',
+                        gap: 6,
+                        paddingHorizontal: 14,
+                        paddingVertical: 11,
+                        borderBottomWidth: 2.5,
+                        borderBottomColor: active ? '#52171B' : 'transparent',
+                      }}
+                    >
+                      <Ionicons name={t.icon} size={15} color={active ? '#52171B' : '#64748B'} />
+                      <Text
+                        style={{
+                          fontSize: 12.5,
+                          fontWeight: active ? '900' : '700',
+                          color: active ? '#52171B' : '#64748B',
+                        }}
+                      >
+                        {t.label}
+                      </Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
+
+              {/* SCROLLABLE REPORT BODY */}
+              <ScrollView style={{ flex: 1 }} contentContainerStyle={{ padding: 16, gap: 14 }}>
+                {/* TAB 1: OVERVIEW, CASHIERS, FLOORS, EXPENSES */}
+                {fullReportTab === 'overview' && (
+                  <>
+                    {/* 8 KPI CARDS */}
+                    <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 10 }}>
+                      {[
+                        {
+                          label: 'Net Revenue',
+                          val: `Rs. ${Math.round(fullShiftReport.netRevenue).toLocaleString()}`,
+                          sub: `${fullShiftReport.invoices.length} paid invoices`,
+                          bg: '#FDF2F4',
+                          border: '#FBCFE8',
+                          color: '#52171B',
+                        },
+                        {
+                          label: 'Cash Sales',
+                          val: `Rs. ${Math.round(fullShiftReport.cashSales).toLocaleString()}`,
+                          sub: 'Cash collected',
+                          bg: '#ECFDF5',
+                          border: '#A7F3D0',
+                          color: '#047857',
+                        },
+                        {
+                          label: 'Card & Online',
+                          val: `Rs. ${Math.round(fullShiftReport.cardSales + fullShiftReport.onlineSales).toLocaleString()}`,
+                          sub: `Card ${Math.round(fullShiftReport.cardSales).toLocaleString()} • Online ${Math.round(fullShiftReport.onlineSales).toLocaleString()}`,
+                          bg: '#EFF6FF',
+                          border: '#BFDBFE',
+                          color: '#1D4ED8',
+                        },
+                        {
+                          label: 'Discounts / Returns',
+                          val: `Rs. ${Math.round(fullShiftReport.totalDiscounts).toLocaleString()}`,
+                          sub: `${fullShiftReport.returnsCount} returns (Rs. ${Math.round(fullShiftReport.returnsTotal).toLocaleString()})`,
+                          bg: '#FFFBEB',
+                          border: '#FDE68A',
+                          color: '#B45309',
+                        },
+                        {
+                          label: 'Total Opening Float',
+                          val: `Rs. ${Math.round(fullShiftReport.totalOpeningFloat).toLocaleString()}`,
+                          sub: `${fullShiftReport.cashierReport.rows.length || 1} cashier drawer(s)`,
+                          bg: '#F8FAFC',
+                          border: '#CBD5E1',
+                          color: '#0F172A',
+                        },
+                        {
+                          label: 'Cash Expenses',
+                          val: `-Rs. ${Math.round(fullShiftReport.cashPayouts).toLocaleString()}`,
+                          sub: `${fullShiftReport.cashExpenses.length} cash payout(s)`,
+                          bg: '#FEF2F2',
+                          border: '#FECACA',
+                          color: '#DC2626',
+                        },
+                        {
+                          label: 'Expected Cash',
+                          val: `Rs. ${Math.round(fullShiftReport.expectedCash).toLocaleString()}`,
+                          sub: 'Float + Cash - Expenses',
+                          bg: '#F5F3FF',
+                          border: '#DDD6FE',
+                          color: '#5B21B6',
+                        },
+                        {
+                          label: 'Counted / Variance',
+                          val:
+                            fullShiftReport.countedCash !== undefined
+                              ? `Rs. ${Math.round(fullShiftReport.countedCash).toLocaleString()}`
+                              : 'Shift Still Live',
+                          sub:
+                            fullShiftReport.variance !== undefined
+                              ? fullShiftReport.variance === 0
+                                ? 'Balanced (Rs. 0)'
+                                : fullShiftReport.variance > 0
+                                  ? `Over +Rs. ${Math.round(fullShiftReport.variance).toLocaleString()}`
+                                  : `Short -Rs. ${Math.abs(Math.round(fullShiftReport.variance)).toLocaleString()}`
+                              : 'Not closed yet',
+                          bg:
+                            fullShiftReport.variance === undefined
+                              ? '#F8FAFC'
+                              : fullShiftReport.variance === 0
+                                ? '#ECFDF5'
+                                : fullShiftReport.variance < 0
+                                  ? '#FEF2F2'
+                                  : '#EFF6FF',
+                          border: '#CBD5E1',
+                          color:
+                            fullShiftReport.variance === undefined
+                              ? '#475569'
+                              : fullShiftReport.variance === 0
+                                ? '#047857'
+                                : fullShiftReport.variance < 0
+                                  ? '#DC2626'
+                                  : '#1D4ED8',
+                        },
+                      ].map((k) => (
+                        <View
+                          key={k.label}
+                          style={{
+                            flexGrow: 1,
+                            minWidth: isMobile ? '46%' : 210,
+                            backgroundColor: k.bg,
+                            borderWidth: 1,
+                            borderColor: k.border,
+                            borderRadius: 12,
+                            padding: 11,
+                          }}
+                        >
+                          <Text style={{ fontSize: 10.5, fontWeight: '800', color: '#64748B', textTransform: 'uppercase' }}>
+                            {k.label}
+                          </Text>
+                          <Text style={{ fontSize: 16, fontWeight: '900', color: k.color, marginTop: 3 }}>
+                            {k.val}
+                          </Text>
+                          <Text style={{ fontSize: 10.5, color: '#64748B', marginTop: 2 }}>{k.sub}</Text>
+                        </View>
+                      ))}
+                    </View>
+
+                    {/* CASHIER-WISE BREAKDOWN */}
+                    <View
+                      style={{
+                        borderWidth: 1,
+                        borderColor: '#E2E8F0',
+                        borderRadius: 12,
+                        padding: 13,
+                        backgroundColor: '#FFFFFF',
+                        gap: 8,
+                      }}
+                    >
+                      <Text style={{ fontSize: 14, fontWeight: '900', color: '#52171B' }}>
+                        Cashier-Wise Performance ({fullShiftReport.cashierReport.rows.length})
+                      </Text>
+                      {fullShiftReport.cashierReport.rows.length === 0 ? (
+                        <Text style={{ fontSize: 12, color: '#64748B' }}>No cashier activity in this shift.</Text>
+                      ) : (
+                        fullShiftReport.cashierReport.rows.map((r) => (
+                          <View
+                            key={r.cashierKey}
+                            style={{
+                              borderWidth: 1,
+                              borderColor: '#E2E8F0',
+                              borderRadius: 10,
+                              padding: 10,
+                              backgroundColor: '#F8FAFC',
+                              gap: 6,
+                            }}
+                          >
+                            <View style={{ flexDirection: 'row', justifyContent: 'space-between', flexWrap: 'wrap', gap: 6 }}>
+                              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                                <Text style={{ fontSize: 13.5, fontWeight: '900', color: '#0F172A' }}>
+                                  {r.cashierName}
+                                </Text>
+                                <View style={{ backgroundColor: '#FEF3C7', paddingHorizontal: 7, paddingVertical: 2, borderRadius: 6 }}>
+                                  <Text style={{ fontSize: 10.5, fontWeight: '800', color: '#92400E' }}>
+                                    {r.assignedFloors.length > 0 ? r.assignedFloors.join(', ') : 'All Floors'}
+                                  </Text>
+                                </View>
+                              </View>
+                              <Text style={{ fontSize: 12, fontWeight: '800', color: '#475569' }}>
+                                {r.ordersCount} invoice(s) • Total Rs. {Math.round(r.totalSales).toLocaleString()}
+                              </Text>
+                            </View>
+                            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 12 }}>
+                              <Text style={{ fontSize: 11.5, color: '#334155' }}>
+                                Opening: <Text style={{ fontWeight: '800' }}>Rs. {Math.round(r.openingFloat).toLocaleString()}</Text>
+                              </Text>
+                              <Text style={{ fontSize: 11.5, color: '#047857' }}>
+                                Cash: <Text style={{ fontWeight: '800' }}>Rs. {Math.round(r.cashSales).toLocaleString()}</Text>
+                              </Text>
+                              <Text style={{ fontSize: 11.5, color: '#1D4ED8' }}>
+                                Card/Online: <Text style={{ fontWeight: '800' }}>Rs. {Math.round(r.cardSales + r.onlineSales).toLocaleString()}</Text>
+                              </Text>
+                              <Text style={{ fontSize: 11.5, color: '#52171B' }}>
+                                Expected Cash: <Text style={{ fontWeight: '900' }}>Rs. {Math.round(r.expectedCash).toLocaleString()}</Text>
+                              </Text>
+                            </View>
+                          </View>
+                        ))
+                      )}
+                    </View>
+
+                    {/* FLOOR / CHANNEL BREAKDOWN */}
+                    <View
+                      style={{
+                        borderWidth: 1,
+                        borderColor: '#E2E8F0',
+                        borderRadius: 12,
+                        padding: 13,
+                        backgroundColor: '#FFFFFF',
+                        gap: 8,
+                      }}
+                    >
+                      <Text style={{ fontSize: 14, fontWeight: '900', color: '#52171B' }}>
+                        Floor & Channel Revenue Breakdown
+                      </Text>
+                      {fullShiftReport.floorBreakdown.length === 0 ? (
+                        <Text style={{ fontSize: 12, color: '#64748B' }}>No sales recorded in this shift.</Text>
+                      ) : (
+                        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+                          {fullShiftReport.floorBreakdown.map((fl) => (
+                            <View
+                              key={fl.label}
+                              style={{
+                                minWidth: 165,
+                                flexGrow: 1,
+                                borderWidth: 1,
+                                borderColor: '#E2E8F0',
+                                borderRadius: 10,
+                                padding: 10,
+                                backgroundColor: '#F8FAFC',
+                              }}
+                            >
+                              <Text style={{ fontSize: 12, fontWeight: '800', color: '#334155' }}>{fl.label}</Text>
+                              <Text style={{ fontSize: 15, fontWeight: '900', color: '#0F172A', marginTop: 2 }}>
+                                Rs. {Math.round(fl.revenue).toLocaleString()}
+                              </Text>
+                              <Text style={{ fontSize: 11, color: '#64748B', marginTop: 1 }}>
+                                {fl.ordersCount} invoice(s)
+                              </Text>
+                            </View>
+                          ))}
+                        </View>
+                      )}
+                    </View>
+
+                    {/* CASH EXPENSES */}
+                    {fullShiftReport.cashExpenses.length > 0 && (
+                      <View
+                        style={{
+                          borderWidth: 1,
+                          borderColor: '#FECACA',
+                          borderRadius: 12,
+                          padding: 13,
+                          backgroundColor: '#FEF2F2',
+                          gap: 6,
+                        }}
+                      >
+                        <Text style={{ fontSize: 13.5, fontWeight: '900', color: '#991B1B' }}>
+                          Cash Expenses & Drawer Payouts ({fullShiftReport.cashExpenses.length} • Rs.{' '}
+                          {Math.round(fullShiftReport.cashPayouts).toLocaleString()})
+                        </Text>
+                        {fullShiftReport.cashExpenses.map((ex) => (
+                          <View
+                            key={ex.id}
+                            style={{
+                              flexDirection: 'row',
+                              justifyContent: 'space-between',
+                              alignItems: 'center',
+                              backgroundColor: '#FFFFFF',
+                              borderRadius: 8,
+                              paddingHorizontal: 10,
+                              paddingVertical: 7,
+                              borderWidth: 1,
+                              borderColor: '#FECACA',
+                            }}
+                          >
+                            <View style={{ flex: 1 }}>
+                              <Text style={{ fontSize: 12, fontWeight: '800', color: '#0F172A' }}>
+                                {ex.category} {ex.note ? `• ${ex.note}` : ''}
+                              </Text>
+                              <Text style={{ fontSize: 10.5, color: '#64748B' }}>
+                                {new Date(ex.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                                {ex.paidBy ? ` • By ${ex.paidBy}` : ''}
+                              </Text>
+                            </View>
+                            <Text style={{ fontSize: 13, fontWeight: '900', color: '#DC2626' }}>
+                              -Rs. {Math.round(ex.amount).toLocaleString()}
+                            </Text>
+                          </View>
+                        ))}
+                      </View>
+                    )}
+                  </>
+                )}
+
+                {/* TAB 2: COMPLETE INVOICES LEDGER */}
+                {fullReportTab === 'invoices' && (
+                  <View style={{ gap: 10 }}>
+                    <View
+                      style={{
+                        flexDirection: 'row',
+                        alignItems: 'center',
+                        gap: 8,
+                        borderWidth: 1,
+                        borderColor: '#CBD5E1',
+                        borderRadius: 10,
+                        paddingHorizontal: 12,
+                        backgroundColor: '#F8FAFC',
+                      }}
+                    >
+                      <Ionicons name="search" size={16} color="#64748B" />
+                      <TextInput
+                        style={{ flex: 1, paddingVertical: 9, fontSize: 13, color: '#0F172A' }}
+                        value={fullReportSearch}
+                        onChangeText={setFullReportSearch}
+                        placeholder="Search by invoice #, table, cashier, or dish..."
+                        placeholderTextColor="#94A3B8"
+                      />
+                      {fullReportSearch.length > 0 && (
+                        <TouchableOpacity onPress={() => setFullReportSearch('')}>
+                          <Ionicons name="close-circle" size={16} color="#94A3B8" />
+                        </TouchableOpacity>
+                      )}
+                    </View>
+
+                    {filteredFullReportInvoices.length === 0 ? (
+                      <Text style={{ textAlign: 'center', color: '#64748B', paddingVertical: 24 }}>
+                        No paid invoices found in this shift.
+                      </Text>
+                    ) : (
+                      filteredFullReportInvoices.map((inv) => {
+                        const payText =
+                          Array.isArray(inv.payments) && inv.payments.length > 0
+                            ? inv.payments
+                                .map((p) => `${String(p.type || 'cash').toUpperCase()} Rs.${Math.round(p.amount).toLocaleString()}`)
+                                .join(' + ')
+                            : 'CASH';
+                        const itemsLine = (inv.items || [])
+                          .map((it) => `${it.qty}x ${it.name}`)
+                          .join(', ');
+                        return (
+                          <View
+                            key={inv.id}
+                            style={{
+                              borderWidth: 1,
+                              borderColor: '#E2E8F0',
+                              borderRadius: 10,
+                              padding: 11,
+                              backgroundColor: '#FFFFFF',
+                              gap: 4,
+                            }}
+                          >
+                            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
+                              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                                <Text style={{ fontSize: 13, fontWeight: '900', color: '#52171B' }}>
+                                  #{inv.dailyInvoiceNumber || inv.id}
+                                </Text>
+                                <View style={{ backgroundColor: '#F1F5F9', paddingHorizontal: 7, paddingVertical: 2, borderRadius: 6 }}>
+                                  <Text style={{ fontSize: 10.5, fontWeight: '800', color: '#334155' }}>
+                                    {inv.tableName || inv.orderType || 'POS'}
+                                  </Text>
+                                </View>
+                                <Text style={{ fontSize: 11, color: '#64748B' }}>
+                                  {new Date(inv.timeSettled || inv.timePlaced).toLocaleTimeString([], {
+                                    hour: '2-digit',
+                                    minute: '2-digit',
+                                  })}
+                                </Text>
+                              </View>
+                              <Text style={{ fontSize: 14, fontWeight: '900', color: '#047857' }}>
+                                Rs. {Math.round(inv.total).toLocaleString()}
+                              </Text>
+                            </View>
+                            <Text style={{ fontSize: 11.5, color: '#334155' }} numberOfLines={2}>
+                              {itemsLine || '—'}
+                            </Text>
+                            <View style={{ flexDirection: 'row', justifyContent: 'space-between', flexWrap: 'wrap', gap: 6, marginTop: 2 }}>
+                              <Text style={{ fontSize: 11, color: '#64748B' }}>
+                                Cashier: <Text style={{ fontWeight: '700', color: '#334155' }}>{inv.cashier || inv.server || '-'}</Text>
+                              </Text>
+                              <Text style={{ fontSize: 11, fontWeight: '700', color: '#1D4ED8' }}>
+                                {payText}
+                                {Number(inv.discount || 0) > 0
+                                  ? ` • Disc: Rs.${Math.round(inv.discount).toLocaleString()}`
+                                  : ''}
+                              </Text>
+                            </View>
+                          </View>
+                        );
+                      })
+                    )}
+                  </View>
+                )}
+
+                {/* TAB 3: TOP DISHES SOLD */}
+                {fullReportTab === 'dishes' && (
+                  <View style={{ gap: 8 }}>
+                    {fullShiftReport.topDishes.length === 0 ? (
+                      <Text style={{ textAlign: 'center', color: '#64748B', paddingVertical: 24 }}>
+                        No dishes sold in this shift yet.
+                      </Text>
+                    ) : (
+                      fullShiftReport.topDishes.map((d, idx) => {
+                        const maxRev = fullShiftReport.topDishes[0]?.revenue || 1;
+                        const pct = Math.max(6, Math.min(100, Math.round((d.revenue / maxRev) * 100)));
+                        return (
+                          <View
+                            key={`${d.name}_${idx}`}
+                            style={{
+                              borderWidth: 1,
+                              borderColor: '#E2E8F0',
+                              borderRadius: 10,
+                              padding: 10,
+                              backgroundColor: '#FFFFFF',
+                              gap: 5,
+                            }}
+                          >
+                            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+                              <Text style={{ fontSize: 13, fontWeight: '800', color: '#0F172A', flex: 1 }}>
+                                {idx + 1}. {d.name}
+                              </Text>
+                              <Text style={{ fontSize: 12, fontWeight: '800', color: '#475569', marginRight: 10 }}>
+                                {d.qty} qty
+                              </Text>
+                              <Text style={{ fontSize: 13, fontWeight: '900', color: '#52171B' }}>
+                                Rs. {Math.round(d.revenue).toLocaleString()}
+                              </Text>
+                            </View>
+                            <View style={{ height: 5, borderRadius: 4, backgroundColor: '#F1F5F9', overflow: 'hidden' }}>
+                              <View style={{ width: `${pct}%`, height: '100%', backgroundColor: '#D5A943' }} />
+                            </View>
+                          </View>
+                        );
+                      })
+                    )}
+                  </View>
+                )}
+
+                {/* TAB 4: KITCHEN OPERATIONS & CANCEL AUDIT */}
+                {fullReportTab === 'kitchen' && (
+                  <View style={{ gap: 12 }}>
+                    <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 10 }}>
+                      {[
+                        {
+                          label: 'Total KOTs Sent',
+                          val: `${fullShiftReport.kitchen.totalKots}`,
+                          sub: `Main: ${fullShiftReport.kitchen.mainKots} • Juice: ${fullShiftReport.kitchen.juiceKots} • Add-On: ${fullShiftReport.kitchen.addOnKots}`,
+                        },
+                        {
+                          label: 'Items Prepared',
+                          val: `${fullShiftReport.kitchen.totalItemsPrepared}`,
+                          sub: `Main: ${fullShiftReport.kitchen.mainItemsPrepared} • Juice: ${fullShiftReport.kitchen.juiceItemsPrepared}`,
+                        },
+                        {
+                          label: 'Avg Prep & BOM Cost',
+                          val: `${fullShiftReport.kitchen.avgPrepMins} min`,
+                          sub: `Food Cost: Rs. ${fullShiftReport.kitchen.theoreticalFoodCost.toLocaleString()}`,
+                        },
+                        {
+                          label: 'Kitchen Cash / Damage',
+                          val: `Rs. ${fullShiftReport.kitchen.kitchenCashSpent.toLocaleString()}`,
+                          sub: `Damage Loss: Rs. ${fullShiftReport.kitchen.totalDamageLoss.toLocaleString()} • Manual Adj: ${fullShiftReport.kitchen.manualUsageCount}`,
+                        },
+                      ].map((k) => (
+                        <View
+                          key={k.label}
+                          style={{
+                            flexGrow: 1,
+                            minWidth: 200,
+                            borderWidth: 1,
+                            borderColor: '#E2E8F0',
+                            borderRadius: 11,
+                            padding: 11,
+                            backgroundColor: '#F8FAFC',
+                          }}
+                        >
+                          <Text style={{ fontSize: 10.5, fontWeight: '800', color: '#64748B', textTransform: 'uppercase' }}>
+                            {k.label}
+                          </Text>
+                          <Text style={{ fontSize: 16, fontWeight: '900', color: '#52171B', marginTop: 3 }}>
+                            {k.val}
+                          </Text>
+                          <Text style={{ fontSize: 10.5, color: '#64748B', marginTop: 2 }}>{k.sub}</Text>
+                        </View>
+                      ))}
+                    </View>
+
+                    {/* Open Dedicated Kitchen Reports Shortcut */}
+                    {isAdminUser && (
+                      <TouchableOpacity
+                        onPress={() => {
+                          setFullReportShift(null);
+                          router.push('/admin/kitchen-reports' as any);
+                        }}
+                        style={{
+                          flexDirection: 'row',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          backgroundColor: '#FFFBEB',
+                          borderWidth: 1,
+                          borderColor: '#F59E0B',
+                          borderRadius: 11,
+                          paddingHorizontal: 14,
+                          paddingVertical: 11,
+                        }}
+                        activeOpacity={0.85}
+                      >
+                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                          <Ionicons name="analytics" size={18} color="#B45309" />
+                          <Text style={{ fontSize: 13, fontWeight: '900', color: '#92400E' }}>
+                            Open Full Dedicated Kitchen Reports Section
+                          </Text>
+                        </View>
+                        <Ionicons name="arrow-forward" size={16} color="#B45309" />
+                      </TouchableOpacity>
+                    )}
+
+                    {/* Cancelled Orders / Unpaid Releases Audit */}
+                    <View
+                      style={{
+                        borderWidth: 1,
+                        borderColor: '#FECACA',
+                        borderRadius: 12,
+                        padding: 12,
+                        backgroundColor: '#FFFFFF',
+                        gap: 8,
+                      }}
+                    >
+                      <Text style={{ fontSize: 13.5, fontWeight: '900', color: '#991B1B' }}>
+                        Cancelled Orders / Unpaid Table Releases ({fullShiftReport.kitchen.cancelledLogs.length} • Rs.{' '}
+                        {fullShiftReport.kitchen.cancelledAmount.toLocaleString()})
+                      </Text>
+                      {fullShiftReport.kitchen.cancelledLogs.length === 0 ? (
+                        <Text style={{ fontSize: 12, color: '#059669', fontWeight: '700' }}>
+                          Zero unpaid cancellations in this shift.
+                        </Text>
+                      ) : (
+                        fullShiftReport.kitchen.cancelledLogs.map((c) => (
+                          <View
+                            key={c.id}
+                            style={{
+                              borderWidth: 1,
+                              borderColor: '#FEE2E2',
+                              backgroundColor: '#FEF2F2',
+                              borderRadius: 9,
+                              padding: 9,
+                              gap: 3,
+                            }}
+                          >
+                            <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
+                              <Text style={{ fontSize: 12.5, fontWeight: '900', color: '#991B1B' }}>
+                                {c.tableName || c.ticketId} • By {c.cancelledBy}
+                              </Text>
+                              <Text style={{ fontSize: 12.5, fontWeight: '900', color: '#DC2626' }}>
+                                Rs. {Math.round(c.totalAmount).toLocaleString()}
+                              </Text>
+                            </View>
+                            <Text style={{ fontSize: 11, color: '#7F1D1D' }}>
+                              {new Date(c.cancelledAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                              {c.reason ? ` • Reason: ${c.reason}` : ''} • {c.totalQty} item(s)
+                            </Text>
+                          </View>
+                        ))
+                      )}
+                    </View>
+                  </View>
+                )}
+              </ScrollView>
+            </View>
+          )}
         </View>
       </Modal>
     </View>

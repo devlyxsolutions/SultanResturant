@@ -49,6 +49,7 @@ const ADMIN_MENU_ITEMS: NavItem[] = [
   { label: 'Assets & Capex', route: '/admin/assets', icon: 'diamond-outline' },
   { label: 'Damage Control', route: '/admin/damages', icon: 'shield-outline' },
   { label: 'Kitchen Handover', route: '/admin/kitchen-handover', icon: 'clipboard-outline' },
+  { label: 'Kitchen Reports', route: '/admin/kitchen-reports', icon: 'analytics-outline', badge: 'KDS' },
   { label: 'Recipe BOM', route: '/admin/recipes', icon: 'fast-food-outline' },
   { label: 'Kitchen Returns', route: '/admin/kitchen-returns', icon: 'checkmark-done-circle-outline' },
   { label: 'Dish Costing', route: '/admin/costing', icon: 'pricetag-outline' },
@@ -224,6 +225,7 @@ export default function AdminLayout() {
       if (item.route === '/admin/expenses' && (!can('canAccessExpenses') || systemSettings.enableExpensesModule === false)) return false;
       if (item.route === '/admin/assets' && (!can('canAccessExpenses') || systemSettings.enableAssetsModule === false)) return false;
       if (item.route === '/admin/kitchen-handover' && (!can('canAccessKitchenHandover') || systemSettings.enableKitchenHandoverModule === false)) return false;
+      if (item.route === '/admin/kitchen-reports' && !can('canAccessReports') && !can('canAccessKitchenHandover')) return false;
       if (item.route === '/admin/kitchen-returns' && (!can('canAccessKitchenHandover') || systemSettings.enableKitchenHandoverModule === false)) return false;
       if (item.route === '/admin/recipes' && (!can('canAccessRecipes') || systemSettings.enableRecipesBomModule === false)) return false;
       if (item.route === '/admin/costing' && (!can('canAccessRecipes') || !can('canViewCostPrice') || systemSettings.enableRecipesBomModule === false)) return false;
