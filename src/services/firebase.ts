@@ -1,6 +1,7 @@
 import { initializeApp, getApps, getApp } from 'firebase/app';
 import { getDatabase, Database } from 'firebase/database';
 import { getFirestore, initializeFirestore, Firestore, setLogLevel } from 'firebase/firestore';
+import { Platform } from 'react-native';
 
 // Silence Firestore internal network/offline timeout warnings from triggering dev error overlays
 try {
@@ -66,6 +67,7 @@ export function getFirestoreDb(): Firestore | null {
       try {
         firestoreInstance = initializeFirestore(app, {
           ignoreUndefinedProperties: true,
+          ...(Platform.OS !== 'web' ? { experimentalForceLongPolling: true } : {}),
         });
       } catch {
         firestoreInstance = getFirestore(app);

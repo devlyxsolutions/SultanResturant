@@ -18,7 +18,8 @@ import { useRolePermissions } from '../../store/roleStore';
 import { useSidebarStore } from '../../store/sidebarStore';
 import { useSettingsStore } from '../../store/settingsStore';
 import { useRestaurantStore } from '../../store/restaurantStore';
-import { DEVICE_ID, broadcastImmediately, getActiveServerHttpUrl } from '../../services/syncService';
+import { DEVICE_ID, broadcastImmediately, forceSyncNow, getActiveServerHttpUrl } from '../../services/syncService';
+import { IS_MASTER_ADMIN_APP } from '../../constants/appEdition';
 import SyncStatusBadge from '../../components/SyncStatusBadge';
 import FullscreenButton from '../../components/FullscreenButton';
 import SultanLogo from '../../components/SultanLogo';
@@ -74,6 +75,17 @@ export default function AdminLayout() {
   const terminateAllStaffSessions = useRestaurantStore((s) => s.terminateAllStaffSessions);
   const [logoutAllConfirmOpen, setLogoutAllConfirmOpen] = useState(false);
   const [logoutAllFeedback, setLogoutAllFeedback] = useState<string | null>(null);
+  const [isCloudSyncing, setIsCloudSyncing] = useState(false);
+
+  const handleCloudRefresh = async () => {
+    if (isCloudSyncing) return;
+    setIsCloudSyncing(true);
+    try {
+      await forceSyncNow();
+    } finally {
+      setTimeout(() => setIsCloudSyncing(false), 350);
+    }
+  };
 
   const otherActiveCount = useMemo(
     () =>
@@ -392,7 +404,20 @@ export default function AdminLayout() {
             </View>
 
             <View style={styles.topBarRight}>
-              <FullscreenButton variant={width < 1024 ? 'icon' : 'pill'} />
+              {Platform.OS === 'web' && <FullscreenButton variant={width < 1024 ? 'icon' : 'pill'} />}
+              {IS_MASTER_ADMIN_APP && (
+                <TouchableOpacity
+                  style={styles.mobileRefreshBtn}
+                  onPress={handleCloudRefresh}
+                  activeOpacity={0.7}
+                >
+                  {isCloudSyncing ? (
+                    <ActivityIndicator size="small" color="#F3D179" />
+                  ) : (
+                    <Ionicons name="refresh" size={16} color="#F3D179" />
+                  )}
+                </TouchableOpacity>
+              )}
               <SyncStatusBadge compact={width < 1024} />
 
               {/* Fast POS Shortcut - Glowing Sultan Gold */}
@@ -607,7 +632,20 @@ export default function AdminLayout() {
         </View>
 
         <View style={styles.mobileHeaderRight}>
-          <FullscreenButton variant="compact" />
+          {Platform.OS === 'web' && <FullscreenButton variant="compact" />}
+          {IS_MASTER_ADMIN_APP && (
+            <TouchableOpacity
+              style={styles.mobileRefreshBtn}
+              onPress={handleCloudRefresh}
+              activeOpacity={0.7}
+            >
+              {isCloudSyncing ? (
+                <ActivityIndicator size="small" color="#F3D179" />
+              ) : (
+                <Ionicons name="refresh" size={16} color="#F3D179" />
+              )}
+            </TouchableOpacity>
+          )}
           <SyncStatusBadge compact />
           <TouchableOpacity 
             style={styles.mobileLogoutBtn}
@@ -672,7 +710,8 @@ const styles = StyleSheet.create({
   desktopTopBar: {
     backgroundColor: '#24050A',
     paddingHorizontal: 22,
-    paddingVertical: 11,
+    paddingTop: Platform.OS === 'android' ? 24 : 11,
+    paddingBottom: 11,
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
@@ -887,8 +926,9 @@ const styles = StyleSheet.create({
   },
   mobileHeader: {
     backgroundColor: '#200408',
-    paddingHorizontal: 14,
-    paddingVertical: 10,
+    paddingHorizontal: 12,
+    paddingTop: Platform.OS === 'android' ? 24 : 10,
+    paddingBottom: 10,
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
@@ -906,17 +946,17 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     flex: 1,
-    marginRight: 8,
+    marginRight: 6,
   },
   hamburgerBtn: {
-    padding: 6,
-    marginRight: 6,
+    padding: 5,
+    marginRight: 5,
   },
   mobileLogoBox: {
     flexDirection: 'row',
     alignItems: 'center',
     backgroundColor: 'rgba(212, 175, 55, 0.08)',
-    paddingHorizontal: 10,
+    paddingHorizontal: 8,
     paddingVertical: 4,
     borderRadius: 20,
     borderWidth: 1,
@@ -925,15 +965,26 @@ const styles = StyleSheet.create({
   },
   mobileHeaderTitle: {
     color: '#F3D179',
-    fontSize: 12.5,
+    fontSize: 12,
     fontWeight: '900',
-    letterSpacing: 0.6,
+    letterSpacing: 0.5,
     flexShrink: 1,
   },
   mobileHeaderRight: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
+    gap: 6,
+    flexShrink: 0,
+  },
+  mobileRefreshBtn: {
+    width: 30,
+    height: 30,
+    borderRadius: 8,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: 'rgba(212, 175, 55, 0.14)',
+    borderWidth: 1,
+    borderColor: 'rgba(212, 175, 55, 0.35)',
   },
   mobileLogoutBtn: {
     padding: 6,

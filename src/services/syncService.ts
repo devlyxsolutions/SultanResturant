@@ -3,6 +3,7 @@ import Constants from 'expo-constants';
 import { onValue, ref, set } from 'firebase/database';
 import { doc, getDoc, onSnapshot, setDoc, Unsubscribe } from 'firebase/firestore';
 import { Platform } from 'react-native';
+import { IS_MASTER_ADMIN_APP } from '../constants/appEdition';
 import { getKitchenSyncState, useKitchenStore } from '../store/kitchenStore';
 import { getOpsSyncState, useOpsStore } from '../store/opsStore';
 import { useRestaurantStore } from '../store/restaurantStore';
@@ -22,8 +23,9 @@ import { FIREBASE_REST_BASE_URL, getFirebaseDb, getFirestoreDb, isFirebaseConfig
 export type SyncStatus = 'connected' | 'connecting' | 'offline';
 
 // Order Taker Android/iOS tablets communicate 100% EXCLUSIVELY with the local LAN Master Server
-// (ZERO Firebase/Firestore/RTDB reads, writes, listeners, or internet polling — eliminates tablet hangs!)
-const IS_NATIVE_LOCAL_ONLY = Platform.OS !== 'web';
+// (ZERO Firebase/Firestore/RTDB reads, writes, listeners, or internet polling — eliminates tablet hangs!).
+// Dedicated Master Admin Cloud APK (IS_MASTER_ADMIN_APP) keeps full Cloud Firebase + LAN bidirectional sync so Owner can manage from anywhere!
+const IS_NATIVE_LOCAL_ONLY = Platform.OS !== 'web' && !IS_MASTER_ADMIN_APP;
 
 function isNativeWaiterSession(): boolean {
   if (!IS_NATIVE_LOCAL_ONLY) return false;
@@ -547,11 +549,14 @@ async function fetchInitialFirebaseState() {
   let loadedRemotely = false;
 
   // 0. Try Local LAN Central Server first (<50ms on restaurant Wi-Fi / LAN), ONLY if verified as Sultan Hub
+  // In Master Admin Cloud APK away on 4G/5G, use fast 700ms probe so Firebase loads immediately without waiting!
   const { httpUrl } = parseServerEndpoints(currentServerAddress);
-  if (httpUrl && (await verifySultanServer(httpUrl, 1000))) {
+  const lanVerifyTimeout = IS_MASTER_ADMIN_APP ? 650 : 1000;
+  const lanFetchTimeout = IS_MASTER_ADMIN_APP ? 950 : 1400;
+  if (httpUrl && (await verifySultanServer(httpUrl, lanVerifyTimeout))) {
     try {
       const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
-      const timer = controller ? setTimeout(() => controller.abort(), 1400) : null;
+      const timer = controller ? setTimeout(() => controller.abort(), lanFetchTimeout) : null;
       const lanRes = await fetch(`${httpUrl}/api/sync`, {
         ...(controller ? { signal: controller.signal } : {}),
       });
@@ -1066,7 +1071,7 @@ function openVerifiedWebSocket(wsUrl: string) {
                     }
                   }
                 }
-              } catch {}
+              } catch { }
             }
             return {
               ...(nextActiveSessions ? { activeStaffSessions: nextActiveSessions } : {}),
@@ -1433,8 +1438,14 @@ function broadcastLocalState(force = false) {
     sendSingleFlightHttpSync();
   }
 
-  // 3. Cloud Firebase (Web/Desktop fallback ONLY — Native Android/iOS tablets strictly use Local LAN Server ONLY!)
-  if (!IS_NATIVE_LOCAL_ONLY && isFirebaseConfigured && !isLanConnected && (!isPublicCloudHost() || hasReceivedInitialSync)) {
+  // 3. Cloud Firebase (Web/Desktop & Master Admin Cloud APK — Native Waiter tablets strictly use Local LAN Server ONLY!)
+  // Safety: Master Cloud APK NEVER pushes to Cloud Firestore until AFTER it has received initial live state from cloud/LAN.
+  if (
+    !IS_NATIVE_LOCAL_ONLY &&
+    isFirebaseConfigured &&
+    !isLanConnected &&
+    ((!isPublicCloudHost() && !IS_MASTER_ADMIN_APP) || hasReceivedInitialSync)
+  ) {
     // Abort any older in-flight HTTP PUT so an older packet can never finish after a newer packet
     if (activePutAbortController) {
       try {
@@ -1443,11 +1454,23 @@ function broadcastLocalState(force = false) {
       activePutAbortController = null;
     }
 
-    // A. Push to Cloud Firestore (sultan_restaurant/live_state & structured summary docs)
+    // A. Push to Cloud Firestore (sultan_restaurant/live_state) — keep under Firestore's 1MB limit
     const firestoreDb = getFirestoreDb();
     if (firestoreDb) {
       try {
         const cleanPayload = JSON.parse(JSON.stringify(payload));
+        if (cleanPayload?.state) {
+          if (Array.isArray(cleanPayload.state.menuItems)) {
+            cleanPayload.state.menuItems = cleanPayload.state.menuItems.map((m: any) =>
+              m && typeof m.image === 'string' && m.image.startsWith('data:') && m.image.length > 2048
+                ? { ...m, image: '' }
+                : m
+            );
+          }
+          if (Array.isArray(cleanPayload.state.invoices) && cleanPayload.state.invoices.length > 400) {
+            cleanPayload.state.invoices = cleanPayload.state.invoices.slice(0, 400);
+          }
+        }
         setDoc(doc(firestoreDb, 'sultan_restaurant', 'live_state'), cleanPayload)
           .then(() => {
             if (broadcastSeq === currentBroadcastSeq) {
@@ -1561,7 +1584,10 @@ export async function initSyncService() {
     }
     discoverLocalServerIp().catch(() => { });
     if (lanHttpPollTimer) clearInterval(lanHttpPollTimer);
-    lanHttpPollTimer = setInterval(pollLocalLanFallback, IS_NATIVE_LOCAL_ONLY ? 3500 : 2200);
+    lanHttpPollTimer = setInterval(
+      pollLocalLanFallback,
+      IS_MASTER_ADMIN_APP ? 8000 : IS_NATIVE_LOCAL_ONLY ? 3500 : 2200
+    );
     if (pendingFlushTimer) clearInterval(pendingFlushTimer);
     pendingFlushTimer = setInterval(() => {
       if (hasUnsyncedLocalChanges && !isApplyingRemoteUpdate) {
@@ -1630,7 +1656,7 @@ export async function forceSyncNow(): Promise<boolean> {
   if (httpUrl) {
     try {
       const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
-      const timer = controller ? setTimeout(() => controller.abort(), 1500) : null;
+      const timer = controller ? setTimeout(() => controller.abort(), IS_MASTER_ADMIN_APP ? 800 : 1500) : null;
       const res = await fetch(`${httpUrl}/api/sync`, {
         ...(controller ? { signal: controller.signal } : {}),
       });
@@ -1645,8 +1671,8 @@ export async function forceSyncNow(): Promise<boolean> {
     } catch { }
   }
 
-  // 2. If current IP didn't answer, auto-discover LAN Server IP and retry
-  const discovered = await discoverLocalServerIp();
+  // 2. If current IP didn't answer, auto-discover LAN Server IP and retry (skip long LAN scan on Master Cloud 4G app)
+  const discovered = IS_MASTER_ADMIN_APP ? null : await discoverLocalServerIp();
   if (discovered) {
     const endpoints = parseServerEndpoints(discovered);
     if (endpoints.httpUrl) {
@@ -1662,7 +1688,7 @@ export async function forceSyncNow(): Promise<boolean> {
     }
   }
 
-  // 3. Fallback to Cloud Firestore / Firebase Realtime DB if internet is available (Web/Desktop ONLY — never on Android tablets!)
+  // 3. Fallback to Cloud Firestore / Firebase Realtime DB if internet is available (Web/Desktop & Master Cloud APK)
   if (!IS_NATIVE_LOCAL_ONLY && isFirebaseConfigured) {
     const firestoreDb = getFirestoreDb();
     if (firestoreDb) {
@@ -1672,6 +1698,9 @@ export async function forceSyncNow(): Promise<boolean> {
           const data = docSnap.data();
           if (data?.state) {
             isCloudConnected = true;
+            syncStatus = 'connected';
+            lastSyncedAt = Date.now();
+            notifyListeners();
             applyRemoteStateSafely(data.state, data.packetId, data.timestamp);
             return true;
           }
@@ -1687,6 +1716,9 @@ export async function forceSyncNow(): Promise<boolean> {
         const data = await res.json();
         if (data?.state) {
           isCloudConnected = true;
+          syncStatus = 'connected';
+          lastSyncedAt = Date.now();
+          notifyListeners();
           applyRemoteStateSafely(data.state, data.packetId, data.timestamp);
           return true;
         }

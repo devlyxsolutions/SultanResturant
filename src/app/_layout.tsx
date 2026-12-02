@@ -14,6 +14,7 @@ import { initCallListener } from '../services/headlessCallService';
 import { initSyncService } from '../services/syncService';
 import { useAuthStore } from '../store/authStore';
 import { useSettingsStore } from '../store/settingsStore';
+import { IS_MASTER_ADMIN_APP } from '../constants/appEdition';
 
 // Ignore benign web font loading timeouts and offline firestore notices in Expo LogBox
 LogBox.ignoreLogs([
@@ -208,8 +209,8 @@ export default function RootLayout() {
       initSyncService();
     }, 120);
 
-    // Initialize native Android incoming call detection listener
-    const cleanupCallListener = initCallListener();
+    // Initialize native Android incoming call detection listener (skip on Owner Master Admin phone)
+    const cleanupCallListener = IS_MASTER_ADMIN_APP ? () => {} : initCallListener();
 
     return () => {
       clearTimeout(syncTimer);
@@ -441,11 +442,11 @@ export default function RootLayout() {
 
       {/* Non-waiter background hosts skipped on Android Order Taker tablets for ultra-light zero-hang performance */}
       {!isNativeWaiterTablet && enableSystemNotifications && <StockAlarmHost />}
-      {!isNativeWaiterTablet && <IncomingCallHost />}
+      {!isNativeWaiterTablet && !IS_MASTER_ADMIN_APP && <IncomingCallHost />}
       {/* Universal Food Ready Notification Host for Order Takers */}
-      <WaiterNotificationHost />
-      {!isNativeWaiterTablet && <CashierOpsNotificationHost />}
-      {!isNativeWaiterTablet && <FloorManagerNotificationHost />}
+      {!IS_MASTER_ADMIN_APP && <WaiterNotificationHost />}
+      {!isNativeWaiterTablet && !IS_MASTER_ADMIN_APP && <CashierOpsNotificationHost />}
+      {!isNativeWaiterTablet && !IS_MASTER_ADMIN_APP && <FloorManagerNotificationHost />}
       {/* Multi-Device Security & Concurrent Session Kick Host */}
       <SessionSecurityHost />
       {/* Central Auto-Updater for Android Tablets & Windows PCs */}

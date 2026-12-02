@@ -11,12 +11,17 @@ import {
   TouchableOpacity,
   View,
 } from 'react-native';
+import { IS_MASTER_ADMIN_APP, MASTER_APP_VERSION_LABEL } from '../constants/appEdition';
 import { isCustomerPortalRoute } from '../services/cloudMenuBridge';
 import { getActiveServerHttpUrl } from '../services/syncService';
 
 export const INSTALLED_APK_VERSION = 47;
 export const INSTALLED_WEB_VERSION = 80;
-export const APP_VERSION_LABEL = Platform.OS === 'web' ? `v${INSTALLED_WEB_VERSION}` : `v${INSTALLED_APK_VERSION}`;
+export const APP_VERSION_LABEL = IS_MASTER_ADMIN_APP
+  ? MASTER_APP_VERSION_LABEL
+  : Platform.OS === 'web'
+    ? `v${INSTALLED_WEB_VERSION}`
+    : `v${INSTALLED_APK_VERSION}`;
 const APK_HASH_STORAGE_KEY = `@sultan_installed_apk_hash_v${INSTALLED_APK_VERSION}`;
 
 export default function CentralUpdateHost() {
@@ -33,7 +38,7 @@ export default function CentralUpdateHost() {
   const [isServerConnected, setIsServerConnected] = useState<boolean>(false);
 
   useEffect(() => {
-    if (isPublicGuestPortal) return;
+    if (isPublicGuestPortal || IS_MASTER_ADMIN_APP) return;
     let mounted = true;
 
     const checkCentralServerUpdate = async () => {
@@ -173,8 +178,8 @@ export default function CentralUpdateHost() {
 
   if (isPublicGuestPortal) return null;
 
-  const hasNewerServerVersion = serverVersion > INSTALLED_APK_VERSION;
-  const canTapBadgeToUpdate = Platform.OS === 'android' && (apkUpdateAvailable || hasNewerServerVersion);
+  const hasNewerServerVersion = !IS_MASTER_ADMIN_APP && serverVersion > INSTALLED_APK_VERSION;
+  const canTapBadgeToUpdate = !IS_MASTER_ADMIN_APP && Platform.OS === 'android' && (apkUpdateAvailable || hasNewerServerVersion);
 
   return (
     <>

@@ -37,6 +37,7 @@ import {
   broadcastImmediately,
   markApplyingRemoteUpdate,
 } from '../services/syncService';
+import { IS_MASTER_ADMIN_APP, MASTER_APP_VERSION_LABEL } from '../constants/appEdition';
 
 // Session-wide splash skip flag for instant navigation after initial launch
 let hasSeenSplashSession = false;
@@ -70,11 +71,23 @@ const ROLE_ALIASES: Record<string, Role> = {
 export default function WelcomeScreen({ forceLogin = false }: { forceLogin?: boolean } = {}) {
   const router = useRouter();
   const searchParams = useLocalSearchParams<{ login?: string }>();
-  const shouldAutoOpenLogin = forceLogin || searchParams.login === 'true' || searchParams.login === '1';
+  const shouldAutoOpenLogin =
+    IS_MASTER_ADMIN_APP || forceLogin || searchParams.login === 'true' || searchParams.login === '1';
 
   const user = useAuthStore((state) => state.user);
   const login = useAuthStore((state) => state.login);
   const hasHydrated = useAuthStore((state) => state.hasHydrated);
+
+  // Master Admin Cloud APK: auto-enter Admin Dashboard if already authenticated as admin,
+  // and immediately clear any non-admin persisted session.
+  useEffect(() => {
+    if (!IS_MASTER_ADMIN_APP || !hasHydrated || !user?.role) return;
+    if (String(user.role).toLowerCase() === 'admin') {
+      router.replace('/admin/dashboard' as Href);
+    } else {
+      useAuthStore.getState().logout();
+    }
+  }, [hasHydrated, user?.role, router]);
 
   const staff = useRestaurantStore((state) => state.staff) || [];
   const allRoles = useRoleStore((state) => state.roles);
@@ -244,6 +257,24 @@ export default function WelcomeScreen({ forceLogin = false }: { forceLogin?: boo
 
     setIsAuthenticating(true);
     try {
+      // Master Admin Cloud APK: authenticate directly so 4G/5G remote logins are instant
+      // and never collide with or kick the on-site restaurant PC's Admin session.
+      if (IS_MASTER_ADMIN_APP) {
+        const cloudSessionId = `master_cloud_${Date.now().toString(36)}_${Math.random().toString(36).substring(2, 8)}`;
+        setErrorMessage('');
+        login(opts.name, opts.role, {
+          staffId: opts.staffId,
+          username: opts.username,
+          customRoleId: opts.customRoleId,
+          assignedZone: opts.assignedZone,
+          assignedZones: opts.assignedZones,
+          sessionId: cloudSessionId,
+          loginTime: Date.now(),
+        });
+        router.replace('/admin/dashboard' as Href);
+        return;
+      }
+
       // 1. Authoritative server-side session registration (atomically kicks ONLY this user's earlier device)
       let handledByServer = false;
       let serverLoginTime = 0;
@@ -361,7 +392,12 @@ export default function WelcomeScreen({ forceLogin = false }: { forceLogin?: boo
       ? ((memberCustomRole.baseRole === 'custom' ? 'manager' : memberCustomRole.baseRole) as Role)
       : (member.role.toLowerCase() as Role);
 
-    const dest = getRoleHome(resolvedRole, memberCustomRole?.baseRole);
+    if (IS_MASTER_ADMIN_APP && String(resolvedRole).toLowerCase() !== 'admin') {
+      setErrorMessage('Access Denied — Yeh app sirf Master / Admin account ke liye hai.');
+      return;
+    }
+
+    const dest = IS_MASTER_ADMIN_APP ? '/admin/dashboard' : getRoleHome(resolvedRole, memberCustomRole?.baseRole);
     void establishAccountSession({
       staffId: member.id,
       username: member.username,
@@ -637,9 +673,19 @@ export default function WelcomeScreen({ forceLogin = false }: { forceLogin?: boo
           ============================================================ */}
       <SafeAreaView style={styles.container} edges={['top', 'bottom']}>
         {/* Top Floating Fullscreen & Server IP Sync Utility */}
-        <View style={{ position: 'absolute', top: Platform.OS === 'web' ? 18 : 10, right: 18, zIndex: 100, flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+        <View
+          style={{
+            position: 'absolute',
+            top: Platform.OS === 'web' ? 18 : Platform.OS === 'android' ? 28 : 10,
+            right: 18,
+            zIndex: 100,
+            flexDirection: 'row',
+            alignItems: 'center',
+            gap: 8,
+          }}
+        >
           <SyncStatusBadge compact />
-          <FullscreenButton variant="pill" />
+          {Platform.OS === 'web' && <FullscreenButton variant="pill" />}
         </View>
 
         <Animated.View
@@ -716,7 +762,9 @@ export default function WelcomeScreen({ forceLogin = false }: { forceLogin?: boo
                       <View style={styles.podDividerLine} />
                     </View>
 
-                    <Text style={styles.podSubcaption}>ROYAL FINE DINING & SMART POS</Text>
+                    <Text style={styles.podSubcaption}>
+                      {IS_MASTER_ADMIN_APP ? 'MASTER ADMIN • CLOUD EDITION' : 'ROYAL FINE DINING & SMART POS'}
+                    </Text>
 
                     {/* Split-Login Left Card Showcase (fills space symmetrically beside login form on Desktop) */}
                     {!showWelcomeActions && !isMobile && (
@@ -880,18 +928,27 @@ export default function WelcomeScreen({ forceLogin = false }: { forceLogin?: boo
 
                       {/* Top Utility Bar with Back Button */}
                       <View style={styles.loginTopBar}>
-                        <TouchableOpacity
-                          style={styles.backBtn}
-                          onPress={closeLogin}
-                          activeOpacity={0.75}
-                        >
-                          <Ionicons name="arrow-back" size={16} color="#D5A943" />
-                          <Text style={styles.backBtnText}>Back to Home</Text>
-                        </TouchableOpacity>
+                        {!IS_MASTER_ADMIN_APP ? (
+                          <TouchableOpacity
+                            style={styles.backBtn}
+                            onPress={closeLogin}
+                            activeOpacity={0.75}
+                          >
+                            <Ionicons name="arrow-back" size={16} color="#D5A943" />
+                            <Text style={styles.backBtnText}>Back to Home</Text>
+                          </TouchableOpacity>
+                        ) : (
+                          <View style={[styles.backBtn, { borderColor: 'rgba(213, 169, 67, 0.45)' }]}>
+                            <Ionicons name="shield-checkmark" size={15} color="#D5A943" />
+                            <Text style={styles.backBtnText}>OWNER ONLY</Text>
+                          </View>
+                        )}
 
                         <View style={styles.activeModePill}>
                           <View style={styles.activeDot} />
-                          <Text style={styles.activeModeText}>TERMINAL ONLINE</Text>
+                          <Text style={styles.activeModeText}>
+                            {IS_MASTER_ADMIN_APP ? 'CLOUD + LAN' : 'TERMINAL ONLINE'}
+                          </Text>
                         </View>
                       </View>
 
@@ -901,13 +958,19 @@ export default function WelcomeScreen({ forceLogin = false }: { forceLogin?: boo
                           <SultanLogo size="md" width={78} height={78} />
                         </View>
                         <View style={styles.loginTitleRow}>
-                          <Text style={styles.loginTitle}>STAFF PORTAL LOGIN</Text>
+                          <Text style={styles.loginTitle}>
+                            {IS_MASTER_ADMIN_APP ? 'MASTER ADMIN LOGIN' : 'STAFF PORTAL LOGIN'}
+                          </Text>
                           <View style={styles.loginUrduPill}>
-                            <Text style={styles.loginUrduPillText}>سٹاف لاگ ان</Text>
+                            <Text style={styles.loginUrduPillText}>
+                              {IS_MASTER_ADMIN_APP ? 'ماسٹر ایڈمن' : 'سٹاف لاگ ان'}
+                            </Text>
                           </View>
                         </View>
                         <Text style={styles.loginSub}>
-                          Sign in using Staff Name, ID, Phone, or Role + 4-digit PIN
+                          {IS_MASTER_ADMIN_APP
+                            ? `Cloud Firebase + LAN • Manage Anywhere (${MASTER_APP_VERSION_LABEL})`
+                            : 'Sign in using Staff Name, ID, Phone, or Role + 4-digit PIN'}
                         </Text>
                       </View>
 
@@ -921,7 +984,11 @@ export default function WelcomeScreen({ forceLogin = false }: { forceLogin?: boo
 
                       {/* Username Input */}
                       <View style={styles.inputGroup}>
-                        <Text style={styles.inputLabel}>Username / Staff Name / Role (یوزر نیم)</Text>
+                        <Text style={styles.inputLabel}>
+                          {IS_MASTER_ADMIN_APP
+                            ? 'Master Admin ID / Username (ماسٹر یوزر نیم)'
+                            : 'Username / Staff Name / Role (یوزر نیم)'}
+                        </Text>
                         <View
                           style={[
                             styles.inputWrapper,
@@ -936,7 +1003,11 @@ export default function WelcomeScreen({ forceLogin = false }: { forceLogin?: boo
                           />
                           <TextInput
                             style={styles.input}
-                            placeholder="e.g. master, admin, ordertaker1, ordertaker2, cashier1..."
+                            placeholder={
+                              IS_MASTER_ADMIN_APP
+                                ? 'e.g. master, admin'
+                                : 'e.g. master, admin, ordertaker1, ordertaker2, cashier1...'
+                            }
                             placeholderTextColor="rgba(255,255,255,0.38)"
                             autoCapitalize="none"
                             autoCorrect={false}

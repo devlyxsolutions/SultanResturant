@@ -5,8 +5,17 @@ import { useRouter, usePathname } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useRolePermissions } from '../store/roleStore';
 import { isManagerRouteAllowed } from '../constants/managerAccess';
+import { IS_MASTER_ADMIN_APP } from '../constants/appEdition';
 
 export type BottomNavRole = 'admin' | 'manager' | 'waiter';
+
+const MASTER_ADMIN_TABS = [
+  { label: 'Dash', route: '/admin/dashboard', icon: 'grid-outline', activeIcon: 'grid' },
+  { label: 'Shift', route: '/admin/shift', icon: 'time-outline', activeIcon: 'time' },
+  { label: 'Invoices', route: '/admin/invoices', icon: 'receipt-outline', activeIcon: 'receipt' },
+  { label: 'Reports', route: '/admin/reports', icon: 'bar-chart-outline', activeIcon: 'bar-chart' },
+  { label: 'More', action: 'open_drawer', icon: 'menu-outline', activeIcon: 'menu' },
+];
 
 const NAV_CONFIG = {
   admin: [
@@ -58,7 +67,8 @@ export default function BottomNav({ role, onOpenDrawer, onLogout }: BottomNavPro
     return null;
   }
 
-  const rawTabs = NAV_CONFIG[role] || [];
+  const rawTabs =
+    role === 'admin' && IS_MASTER_ADMIN_APP ? MASTER_ADMIN_TABS : NAV_CONFIG[role] || [];
   const tabs = rawTabs.filter((tab) => {
     if (role === 'manager' && tab.route) return isManagerRouteAllowed(tab.route, can);
     if (tab.route === '/admin/pos' && !can('canAccessPOS')) return false;

@@ -44,6 +44,10 @@ export default function FullscreenButton({
   const isFullscreen = useFullscreenStore((state) => state.isFullscreen);
   const toggle = useFullscreenStore((state) => state.toggle);
 
+  if (Platform.OS !== 'web') {
+    return null;
+  }
+
   const shouldShowLabel = showLabel ?? variant === 'pill';
   const defaultSize = variant === 'compact' ? 14 : variant === 'icon' ? 17 : 14;
   const currentIconSize = iconSize ?? defaultSize;

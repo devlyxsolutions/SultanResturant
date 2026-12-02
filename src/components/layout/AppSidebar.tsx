@@ -89,6 +89,7 @@ function getCategoryGroups(role: 'admin' | 'manager'): NavCategoryGroup[] {
         icon: 'restaurant-outline',
         routes: [
           '/admin/kitchen-handover',
+          '/admin/kitchen-reports',
           '/admin/kitchen-returns',
           '/admin/menu',
           '/admin/recipes',
@@ -113,6 +114,8 @@ function getCategoryGroups(role: 'admin' | 'manager'): NavCategoryGroup[] {
         routes: [
           '/admin/staff',
           '/admin/playland',
+          '/admin/system-logs',
+          '/admin/settings',
         ],
       },
     ];

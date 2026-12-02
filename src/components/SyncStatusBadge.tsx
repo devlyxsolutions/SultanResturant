@@ -102,7 +102,10 @@ export default function SyncStatusBadge({ compact = false }: Props) {
   };
 
   const getStatusText = () => {
-    if (isConnected) return compact ? 'Live' : 'Live Sync';
+    if (isConnected) {
+      if (isCloudDb) return compact ? 'Cloud' : 'Cloud Live';
+      return compact ? 'Live' : 'Live Sync';
+    }
     if (isConnecting) return 'Connecting...';
     return compact ? 'Offline' : 'Offline Mode';
   };
