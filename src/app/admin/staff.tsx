@@ -418,7 +418,11 @@ export default function StaffManagementScreen({
       : formAssignedZones[0] || 'All Floors';
 
     const isFloorRole =
-      formRole === 'Waiter' || formRole === 'Order Taker' || formRole === 'Floor Manager';
+      formRole === 'Waiter' ||
+      formRole === 'Order Taker' ||
+      formRole === 'Floor Manager' ||
+      formRole === 'Cashier' ||
+      formRole === 'Manager';
 
     const staffPayload = {
       hasSystemAccess: formHasSystemAccess,
@@ -1537,8 +1541,14 @@ export default function StaffManagementScreen({
                 </View>
               )}
 
-              {/* Floor / Zone Assignment for Order Takers */}
-              {Boolean(formRole === 'Waiter' || formRole === 'Order Taker') && (
+              {/* Floor / Zone Assignment for Cashiers, Floor Managers & Order Takers */}
+              {Boolean(
+                formRole === 'Waiter' ||
+                formRole === 'Order Taker' ||
+                formRole === 'Floor Manager' ||
+                formRole === 'Cashier' ||
+                formRole === 'Manager'
+              ) && (
                 <View style={[styles.formGroup, styles.floorAssignmentBox]}>
                   <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 4 }}>
                     <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
@@ -1546,11 +1556,19 @@ export default function StaffManagementScreen({
                       <Text style={styles.formLabelHighlighted}>Assigned Floor / Zone *</Text>
                     </View>
                     <View style={styles.floorAccessBadge}>
-                      <Text style={styles.floorAccessBadgeText}>Order Taker Access</Text>
+                      <Text style={styles.floorAccessBadgeText}>
+                        {formRole === 'Cashier'
+                          ? 'Cashier Floor Scope'
+                          : formRole === 'Manager' || formRole === 'Floor Manager'
+                            ? 'Manager Floor Scope'
+                            : 'Order Taker Access'}
+                      </Text>
                     </View>
                   </View>
                   <Text style={styles.formSubLabel}>
-                    This employee will ONLY see and take orders for dining tables belonging to their assigned floor.
+                    {formRole === 'Cashier' || formRole === 'Manager'
+                      ? 'Yeh cashier sirf selected floor(s) ki tables & billing dekh sakega. "All Floors" select karne par sab floors milenge.'
+                      : 'This employee will ONLY see and take orders for dining tables belonging to their assigned floor.'}
                   </Text>
 
                   <View style={styles.floorChipsWrap}>

@@ -16,6 +16,18 @@ export interface CashDenominations {
   coins: number;
 }
 
+export interface CashierDrawerEntry {
+  cashierId: string;
+  cashierName: string;
+  username?: string;
+  assignedFloors?: string[];
+  openingFloat: number;
+  openedAt: number;
+  notes?: string;
+  updatedAt?: number;
+  editedBy?: string;
+}
+
 export interface ShiftRecord {
   id: string;
   shiftType: ShiftType;
@@ -29,6 +41,7 @@ export interface ShiftRecord {
   openingFloatEditedBy?: string;
   openingFloatEditedAt?: number;
   openingFloatEditReason?: string;
+  cashierDrawers?: CashierDrawerEntry[];
   updatedAt?: number;
   status: ShiftStatus;
 
@@ -112,10 +125,25 @@ interface ShiftState {
     registerId: string;
     cashierId: string;
     cashierName: string;
+    username?: string;
+    assignedFloors?: string[];
     openedBy: string;
     openingFloat: number;
     openingNotes?: string;
   }) => ShiftRecord;
+
+  upsertCashierDrawer: (
+    shiftId: string,
+    entry: {
+      cashierId: string;
+      cashierName: string;
+      username?: string;
+      assignedFloors?: string[];
+      openingFloat: number;
+      notes?: string;
+      editedBy?: string;
+    }
+  ) => ShiftRecord | null;
 
   closeShiftBlind: (
     shiftId: string,
@@ -157,6 +185,34 @@ interface ShiftState {
   syncFromServer: (remote: { shifts?: ShiftRecord[]; activeShiftId?: string | null }) => void;
 }
 
+const normalizeDrawerKey = (d?: { cashierId?: string; cashierName?: string; username?: string }): string => {
+  if (!d) return '';
+  if (d.cashierId && d.cashierId.trim()) return `id:${d.cashierId.trim().toLowerCase()}`;
+  if (d.username && d.username.trim()) return `u:${d.username.trim().toLowerCase()}`;
+  return `n:${String(d.cashierName || '').replace(/\s*\([^)]*\)\s*/g, '').trim().toLowerCase()}`;
+};
+
+const mergeCashierDrawers = (
+  a?: CashierDrawerEntry[],
+  b?: CashierDrawerEntry[]
+): CashierDrawerEntry[] | undefined => {
+  const listA = Array.isArray(a) ? a : [];
+  const listB = Array.isArray(b) ? b : [];
+  if (listA.length === 0 && listB.length === 0) return undefined;
+  const map = new Map<string, CashierDrawerEntry>();
+  for (const item of [...listA, ...listB]) {
+    if (!item || (!item.cashierId && !item.cashierName)) continue;
+    const key = normalizeDrawerKey(item);
+    const prev = map.get(key);
+    const itemTs = Math.max(Number(item.updatedAt || 0), Number(item.openedAt || 0));
+    const prevTs = prev ? Math.max(Number(prev.updatedAt || 0), Number(prev.openedAt || 0)) : -1;
+    if (!prev || itemTs >= prevTs) {
+      map.set(key, item);
+    }
+  }
+  return Array.from(map.values()).sort((x, y) => Number(x.openedAt || 0) - Number(y.openedAt || 0));
+};
+
 export const useShiftStore = create<ShiftState>()(
   persist(
     (set, get) => ({
@@ -165,7 +221,8 @@ export const useShiftStore = create<ShiftState>()(
       dummyPurgeVersion: 1,
 
       openShift: (params) => {
-        const pktDateStr = new Date(Date.now() + 5 * 60 * 60 * 1000).toISOString().slice(0, 10).replace(/-/g, '');
+        const now = Date.now();
+        const pktDateStr = new Date(now + 5 * 60 * 60 * 1000).toISOString().slice(0, 10).replace(/-/g, '');
         const id = `SH-${pktDateStr}-${String(
           get().shifts.length + 1
         ).padStart(2, '0')}`;
@@ -176,10 +233,23 @@ export const useShiftStore = create<ShiftState>()(
           registerId: params.registerId,
           cashierId: params.cashierId,
           cashierName: params.cashierName,
-          openedAt: Date.now(),
+          openedAt: now,
           openedBy: params.openedBy,
           openingFloat: params.openingFloat,
           openingNotes: params.openingNotes,
+          cashierDrawers: [
+            {
+              cashierId: params.cashierId,
+              cashierName: params.cashierName,
+              username: params.username,
+              assignedFloors: params.assignedFloors,
+              openingFloat: Math.max(0, Math.round(Number(params.openingFloat) || 0)),
+              openedAt: now,
+              updatedAt: now,
+              notes: params.openingNotes,
+            },
+          ],
+          updatedAt: now,
           status: 'open',
         };
 
@@ -187,7 +257,7 @@ export const useShiftStore = create<ShiftState>()(
           shifts: [
             newShift,
             ...state.shifts.map((s) =>
-              s.status === 'open' ? { ...s, status: 'closed' as const, closedAt: Date.now() } : s
+              s.status === 'open' ? { ...s, status: 'closed' as const, closedAt: now } : s
             ),
           ],
           activeShiftId: newShift.id,
@@ -196,12 +266,72 @@ export const useShiftStore = create<ShiftState>()(
         return newShift;
       },
 
+      upsertCashierDrawer: (shiftId, entry) => {
+        const now = Date.now();
+        const safeFloat = Math.max(0, Math.round(Number(entry.openingFloat) || 0));
+        let updated: ShiftRecord | null = null;
+        set((state) => ({
+          shifts: state.shifts.map((s) => {
+            if (s.id !== shiftId) return s;
+            const existingDrawers: CashierDrawerEntry[] = Array.isArray(s.cashierDrawers)
+              ? [...s.cashierDrawers]
+              : [];
+            // Preserve the shift opener's original opening float as their own drawer if not yet seeded
+            const openerKey = normalizeDrawerKey({ cashierId: s.cashierId, cashierName: s.cashierName });
+            const hasOpener = existingDrawers.some((d) => normalizeDrawerKey(d) === openerKey);
+            if (!hasOpener && (s.cashierId || s.cashierName)) {
+              existingDrawers.push({
+                cashierId: s.cashierId || 'main-cashier',
+                cashierName: s.cashierName || 'Main Cashier',
+                openingFloat: Number(s.openingFloat || 0),
+                openedAt: s.openedAt || now,
+                updatedAt: s.updatedAt || s.openedAt || now,
+              });
+            }
+            const nextEntry: CashierDrawerEntry = {
+              cashierId: entry.cashierId,
+              cashierName: entry.cashierName,
+              username: entry.username,
+              assignedFloors: entry.assignedFloors,
+              openingFloat: safeFloat,
+              openedAt: now,
+              updatedAt: now,
+              notes: entry.notes?.trim() || undefined,
+              editedBy: entry.editedBy,
+            };
+            const targetKey = normalizeDrawerKey(nextEntry);
+            const prevMatch = existingDrawers.find((d) => normalizeDrawerKey(d) === targetKey);
+            if (prevMatch) {
+              nextEntry.openedAt = prevMatch.openedAt || now;
+            }
+            const merged = mergeCashierDrawers(existingDrawers, [nextEntry]) || [nextEntry];
+            const isMainOpener = targetKey === openerKey;
+            updated = {
+              ...s,
+              openingFloat: isMainOpener ? safeFloat : s.openingFloat,
+              cashierDrawers: merged,
+              updatedAt: now,
+            };
+            return updated;
+          }),
+        }));
+        return updated;
+      },
+
       closeShiftBlind: (shiftId, params) => {
         const state = get();
         const target = state.shifts.find((s) => s.id === shiftId);
         if (!target) return null;
 
-        const expectedCash = target.openingFloat + params.systemCashSales - params.cashPayouts;
+        const openerKey = normalizeDrawerKey({ cashierId: target.cashierId, cashierName: target.cashierName });
+        const drawersList = Array.isArray(target.cashierDrawers) ? target.cashierDrawers : [];
+        const hasOpenerDrawer = drawersList.some((d) => normalizeDrawerKey(d) === openerKey);
+        const totalOpeningFloat =
+          drawersList.length > 0
+            ? drawersList.reduce((sum, d) => sum + Number(d.openingFloat || 0), 0) + (hasOpenerDrawer ? 0 : Number(target.openingFloat || 0))
+            : Number(target.openingFloat || 0);
+
+        const expectedCash = totalOpeningFloat + params.systemCashSales - params.cashPayouts;
         const variance = params.countedCash - expectedCash;
         const varianceType: 'balanced' | 'shortage' | 'overage' =
           variance === 0 ? 'balanced' : variance > 0 ? 'overage' : 'shortage';
@@ -273,8 +403,21 @@ export const useShiftStore = create<ShiftState>()(
             let nextExpected = s.expectedCashInDrawer;
             let nextVariance = s.cashVariance;
             let nextVarianceType = s.varianceType;
+            const openerKey = normalizeDrawerKey({ cashierId: s.cashierId, cashierName: s.cashierName });
+            const nextDrawers = Array.isArray(s.cashierDrawers)
+              ? s.cashierDrawers.map((d) =>
+                  normalizeDrawerKey(d) === openerKey
+                    ? { ...d, openingFloat: safeFloat, updatedAt: now, editedBy }
+                    : d
+                )
+              : undefined;
+            const totalFloatAfterEdit =
+              nextDrawers && nextDrawers.length > 0
+                ? nextDrawers.reduce((sum, d) => sum + Number(d.openingFloat || 0), 0) +
+                  (nextDrawers.some((d) => normalizeDrawerKey(d) === openerKey) ? 0 : safeFloat)
+                : safeFloat;
             if (s.status !== 'open' && typeof s.systemCashSales === 'number') {
-              nextExpected = safeFloat + (s.systemCashSales || 0) - (s.cashPayouts || 0);
+              nextExpected = totalFloatAfterEdit + (s.systemCashSales || 0) - (s.cashPayouts || 0);
               if (typeof s.actualCountedCash === 'number') {
                 nextVariance = s.actualCountedCash - nextExpected;
                 nextVarianceType =
@@ -284,6 +427,7 @@ export const useShiftStore = create<ShiftState>()(
             updated = {
               ...s,
               openingFloat: safeFloat,
+              ...(nextDrawers ? { cashierDrawers: nextDrawers } : {}),
               openingNotes: nextNotes,
               openingFloatEditedBy: editedBy,
               openingFloatEditedAt: now,
@@ -344,8 +488,15 @@ export const useShiftStore = create<ShiftState>()(
             for (const rem of remote.shifts) {
               if (!rem || !rem.id || isLegacyDummyShift(rem)) continue;
               const prev = sMap.get(rem.id);
-              if (!prev || getShiftVerTs(rem) >= getShiftVerTs(prev)) {
+              if (!prev) {
                 sMap.set(rem.id, rem);
+              } else {
+                const mergedDrawers = mergeCashierDrawers(prev.cashierDrawers, rem.cashierDrawers);
+                const chosen = getShiftVerTs(rem) >= getShiftVerTs(prev) ? rem : prev;
+                sMap.set(rem.id, {
+                  ...chosen,
+                  ...(mergedDrawers ? { cashierDrawers: mergedDrawers } : {}),
+                });
               }
             }
             updatedShifts = Array.from(sMap.values()).sort((a, b) => (b.openedAt || 0) - (a.openedAt || 0));

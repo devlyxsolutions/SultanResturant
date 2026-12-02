@@ -30,6 +30,13 @@ import {
   calculateDenominationTotal,
   useShiftStore,
 } from '../store/shiftStore';
+import { findActiveStaffMember } from '../utils/orderTakerScope';
+import {
+  computeCashierWiseShiftReport,
+  getStaffAssignedFloors,
+  getTotalShiftOpeningFloat,
+  hasCashierOpenedDrawerInShift,
+} from '../utils/shiftReportHelpers';
 
 const REGISTER_OPTIONS = [
   'Counter #1 (Main Dining)',
@@ -74,6 +81,52 @@ export default function ShiftManagementScreen() {
   const closeShiftBlind = useShiftStore((s) => s.closeShiftBlind);
   const auditShift = useShiftStore((s) => s.auditShift);
   const updateShiftOpeningFloat = useShiftStore((s) => s.updateShiftOpeningFloat);
+  const upsertCashierDrawer = useShiftStore((s) => s.upsertCashierDrawer);
+  const activeStaffRecord = useMemo(() => findActiveStaffMember(user, staff), [user, staff]);
+
+  // Cashier Drawer Opening Float Modal State (for secondary cashiers or Admin editing per-cashier float)
+  const [drawerModalTarget, setDrawerModalTarget] = useState<{
+    shiftId: string;
+    cashierId: string;
+    cashierName: string;
+    username?: string;
+    assignedFloors?: string[];
+  } | null>(null);
+  const [drawerFloatDraft, setDrawerFloatDraft] = useState('5000');
+  const [drawerNotesDraft, setDrawerNotesDraft] = useState('');
+
+  const handleOpenCashierDrawerModal = (
+    shiftId: string,
+    target: { cashierId: string; cashierName: string; username?: string; assignedFloors?: string[]; currentFloat?: number }
+  ) => {
+    setDrawerModalTarget({
+      shiftId,
+      cashierId: target.cashierId,
+      cashierName: target.cashierName,
+      username: target.username,
+      assignedFloors: target.assignedFloors,
+    });
+    setDrawerFloatDraft(String(target.currentFloat ?? 5000));
+    setDrawerNotesDraft('');
+  };
+
+  const handleSaveCashierDrawerModal = () => {
+    if (!drawerModalTarget) return;
+    const parsed = Math.max(0, Math.round(Number(drawerFloatDraft) || 0));
+    upsertCashierDrawer(drawerModalTarget.shiftId, {
+      cashierId: drawerModalTarget.cashierId,
+      cashierName: drawerModalTarget.cashierName,
+      username: drawerModalTarget.username,
+      assignedFloors: drawerModalTarget.assignedFloors,
+      openingFloat: parsed,
+      notes: drawerNotesDraft.trim() || undefined,
+      editedBy: isAdminUser && user?.name ? `${user.name} (Admin)` : undefined,
+    });
+    broadcastImmediately();
+    setDrawerModalTarget(null);
+    setDrawerFloatDraft('5000');
+    setDrawerNotesDraft('');
+  };
 
   // Admin Edit Opening Float Modal State
   const [editingFloatShift, setEditingFloatShift] = useState<ShiftRecord | null>(null);
@@ -182,7 +235,8 @@ export default function ShiftManagementScreen() {
       return e.method === 'cash' && e.at >= startT && e.at <= endT;
     });
     const cashPayouts = shiftExpenses.reduce((sum, e) => sum + e.amount, 0);
-    const expectedCash = activeShift.openingFloat + cashSales - cashPayouts;
+    const totalOpeningFloat = getTotalShiftOpeningFloat(activeShift);
+    const expectedCash = totalOpeningFloat + cashSales - cashPayouts;
 
     return {
       cashSales,
@@ -191,9 +245,30 @@ export default function ShiftManagementScreen() {
       totalSales: cashSales + cardSales + onlineSales,
       ordersCount: shiftInvoices.length,
       cashPayouts,
+      totalOpeningFloat,
       expectedCash,
     };
   }, [activeShift, invoices, expenses]);
+
+  const activeCashierReport = useMemo(
+    () => computeCashierWiseShiftReport(activeShift, invoices, staff),
+    [activeShift, invoices, staff]
+  );
+
+  const detailCashierReport = useMemo(
+    () => computeCashierWiseShiftReport(selectedShiftForDetail || activeShift, invoices, staff),
+    [selectedShiftForDetail, activeShift, invoices, staff]
+  );
+
+  const hasCurrentCashierDrawer = useMemo(() => {
+    if (!activeShift || !user) return true;
+    return hasCashierOpenedDrawerInShift(
+      activeShift,
+      activeStaffRecord?.id || user.staffId || user.id,
+      activeStaffRecord?.name || user.name,
+      activeStaffRecord?.username || user.username
+    );
+  }, [activeShift, user, activeStaffRecord]);
 
   // Realtime variance
   const countedNum = parseFloat(countedCashInput) || 0;
@@ -207,11 +282,15 @@ export default function ShiftManagementScreen() {
       return;
     }
 
+    const openerStaff = staff.find((st) => st.id === newCashierId);
+    const openerFloors = getStaffAssignedFloors(openerStaff);
     const created = openShift({
       shiftType: newShiftType,
       registerId: newRegisterId,
       cashierId: newCashierId,
       cashierName: newCashierName,
+      username: openerStaff?.username,
+      assignedFloors: openerFloors.length > 0 ? openerFloors : undefined,
       openedBy: user?.name ? `${user.name} (${user.role || 'Staff'})` : 'Duty Manager',
       openingFloat: floatNum,
     });
@@ -348,10 +427,24 @@ export default function ShiftManagementScreen() {
   const handlePrint = () => {
     if (Platform.OS === 'web' && typeof window !== 'undefined') {
       const targetShift = selectedShiftForDetail || activeShift;
+      const totalFloatNum = getTotalShiftOpeningFloat(targetShift);
       const cashSales = ((selectedShiftForDetail ? selectedShiftForDetail.systemCashSales : shiftFinancials.cashSales) || 0).toLocaleString();
       const cardSales = ((selectedShiftForDetail ? (selectedShiftForDetail.systemCardSales || 0) + (selectedShiftForDetail.systemOnlineSales || 0) : shiftFinancials.cardSales + shiftFinancials.onlineSales) || 0).toLocaleString();
       const payouts = ((selectedShiftForDetail ? selectedShiftForDetail.cashPayouts : shiftFinancials.cashPayouts) || 0).toLocaleString();
       const expected = ((selectedShiftForDetail ? selectedShiftForDetail.expectedCashInDrawer : shiftFinancials.expectedCash) || 0).toLocaleString();
+      const cashierRowsHtml = detailCashierReport.rows.length > 0
+        ? `<div class="line"></div>
+          <div class="center bold" style="font-size:11px;margin-bottom:3px;">CASHIER-WISE BREAKDOWN</div>
+          ${detailCashierReport.rows
+            .map(
+              (r) => `<div style="margin:3px 0;padding-bottom:3px;border-bottom:1px dotted #999;">
+                <div class="row"><span class="bold">${r.cashierName}${r.assignedFloors.length > 0 ? ` (${r.assignedFloors.join('/')})` : ''}</span><span class="bold">${r.ordersCount} ord</span></div>
+                <div class="row"><span>Open: Rs.${r.openingFloat.toLocaleString()}</span><span>Cash: Rs.${r.cashSales.toLocaleString()}</span></div>
+                <div class="row"><span>Card/Onl: Rs.${(r.cardSales + r.onlineSales).toLocaleString()}</span><span class="bold">Exp: Rs.${r.expectedCash.toLocaleString()}</span></div>
+              </div>`
+            )
+            .join('')}`
+        : '';
       const html = `<!DOCTYPE html><html><head><meta charset="utf-8"><title>${reportModalType} Slip</title><style>
         @page { size: 72mm auto; margin: 0mm !important; }
         * { box-sizing: border-box; margin: 0; padding: 0; color: #000 !important; }
@@ -374,13 +467,14 @@ export default function ShiftManagementScreen() {
         <div class="row"><span>Cashier:</span><span class="bold">${targetShift?.cashierName || 'Staff'}</span></div>
         <div class="row"><span>Printed:</span><span>${new Date().toLocaleString()}</span></div>
         <div class="line"></div>
-        <div class="row"><span>Opening Float:</span><span class="bold">Rs. ${(targetShift?.openingFloat || 0).toLocaleString()}</span></div>
+        <div class="row"><span>Total Opening Float:</span><span class="bold">Rs. ${totalFloatNum.toLocaleString()}</span></div>
         <div class="row"><span>Cash Sales:</span><span class="bold">Rs. ${cashSales}</span></div>
         <div class="row"><span>Card / Digital:</span><span class="bold">Rs. ${cardSales}</span></div>
         <div class="row"><span>Cash Expenses:</span><span class="bold">-Rs. ${payouts}</span></div>
         <div class="line"></div>
         <div class="row" style="font-size:13px;"><span class="bold">Expected Cash:</span><span class="bold">Rs. ${expected}</span></div>
         ${selectedShiftForDetail?.actualCountedCash !== undefined ? `<div class="row"><span class="bold">Counted Cash:</span><span class="bold">Rs. ${selectedShiftForDetail.actualCountedCash.toLocaleString()}</span></div>` : ''}
+        ${cashierRowsHtml}
         <div class="line"></div>
         <div class="center" style="font-size:9.5px;font-weight:700;margin-top:4px;">Powered & Designed by Nizaam Digital Solution</div>
       </body></html>`;
@@ -746,7 +840,7 @@ export default function ShiftManagementScreen() {
                       <Text style={styles.heroFormulaText}>
                         {isCashierPrivacy
                           ? 'Cashier Privacy Protected • Draz mein mojood physical cash count kar ke darj karein.'
-                          : `Float: Rs. ${activeShift.openingFloat.toLocaleString()} + Cash: Rs. ${shiftFinancials.cashSales.toLocaleString()} - Payouts: Rs. ${shiftFinancials.cashPayouts.toLocaleString()}`}
+                          : `Total Float (${activeCashierReport.rows.length || 1} cashier): Rs. ${(shiftFinancials.totalOpeningFloat ?? activeShift.openingFloat).toLocaleString()} + Cash: Rs. ${shiftFinancials.cashSales.toLocaleString()} - Payouts: Rs. ${shiftFinancials.cashPayouts.toLocaleString()}`}
                       </Text>
                     </View>
 
@@ -822,6 +916,178 @@ export default function ShiftManagementScreen() {
                     <Text style={styles.metricLabel}>Expenses / Payouts</Text>
                   </View>
                 </View>
+
+                {/* SECONDARY CASHIER OWN OPENING FLOAT BANNER (if not yet entered for this active shift) */}
+                {!isAdminUser && !hasCurrentCashierDrawer && user && (
+                  <View
+                    style={{
+                      backgroundColor: '#FFFBEB',
+                      borderWidth: 1.5,
+                      borderColor: '#F59E0B',
+                      borderRadius: 14,
+                      padding: 14,
+                      marginBottom: 14,
+                      flexDirection: isMobile ? 'column' : 'row',
+                      alignItems: isMobile ? 'stretch' : 'center',
+                      justifyContent: 'space-between',
+                      gap: 10,
+                    }}
+                  >
+                    <View style={{ flex: 1 }}>
+                      <Text style={{ fontSize: 14, fontWeight: '900', color: '#92400E' }}>
+                        Add Your Opening Drawer Balance • اپنا اوپننگ بیلنس درج کریں
+                      </Text>
+                      <Text style={{ fontSize: 12, color: '#78350F', marginTop: 2 }}>
+                        Main shift active hai. {activeStaffRecord?.name || user.name}, apna counter opening float enter karein taa ke aapki cashier-wise report ban jaye.
+                      </Text>
+                    </View>
+                    <TouchableOpacity
+                      style={{
+                        backgroundColor: '#D97706',
+                        paddingHorizontal: 14,
+                        paddingVertical: 10,
+                        borderRadius: 10,
+                        alignItems: 'center',
+                      }}
+                      onPress={() =>
+                        handleOpenCashierDrawerModal(activeShift.id, {
+                          cashierId: activeStaffRecord?.id || user.staffId || user.id || 'cashier',
+                          cashierName: activeStaffRecord?.name || user.name || 'Cashier',
+                          username: activeStaffRecord?.username || user.username,
+                          assignedFloors: getStaffAssignedFloors(activeStaffRecord),
+                          currentFloat: 5000,
+                        })
+                      }
+                    >
+                      <Text style={{ color: '#FFFFFF', fontSize: 12.5, fontWeight: '900' }}>
+                        + Set Opening Balance
+                      </Text>
+                    </TouchableOpacity>
+                  </View>
+                )}
+
+                {/* CASHIER-WISE LIVE SHIFT REPORT (Visible to Admin / Authorized Audit View) */}
+                {!isCashierPrivacy && (
+                  <View
+                    style={{
+                      backgroundColor: '#FFFFFF',
+                      borderRadius: 16,
+                      borderWidth: 1,
+                      borderColor: '#E2E8F0',
+                      padding: 16,
+                      marginBottom: 16,
+                      gap: 12,
+                    }}
+                  >
+                    <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
+                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                        <View style={{ width: 34, height: 34, borderRadius: 10, backgroundColor: '#FDF2F4', alignItems: 'center', justifyContent: 'center' }}>
+                          <Ionicons name="people" size={18} color="#52171B" />
+                        </View>
+                        <View>
+                          <Text style={{ fontSize: 15, fontWeight: '900', color: '#0F172A' }}>
+                            Cashier-Wise Shift Report  •  کیشیئر وائز رپورٹ
+                          </Text>
+                          <Text style={{ fontSize: 11.5, color: '#64748B' }}>
+                            {activeCashierReport.rows.length} active cashier(s) • Combined Float: Rs. {activeCashierReport.totalOpeningFloat.toLocaleString()} • Total Sales: Rs. {activeCashierReport.totalSales.toLocaleString()}
+                          </Text>
+                        </View>
+                      </View>
+                    </View>
+
+                    {activeCashierReport.rows.length === 0 ? (
+                      <Text style={{ fontSize: 12.5, color: '#64748B', fontStyle: 'italic' }}>
+                        No cashier activity recorded yet in this shift.
+                      </Text>
+                    ) : (
+                      <View style={{ gap: 8 }}>
+                        {activeCashierReport.rows.map((row) => (
+                          <View
+                            key={row.cashierKey}
+                            style={{
+                              borderWidth: 1,
+                              borderColor: '#E2E8F0',
+                              borderRadius: 12,
+                              padding: 12,
+                              backgroundColor: '#F8FAFC',
+                              gap: 8,
+                            }}
+                          >
+                            <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 6 }}>
+                              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                                <Text style={{ fontSize: 14, fontWeight: '900', color: '#0F172A' }}>
+                                  {row.cashierName}
+                                </Text>
+                                <View style={{ backgroundColor: '#FEF3C7', paddingHorizontal: 8, paddingVertical: 2, borderRadius: 6 }}>
+                                  <Text style={{ fontSize: 11, fontWeight: '800', color: '#92400E' }}>
+                                    {row.assignedFloors.length > 0 ? row.assignedFloors.join(', ') : 'All Floors'}
+                                  </Text>
+                                </View>
+                                <Text style={{ fontSize: 11.5, fontWeight: '700', color: '#64748B' }}>
+                                  {row.ordersCount} invoice(s)
+                                </Text>
+                              </View>
+                              {isAdminUser && (
+                                <TouchableOpacity
+                                  onPress={() =>
+                                    handleOpenCashierDrawerModal(activeShift.id, {
+                                      cashierId: row.cashierId,
+                                      cashierName: row.cashierName,
+                                      username: row.username,
+                                      assignedFloors: row.assignedFloors,
+                                      currentFloat: row.openingFloat,
+                                    })
+                                  }
+                                  style={{
+                                    flexDirection: 'row',
+                                    alignItems: 'center',
+                                    gap: 4,
+                                    paddingHorizontal: 9,
+                                    paddingVertical: 4,
+                                    borderRadius: 7,
+                                    backgroundColor: '#FFFFFF',
+                                    borderWidth: 1,
+                                    borderColor: '#CBD5E1',
+                                  }}
+                                >
+                                  <Ionicons name="create-outline" size={13} color="#52171B" />
+                                  <Text style={{ fontSize: 11, fontWeight: '800', color: '#52171B' }}>Edit Float</Text>
+                                </TouchableOpacity>
+                              )}
+                            </View>
+
+                            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 10 }}>
+                              <View style={{ flex: 1, minWidth: 105, backgroundColor: '#FFFFFF', borderRadius: 8, padding: 8, borderWidth: 1, borderColor: '#E2E8F0' }}>
+                                <Text style={{ fontSize: 10.5, color: '#64748B', fontWeight: '700' }}>Opening Balance</Text>
+                                <Text style={{ fontSize: 13.5, fontWeight: '900', color: '#0F172A', marginTop: 2 }}>
+                                  Rs. {row.openingFloat.toLocaleString()}
+                                </Text>
+                              </View>
+                              <View style={{ flex: 1, minWidth: 105, backgroundColor: '#ECFDF5', borderRadius: 8, padding: 8, borderWidth: 1, borderColor: '#A7F3D0' }}>
+                                <Text style={{ fontSize: 10.5, color: '#065F46', fontWeight: '700' }}>Cash Sales</Text>
+                                <Text style={{ fontSize: 13.5, fontWeight: '900', color: '#047857', marginTop: 2 }}>
+                                  Rs. {row.cashSales.toLocaleString()}
+                                </Text>
+                              </View>
+                              <View style={{ flex: 1, minWidth: 105, backgroundColor: '#EFF6FF', borderRadius: 8, padding: 8, borderWidth: 1, borderColor: '#BFDBFE' }}>
+                                <Text style={{ fontSize: 10.5, color: '#1E40AF', fontWeight: '700' }}>Card / Online</Text>
+                                <Text style={{ fontSize: 13.5, fontWeight: '900', color: '#1D4ED8', marginTop: 2 }}>
+                                  Rs. {(row.cardSales + row.onlineSales).toLocaleString()}
+                                </Text>
+                              </View>
+                              <View style={{ flex: 1, minWidth: 115, backgroundColor: '#FDF2F4', borderRadius: 8, padding: 8, borderWidth: 1, borderColor: '#FBCFE8' }}>
+                                <Text style={{ fontSize: 10.5, color: '#831843', fontWeight: '700' }}>Expected Cash</Text>
+                                <Text style={{ fontSize: 13.5, fontWeight: '900', color: '#52171B', marginTop: 2 }}>
+                                  Rs. {row.expectedCash.toLocaleString()}
+                                </Text>
+                              </View>
+                            </View>
+                          </View>
+                        ))}
+                      </View>
+                    )}
+                  </View>
+                )}
 
                 {/* EASY CLOSE SHIFT CARD */}
                 <View style={styles.easyCloseCard}>
@@ -1342,7 +1608,7 @@ export default function ShiftManagementScreen() {
             <View style={styles.receiptRow}>
               <Text style={styles.receiptLabel}>Opening Cash Float:</Text>
               <Text style={styles.receiptVal}>
-                Rs. {(selectedShiftForDetail?.openingFloat ?? activeShift?.openingFloat ?? 0).toLocaleString()}
+                Rs. {getTotalShiftOpeningFloat(selectedShiftForDetail || activeShift).toLocaleString()}
               </Text>
             </View>
             <View style={styles.receiptRow}>
@@ -1410,6 +1676,48 @@ export default function ShiftManagementScreen() {
               </>
             )}
 
+            {detailCashierReport.rows.length > 0 && (
+              <>
+                <View style={styles.receiptDashed} />
+                <Text style={{ textAlign: 'center', fontSize: 11, fontWeight: '900', color: '#52171B', marginBottom: 4 }}>
+                  CASHIER-WISE BREAKDOWN ({detailCashierReport.rows.length})
+                </Text>
+                <ScrollView style={{ maxHeight: 150 }} nestedScrollEnabled>
+                  {detailCashierReport.rows.map((r) => (
+                    <View
+                      key={r.cashierKey}
+                      style={{
+                        borderBottomWidth: 1,
+                        borderBottomColor: '#E2E8F0',
+                        paddingVertical: 4,
+                        gap: 2,
+                      }}
+                    >
+                      <View style={styles.receiptRow}>
+                        <Text style={[styles.receiptLabel, { fontWeight: '800', color: '#0F172A' }]}>
+                          {r.cashierName}{r.assignedFloors.length > 0 ? ` (${r.assignedFloors.join(', ')})` : ''}
+                        </Text>
+                        <Text style={[styles.receiptVal, { fontWeight: '800' }]}>{r.ordersCount} ord</Text>
+                      </View>
+                      <View style={styles.receiptRow}>
+                        <Text style={{ fontSize: 11, color: '#475569' }}>
+                          Open: Rs. {r.openingFloat.toLocaleString()} • Cash: Rs. {r.cashSales.toLocaleString()}
+                        </Text>
+                        <Text style={{ fontSize: 11, fontWeight: '800', color: '#52171B' }}>
+                          Exp: Rs. {r.expectedCash.toLocaleString()}
+                        </Text>
+                      </View>
+                      {(r.cardSales + r.onlineSales) > 0 && (
+                        <Text style={{ fontSize: 10.5, color: '#1D4ED8' }}>
+                          Card/Online: Rs. {(r.cardSales + r.onlineSales).toLocaleString()} • Total: Rs. {r.totalSales.toLocaleString()}
+                        </Text>
+                      )}
+                    </View>
+                  ))}
+                </ScrollView>
+              </>
+            )}
+
             <View style={styles.receiptDashed} />
             <Text style={{ textAlign: 'center', fontSize: 10, fontWeight: '700', color: '#111827', marginBottom: 8 }}>
               Powered & Designed by Nizaam Digital Solution
@@ -1430,6 +1738,111 @@ export default function ShiftManagementScreen() {
               >
                 <Ionicons name="print" size={16} color="#FFFFFF" />
                 <Text style={styles.receiptPrintBtnText}>Print Thermal Slip</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      </Modal>
+
+      {/* PER-CASHIER OPENING BALANCE MODAL */}
+      <Modal
+        visible={Boolean(drawerModalTarget)}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setDrawerModalTarget(null)}
+      >
+        <View style={styles.modalOverlay}>
+          <View style={[styles.receiptPaper, { maxWidth: 420, width: '92%', padding: 20, gap: 12 }]}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
+              <View style={{ flex: 1 }}>
+                <Text style={{ fontSize: 16, fontWeight: '900', color: '#0F172A' }}>
+                  Cashier Opening Balance
+                </Text>
+                <Text style={{ fontSize: 12, fontWeight: '700', color: '#64748B', marginTop: 2 }}>
+                  {drawerModalTarget?.cashierName}
+                  {drawerModalTarget?.assignedFloors && drawerModalTarget.assignedFloors.length > 0
+                    ? ` • ${drawerModalTarget.assignedFloors.join(', ')}`
+                    : ''}
+                </Text>
+              </View>
+              <TouchableOpacity onPress={() => setDrawerModalTarget(null)} style={{ padding: 4 }}>
+                <Ionicons name="close" size={20} color="#475569" />
+              </TouchableOpacity>
+            </View>
+
+            <View style={{ gap: 6 }}>
+              <Text style={{ fontSize: 12, fontWeight: '800', color: '#334155' }}>
+                Opening Cash Balance (Rs.)
+              </Text>
+              <TextInput
+                style={{
+                  borderWidth: 1.5,
+                  borderColor: '#CBD5E1',
+                  borderRadius: 10,
+                  paddingHorizontal: 12,
+                  paddingVertical: 10,
+                  fontSize: 18,
+                  fontWeight: '900',
+                  color: '#0F172A',
+                  backgroundColor: '#FFFFFF',
+                }}
+                keyboardType="numeric"
+                value={drawerFloatDraft}
+                onChangeText={setDrawerFloatDraft}
+                placeholder="e.g. 5000"
+              />
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+                {['0', '2000', '5000', '10000', '20000'].map((amt) => (
+                  <TouchableOpacity
+                    key={amt}
+                    onPress={() => setDrawerFloatDraft(amt)}
+                    style={{
+                      paddingHorizontal: 9,
+                      paddingVertical: 5,
+                      borderRadius: 7,
+                      backgroundColor: drawerFloatDraft === amt ? '#FEF3C7' : '#F1F5F9',
+                      borderWidth: 1,
+                      borderColor: drawerFloatDraft === amt ? '#D97706' : '#CBD5E1',
+                    }}
+                  >
+                    <Text style={{ fontSize: 11.5, fontWeight: '800', color: drawerFloatDraft === amt ? '#92400E' : '#475569' }}>
+                      Rs. {parseInt(amt, 10).toLocaleString()}
+                    </Text>
+                  </TouchableOpacity>
+                ))}
+              </View>
+            </View>
+
+            <View style={{ gap: 5 }}>
+              <Text style={{ fontSize: 12, fontWeight: '700', color: '#475569' }}>Note (Optional)</Text>
+              <TextInput
+                style={{
+                  borderWidth: 1,
+                  borderColor: '#CBD5E1',
+                  borderRadius: 9,
+                  paddingHorizontal: 10,
+                  paddingVertical: 8,
+                  fontSize: 13,
+                  color: '#0F172A',
+                }}
+                value={drawerNotesDraft}
+                onChangeText={setDrawerNotesDraft}
+                placeholder="e.g. Rooftop counter cash..."
+              />
+            </View>
+
+            <View style={styles.receiptActions}>
+              <TouchableOpacity
+                style={styles.receiptCloseBtn}
+                onPress={() => setDrawerModalTarget(null)}
+              >
+                <Text style={styles.receiptCloseBtnText}>Cancel</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={[styles.receiptPrintBtn, { backgroundColor: '#15803D' }]}
+                onPress={handleSaveCashierDrawerModal}
+              >
+                <Text style={styles.receiptPrintBtnText}>Save Balance</Text>
               </TouchableOpacity>
             </View>
           </View>

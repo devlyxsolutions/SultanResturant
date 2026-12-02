@@ -7040,7 +7040,7 @@ async function handleRequest(req, res) {
       const ua = String(req.headers['user-agent'] || '');
       const isAndroidClient = /android|okhttp|dalvik/i.test(ua);
       const clientWebVer = Number(url.searchParams.get('webVer') || '0');
-      const targetWebVer = 77;
+      const targetWebVer = 78;
       const targetApkVer = 45;
       const reportedApkVersion = !isAndroidClient && clientWebVer < targetWebVer ? targetWebVer : targetApkVer;
 
@@ -10341,7 +10341,9 @@ function computeStateFingerprint(st) {
       activeStaffSessions: (st.activeStaffSessions || []).map(s => `${s.sessionId}:${s.deviceId}:${s.staffId}:${s.loginTime}`),
       revokedSessions: Object.keys(st.revokedSessions || {}).sort().join(','),
       revokedDeviceIds: Object.keys(st.revokedDeviceIds || {}).sort().join(','),
-      shiftsCount: Array.isArray(st.shifts) ? st.shifts.length : 0,
+      shiftsCount: Array.isArray(st.shifts)
+        ? st.shifts.slice(0, 12).map(s => `${s?.id}:${s?.status}:${s?.openingFloat || 0}:${Array.isArray(s?.cashierDrawers) ? s.cashierDrawers.map(d => `${d?.cashierId || d?.cashierName}=${d?.openingFloat || 0}`).join(',') : ''}:${s?.updatedAt || 0}`).join('|')
+        : '0',
       activeShiftId: st.activeShiftId || null,
     });
     return crypto.createHash('sha256').update(raw).digest('hex');
@@ -11687,6 +11689,29 @@ function applyStateUpdate(partialState, senderId, originWs = null, options = {})
           const currShifts = Array.isArray(serverState.shifts) ? serverState.shifts : [];
           if (incShifts.length > 0) {
             const getShiftVerTs = (sh) => Math.max(Number(sh?.updatedAt || 0), Number(sh?.closedAt || 0), Number(sh?.openedAt || 0));
+            const normDrawerKey = (d) => {
+              if (!d) return '';
+              if (d.cashierId && String(d.cashierId).trim()) return `id:${String(d.cashierId).trim().toLowerCase()}`;
+              if (d.username && String(d.username).trim()) return `u:${String(d.username).trim().toLowerCase()}`;
+              return `n:${String(d.cashierName || '').replace(/\s*\([^)]*\)\s*/g, '').trim().toLowerCase()}`;
+            };
+            const mergeShiftDrawers = (a, b) => {
+              const listA = Array.isArray(a) ? a : [];
+              const listB = Array.isArray(b) ? b : [];
+              if (listA.length === 0 && listB.length === 0) return undefined;
+              const dMap = new Map();
+              for (const item of [...listA, ...listB]) {
+                if (!item || (!item.cashierId && !item.cashierName)) continue;
+                const dKey = normDrawerKey(item);
+                const prevD = dMap.get(dKey);
+                const itemTs = Math.max(Number(item.updatedAt || 0), Number(item.openedAt || 0));
+                const prevTs = prevD ? Math.max(Number(prevD.updatedAt || 0), Number(prevD.openedAt || 0)) : -1;
+                if (!prevD || itemTs >= prevTs) {
+                  dMap.set(dKey, item);
+                }
+              }
+              return Array.from(dMap.values()).sort((x, y) => Number(x.openedAt || 0) - Number(y.openedAt || 0));
+            };
             const sMap = new Map();
             for (const c of currShifts) {
               if (c && c.id) sMap.set(c.id, c);
@@ -11694,8 +11719,15 @@ function applyStateUpdate(partialState, senderId, originWs = null, options = {})
             for (const inc of incShifts) {
               if (!inc || !inc.id) continue;
               const prev = sMap.get(inc.id);
-              if (!prev || getShiftVerTs(inc) >= getShiftVerTs(prev)) {
+              if (!prev) {
                 sMap.set(inc.id, inc);
+              } else {
+                const mergedDrawers = mergeShiftDrawers(prev.cashierDrawers, inc.cashierDrawers);
+                const chosen = getShiftVerTs(inc) >= getShiftVerTs(prev) ? inc : prev;
+                sMap.set(inc.id, {
+                  ...chosen,
+                  ...(mergedDrawers ? { cashierDrawers: mergedDrawers } : {}),
+                });
               }
             }
             serverState.shifts = Array.from(sMap.values()).sort((a, b) => Number(b.openedAt || 0) - Number(a.openedAt || 0));

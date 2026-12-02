@@ -1824,7 +1824,117 @@ async function runTests() {
       body: JSON.stringify({ jobId: testJob36.jobId, ticketId: testJob36.ticketId, station: 'main', success: true, printer: 'POS-80', pcName: 'DESKTOP-FOH32OM' }),
     });
 
-    console.log('ALL 36 MULTI-FLOOR SYNC, DUAL-CASHIER SIMULTANEOUS KOT, SESSION PERSISTENCE, ANTI-LOOP, PAID-GUARD, ANTI-GHOST, SINGLE-PRINT, MENU-MERGE & DUPLICATE-REPRINT TESTS PASSED!');
+    // 37. Phase 2: Multi-Cashier Shift Drawers Merge + Cashier Floor Assignment Sync
+    const shift37Id = 'SH-TEST37-MULTI';
+    const shift37OpenTs = Date.now();
+    // Sharjeel opens morning shift on Ground Floor with Rs. 20,000
+    await fetch(`${baseUrl}/api/sync`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        senderId: 'CASHIER_SHARJEEL_37',
+        packetId: 'pkt_shift37_sharjeel',
+        timestamp: shift37OpenTs,
+        state: {
+          activeShiftId: shift37Id,
+          shifts: [{
+            id: shift37Id,
+            shiftType: 'Morning',
+            registerId: 'POS (Ground Floor)',
+            cashierId: 'st-emp-f16',
+            cashierName: 'Sharjeel',
+            openedAt: shift37OpenTs,
+            openedBy: 'Sharjeel (Cashier)',
+            openingFloat: 20000,
+            status: 'open',
+            updatedAt: shift37OpenTs,
+            cashierDrawers: [{
+              cashierId: 'st-emp-f16',
+              cashierName: 'Sharjeel',
+              username: 'sharjeel',
+              assignedFloors: ['Ground Floor', 'Family Floor'],
+              openingFloat: 20000,
+              openedAt: shift37OpenTs,
+              updatedAt: shift37OpenTs,
+            }],
+          }],
+        },
+      }),
+    });
+    // Tanveer logs in on Rooftop PC and enters Rs. 5,000 WITHOUT having seen Sharjeel's drawer yet (stale concurrent sync!)
+    await fetch(`${baseUrl}/api/sync`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        senderId: 'CASHIER_TANVEER_37',
+        packetId: 'pkt_shift37_tanveer',
+        timestamp: shift37OpenTs + 2000,
+        state: {
+          shifts: [{
+            id: shift37Id,
+            shiftType: 'Morning',
+            registerId: 'POS (Ground Floor)',
+            cashierId: 'st-emp-f16',
+            cashierName: 'Sharjeel',
+            openedAt: shift37OpenTs,
+            openedBy: 'Sharjeel (Cashier)',
+            openingFloat: 20000,
+            status: 'open',
+            updatedAt: shift37OpenTs + 2000,
+            cashierDrawers: [{
+              cashierId: 'st-emp-f25',
+              cashierName: 'Tanveer',
+              username: 'tanveerroof',
+              assignedFloors: ['Rooftop'],
+              openingFloat: 5000,
+              openedAt: shift37OpenTs + 2000,
+              updatedAt: shift37OpenTs + 2000,
+            }],
+          }],
+        },
+      }),
+    });
+    // Ahsan1 logs in on Counter 2 with Rs. 3,000
+    await fetch(`${baseUrl}/api/sync`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        senderId: 'CASHIER_AHSAN1_37',
+        packetId: 'pkt_shift37_ahsan1',
+        timestamp: shift37OpenTs + 4000,
+        state: {
+          shifts: [{
+            id: shift37Id,
+            shiftType: 'Morning',
+            registerId: 'POS (Ground Floor)',
+            cashierId: 'st-emp-f16',
+            cashierName: 'Sharjeel',
+            openedAt: shift37OpenTs,
+            openedBy: 'Sharjeel (Cashier)',
+            openingFloat: 20000,
+            status: 'open',
+            updatedAt: shift37OpenTs + 4000,
+            cashierDrawers: [{
+              cashierId: 'st_mx4gcx8d_aqij',
+              cashierName: 'Ahsan',
+              username: 'ahsan1',
+              assignedFloors: ['Family Floor'],
+              openingFloat: 3000,
+              openedAt: shift37OpenTs + 4000,
+              updatedAt: shift37OpenTs + 4000,
+            }],
+          }],
+        },
+      }),
+    });
+    const syncAfter37 = await (await fetch(`${baseUrl}/api/sync`)).json();
+    const mergedSh37 = (syncAfter37.shifts || []).find((s) => s && s.id === shift37Id);
+    assert.ok(mergedSh37 && Array.isArray(mergedSh37.cashierDrawers), 'Shift 37 should exist with cashierDrawers');
+    assert.strictEqual(mergedSh37.cashierDrawers.length, 3, 'All 3 concurrent cashier drawers (Sharjeel, Tanveer, Ahsan1) MUST merge without overwriting each other');
+    const sumFloat37 = mergedSh37.cashierDrawers.reduce((s, d) => s + Number(d.openingFloat || 0), 0);
+    assert.strictEqual(sumFloat37, 28000, 'Combined opening balance across Sharjeel (20000) + Tanveer (5000) + Ahsan1 (3000) MUST equal 28000');
+
+    console.log('ALL 37 MULTI-FLOOR SYNC, DUAL-CASHIER SIMULTANEOUS KOT, SESSION PERSISTENCE, ANTI-LOOP, PAID-GUARD, ANTI-GHOST, SINGLE-PRINT, MENU-MERGE, DUPLICATE-REPRINT & MULTI-CASHIER-SHIFT TESTS PASSED!');
   } finally {
     try { if (wsKds) wsKds.close(); } catch (_) { }
     try { srvProc.kill('SIGKILL'); } catch (_) { }

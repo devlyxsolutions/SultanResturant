@@ -59,7 +59,9 @@ import { useSettingsStore } from '../store/settingsStore';
 import { useShiftStore } from '../store/shiftStore';
 import { calculateOrderDiscount } from '../utils/discountCalculator';
 import { resolveMenuImageUri } from '../utils/menuImage';
+import { findActiveStaffMember } from '../utils/orderTakerScope';
 import { findTableReservation, getReservationTableCount, isGroupReservation } from '../utils/reservationHelpers';
+import { getStaffAssignedFloors, hasCashierOpenedDrawerInShift } from '../utils/shiftReportHelpers';
 
 function createInvoicePayload(
   data: Omit<Invoice, 'id' | 'timePlaced' | 'timeSettled'> & { ownerKey?: string }
@@ -380,7 +382,22 @@ export default function POSTerminalScreen({
   const shifts = useShiftStore((state) => state.shifts);
   const activeShiftId = useShiftStore((state) => state.activeShiftId);
   const openShift = useShiftStore((state) => state.openShift);
+  const upsertCashierDrawer = useShiftStore((state) => state.upsertCashierDrawer);
   const activeShift = shifts.find((s) => s.id === activeShiftId && s.status === 'open');
+  const activeStaffRecord = useMemo(() => findActiveStaffMember(user, staff), [user, staff]);
+  const assignedCashierFloors = useMemo(() => {
+    if (role === 'admin') return [];
+    return getStaffAssignedFloors(activeStaffRecord);
+  }, [role, activeStaffRecord]);
+  const hasMyDrawerInActiveShift = useMemo(() => {
+    if (!activeShift || !user) return true;
+    return hasCashierOpenedDrawerInShift(
+      activeShift,
+      activeStaffRecord?.id || user.staffId || user.id,
+      activeStaffRecord?.name || user.name,
+      activeStaffRecord?.username || user.username
+    );
+  }, [activeShift, user, activeStaffRecord]);
   const soldOutIds = useOpsStore((state) => state.unavailableItemIds);
 
   // Catalog Filters
@@ -557,6 +574,76 @@ export default function POSTerminalScreen({
   const [shiftCashierName, setShiftCashierName] = useState<string>(user?.name || 'Cashier');
   const [isStartingShift, setIsStartingShift] = useState(false);
   const hasAutoPromptedShiftRef = useRef(false);
+  const [cashierDrawerModalVisible, setCashierDrawerModalVisible] = useState(false);
+  const [cashierDrawerFloatInput, setCashierDrawerFloatInput] = useState('5000');
+  const [cashierDrawerNotesInput, setCashierDrawerNotesInput] = useState('');
+  const [isSavingCashierDrawer, setIsSavingCashierDrawer] = useState(false);
+  const promptedCashierDrawerShiftRef = useRef<string | null>(null);
+
+  // Auto-prompt secondary/floor Cashier to enter their own Opening Balance when main shift is already open
+  useEffect(() => {
+    if (!activeShift || !user) return;
+    if (!isCashierOrManagement || role === 'admin' || isOrderTakerRole) return;
+    if (hasMyDrawerInActiveShift) {
+      promptedCashierDrawerShiftRef.current = activeShift.id;
+      return;
+    }
+    const promptKey = `${activeShift.id}::${activeStaffRecord?.id || user.staffId || user.username || user.name}`;
+    if (promptedCashierDrawerShiftRef.current === promptKey) return;
+    const timer = setTimeout(() => {
+      const latestShifts = useShiftStore.getState().shifts || [];
+      const latestActive = latestShifts.find((s) => s.id === activeShift.id && s.status === 'open');
+      if (!latestActive) return;
+      if (
+        hasCashierOpenedDrawerInShift(
+          latestActive,
+          activeStaffRecord?.id || user.staffId || user.id,
+          activeStaffRecord?.name || user.name,
+          activeStaffRecord?.username || user.username
+        )
+      ) {
+        promptedCashierDrawerShiftRef.current = promptKey;
+        return;
+      }
+      promptedCashierDrawerShiftRef.current = promptKey;
+      setCashierDrawerFloatInput('5000');
+      setCashierDrawerNotesInput('');
+      setCashierDrawerModalVisible(true);
+    }, 950);
+    return () => clearTimeout(timer);
+  }, [activeShift, user, isCashierOrManagement, role, isOrderTakerRole, hasMyDrawerInActiveShift, activeStaffRecord]);
+
+  const handleConfirmCashierDrawerFloat = () => {
+    if (!activeShift || !user) return;
+    const floatNum = parseFloat(cashierDrawerFloatInput);
+    if (isNaN(floatNum) || floatNum < 0) {
+      const msg = 'Please enter a valid Opening Balance (0 or more).';
+      if (Platform.OS === 'web') window.alert(msg);
+      else Alert.alert('Invalid Opening Balance', msg);
+      return;
+    }
+    setIsSavingCashierDrawer(true);
+    try {
+      const myId = activeStaffRecord?.id || user.staffId || user.id || `cashier_${(user.username || user.name || 'staff').toLowerCase()}`;
+      const myName = activeStaffRecord?.name || user.name || 'Cashier';
+      const myUsername = activeStaffRecord?.username || user.username;
+      upsertCashierDrawer(activeShift.id, {
+        cashierId: myId,
+        cashierName: myName,
+        username: myUsername,
+        assignedFloors: assignedCashierFloors.length > 0 ? assignedCashierFloors : undefined,
+        openingFloat: floatNum,
+        notes: cashierDrawerNotesInput.trim() || undefined,
+      });
+      broadcastImmediately();
+      setCashierDrawerModalVisible(false);
+      showKdsToast(
+        `${myName} Opening Balance saved: Rs. ${floatNum.toLocaleString()}${assignedCashierFloors.length > 0 ? ` (${assignedCashierFloors.join(', ')})` : ''}`
+      );
+    } finally {
+      setIsSavingCashierDrawer(false);
+    }
+  };
 
   // Auto-prompt Cashier once on POS boot when no shift is open yet so they set Opening Drawer Balance & start KOT #1 / SOT #1
   useEffect(() => {
@@ -597,11 +684,15 @@ export default function POSTerminalScreen({
     try {
       const resolvedId = shiftCashierId || user?.staffId || staff[0]?.id || 'st-cashier';
       const resolvedName = shiftCashierName || user?.name || staff[0]?.name || 'Cashier';
+      const openerStaff = staff.find((s) => s.id === resolvedId) || activeStaffRecord;
+      const openerFloors = getStaffAssignedFloors(openerStaff);
       const created = openShift({
         shiftType: shiftTypeChoice,
-        registerId: 'Counter-01 (Main POS)',
+        registerId: openerFloors.length > 0 ? `POS (${openerFloors.join(', ')})` : 'Counter-01 (Main POS)',
         cashierId: resolvedId,
         cashierName: resolvedName,
+        username: openerStaff?.username || user?.username,
+        assignedFloors: openerFloors.length > 0 ? openerFloors : undefined,
         openedBy: user?.name ? `${user.name} (${user.role || 'Cashier'})` : resolvedName,
         openingFloat: floatNum,
       });
@@ -689,7 +780,7 @@ export default function POSTerminalScreen({
     AsyncStorage.setItem('@sultan_pos_draft_cart_v1', JSON.stringify(payload)).catch(() => { });
   }, [cart, loadedCart, selectedTableId, orderType, orderNotes, selectedServer, discountAmount, extraChargeAmount, extraChargeReason, takeawayCustomerName, activeTakeawayPendingId]);
 
-  const availableFloors = useMemo(() => {
+  const allRestaurantFloors = useMemo(() => {
     const configured = (dynamicFloors || []).map((f) => f.name.trim()).filter(Boolean);
     if (configured.length > 0) {
       const extraWithTables = Array.from(
@@ -705,8 +796,22 @@ export default function POSTerminalScreen({
     return sortFloors(discovered.length > 0 ? discovered : FLOOR_ORDER);
   }, [dynamicFloors, tables]);
 
+  const availableFloors = useMemo(() => {
+    if (assignedCashierFloors.length === 0) return allRestaurantFloors;
+    const assignedLower = new Set(assignedCashierFloors.map((f) => f.toLowerCase()));
+    const scoped = allRestaurantFloors.filter((fl) => assignedLower.has(fl.toLowerCase()));
+    return scoped.length > 0 ? scoped : allRestaurantFloors;
+  }, [allRestaurantFloors, assignedCashierFloors]);
+
+  const scopedTablesForUser = useMemo(() => {
+    if (assignedCashierFloors.length === 0) return tables;
+    const assignedLower = new Set(assignedCashierFloors.map((f) => f.toLowerCase()));
+    const matching = tables.filter((t) => assignedLower.has(getTableFloor(t).trim().toLowerCase()));
+    return matching.length > 0 ? matching : tables;
+  }, [tables, assignedCashierFloors]);
+
   const filteredModalTables = useMemo(() => {
-    return tables.filter((t) => {
+    return scopedTablesForUser.filter((t) => {
       const tFloor = getTableFloor(t);
       if (tableModalFloor !== 'All' && tFloor.toLowerCase() !== tableModalFloor.toLowerCase()) return false;
       const tType = getTableSeatingType(t);
@@ -730,7 +835,7 @@ export default function POSTerminalScreen({
       }
       return true;
     });
-  }, [tables, reservations, tableModalFloor, tableModalSeatingType, tableModalStatus, tableSearchQuery, systemSettings.enableMajlisSeating, systemSettings.enableCouchSeating]);
+  }, [scopedTablesForUser, reservations, tableModalFloor, tableModalSeatingType, tableModalStatus, tableSearchQuery, systemSettings.enableMajlisSeating, systemSettings.enableCouchSeating]);
 
   const recent8Invoices = useMemo(() => {
     return [...invoices]
@@ -3513,18 +3618,44 @@ export default function POSTerminalScreen({
             </TouchableOpacity>
           )}
 
+          {/* Floor Scope Pill (when Cashier is assigned specific floor(s) by Admin) */}
+          {assignedCashierFloors.length > 0 && !isMobile && (
+            <View
+              style={{
+                flexDirection: 'row',
+                alignItems: 'center',
+                gap: 5,
+                paddingHorizontal: 9,
+                paddingVertical: 5,
+                borderRadius: 8,
+                backgroundColor: 'rgba(212, 175, 55, 0.16)',
+                borderWidth: 1,
+                borderColor: 'rgba(212, 175, 55, 0.45)',
+              }}
+            >
+              <Ionicons name="business" size={13} color="#F3D179" />
+              <Text style={{ fontSize: 11.5, fontWeight: '800', color: '#F3D179' }} numberOfLines={1}>
+                {assignedCashierFloors.join(', ')}
+              </Text>
+            </View>
+          )}
+
           {/* Shift Status */}
           <TouchableOpacity
             style={[
               styles.topShiftBtn,
-              !activeShift && {
+              (!activeShift || (activeShift && !hasMyDrawerInActiveShift && role !== 'admin' && !isOrderTakerRole)) && {
                 backgroundColor: 'rgba(245, 158, 11, 0.2)',
                 borderColor: 'rgba(251, 191, 36, 0.65)',
               },
             ]}
             onPress={() => {
               if (activeShift) {
-                router.push(shiftRoute as any);
+                if (!hasMyDrawerInActiveShift && role !== 'admin' && !isOrderTakerRole) {
+                  setCashierDrawerModalVisible(true);
+                } else {
+                  router.push(shiftRoute as any);
+                }
               } else {
                 if (user?.staffId) setShiftCashierId(user.staffId);
                 if (user?.name) setShiftCashierName(user.name);
@@ -3535,19 +3666,21 @@ export default function POSTerminalScreen({
             <View
               style={[
                 styles.shiftGreenDot,
-                !activeShift && { backgroundColor: '#FBBF24' },
+                (!activeShift || (activeShift && !hasMyDrawerInActiveShift && role !== 'admin' && !isOrderTakerRole)) && { backgroundColor: '#FBBF24' },
               ]}
             />
             <Text
               style={[
                 styles.topShiftText,
-                !activeShift && { color: '#FDE68A' },
+                (!activeShift || (activeShift && !hasMyDrawerInActiveShift && role !== 'admin' && !isOrderTakerRole)) && { color: '#FDE68A' },
               ]}
             >
               {activeShift
-                ? isMobile
-                  ? 'Shift Open'
-                  : `Shift Open (Rs. ${(activeShift.openingFloat || 0).toLocaleString()})`
+                ? !hasMyDrawerInActiveShift && role !== 'admin' && !isOrderTakerRole
+                  ? 'Add Opening Float'
+                  : isMobile
+                    ? 'Shift Open'
+                    : `Shift Open (Rs. ${(activeShift.openingFloat || 0).toLocaleString()})`
                 : 'Open Shift'}
             </Text>
           </TouchableOpacity>
@@ -5581,7 +5714,10 @@ export default function POSTerminalScreen({
             <View style={styles.modalHeader}>
               <View>
                 <Text style={styles.modalTitle}>Select Dining Table or Majlis Cabin</Text>
-                <Text style={styles.modalSub}>{filteredModalTables.length} seating units shown</Text>
+                <Text style={styles.modalSub}>
+                  {filteredModalTables.length} seating units shown
+                  {assignedCashierFloors.length > 0 ? `  •  Assigned: ${assignedCashierFloors.join(', ')}` : ''}
+                </Text>
               </View>
               <TouchableOpacity style={styles.modalCloseBtn} onPress={() => setTableModalVisible(false)}>
                 <Ionicons name="close" size={20} color="#475569" />
@@ -5592,8 +5728,10 @@ export default function POSTerminalScreen({
             <View style={styles.tableModalFilters}>
               {/* Floor Tabs */}
               <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6 }}>
-                {['All', ...availableFloors].map((fl) => {
-                  const active = tableModalFloor.toLowerCase() === fl.toLowerCase();
+                {(availableFloors.length > 1 ? ['All', ...availableFloors] : availableFloors).map((fl) => {
+                  const active =
+                    tableModalFloor.toLowerCase() === fl.toLowerCase() ||
+                    (availableFloors.length === 1 && tableModalFloor === 'All');
                   return (
                     <TouchableOpacity
                       key={fl}
@@ -5601,7 +5739,7 @@ export default function POSTerminalScreen({
                       onPress={() => setTableModalFloor(fl)}
                     >
                       <Text style={[styles.filterChipText, active && styles.filterChipTextActive]}>
-                        {fl === 'All' ? 'All Floors' : fl}
+                        {fl === 'All' ? (assignedCashierFloors.length > 0 ? 'My Floors' : 'All Floors') : fl}
                       </Text>
                     </TouchableOpacity>
                   );
@@ -5624,10 +5762,10 @@ export default function POSTerminalScreen({
                   const active = tableModalStatus === st;
                   const count =
                     st === 'all'
-                      ? tables.length
+                      ? scopedTablesForUser.length
                       : st === 'occupied'
-                        ? tables.filter((x) => x.status === 'occupied' || x.status === 'billed').length
-                        : tables.filter((x) => x.status === st).length;
+                        ? scopedTablesForUser.filter((x) => x.status === 'occupied' || x.status === 'billed').length
+                        : scopedTablesForUser.filter((x) => x.status === st).length;
                   return (
                     <TouchableOpacity
                       key={st}
@@ -7255,6 +7393,130 @@ export default function POSTerminalScreen({
             >
               <Text style={styles.modalPrimaryBtnText}>OK</Text>
             </TouchableOpacity>
+          </View>
+        </View>
+      </Modal>
+
+      {/* Per-Cashier Opening Balance Popup (when Main Shift is already open) */}
+      <Modal
+        visible={cashierDrawerModalVisible}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setCashierDrawerModalVisible(false)}
+      >
+        <View style={[styles.modalBackdrop, { justifyContent: 'center', alignItems: 'center', padding: 16 }]}>
+          <View style={[styles.modalCard, { maxWidth: 460, width: '100%', padding: 22, gap: 14, borderWidth: 2, borderColor: '#D4AF37' }]}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, flex: 1 }}>
+                <View style={{ width: 44, height: 44, borderRadius: 12, backgroundColor: '#FEF3C7', alignItems: 'center', justifyContent: 'center' }}>
+                  <Ionicons name="wallet" size={24} color="#B45309" />
+                </View>
+                <View style={{ flex: 1 }}>
+                  <Text style={{ fontSize: 17, fontWeight: '900', color: '#0F172A' }}>
+                    Cashier Opening Balance
+                  </Text>
+                  <Text style={{ fontSize: 12.5, fontWeight: '700', color: '#92400E', marginTop: 2 }}>
+                    کیشیئر اوپننگ بیلنس درج کریں  •  {activeShift?.id || ''}
+                  </Text>
+                </View>
+              </View>
+              <TouchableOpacity style={styles.modalCloseBtn} onPress={() => setCashierDrawerModalVisible(false)}>
+                <Ionicons name="close" size={18} color="#475569" />
+              </TouchableOpacity>
+            </View>
+
+            <View style={{ backgroundColor: '#F8FAFC', borderRadius: 10, padding: 12, borderWidth: 1, borderColor: '#E2E8F0', gap: 4 }}>
+              <Text style={{ fontSize: 13.5, fontWeight: '800', color: '#1E293B' }}>
+                Cashier: {activeStaffRecord?.name || user?.name || 'Cashier'}
+                {assignedCashierFloors.length > 0 ? `  •  Floor: ${assignedCashierFloors.join(', ')}` : ''}
+              </Text>
+              <Text style={{ fontSize: 12, color: '#475569', lineHeight: 17 }}>
+                Main shift pehle se active hai ({activeShift?.cashierName || 'Main Cashier'}). Apna drawer opening balance add karein taa ke aapki cashier-wise report accurate bane.
+              </Text>
+            </View>
+
+            <View style={{ gap: 6 }}>
+              <Text style={{ fontSize: 12.5, fontWeight: '800', color: '#334155' }}>
+                Your Opening Drawer Balance (Rs.) / آپ کا اوپننگ کیش
+              </Text>
+              <TextInput
+                style={{
+                  borderWidth: 1.5,
+                  borderColor: '#CBD5E1',
+                  borderRadius: 10,
+                  paddingHorizontal: 14,
+                  paddingVertical: 11,
+                  fontSize: 18,
+                  fontWeight: '900',
+                  color: '#0F172A',
+                  backgroundColor: '#FFFFFF',
+                }}
+                keyboardType="numeric"
+                value={cashierDrawerFloatInput}
+                onChangeText={setCashierDrawerFloatInput}
+                placeholder="e.g. 5000"
+              />
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 2 }}>
+                {['0', '2000', '5000', '10000', '20000'].map((amt) => {
+                  const sel = cashierDrawerFloatInput === amt;
+                  return (
+                    <TouchableOpacity
+                      key={amt}
+                      onPress={() => setCashierDrawerFloatInput(amt)}
+                      style={{
+                        paddingHorizontal: 10,
+                        paddingVertical: 6,
+                        borderRadius: 8,
+                        backgroundColor: sel ? '#FEF3C7' : '#F1F5F9',
+                        borderWidth: 1,
+                        borderColor: sel ? '#D97706' : '#CBD5E1',
+                      }}
+                    >
+                      <Text style={{ fontSize: 12, fontWeight: '800', color: sel ? '#92400E' : '#475569' }}>
+                        Rs. {parseInt(amt, 10).toLocaleString()}
+                      </Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
+            </View>
+
+            <View style={{ gap: 5 }}>
+              <Text style={{ fontSize: 12, fontWeight: '700', color: '#475569' }}>Note (Optional)</Text>
+              <TextInput
+                style={{
+                  borderWidth: 1,
+                  borderColor: '#CBD5E1',
+                  borderRadius: 9,
+                  paddingHorizontal: 12,
+                  paddingVertical: 8,
+                  fontSize: 13,
+                  color: '#0F172A',
+                  backgroundColor: '#FFFFFF',
+                }}
+                value={cashierDrawerNotesInput}
+                onChangeText={setCashierDrawerNotesInput}
+                placeholder="e.g. Rooftop counter petty cash..."
+              />
+            </View>
+
+            <View style={{ flexDirection: 'row', gap: 10, marginTop: 2 }}>
+              <TouchableOpacity
+                style={[styles.modalPrimaryBtn, { flex: 1, backgroundColor: '#E2E8F0' }]}
+                onPress={() => setCashierDrawerModalVisible(false)}
+              >
+                <Text style={[styles.modalPrimaryBtnText, { color: '#334155' }]}>Later</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                disabled={isSavingCashierDrawer}
+                style={[styles.modalPrimaryBtn, { flex: 2, backgroundColor: '#15803D' }]}
+                onPress={handleConfirmCashierDrawerFloat}
+              >
+                <Text style={styles.modalPrimaryBtnText}>
+                  {isSavingCashierDrawer ? 'Saving...' : 'Save Opening Balance'}
+                </Text>
+              </TouchableOpacity>
+            </View>
           </View>
         </View>
       </Modal>
