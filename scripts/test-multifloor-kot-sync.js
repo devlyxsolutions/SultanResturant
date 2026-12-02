@@ -2044,7 +2044,162 @@ async function runTests() {
     });
     assert.strictEqual(emptyRawRes.status, 400, 'Raw empty /api/pos/send-kot without clientRequestId still returns 400');
 
-    console.log('ALL 39 MULTI-FLOOR SYNC, DUAL-CASHIER SIMULTANEOUS KOT, SESSION PERSISTENCE, ANTI-LOOP, PAID-GUARD, ANTI-GHOST, SINGLE-PRINT, MENU-MERGE, DUPLICATE-REPRINT, MULTI-CASHIER-SHIFT, INVOICE-EDIT & OUTBOX-HEAL TESTS PASSED!');
+    // =========================================================================
+    // TEST 40: Table Equal-ordersUpdatedAt Anti-Ping-Pong Guard
+    // When Table F-02 has authoritative orders (Rs. 4878) at ordersUpdatedAt=T,
+    // stale echoes carrying DIFFERENT orders (Rs. 7177 or Rs. 5078) with the
+    // SAME ordersUpdatedAt=T MUST be ignored (no bill jump, no fingerprint flip),
+    // while a genuinely newer edit (ordersUpdatedAt = T + 1000) updates cleanly!
+    // =========================================================================
+    const tbl40Id = 'tbl-pingpong-40';
+    const ts40 = Date.now();
+    await fetch(`${baseUrl}/api/sync`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        senderId: 'POS_AUTH_40',
+        packetId: 'pkt_40_init',
+        timestamp: ts40,
+        state: {
+          tables: [{
+            id: tbl40Id,
+            name: 'F-02',
+            floor: 'Family Floor',
+            zone: 'Family Floor',
+            seats: 4,
+            status: 'occupied',
+            isPaid: false,
+            waiterPaymentCollection: null,
+            server: 'Ahsan (Kitchen)',
+            occupiedSince: ts40 - 30000,
+            ordersUpdatedAt: ts40,
+            billTotal: 4878,
+            orders: [
+              { id: 'it-40-1', name: 'Special Chicken Karahi (Full)', price: 2099, qty: 1 },
+              { id: 'it-40-2', name: 'Fish Tikka', price: 2299, qty: 1 },
+              { id: 'it-40-3', name: 'Plain Roti', price: 60, qty: 3 },
+              { id: 'it-40-4', name: 'Mint Sauce', price: 150, qty: 2 },
+            ],
+          }],
+          tickets: [{
+            id: 'KOT-40-R1',
+            tableId: tbl40Id,
+            tableName: 'F-02',
+            status: 'cooking',
+            timePlaced: ts40 - 30000,
+            itemsUpdatedAt: ts40,
+            items: [
+              { id: 'it-40-1', name: 'Special Chicken Karahi (Full)', price: 2099, qty: 1, station: 'main' },
+              { id: 'it-40-2', name: 'Fish Tikka', price: 2299, qty: 1, station: 'main' },
+              { id: 'it-40-3', name: 'Plain Roti', price: 60, qty: 3, station: 'main' },
+              { id: 'it-40-4', name: 'Mint Sauce', price: 150, qty: 2, station: 'main' },
+            ],
+          }],
+        },
+      }),
+    });
+    const statusBeforeEcho40 = await (await fetch(`${baseUrl}/api/status`)).json();
+
+    // Terminal A echoes inflated 7177 with SAME ordersUpdatedAt=ts40
+    await fetch(`${baseUrl}/api/sync`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        senderId: 'ECHO_KDS_40',
+        packetId: 'pkt_40_echo_7177',
+        timestamp: ts40 + 50,
+        state: {
+          tables: [{
+            id: tbl40Id,
+            name: 'F-02',
+            status: 'occupied',
+            isPaid: false,
+            waiterPaymentCollection: null,
+            server: 'KDS Echo',
+            occupiedSince: ts40 - 30000,
+            ordersUpdatedAt: ts40,
+            billTotal: 7177,
+            orders: [
+              { id: 'it-40-1', name: 'Special Chicken Karahi (Full)', price: 2099, qty: 1 },
+              { id: 'it-40-ghost', name: 'Special White Chicken Karahi (Full)', price: 2299, qty: 1 },
+              { id: 'it-40-2', name: 'Fish Tikka', price: 2299, qty: 1 },
+              { id: 'it-40-3', name: 'Plain Roti', price: 60, qty: 3 },
+              { id: 'it-40-4', name: 'Mint Sauce', price: 150, qty: 2 },
+            ],
+          }],
+        },
+      }),
+    });
+    // Terminal B echoes stale 5078 with SAME ordersUpdatedAt=ts40
+    await fetch(`${baseUrl}/api/sync`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        senderId: 'ECHO_WAITER_40',
+        packetId: 'pkt_40_echo_5078',
+        timestamp: ts40 + 100,
+        state: {
+          tables: [{
+            id: tbl40Id,
+            name: 'F-02',
+            status: 'occupied',
+            isPaid: false,
+            waiterPaymentCollection: null,
+            server: 'Waiter Echo',
+            occupiedSince: ts40 - 30000,
+            ordersUpdatedAt: ts40,
+            billTotal: 5078,
+            orders: [
+              { id: 'it-40-ghost', name: 'Special White Chicken Karahi (Full)', price: 2299, qty: 1 },
+              { id: 'it-40-2', name: 'Fish Tikka', price: 2299, qty: 1 },
+              { id: 'it-40-3', name: 'Plain Roti', price: 60, qty: 3 },
+              { id: 'it-40-4', name: 'Mint Sauce', price: 150, qty: 2 },
+            ],
+          }],
+        },
+      }),
+    });
+    const syncAfterEcho40 = await (await fetch(`${baseUrl}/api/sync`)).json();
+    const tblAfterEcho40 = (syncAfterEcho40.tables || []).find((t) => t && t.id === tbl40Id);
+    assert.strictEqual(tblAfterEcho40.billTotal, 4878, 'Equal-timestamp echoes MUST NOT flip table billTotal from 4878 to 7177 or 5078');
+    assert.strictEqual(tblAfterEcho40.orders.length, 4, 'Equal-timestamp echoes MUST NOT resurrect cancelled ghost item');
+    const statusAfterEcho40 = await (await fetch(`${baseUrl}/api/status`)).json();
+    assert.strictEqual(statusAfterEcho40.fingerprint, statusBeforeEcho40.fingerprint, 'Rejected equal-timestamp echoes MUST NOT mutate fingerprint or cause broadcast loop');
+
+    // Genuine newer edit (ordersUpdatedAt = ts40 + 2000) MUST still succeed cleanly
+    await fetch(`${baseUrl}/api/sync`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        senderId: 'POS_REAL_ADDON_40',
+        packetId: 'pkt_40_real_addon',
+        timestamp: ts40 + 2000,
+        state: {
+          tables: [{
+            id: tbl40Id,
+            name: 'F-02',
+            status: 'occupied',
+            isPaid: false,
+            waiterPaymentCollection: null,
+            server: 'Ahsan (Kitchen)',
+            occupiedSince: ts40 - 30000,
+            ordersUpdatedAt: ts40 + 2000,
+            billTotal: 5028,
+            orders: [
+              { id: 'it-40-1', name: 'Special Chicken Karahi (Full)', price: 2099, qty: 1 },
+              { id: 'it-40-2', name: 'Fish Tikka', price: 2299, qty: 1 },
+              { id: 'it-40-3', name: 'Plain Roti', price: 60, qty: 3 },
+              { id: 'it-40-4', name: 'Mint Sauce', price: 150, qty: 3 },
+            ],
+          }],
+        },
+      }),
+    });
+    const syncAfterAddon40 = await (await fetch(`${baseUrl}/api/sync`)).json();
+    const tblAfterAddon40 = (syncAfterAddon40.tables || []).find((t) => t && t.id === tbl40Id);
+    assert.strictEqual(tblAfterAddon40.billTotal, 5028, 'Strictly newer ordersUpdatedAt MUST cleanly update table billTotal');
+
+    console.log('ALL 40 MULTI-FLOOR SYNC, DUAL-CASHIER SIMULTANEOUS KOT, SESSION PERSISTENCE, ANTI-LOOP, PAID-GUARD, ANTI-GHOST, SINGLE-PRINT, MENU-MERGE, DUPLICATE-REPRINT, MULTI-CASHIER-SHIFT, INVOICE-EDIT, OUTBOX-HEAL & ANTI-PINGPONG TESTS PASSED!');
   } finally {
     try { if (wsKds) wsKds.close(); } catch (_) { }
     try { srvProc.kill('SIGKILL'); } catch (_) { }

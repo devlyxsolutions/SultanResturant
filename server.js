@@ -7040,7 +7040,7 @@ async function handleRequest(req, res) {
       const ua = String(req.headers['user-agent'] || '');
       const isAndroidClient = /android|okhttp|dalvik/i.test(ua);
       const clientWebVer = Number(url.searchParams.get('webVer') || '0');
-      const targetWebVer = 81;
+      const targetWebVer = 82;
       const targetApkVer = 47;
       const reportedApkVersion = !isAndroidClient && clientWebVer < targetWebVer ? targetWebVer : targetApkVer;
 
@@ -11265,16 +11265,18 @@ function applyStateUpdate(partialState, senderId, originWs = null, options = {})
                 const useIncomingOrders = incOrdersAt > currOrdersAt && Array.isArray(inc.orders);
                 const nextOrders = useIncomingOrders
                   ? inc.orders
-                  : (inc.status === 'billed' && Array.isArray(inc.orders) && inc.orders.length >= (curr.orders?.length || 0)
+                  : (currOrdersAt === 0 && inc.status === 'billed' && Array.isArray(inc.orders) && inc.orders.length > (curr.orders?.length || 0)
                     ? inc.orders
-                    : (Array.isArray(curr.orders) ? curr.orders : (Array.isArray(inc.orders) ? inc.orders : [])));
+                    : (Array.isArray(curr.orders) && curr.orders.length > 0 ? curr.orders : (Array.isArray(inc.orders) ? inc.orders : [])));
                 const nextBill = useIncomingOrders && typeof inc.billTotal === 'number'
                   ? inc.billTotal
-                  : (inc.status === 'billed' && typeof inc.billTotal === 'number' && inc.billTotal > 0
-                    ? inc.billTotal
-                    : (typeof curr.billTotal === 'number' && curr.billTotal > 0
-                      ? curr.billTotal
-                      : nextOrders.reduce((s, it) => s + ((it.price || 0) * (it.qty || 1)), 0)));
+                  : (currOrdersAt > 0 && typeof curr.billTotal === 'number' && curr.billTotal > 0
+                    ? curr.billTotal
+                    : (inc.status === 'billed' && typeof inc.billTotal === 'number' && inc.billTotal > 0
+                      ? inc.billTotal
+                      : (typeof curr.billTotal === 'number' && curr.billTotal > 0
+                        ? curr.billTotal
+                        : nextOrders.reduce((s, it) => s + ((it.price || 0) * (it.qty || 1)), 0))));
                 return {
                   ...curr,
                   ...(inc.status === 'billed' ? inc : {}),
@@ -11306,20 +11308,25 @@ function applyStateUpdate(partialState, senderId, originWs = null, options = {})
               }
               const ticketOrders = Array.from(ticketOrderMap.values());
               const ticketTotal = ticketOrders.reduce((sum, it) => sum + ((it.price || 0) * (it.qty || 1)), 0);
-              const base = (inc.status === 'occupied' && (inc.occupiedSince || 0) >= (curr.occupiedSince || 0))
+              // Strict '>' prevents two terminals carrying equal ordersUpdatedAt/occupiedSince with different orders from ping-ponging forever!
+              const base = (inc.status === 'occupied' && (inc.occupiedSince || 0) > (curr.occupiedSince || 0))
                 ? { ...curr, ...inc }
                 : { ...inc, ...curr };
-              const useNewerOrders = incOrdersAt >= currOrdersAt && incOrdersAt > 0 && Array.isArray(inc.orders);
+              const useNewerOrders = incOrdersAt > currOrdersAt && incOrdersAt > 0 && Array.isArray(inc.orders);
               const bestOrders = useNewerOrders
                 ? inc.orders
-                : Array.isArray(base.orders) && base.orders.length > 0 && currOrdersAt > 0
-                  ? base.orders
-                  : ticketOrders;
+                : (currOrdersAt > 0 && Array.isArray(curr.orders) && curr.orders.length > 0)
+                  ? curr.orders
+                  : Array.isArray(base.orders) && base.orders.length > 0
+                    ? base.orders
+                    : ticketOrders;
               const resolvedBill = useNewerOrders && typeof inc.billTotal === 'number'
                 ? inc.billTotal
-                : (Array.isArray(bestOrders) && bestOrders.length > 0
-                  ? bestOrders.reduce((sum, it) => sum + ((Number(it?.price) || 0) * (Number(it?.qty) || 1)), 0)
-                  : ticketTotal);
+                : (currOrdersAt > 0 && typeof curr.billTotal === 'number' && curr.billTotal > 0)
+                  ? curr.billTotal
+                  : (Array.isArray(bestOrders) && bestOrders.length > 0
+                    ? bestOrders.reduce((sum, it) => sum + ((Number(it?.price) || 0) * (Number(it?.qty) || 1)), 0)
+                    : ticketTotal);
               return {
                 ...base,
                 status: 'occupied',
@@ -11328,7 +11335,9 @@ function applyStateUpdate(partialState, senderId, originWs = null, options = {})
                 billTotal: resolvedBill,
                 orders: bestOrders,
                 ordersUpdatedAt: Math.max(currOrdersAt, incOrdersAt) || undefined,
-                server: inc.server || curr.server || tableTickets[0].server,
+                server: useNewerOrders
+                  ? (inc.server || curr.server || tableTickets[0].server)
+                  : (curr.server || inc.server || tableTickets[0].server),
                 waiterPaymentCollection: resolveWaiterPay(curr, inc),
               };
             }

@@ -1281,16 +1281,25 @@ export function reconcileTablesWithTickets(
           }
         });
       });
-      const orders = (table.orders && table.orders.length >= ticketOrders.length && table.orders.length > 0)
-        ? table.orders
-        : ticketOrders;
+      const hasAuthoritativeOrders =
+        Number(table.ordersUpdatedAt || 0) > 0 && Array.isArray(table.orders) && table.orders.length > 0;
+      const orders: OrderItem[] = hasAuthoritativeOrders
+        ? (table.orders || [])
+        : (table.orders && table.orders.length >= ticketOrders.length && table.orders.length > 0)
+          ? table.orders
+          : ticketOrders;
+      const resolvedBillTotal = hasAuthoritativeOrders
+        ? (typeof table.billTotal === 'number' && table.billTotal > 0
+          ? table.billTotal
+          : orders.reduce((s, it) => s + ((Number(it?.price) || 0) * (Number(it?.qty) || 1)), 0))
+        : Math.max(table.billTotal || 0, ticketTotal);
 
       const serverName = table.server || (tableTickets.length > 0 ? tableTickets[tableTickets.length - 1].server : undefined);
 
       return {
         ...table,
         status: 'occupied',
-        billTotal: Math.max(table.billTotal || 0, ticketTotal),
+        billTotal: resolvedBillTotal,
         orders,
         server: serverName || table.server,
         isPaid: false,
@@ -1415,6 +1424,14 @@ function notifySync() {
       }
     } catch { }
   }, 0);
+}
+
+let lastSyncFromServerPushAt = 0;
+function notifySyncFromServerThrottled() {
+  const now = Date.now();
+  if (now - lastSyncFromServerPushAt < 15000) return;
+  lastSyncFromServerPushAt = now;
+  notifySync();
 }
 
 function resolveCurrentAuthActor(): { name: string; role: string } {
@@ -5347,6 +5364,17 @@ export const useRestaurantStore = create<RestaurantState>()(
                   };
                 }
 
+                // Respect newer itemsUpdatedAt (e.g. POS item cancel / reconciliation) regardless of status rank
+                const localItemsAt = Number(local?.itemsUpdatedAt || 0);
+                const remoteItemsAt = Number(rt.itemsUpdatedAt || 0);
+                if (remoteItemsAt > localItemsAt) {
+                  finalTicket.items = Array.isArray(rt.items) ? rt.items : [];
+                  finalTicket.itemsUpdatedAt = remoteItemsAt;
+                } else if (localItemsAt > remoteItemsAt && local) {
+                  finalTicket.items = Array.isArray(local.items) ? local.items : [];
+                  finalTicket.itemsUpdatedAt = localItemsAt;
+                }
+
                 // Merge items to preserve item-level 'ready' or 'served' status
                 if (local && Array.isArray(local.items) && Array.isArray(rt.items)) {
                   const itemRank: Record<string, number> = { pending: 0, cooking: 1, ready: 2, served: 3 };
@@ -5448,8 +5476,8 @@ export const useRestaurantStore = create<RestaurantState>()(
             });
             mergedTickets = capTicketsWithHistory([...freshLocalOnly, ...normalizedRemote]);
             if (freshLocalOnly.length > 0) {
-              // Ensure offline-punched tickets are pushed to the server as soon as remote state arrives
-              notifySync();
+              // Ensure offline-punched tickets are pushed to the server without causing echo floods
+              notifySyncFromServerThrottled();
             }
           }
 
@@ -5630,7 +5658,7 @@ export const useRestaurantStore = create<RestaurantState>()(
                 const remoteMap = new Map(remoteList.map(i => [i.id, i]));
                 const localUnsynced = state.invoices.filter(i => i && i.id && !remoteMap.has(i.id) && !deletedRecSet.has(i.id));
                 if (localUnsynced.length > 0) {
-                  notifySync();
+                  notifySyncFromServerThrottled();
                 }
                 return [...localUnsynced, ...remoteList];
               })()
