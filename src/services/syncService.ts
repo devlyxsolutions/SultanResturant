@@ -27,6 +27,25 @@ export type SyncStatus = 'connected' | 'connecting' | 'offline';
 // Dedicated Master Admin Cloud APK (IS_MASTER_ADMIN_APP) keeps full Cloud Firebase + LAN bidirectional sync so Owner can manage from anywhere!
 const IS_NATIVE_LOCAL_ONLY = Platform.OS !== 'web' && !IS_MASTER_ADMIN_APP;
 
+// Any browser opened on local restaurant LAN (192.168.x.x / localhost / 10.x / 172.16-31.x)
+// communicates 100% EXCLUSIVELY with the Local Master Server (ZERO direct Firebase reads/writes!).
+// Only the Master Server (server.js), Master Admin Cloud APK, and public Cloud/Netlify portals talk to Firebase.
+function isLanWebTerminal(): boolean {
+  if (Platform.OS !== 'web' || typeof window === 'undefined' || !window.location) return false;
+  if (IS_MASTER_ADMIN_APP) return false;
+  const host = (window.location.hostname || '').toLowerCase();
+  return (
+    host === 'localhost' ||
+    host === '127.0.0.1' ||
+    host.startsWith('192.168.') ||
+    host.startsWith('10.') ||
+    /^172\.(1[6-9]|2[0-9]|3[0-1])\./.test(host) ||
+    host.endsWith('.local')
+  );
+}
+
+const IS_CLOUD_FIREBASE_DISABLED = IS_NATIVE_LOCAL_ONLY || isLanWebTerminal();
+
 function isNativeWaiterSession(): boolean {
   if (!IS_NATIVE_LOCAL_ONLY) return false;
   try {
@@ -576,8 +595,8 @@ async function fetchInitialFirebaseState() {
   }
 
   // 1. Direct Cloud Firestore state fetch (<100ms when internet is available, only if LAN didn't load)
-  // Native Android/iOS tablets are strictly LAN-only (never touch Firebase)
-  if (!loadedRemotely && !IS_NATIVE_LOCAL_ONLY) {
+  // Waiter APKs and restaurant LAN browsers are strictly LAN-only (never touch Firebase directly)
+  if (!loadedRemotely && !IS_CLOUD_FIREBASE_DISABLED) {
     const firestoreDb = getFirestoreDb();
     if (firestoreDb) {
       try {
@@ -599,7 +618,7 @@ async function fetchInitialFirebaseState() {
   }
 
   // 2. Fallback to Firebase REST only if neither LAN nor Firestore loaded
-  if (!loadedRemotely && !IS_NATIVE_LOCAL_ONLY) {
+  if (!loadedRemotely && !IS_CLOUD_FIREBASE_DISABLED) {
     try {
       const res = await fetch(FIREBASE_REST_URL);
       if (res.ok) {
@@ -695,7 +714,7 @@ async function pollFirebaseUpdates() {
 
 /** Initialize Firebase Realtime sync channel with multi-tier real-time pipeline */
 function initFirebaseSync() {
-  if (IS_NATIVE_LOCAL_ONLY) return;
+  if (IS_CLOUD_FIREBASE_DISABLED) return;
   syncStatus = 'connecting';
   notifyListeners();
 
@@ -964,6 +983,13 @@ function openVerifiedWebSocket(wsUrl: string) {
       lastSyncedAt = Date.now();
       lastWsReceivedAt = Date.now();
       totalSyncedEvents++;
+      // Detach any active Cloud Firestore snapshot listener while directly connected to LAN Master Server
+      if (firestoreUnsubscribe) {
+        try {
+          firestoreUnsubscribe();
+        } catch { }
+        firestoreUnsubscribe = null;
+      }
       notifyListeners();
 
       // Request fresh server state immediately on connect
@@ -1238,8 +1264,8 @@ function broadcastLocalState(force = false) {
   // Never allow public customer browsers on Netlify/4G (/menu or /feedback) to overwrite POS live_state!
   if (isCustomerPortalRoute() && isPublicCloudHost()) return;
   hasUnsyncedLocalChanges = true;
-  // Keep public cloud menu snapshot fresh for customer phones scanning QR codes over 4G/5G (Web/Desktop only — NEVER on Android tablets!)
-  if (!IS_NATIVE_LOCAL_ONLY && !isCustomerPortalRoute()) {
+  // Keep public cloud menu snapshot fresh only from cloud-enabled hosts (Master Server handles LAN->Cloud menu sync!)
+  if (!IS_CLOUD_FIREBASE_DISABLED && !isCustomerPortalRoute()) {
     publishPublicMenuToCloud();
   }
 
@@ -1438,10 +1464,10 @@ function broadcastLocalState(force = false) {
     sendSingleFlightHttpSync();
   }
 
-  // 3. Cloud Firebase (Web/Desktop & Master Admin Cloud APK — Native Waiter tablets strictly use Local LAN Server ONLY!)
+  // 3. Cloud Firebase (Cloud/Remote Hosts & Master Admin Cloud APK ONLY — Restaurant LAN browsers & Waiter APKs strictly use Local Master Server!)
   // Safety: Master Cloud APK NEVER pushes to Cloud Firestore until AFTER it has received initial live state from cloud/LAN.
   if (
-    !IS_NATIVE_LOCAL_ONLY &&
+    !IS_CLOUD_FIREBASE_DISABLED &&
     isFirebaseConfigured &&
     !isLanConnected &&
     ((!isPublicCloudHost() && !IS_MASTER_ADMIN_APP) || hasReceivedInitialSync)
@@ -1575,8 +1601,8 @@ export async function initSyncService() {
   } catch { }
   if (!isPublicCloudHost()) {
     connectWebSocket();
-    if (IS_NATIVE_LOCAL_ONLY) {
-      // Immediate LAN-only bootstrap for Android tablets (zero Firebase delay)
+    if (IS_CLOUD_FIREBASE_DISABLED) {
+      // Immediate LAN-only bootstrap for Waiter APKs & LAN PC/Chrome browsers (ZERO Firebase reads/writes!)
       fetchInitialFirebaseState().catch(() => { });
       setTimeout(() => {
         hasReceivedInitialSync = true;
@@ -1605,9 +1631,9 @@ export async function initSyncService() {
     }
   }
 
-  if (!IS_NATIVE_LOCAL_ONLY && isFirebaseConfigured) {
+  if (!IS_CLOUD_FIREBASE_DISABLED && isFirebaseConfigured) {
     initFirebaseSync();
-    // Restaurant staff devices listen in real time for customer 4G/5G QR orders from Firestore
+    // Cloud/remote admin terminals listen in real time for customer 4G/5G QR orders from Firestore
     if (!isCustomerPortalRoute()) {
       startCloudOrdersListener(() => {
         broadcastImmediately();
@@ -1688,8 +1714,8 @@ export async function forceSyncNow(): Promise<boolean> {
     }
   }
 
-  // 3. Fallback to Cloud Firestore / Firebase Realtime DB if internet is available (Web/Desktop & Master Cloud APK)
-  if (!IS_NATIVE_LOCAL_ONLY && isFirebaseConfigured) {
+  // 3. Fallback to Cloud Firestore / Firebase Realtime DB ONLY on Cloud/Remote Hosts & Master Admin Cloud APK (NEVER on LAN terminals!)
+  if (!IS_CLOUD_FIREBASE_DISABLED && isFirebaseConfigured) {
     const firestoreDb = getFirestoreDb();
     if (firestoreDb) {
       try {
