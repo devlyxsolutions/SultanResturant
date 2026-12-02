@@ -2015,7 +2015,36 @@ async function runTests() {
     assert.strictEqual(savedInv38.payments[0].type, 'online', 'Admin edited payment mode (online) MUST persist');
     assert.strictEqual(savedInv38.editedBy, 'Master Admin (Admin)', 'Admin editedBy audit field MUST persist');
 
-    console.log('ALL 38 MULTI-FLOOR SYNC, DUAL-CASHIER SIMULTANEOUS KOT, SESSION PERSISTENCE, ANTI-LOOP, PAID-GUARD, ANTI-GHOST, SINGLE-PRINT, MENU-MERGE, DUPLICATE-REPRINT, MULTI-CASHIER-SHIFT & INVOICE-EDIT TESTS PASSED!');
+    // =========================================================================
+    // TEST 39: Empty KOT Outbox Self-Heal (Prevents Stuck "Syncing X KOT...")
+    // An outbox retry with clientRequestId but ticket=null & minusTicket=null
+    // MUST return 200 { success: true, expired: true, invalidEmptyDropped: true }
+    // so live POS browsers clear stuck outbox badges automatically without F5,
+    // while raw calls without clientRequestId still return 400.
+    // =========================================================================
+    const emptyOutboxRes = await fetch(`${baseUrl}/api/pos/send-kot`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        clientRequestId: `kotreq_empty_heal_${Date.now()}`,
+        ticket: null,
+        minusTicket: null,
+      }),
+    });
+    assert.strictEqual(emptyOutboxRes.status, 200, 'Empty outbox job with clientRequestId MUST return 200 to clear stuck badge');
+    const emptyOutboxJson = await emptyOutboxRes.json();
+    assert.strictEqual(emptyOutboxJson.success, true, 'Empty outbox self-heal returns success: true');
+    assert.strictEqual(emptyOutboxJson.expired, true, 'Empty outbox self-heal returns expired: true');
+    assert.strictEqual(emptyOutboxJson.invalidEmptyDropped, true, 'Empty outbox self-heal returns invalidEmptyDropped: true');
+
+    const emptyRawRes = await fetch(`${baseUrl}/api/pos/send-kot`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ticket: null, minusTicket: null }),
+    });
+    assert.strictEqual(emptyRawRes.status, 400, 'Raw empty /api/pos/send-kot without clientRequestId still returns 400');
+
+    console.log('ALL 39 MULTI-FLOOR SYNC, DUAL-CASHIER SIMULTANEOUS KOT, SESSION PERSISTENCE, ANTI-LOOP, PAID-GUARD, ANTI-GHOST, SINGLE-PRINT, MENU-MERGE, DUPLICATE-REPRINT, MULTI-CASHIER-SHIFT, INVOICE-EDIT & OUTBOX-HEAL TESTS PASSED!');
   } finally {
     try { if (wsKds) wsKds.close(); } catch (_) { }
     try { srvProc.kill('SIGKILL'); } catch (_) { }

@@ -7040,7 +7040,7 @@ async function handleRequest(req, res) {
       const ua = String(req.headers['user-agent'] || '');
       const isAndroidClient = /android|okhttp|dalvik/i.test(ua);
       const clientWebVer = Number(url.searchParams.get('webVer') || '0');
-      const targetWebVer = 80;
+      const targetWebVer = 81;
       const targetApkVer = 47;
       const reportedApkVersion = !isAndroidClient && clientWebVer < targetWebVer ? targetWebVer : targetApkVer;
 
@@ -8347,6 +8347,21 @@ async function handleRequest(req, res) {
       const rawMinusTicket = body?.minusTicket && typeof body.minusTicket === 'object' ? body.minusTicket : null;
 
       if (!rawTicket && !rawMinusTicket) {
+        if (clientRequestId) {
+          // Self-heal any legacy/empty client outbox job immediately so "Syncing X KOT..." never loops forever!
+          recordProcessedKotClientRequestId(clientRequestId);
+          res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+          res.end(JSON.stringify({
+            success: true,
+            serverReceived: true,
+            duplicateIgnored: true,
+            expired: true,
+            invalidEmptyDropped: true,
+            invoiceSequenceState: serverState.invoiceSequenceState,
+            timestamp: Date.now(),
+          }));
+          return;
+        }
         res.writeHead(400, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ success: false, error: 'Missing KOT ticket payload' }));
         return;

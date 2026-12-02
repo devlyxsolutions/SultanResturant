@@ -1890,9 +1890,10 @@ export default function POSTerminalScreen({
       if (!raw) return [];
       const arr = JSON.parse(raw);
       if (!Array.isArray(arr)) return [];
-      // 12-minute max TTL: short Wi-Fi hiccups recover automatically, stale old orders never ambush the kitchen!
+      // 12-minute max TTL + drop empty/malformed jobs (no ticket & no minusTicket) so "Syncing KOT..." NEVER gets stuck!
       const fresh = arr.filter((x) => {
         if (!x || !x.clientRequestId) return false;
+        if (!x.ticket && !x.minusTicket) return false;
         const jobTs = Number(x.createdAt || x.ticket?.timePlaced || 0);
         return jobTs > 0 && Date.now() - jobTs < 12 * 60 * 1000;
       });
@@ -2046,6 +2047,10 @@ export default function POSTerminalScreen({
                   ackedResp = parsed;
                   break;
                 }
+              } else if (res.status === 400) {
+                // Permanent client validation error (e.g. empty legacy payload) -> drop so outbox never loops forever!
+                ackedResp = { success: true, expired: true };
+                break;
               }
             } catch { }
           }
@@ -2135,7 +2140,9 @@ export default function POSTerminalScreen({
     const { addedKotItems, minusKotItems, hasPriorSentOrder } = buildCartDeltas();
     const isTableTarget = Boolean(targetId && targetId !== 'takeaway' && targetId !== 'delivery' && !targetId.startsWith('TW-') && !targetId.startsWith('ORD-'));
     const canReconcileTickets = Boolean(targetId && targetId !== 'takeaway' && targetId !== 'delivery');
-    const canSendKds = systemSettings.autoSendKdsOnOrder !== false && systemSettings.enableKdsModule !== false;
+    // Explicit manual Send KOT (F8) MUST ALWAYS dispatch KOT whenever KDS module is enabled
+    // (autoSendKdsOnOrder = false must never silently drop manual Send KOT clicks!).
+    const canSendKds = systemSettings.enableKdsModule !== false;
     const invoiceNumberLabel = unifiedOrderSeq > 0 ? `INV-${unifiedOrderSeq}` : undefined;
 
     let cancelTicketPayload: any = null;
@@ -2278,7 +2285,7 @@ export default function POSTerminalScreen({
     setPendingOrdersModalVisible(false);
 
     if (autoOpenCheckout) {
-      if (!tw.hasKotSent && systemSettings.enableKdsModule !== false && systemSettings.autoSendKdsOnOrder !== false) {
+      if (!tw.hasKotSent && systemSettings.enableKdsModule !== false) {
         setMobileTab('cart');
         setKotBlockedModal({
           actionLabel: 'Pay & Generate Bill',
@@ -2523,35 +2530,38 @@ export default function POSTerminalScreen({
     }
 
     // Queue atomic idempotent KOT dispatch in non-blocking durable outbox (zero UI freeze, guaranteed single delivery!)
-    const prevTableSettledAt =
-      orderType === 'dine-in' && selectedTableId
-        ? Number((useRestaurantStore.getState().tables || []).find((t) => t && t.id === selectedTableId)?.lastSettledAt || 0)
-        : 0;
-    const outboxJob = {
-      clientRequestId: `kotreq_${createdTicketId || cancelTicketPayload?.id || Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
-      ownerKey,
-      requestedSeq: unifiedSeq,
-      tableId: orderType === 'dine-in' ? selectedTableId : undefined,
-      prevTableSettledAt,
-      cartOrders: cart.map((i) => ({ ...i })),
-      subTotal,
-      ticket: createdTicket || null,
-      minusTicket: cancelTicketPayload || null,
-      pendingTakeaway: pendingRecord || null,
-      createdAt: Date.now(),
-    };
-    const currentOutbox = readPosKotOutbox();
-    writePosKotOutbox([...currentOutbox, outboxJob]);
-    flushPosKotOutbox();
-    // Safety-net WS/HTTP broadcast 6.5s later ONLY if lightweight 2KB /api/pos/send-kot didn't ACK yet (never clogs weak Wi-Fi during fast KOT send!)
-    setTimeout(() => {
-      try {
-        const stillPending = readPosKotOutbox().some((j) => j && j.clientRequestId === outboxJob.clientRequestId);
-        if (stillPending) {
-          broadcastImmediately();
-        }
-      } catch { }
-    }, 6500);
+    // Guard: NEVER enqueue an empty job if neither createdTicket nor cancelTicketPayload exists!
+    if (createdTicket || cancelTicketPayload) {
+      const prevTableSettledAt =
+        orderType === 'dine-in' && selectedTableId
+          ? Number((useRestaurantStore.getState().tables || []).find((t) => t && t.id === selectedTableId)?.lastSettledAt || 0)
+          : 0;
+      const outboxJob = {
+        clientRequestId: `kotreq_${createdTicketId || cancelTicketPayload?.id || Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+        ownerKey,
+        requestedSeq: unifiedSeq,
+        tableId: orderType === 'dine-in' ? selectedTableId : undefined,
+        prevTableSettledAt,
+        cartOrders: cart.map((i) => ({ ...i })),
+        subTotal,
+        ticket: createdTicket || null,
+        minusTicket: cancelTicketPayload || null,
+        pendingTakeaway: pendingRecord || null,
+        createdAt: Date.now(),
+      };
+      const currentOutbox = readPosKotOutbox();
+      writePosKotOutbox([...currentOutbox, outboxJob]);
+      flushPosKotOutbox();
+      // Safety-net WS/HTTP broadcast 6.5s later ONLY if lightweight 2KB /api/pos/send-kot didn't ACK yet (never clogs weak Wi-Fi during fast KOT send!)
+      setTimeout(() => {
+        try {
+          const stillPending = readPosKotOutbox().some((j) => j && j.clientRequestId === outboxJob.clientRequestId);
+          if (stillPending) {
+            broadcastImmediately();
+          }
+        } catch { }
+      }, 6500);
+    }
 
     // Sync loadedCart baseline immediately without wiping cart (so customer bill/collection remains intact)
     setLoadedCart(JSON.parse(JSON.stringify(cart)));
@@ -2633,7 +2643,7 @@ export default function POSTerminalScreen({
   };
 
   const ensureKotSentBeforeBilling = (actionLabel: string): boolean => {
-    if (systemSettings.enableKdsModule === false || systemSettings.autoSendKdsOnOrder === false) {
+    if (systemSettings.enableKdsModule === false) {
       return true;
     }
     if (cart.length === 0) return true;
