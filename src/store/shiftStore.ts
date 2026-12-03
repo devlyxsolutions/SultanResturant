@@ -130,7 +130,7 @@ interface ShiftState {
     openedBy: string;
     openingFloat: number;
     openingNotes?: string;
-  }) => ShiftRecord;
+  }) => ShiftRecord | null;
 
   upsertCashierDrawer: (
     shiftId: string,
@@ -221,6 +221,16 @@ export const useShiftStore = create<ShiftState>()(
       dummyPurgeVersion: 1,
 
       openShift: (params) => {
+        // STRICT SHIFT LOCK: NEVER auto-close a previous open shift!
+        // User MUST explicitly close the currently open shift before opening a new one.
+        const existingOpen = get().shifts.find((s) => s && s.status === 'open');
+        if (existingOpen) {
+          if (get().activeShiftId !== existingOpen.id) {
+            set({ activeShiftId: existingOpen.id });
+          }
+          return null;
+        }
+
         const now = Date.now();
         const pktDateStr = new Date(now + 5 * 60 * 60 * 1000).toISOString().slice(0, 10).replace(/-/g, '');
         const id = `SH-${pktDateStr}-${String(
@@ -254,12 +264,7 @@ export const useShiftStore = create<ShiftState>()(
         };
 
         set((state) => ({
-          shifts: [
-            newShift,
-            ...state.shifts.map((s) =>
-              s.status === 'open' ? { ...s, status: 'closed' as const, closedAt: now } : s
-            ),
-          ],
+          shifts: [newShift, ...state.shifts],
           activeShiftId: newShift.id,
         }));
 
@@ -360,14 +365,17 @@ export const useShiftStore = create<ShiftState>()(
           varianceType,
         };
 
-        set((s) => ({
-          shifts: s.shifts.map((item) => {
+        set((s) => {
+          const nextShifts = s.shifts.map((item) => {
             if (item.id === shiftId) return updatedShift;
-            if (item.status === 'open') return { ...item, status: 'closed' as const, closedAt: Date.now() };
             return item;
-          }),
-          activeShiftId: null,
-        }));
+          });
+          const remainingOpen = nextShifts.find((item) => item.status === 'open');
+          return {
+            shifts: nextShifts,
+            activeShiftId: remainingOpen ? remainingOpen.id : null,
+          };
+        });
 
         return updatedShift;
       },
@@ -444,6 +452,9 @@ export const useShiftStore = create<ShiftState>()(
       },
 
       reopenShift: (shiftId, _reopenedBy) => {
+        // Never allow two open shifts simultaneously
+        const existingOtherOpen = get().shifts.find((s) => s && s.status === 'open' && s.id !== shiftId);
+        if (existingOtherOpen) return;
         set((state) => ({
           shifts: state.shifts.map((s) =>
             s.id === shiftId
@@ -451,6 +462,7 @@ export const useShiftStore = create<ShiftState>()(
                   ...s,
                   status: 'open',
                   closedAt: undefined,
+                  closedBy: undefined,
                   actualCountedCash: undefined,
                   cashVariance: undefined,
                   varianceType: undefined,
@@ -492,7 +504,16 @@ export const useShiftStore = create<ShiftState>()(
                 sMap.set(rem.id, rem);
               } else {
                 const mergedDrawers = mergeCashierDrawers(prev.cashierDrawers, rem.cashierDrawers);
-                const chosen = getShiftVerTs(rem) >= getShiftVerTs(prev) ? rem : prev;
+                // Never let an automatic/unattributed close (missing closedBy) silently close an open shift!
+                const isUnattributedAutoClose =
+                  prev.status === 'open' &&
+                  rem.status !== 'open' &&
+                  !String(rem.closedBy || '').trim();
+                const chosen = isUnattributedAutoClose
+                  ? prev
+                  : getShiftVerTs(rem) >= getShiftVerTs(prev)
+                    ? rem
+                    : prev;
                 sMap.set(rem.id, {
                   ...chosen,
                   ...(mergedDrawers ? { cashierDrawers: mergedDrawers } : {}),

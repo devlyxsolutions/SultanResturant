@@ -33,6 +33,11 @@ import {
 } from '../store/shiftStore';
 import { findActiveStaffMember } from '../utils/orderTakerScope';
 import {
+  collectPendingBills,
+  getPendingBillsTotal,
+  PendingBillItem,
+} from '../utils/pendingBillsHelper';
+import {
   buildFullShiftDetailedReport,
   buildFullShiftReportPrintHtml,
   computeCashierWiseShiftReport,
@@ -70,6 +75,7 @@ export default function ShiftManagementScreen() {
   const invoices = useRestaurantStore((s) => s.invoices) || [];
   const tables = useRestaurantStore((s) => s.tables) || [];
   const tickets = useRestaurantStore((s) => s.tickets) || [];
+  const pendingTakeaways = useRestaurantStore((s) => s.pendingTakeaways) || [];
   const salesReturns = useRestaurantStore((s) => s.salesReturns) || [];
   const cancelledOrderLogs = useRestaurantStore((s) => s.cancelledOrderLogs) || [];
   const operationalDayStartAt = useRestaurantStore((s) => s.operationalDayStartAt) || 0;
@@ -83,6 +89,21 @@ export default function ShiftManagementScreen() {
   const kitchenCash = useKitchenStore((s) => s.kitchenCash) || [];
   const kitchenSessions = useKitchenStore((s) => s.kitchenSessions) || [];
   const [isStartingNewDay, setIsStartingNewDay] = useState(false);
+  const [isCheckingCloseShift, setIsCheckingCloseShift] = useState(false);
+  const [pendingBlockerModal, setPendingBlockerModal] = useState<{
+    title: string;
+    subtitle: string;
+    items: PendingBillItem[];
+    totalAmount: number;
+  } | null>(null);
+
+  const pendingBills = useMemo(
+    () => collectPendingBills({ tables, pendingTakeaways, tickets, invoices }),
+    [tables, pendingTakeaways, tickets, invoices]
+  );
+  const pendingBillsTotal = useMemo(() => getPendingBillsTotal(pendingBills), [pendingBills]);
+  const posBaseRoute = user?.role === 'admin' ? '/admin/pos' : '/manager/pos';
+  const invoicesBaseRoute = user?.role === 'admin' ? '/admin/invoices' : '/manager/invoices';
 
   // Full Detailed Shift Report Modal State
   const [fullReportShift, setFullReportShift] = useState<ShiftRecord | null>(null);
@@ -378,6 +399,15 @@ export default function ShiftManagementScreen() {
 
   // Handlers
   const handleStartShift = () => {
+    // STRICT RULE: Previous open shift must NEVER auto-close; user must close it first.
+    const existingOpen = (useShiftStore.getState().shifts || []).find((s) => s && s.status === 'open');
+    if (existingOpen) {
+      const msg = `Shift ${existingOpen.id} (${existingOpen.cashierName}) abhi OPEN hai!\n\nNayi shift start karne ke liye pehle purani shift ko manually CLOSE karein.`;
+      if (Platform.OS === 'web') window.alert(msg);
+      else Alert.alert('Close Previous Shift First • پہلے پرانی شفٹ بند کریں', msg);
+      return;
+    }
+
     const floatNum = parseFloat(newOpeningFloat) || 0;
     if (floatNum < 0) {
       Alert.alert('Invalid Float', 'Please enter a valid opening float amount.');
@@ -396,6 +426,13 @@ export default function ShiftManagementScreen() {
       openedBy: user?.name ? `${user.name} (${user.role || 'Staff'})` : 'Duty Manager',
       openingFloat: floatNum,
     });
+
+    if (!created) {
+      const msg = 'Pehle se aik shift OPEN hai. Nayi shift start karne se pehle purani shift close karein.';
+      if (Platform.OS === 'web') window.alert(msg);
+      else Alert.alert('Previous Shift Still Open', msg);
+      return;
+    }
 
     setCountedCashInput('');
     setDenominations(INITIAL_DENOMINATIONS);
@@ -421,6 +458,24 @@ export default function ShiftManagementScreen() {
   };
 
   const executeNewDayStart = async () => {
+    // Double-check before executing: never auto-close open shifts or wipe pending bills
+    if (pendingBills.length > 0) {
+      setPendingBlockerModal({
+        title: 'Pending Bills Exist • پہلے پینڈنگ بل کلیئر کریں',
+        subtitle: 'Start New Day karne se pehle tamam pending bills aur open tables settle/clear karein.',
+        items: pendingBills,
+        totalAmount: pendingBillsTotal,
+      });
+      return;
+    }
+    const existingOpen = (useShiftStore.getState().shifts || []).find((s) => s && s.status === 'open');
+    if (existingOpen) {
+      const msg = `Shift ${existingOpen.id} abhi OPEN hai!\n\nShift khud automatic close nahi hogi. Start New Day se pehle active shift ko manually CLOSE karein.`;
+      if (Platform.OS === 'web') window.alert(msg);
+      else Alert.alert('Close Active Shift First • پہلے شفٹ بند کریں', msg);
+      return;
+    }
+
     setIsStartingNewDay(true);
     try {
       const now = Date.now();
@@ -433,30 +488,52 @@ export default function ShiftManagementScreen() {
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
               preserveAllInvoices: true,
-              closeOpenShifts: true,
+              closeOpenShifts: false,
               actorName: user?.name ? `${user.name} (${user.role || 'Cashier'})` : 'Cashier New Day',
             }),
           });
-          if (res.ok) {
-            const data = await res.json().catch(() => null);
-            if (data?.timestamp) serverTimestamp = Number(data.timestamp);
+          const data = await res.json().catch(() => null);
+          if (!res.ok) {
+            if (data?.error === 'PENDING_BILLS_EXIST' && Array.isArray(data?.items)) {
+              setPendingBlockerModal({
+                title: 'Pending Bills Exist • پہلے پینڈنگ بل کلیئر کریں',
+                subtitle: data.message || 'Server par pending bills mojood hain. Pehle sab settle karein.',
+                items: data.items.map((it: any) => ({
+                  id: String(it.id || it.tableId || Math.random()),
+                  kind: it.kind || 'billed_table',
+                  orderType: it.orderType || 'dine-in',
+                  label: String(it.label || 'Table'),
+                  tableId: it.tableId,
+                  takeawayId: it.takeawayId,
+                  invoiceRef: String(it.invoiceRef || 'Pending'),
+                  floor: String(it.floor || 'Dine-In'),
+                  server: String(it.server || 'Staff'),
+                  items: [],
+                  itemsCount: Number(it.itemsCount || 0),
+                  itemsSummary: `${Number(it.itemsCount || 0)} item(s)`,
+                  amount: Math.round(Number(it.amount || 0)),
+                  openedAt: Number(it.openedAt || Date.now()),
+                  statusLabel: String(it.statusLabel || 'PENDING BILL'),
+                })),
+                totalAmount: Math.round(Number(data.totalAmount || 0)),
+              });
+              return;
+            }
+            const errMsg = data?.message || 'Cannot Start New Day while an open shift or pending bill exists.';
+            if (Platform.OS === 'web') window.alert(errMsg);
+            else Alert.alert('Start New Day Blocked', errMsg);
+            return;
           }
+          if (data?.timestamp) serverTimestamp = Number(data.timestamp);
         }
       } catch { }
 
-      // Close any open shift locally cleanly & reset operational day counters/tables while keeping all invoices saved
-      useShiftStore.setState((s) => ({
-        shifts: (s.shifts || []).map((sh) =>
-          sh && sh.status === 'open' ? { ...sh, status: 'closed' as const, closedAt: sh.closedAt || serverTimestamp } : sh
-        ),
-        activeShiftId: null,
-      }));
       startNewDayReset(serverTimestamp);
       broadcastImmediately();
       setActiveTab('active');
 
       const doneMsg =
-        'New Day Started! • نیا دن شروع ہو گیا\n\n• All settled invoices & sales history safely saved\n• All tables marked Available (0 occupied)\n• Today Revenue & Orders reset to Rs. 0\n• Kitchen KOT #1 & Juice Bar SOT #1 ready\n\nAb Opening Drawer Balance darj kar ke Shift Start karein.';
+        'New Day Started! • نیا دن شروع ہو گیا\n\n• All settled invoices & sales history safely saved\n• Today Revenue & Orders reset to Rs. 0\n• Kitchen KOT #1 & Juice Bar SOT #1 ready\n\nAb Opening Drawer Balance darj kar ke Shift Start karein.';
       if (Platform.OS === 'web') window.alert(doneMsg);
       else Alert.alert('New Day Started • نیا دن شروع', doneMsg);
     } finally {
@@ -465,8 +542,23 @@ export default function ShiftManagementScreen() {
   };
 
   const handleStartNewDayPress = () => {
+    if (pendingBills.length > 0) {
+      setPendingBlockerModal({
+        title: 'Pending Bills Exist • پہلے پینڈنگ بل کلیئر کریں',
+        subtitle: `Start New Day se pehle ${pendingBills.length} pending bill(s) (Rs. ${pendingBillsTotal.toLocaleString()}) settle karein.`,
+        items: pendingBills,
+        totalAmount: pendingBillsTotal,
+      });
+      return;
+    }
+    if (activeShift) {
+      const msg = `Shift ${activeShift.id} (${activeShift.cashierName}) abhi OPEN hai!\n\nShift khud automatic close nahi hoti. Pehle active shift ko manually CLOSE karein, us ke baad Start New Day karein.`;
+      if (Platform.OS === 'web') window.alert(msg);
+      else Alert.alert('Close Active Shift First • پہلے شفٹ بند کریں', msg);
+      return;
+    }
     const confirmMsg =
-      'Start New Day & Save All Data? • نیا دن شروع کریں؟\n\n• Ab tak ki tamam invoices aur sale history mehfooz save rahegi.\n• Tamam occupied tables khali (Available) ho jayengi (PC aur Order Taker APK dono par).\n• Aaj ka Dashboard Revenue aur Orders 0 ho jayega aur KOT #1 / SOT #1 se naya din start hoga.';
+      'Start New Day & Save All Data? • نیا دن شروع کریں؟\n\n• Ab tak ki tamam invoices aur sale history mehfooz save rahegi.\n• Aaj ka Dashboard Revenue aur Orders 0 ho jayega aur KOT #1 / SOT #1 se naya din start hoga.';
     if (Platform.OS === 'web') {
       if (window.confirm(confirmMsg)) {
         void executeNewDayStart();
@@ -479,40 +571,102 @@ export default function ShiftManagementScreen() {
     ]);
   };
 
-  const handleCloseShift = () => {
-    if (!activeShift) return;
+  const handleCloseShift = async () => {
+    if (!activeShift || isCheckingCloseShift) return;
 
-    if (!countedCashInput.trim() || countedNum <= 0) {
-      Alert.alert(
-        'Enter Counted Cash • کیش درج کریں',
-        'Please enter the total physical cash counted in drawer before closing.'
-      );
+    // STRICT RULE 1: Block closing shift if ANY pending bill / open table / pending takeaway exists locally
+    if (pendingBills.length > 0) {
+      setPendingBlockerModal({
+        title: 'Shift Close Blocked • پینڈنگ بل باقی ہیں',
+        subtitle: `Shift close karne se pehle neechay diye gaye ${pendingBills.length} pending bill(s) (Rs. ${pendingBillsTotal.toLocaleString()}) settle/clear karna lazmi hai.`,
+        items: pendingBills,
+        totalAmount: pendingBillsTotal,
+      });
       return;
     }
 
-    const closed = closeShiftBlind(activeShift.id, {
-      countedCash: countedNum,
-      denominations: showDenominations ? denominations : undefined,
-      cashierNotes: cashierNotes.trim() || undefined,
-      closedBy: user?.name ? `${user.name} (${user.role || 'Cashier'})` : activeShift.cashierName,
-      closedRole: user?.role || 'Cashier',
-      systemCashSales: shiftFinancials.cashSales,
-      systemCardSales: shiftFinancials.cardSales,
-      systemOnlineSales: shiftFinancials.onlineSales,
-      settledOrdersCount: shiftFinancials.ordersCount,
-      cashPayouts: shiftFinancials.cashPayouts,
-    });
+    if (!countedCashInput.trim() || countedNum <= 0) {
+      const msg = 'Please enter the total physical cash counted in drawer before closing.';
+      if (Platform.OS === 'web') window.alert(msg);
+      else Alert.alert('Enter Counted Cash • کیش درج کریں', msg);
+      return;
+    }
 
-    if (closed) {
-      broadcastImmediately();
-      setSelectedShiftForDetail(closed);
-      setReportModalType('Z-Report');
-      setActiveTab('history');
-      if (!isCashierPrivacy) {
-        openFullShiftReport(closed);
-      } else {
-        setShowReportModal(true);
+    // STRICT RULE 2: Live authoritative check against Master Server (catches any order just punched on another floor)
+    setIsCheckingCloseShift(true);
+    try {
+      const base = getActiveServerHttpUrl().replace(/\/+$/, '');
+      if (base) {
+        const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+        const timer = controller ? setTimeout(() => controller.abort(), 2500) : null;
+        try {
+          const res = await fetch(`${base}/api/shift/pending-bills`, {
+            method: 'GET',
+            headers: { 'Cache-Control': 'no-store' },
+            ...(controller ? { signal: controller.signal } : {}),
+          });
+          if (res.ok) {
+            const data = await res.json().catch(() => null);
+            if (data?.success && Number(data.count || 0) > 0 && Array.isArray(data.items)) {
+              const serverItems: PendingBillItem[] = data.items.map((it: any) => ({
+                id: String(it.id || it.tableId || Math.random()),
+                kind: it.kind || 'billed_table',
+                orderType: it.orderType || 'dine-in',
+                label: String(it.label || 'Table'),
+                tableId: it.tableId,
+                takeawayId: it.takeawayId,
+                invoiceRef: String(it.invoiceRef || 'Pending'),
+                floor: String(it.floor || 'Dine-In'),
+                server: String(it.server || 'Staff'),
+                items: [],
+                itemsCount: Number(it.itemsCount || 0),
+                itemsSummary: `${Number(it.itemsCount || 0)} item(s)`,
+                amount: Math.round(Number(it.amount || 0)),
+                openedAt: Number(it.openedAt || Date.now()),
+                statusLabel: String(it.statusLabel || 'PENDING BILL'),
+              }));
+              setPendingBlockerModal({
+                title: 'Shift Close Blocked • پینڈنگ بل باقی ہیں',
+                subtitle: `Master Server par ${data.count} pending bill(s) (Rs. ${Math.round(Number(data.totalAmount || 0)).toLocaleString()}) abhi open hain. Pehle sab settle karein.`,
+                items: serverItems,
+                totalAmount: Math.round(Number(data.totalAmount || 0)),
+              });
+              return;
+            }
+          }
+        } catch {
+          // Offline / LAN timeout fallback: local pendingBills already verified empty above
+        } finally {
+          if (timer) clearTimeout(timer);
+        }
       }
+
+      const closed = closeShiftBlind(activeShift.id, {
+        countedCash: countedNum,
+        denominations: showDenominations ? denominations : undefined,
+        cashierNotes: cashierNotes.trim() || undefined,
+        closedBy: user?.name ? `${user.name} (${user.role || 'Cashier'})` : activeShift.cashierName,
+        closedRole: user?.role || 'Cashier',
+        systemCashSales: shiftFinancials.cashSales,
+        systemCardSales: shiftFinancials.cardSales,
+        systemOnlineSales: shiftFinancials.onlineSales,
+        settledOrdersCount: shiftFinancials.ordersCount,
+        cashPayouts: shiftFinancials.cashPayouts,
+      });
+
+      if (closed) {
+        broadcastImmediately();
+        setSelectedShiftForDetail(closed);
+        setReportModalType('Z-Report');
+        setActiveTab('history');
+        if (!isCashierPrivacy) {
+          openFullShiftReport(closed);
+        } else {
+          setShowReportModal(true);
+        }
+      }
+    } finally {
+      setIsCheckingCloseShift(false);
     }
   };
 
@@ -1222,6 +1376,148 @@ export default function ShiftManagementScreen() {
                     </View>
                   </View>
 
+                  {/* PENDING BILLS BLOCKER BANNER */}
+                  {pendingBills.length > 0 && (
+                    <View
+                      style={{
+                        backgroundColor: '#FEF2F2',
+                        borderWidth: 1.5,
+                        borderColor: '#FCA5A5',
+                        borderRadius: 12,
+                        padding: 12,
+                        gap: 8,
+                      }}
+                    >
+                      <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
+                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flex: 1 }}>
+                          <Ionicons name="alert-circle" size={20} color="#DC2626" />
+                          <View style={{ flex: 1 }}>
+                            <Text style={{ fontSize: 13.5, fontWeight: '900', color: '#991B1B' }}>
+                              {pendingBills.length} Pending Bill(s) Remaining — Rs. {pendingBillsTotal.toLocaleString()}
+                            </Text>
+                            <Text style={{ fontSize: 11.5, color: '#7F1D1D', marginTop: 1 }}>
+                              Pending bills clear/settle kiye baghair shift close nahi ho sakti.
+                            </Text>
+                          </View>
+                        </View>
+                        <TouchableOpacity
+                          onPress={() => router.push(`${invoicesBaseRoute}?tab=pending` as any)}
+                          style={{
+                            flexDirection: 'row',
+                            alignItems: 'center',
+                            gap: 5,
+                            backgroundColor: '#FFFFFF',
+                            borderWidth: 1,
+                            borderColor: '#FCA5A5',
+                            paddingHorizontal: 10,
+                            paddingVertical: 6,
+                            borderRadius: 8,
+                          }}
+                          activeOpacity={0.8}
+                        >
+                          <Ionicons name="receipt-outline" size={14} color="#B91C1C" />
+                          <Text style={{ fontSize: 11.5, fontWeight: '800', color: '#B91C1C' }}>
+                            View in Invoices
+                          </Text>
+                        </TouchableOpacity>
+                      </View>
+
+                      <View style={{ gap: 6 }}>
+                        {pendingBills.slice(0, 4).map((pb) => (
+                          <View
+                            key={pb.id}
+                            style={{
+                              flexDirection: 'row',
+                              alignItems: 'center',
+                              justifyContent: 'space-between',
+                              gap: 8,
+                              backgroundColor: '#FFFFFF',
+                              borderWidth: 1,
+                              borderColor: '#FECACA',
+                              borderRadius: 9,
+                              paddingHorizontal: 10,
+                              paddingVertical: 7,
+                            }}
+                          >
+                            <View style={{ flex: 1 }}>
+                              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                                <Text style={{ fontSize: 12.5, fontWeight: '900', color: '#0F172A' }}>
+                                  {pb.label}
+                                </Text>
+                                <View
+                                  style={{
+                                    backgroundColor: pb.kind === 'billed_table' ? '#FEF3C7' : '#FEE2E2',
+                                    paddingHorizontal: 6,
+                                    paddingVertical: 1.5,
+                                    borderRadius: 5,
+                                  }}
+                                >
+                                  <Text
+                                    style={{
+                                      fontSize: 9.5,
+                                      fontWeight: '900',
+                                      color: pb.kind === 'billed_table' ? '#92400E' : '#B91C1C',
+                                    }}
+                                  >
+                                    {pb.statusLabel}
+                                  </Text>
+                                </View>
+                                <Text style={{ fontSize: 11, color: '#64748B', fontWeight: '700' }}>
+                                  {pb.floor}
+                                </Text>
+                              </View>
+                              <Text style={{ fontSize: 11, color: '#64748B', marginTop: 1 }} numberOfLines={1}>
+                                {pb.server} • {pb.itemsSummary}
+                              </Text>
+                            </View>
+                            <View style={{ alignItems: 'flex-end', gap: 4 }}>
+                              <Text style={{ fontSize: 12.5, fontWeight: '900', color: '#B91C1C' }}>
+                                Rs. {pb.amount.toLocaleString()}
+                              </Text>
+                              <TouchableOpacity
+                                onPress={() =>
+                                  router.push(
+                                    (pb.tableId
+                                      ? `${posBaseRoute}?tableId=${encodeURIComponent(pb.tableId)}`
+                                      : posBaseRoute) as any
+                                  )
+                                }
+                                style={{
+                                  backgroundColor: '#52171B',
+                                  paddingHorizontal: 8,
+                                  paddingVertical: 3,
+                                  borderRadius: 6,
+                                }}
+                                activeOpacity={0.8}
+                              >
+                                <Text style={{ fontSize: 10.5, fontWeight: '800', color: '#F3D179' }}>
+                                  Settle in POS
+                                </Text>
+                              </TouchableOpacity>
+                            </View>
+                          </View>
+                        ))}
+                        {pendingBills.length > 4 && (
+                          <TouchableOpacity
+                            onPress={() =>
+                              setPendingBlockerModal({
+                                title: `All ${pendingBills.length} Pending Bills • پینڈنگ بلز`,
+                                subtitle: `Total Pending: Rs. ${pendingBillsTotal.toLocaleString()} — Shift close karne ke liye pehle sab settle karein.`,
+                                items: pendingBills,
+                                totalAmount: pendingBillsTotal,
+                              })
+                            }
+                            style={{ alignSelf: 'flex-start', paddingVertical: 2 }}
+                          >
+                            <Text style={{ fontSize: 11.5, fontWeight: '800', color: '#B91C1C', textDecorationLine: 'underline' }}>
+                              +{pendingBills.length - 4} more pending bill(s) — Tap to view full list
+                            </Text>
+                          </TouchableOpacity>
+                        )}
+                      </View>
+                    </View>
+                  )}
+
                   {/* Counted Cash Input */}
                   <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 4 }}>
                     <Text style={styles.fieldLabel}>Enter Actual Cash Counted in Drawer (گنتی شدہ رقم)</Text>
@@ -1400,14 +1696,23 @@ export default function ShiftManagementScreen() {
 
                   {/* Submit Button */}
                   <TouchableOpacity
-                    style={[styles.bigCloseBtn, (!countedCashInput.trim() || countedNum <= 0) && styles.bigCloseBtnDisabled]}
-                    onPress={handleCloseShift}
-                    disabled={!countedCashInput.trim() || countedNum <= 0}
+                    style={[
+                      styles.bigCloseBtn,
+                      pendingBills.length > 0
+                        ? { backgroundColor: '#B91C1C' }
+                        : (!countedCashInput.trim() || countedNum <= 0 || isCheckingCloseShift) && styles.bigCloseBtnDisabled,
+                    ]}
+                    onPress={() => void handleCloseShift()}
+                    disabled={pendingBills.length === 0 && (!countedCashInput.trim() || countedNum <= 0 || isCheckingCloseShift)}
                     activeOpacity={0.85}
                   >
-                    <Ionicons name="lock-closed" size={18} color="#FFFFFF" />
+                    <Ionicons name={pendingBills.length > 0 ? 'alert-circle' : 'lock-closed'} size={18} color="#FFFFFF" />
                     <Text style={styles.bigCloseBtnText}>
-                      CLOSE SHIFT & PRINT Z-REPORT  •  شفٹ بند کریں
+                      {pendingBills.length > 0
+                        ? `CLOSE BLOCKED: ${pendingBills.length} PENDING BILL(S) — TAP TO VIEW`
+                        : isCheckingCloseShift
+                          ? 'CHECKING PENDING BILLS...'
+                          : 'CLOSE SHIFT & PRINT Z-REPORT  •  شفٹ بند کریں'}
                     </Text>
                   </TouchableOpacity>
                 </View>
@@ -2784,6 +3089,209 @@ export default function ShiftManagementScreen() {
                   </View>
                 )}
               </ScrollView>
+            </View>
+          )}
+        </View>
+      </Modal>
+
+      {/* ======================================================== */}
+      {/* PENDING BILLS BLOCKER MODAL (SHIFT CLOSE / NEW DAY)      */}
+      {/* ======================================================== */}
+      <Modal
+        visible={Boolean(pendingBlockerModal)}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setPendingBlockerModal(null)}
+      >
+        <View
+          style={{
+            flex: 1,
+            backgroundColor: 'rgba(15, 23, 42, 0.62)',
+            justifyContent: 'center',
+            alignItems: 'center',
+            padding: 16,
+          }}
+        >
+          {pendingBlockerModal && (
+            <View
+              style={{
+                width: '100%',
+                maxWidth: 560,
+                maxHeight: '85%',
+                backgroundColor: '#FFFFFF',
+                borderRadius: 18,
+                overflow: 'hidden',
+                borderWidth: 1.5,
+                borderColor: '#FCA5A5',
+              }}
+            >
+              {/* Header */}
+              <View
+                style={{
+                  backgroundColor: '#991B1B',
+                  paddingHorizontal: 16,
+                  paddingVertical: 14,
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: 10,
+                }}
+              >
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, flex: 1 }}>
+                  <View
+                    style={{
+                      width: 36,
+                      height: 36,
+                      borderRadius: 10,
+                      backgroundColor: 'rgba(255,255,255,0.16)',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                    }}
+                  >
+                    <Ionicons name="lock-closed" size={20} color="#FDE68A" />
+                  </View>
+                  <View style={{ flex: 1 }}>
+                    <Text style={{ fontSize: 15, fontWeight: '900', color: '#FFFFFF' }}>
+                      {pendingBlockerModal.title}
+                    </Text>
+                    <Text style={{ fontSize: 11.5, color: '#FECACA', marginTop: 2 }}>
+                      {pendingBlockerModal.items.length} pending bill(s) • Total Rs. {pendingBlockerModal.totalAmount.toLocaleString()}
+                    </Text>
+                  </View>
+                </View>
+                <TouchableOpacity onPress={() => setPendingBlockerModal(null)} style={{ padding: 4 }}>
+                  <Ionicons name="close" size={22} color="#FFFFFF" />
+                </TouchableOpacity>
+              </View>
+
+              {/* Subtitle */}
+              <View style={{ backgroundColor: '#FEF2F2', paddingHorizontal: 16, paddingVertical: 10, borderBottomWidth: 1, borderBottomColor: '#FECACA' }}>
+                <Text style={{ fontSize: 12.5, fontWeight: '700', color: '#7F1D1D', lineHeight: 18 }}>
+                  {pendingBlockerModal.subtitle}
+                </Text>
+              </View>
+
+              {/* Scrollable List of Pending Bills */}
+              <ScrollView style={{ maxHeight: 360 }} contentContainerStyle={{ padding: 14, gap: 9 }}>
+                {pendingBlockerModal.items.map((pb) => (
+                  <View
+                    key={pb.id}
+                    style={{
+                      borderWidth: 1,
+                      borderColor: '#E2E8F0',
+                      borderRadius: 11,
+                      padding: 11,
+                      backgroundColor: '#F8FAFC',
+                      flexDirection: 'row',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: 10,
+                    }}
+                  >
+                    <View style={{ flex: 1, gap: 3 }}>
+                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                        <Text style={{ fontSize: 13.5, fontWeight: '900', color: '#0F172A' }}>{pb.label}</Text>
+                        <View
+                          style={{
+                            backgroundColor: pb.kind === 'billed_table' ? '#FEF3C7' : '#FEE2E2',
+                            paddingHorizontal: 6,
+                            paddingVertical: 2,
+                            borderRadius: 5,
+                          }}
+                        >
+                          <Text
+                            style={{
+                              fontSize: 9.5,
+                              fontWeight: '900',
+                              color: pb.kind === 'billed_table' ? '#92400E' : '#B91C1C',
+                            }}
+                          >
+                            {pb.statusLabel}
+                          </Text>
+                        </View>
+                      </View>
+                      <Text style={{ fontSize: 11.5, color: '#475569' }}>
+                        {pb.floor} • Ref: {pb.invoiceRef} • Server: {pb.server}
+                      </Text>
+                      {pb.itemsSummary ? (
+                        <Text style={{ fontSize: 11, color: '#64748B' }} numberOfLines={1}>
+                          {pb.itemsSummary}
+                        </Text>
+                      ) : null}
+                    </View>
+                    <View style={{ alignItems: 'flex-end', gap: 6 }}>
+                      <Text style={{ fontSize: 14, fontWeight: '900', color: '#B91C1C' }}>
+                        Rs. {pb.amount.toLocaleString()}
+                      </Text>
+                      <TouchableOpacity
+                        onPress={() => {
+                          setPendingBlockerModal(null);
+                          router.push(
+                            (pb.tableId
+                              ? `${posBaseRoute}?tableId=${encodeURIComponent(pb.tableId)}`
+                              : posBaseRoute) as any
+                          );
+                        }}
+                        style={{
+                          backgroundColor: '#52171B',
+                          paddingHorizontal: 10,
+                          paddingVertical: 5,
+                          borderRadius: 7,
+                        }}
+                        activeOpacity={0.85}
+                      >
+                        <Text style={{ fontSize: 11, fontWeight: '800', color: '#F3D179' }}>Open in POS</Text>
+                      </TouchableOpacity>
+                    </View>
+                  </View>
+                ))}
+              </ScrollView>
+
+              {/* Footer Actions */}
+              <View
+                style={{
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  justifyContent: 'flex-end',
+                  gap: 10,
+                  padding: 14,
+                  borderTopWidth: 1,
+                  borderColor: '#E2E8F0',
+                  backgroundColor: '#FFFFFF',
+                }}
+              >
+                <TouchableOpacity
+                  onPress={() => {
+                    setPendingBlockerModal(null);
+                    router.push(`${invoicesBaseRoute}?tab=pending` as any);
+                  }}
+                  style={{
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    gap: 6,
+                    paddingHorizontal: 14,
+                    paddingVertical: 10,
+                    borderRadius: 10,
+                    backgroundColor: '#FFFBEB',
+                    borderWidth: 1,
+                    borderColor: '#F59E0B',
+                  }}
+                >
+                  <Ionicons name="receipt-outline" size={15} color="#B45309" />
+                  <Text style={{ fontSize: 12.5, fontWeight: '800', color: '#B45309' }}>View in Invoices</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  onPress={() => setPendingBlockerModal(null)}
+                  style={{
+                    paddingHorizontal: 18,
+                    paddingVertical: 10,
+                    borderRadius: 10,
+                    backgroundColor: '#0F172A',
+                  }}
+                >
+                  <Text style={{ fontSize: 12.5, fontWeight: '800', color: '#FFFFFF' }}>OK, Got It</Text>
+                </TouchableOpacity>
+              </View>
             </View>
           )}
         </View>

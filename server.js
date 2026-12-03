@@ -7049,7 +7049,7 @@ async function handleRequest(req, res) {
       const ua = String(req.headers['user-agent'] || '');
       const isAndroidClient = /android|okhttp|dalvik/i.test(ua);
       const clientWebVer = Number(url.searchParams.get('webVer') || '0');
-      const targetWebVer = 84;
+      const targetWebVer = 85;
       const targetApkVer = 47;
       const reportedApkVersion = !isAndroidClient && clientWebVer < targetWebVer ? targetWebVer : targetApkVer;
 
@@ -8116,6 +8116,92 @@ async function handleRequest(req, res) {
     return;
   }
 
+  // Helper: collect every live unsettled / pending bill across tables, pendingTakeaways, and unpaid invoices
+  const collectServerPendingBills = (st) => {
+    const tablesList = Array.isArray(st?.tables) ? st.tables : [];
+    const takeawaysList = Array.isArray(st?.pendingTakeaways) ? st.pendingTakeaways : [];
+    const ticketsList = Array.isArray(st?.tickets) ? st.tickets : [];
+    const invoicesList = Array.isArray(st?.invoices) ? st.invoices : [];
+    const items = [];
+    const seenTableIds = new Set();
+    const seenInvoiceIds = new Set();
+    const activeTkByTable = new Map();
+    for (const tk of ticketsList) {
+      if (!tk || !tk.tableId || tk.isSettled) continue;
+      const arr = activeTkByTable.get(tk.tableId) || [];
+      arr.push(tk);
+      activeTkByTable.set(tk.tableId, arr);
+    }
+    const calcItemsTotal = (arr) =>
+      Math.round((Array.isArray(arr) ? arr : []).reduce((s, it) => s + Math.max(0, Number(it?.price || 0)) * Math.max(0, Number(it?.qty || 0)), 0));
+
+    for (const t of tablesList) {
+      if (!t || (t.status !== 'billed' && t.status !== 'occupied')) continue;
+      const orders = Array.isArray(t.orders) ? t.orders.filter((it) => it && Number(it.qty || 0) > 0) : [];
+      const tks = activeTkByTable.get(t.id) || [];
+      if (t.mergedInto && orders.length === 0 && Number(t.billTotal || 0) <= 0 && tks.length === 0) continue;
+      const effItems = orders.length > 0 ? orders : tks.flatMap((tk) => (Array.isArray(tk.items) ? tk.items : [])).filter((it) => it && Number(it.qty || 0) > 0);
+      const amt = Math.round(Number(t.billTotal || 0) > 0 ? Number(t.billTotal || 0) : calcItemsTotal(effItems) + Math.max(0, Number(t.extraCharge || 0)));
+      seenTableIds.add(t.id);
+      if (t.lastInvoiceId) seenInvoiceIds.add(t.lastInvoiceId);
+      const wpc = t.waiterPaymentCollection && t.waiterPaymentCollection.status === 'pending_cashier' ? t.waiterPaymentCollection : null;
+      items.push({
+        id: `table:${t.id}`,
+        kind: t.status === 'billed' ? 'billed_table' : 'running_table',
+        orderType: 'dine-in',
+        label: t.name || t.id,
+        tableId: t.id,
+        invoiceRef: t.lastInvoiceId || tks[0]?.invoiceNumber || tks[0]?.orderNumber || tks[0]?.id || (t.status === 'billed' ? 'Pending Bill' : 'Running Order'),
+        floor: t.floor || t.zone || 'Main Dining',
+        server: t.server || tks[0]?.server || 'Staff',
+        itemsCount: effItems.reduce((s, it) => s + Math.max(0, Number(it?.qty || 0)), 0),
+        amount: amt,
+        openedAt: Number(t.billedAt || t.occupiedSince || tks[0]?.timePlaced || Date.now()),
+        statusLabel: wpc ? 'WAITER HANDOVER' : t.status === 'billed' ? 'PENDING BILL' : 'RUNNING TABLE',
+      });
+    }
+    for (const p of takeawaysList) {
+      if (!p || !p.id || p.status === 'settled' || p.status === 'cancelled') continue;
+      const safeItems = Array.isArray(p.items) ? p.items.filter((it) => it && Number(it.qty || 0) > 0) : [];
+      if (p.pendingBillId) seenInvoiceIds.add(p.pendingBillId);
+      items.push({
+        id: `takeaway:${p.id}`,
+        kind: 'pending_takeaway',
+        orderType: 'takeaway',
+        label: p.customerName ? `Takeaway • ${p.customerName}` : `Takeaway #${p.orderSeq || String(p.id).slice(-4)}`,
+        takeawayId: p.id,
+        invoiceRef: p.pendingBillId || (p.orderSeq ? `TW-${p.orderSeq}` : p.id),
+        floor: 'Takeaway',
+        server: p.server || p.cashier || 'POS Counter',
+        itemsCount: safeItems.reduce((s, it) => s + Math.max(0, Number(it?.qty || 0)), 0),
+        amount: Math.round(Number(p.total || p.subTotal || calcItemsTotal(safeItems))),
+        openedAt: Number(p.createdAt || p.updatedAt || Date.now()),
+        statusLabel: p.status === 'billed' || p.isBillPrinted ? 'PENDING TAKEAWAY' : 'TAKEAWAY KOT',
+      });
+    }
+    for (const inv of invoicesList) {
+      if (!inv || !inv.id || inv.status === 'voided' || inv.status === 'refunded') continue;
+      if (!(inv.isUnpaidBill === true || inv.status === 'unpaid')) continue;
+      if (seenInvoiceIds.has(inv.id) || (inv.tableId && seenTableIds.has(inv.tableId))) continue;
+      items.push({
+        id: `invoice:${inv.id}`,
+        kind: 'unpaid_invoice',
+        orderType: inv.orderType || 'dine-in',
+        label: inv.tableName || inv.id,
+        tableId: inv.tableId,
+        invoiceRef: inv.dailyInvoiceNumber || inv.id,
+        floor: inv.orderType === 'takeaway' ? 'Takeaway' : inv.orderType === 'delivery' ? 'Delivery' : 'Dine-In',
+        server: inv.orderTakenBy || inv.server || 'Staff',
+        itemsCount: (Array.isArray(inv.items) ? inv.items : []).reduce((s, it) => s + Math.max(0, Number(it?.qty || 0)), 0),
+        amount: Math.round(Number(inv.total || 0)),
+        openedAt: Number(inv.timePlaced || inv.timeSettled || Date.now()),
+        statusLabel: 'UNPAID INVOICE',
+      });
+    }
+    const totalAmount = items.reduce((s, it) => s + Math.round(Number(it.amount || 0)), 0);
+    return { items, count: items.length, totalAmount };
+  };
+
   if (url.pathname === '/api/admin/start-new-day' && req.method === 'POST') {
     try {
       const body = await readRequestBody(req).catch(() => ({}));
@@ -8123,7 +8209,36 @@ async function handleRequest(req, res) {
       const preserveAllInvoices = body?.preserveAllInvoices !== false;
       const clearInvoicesAfterTs = preserveAllInvoices ? 0 : Number(body?.clearInvoicesAfterTs || 0);
       const clearTicketsAfterTs = Number(body?.clearTicketsAfterTs || 0);
-      const closeOpenShifts = body?.closeOpenShifts !== false;
+      const closeOpenShifts = body?.closeOpenShifts === true;
+      const force = body?.force === true;
+
+      if (!force) {
+        const pendingSummary = collectServerPendingBills(serverState);
+        if (pendingSummary.count > 0) {
+          res.writeHead(409, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+          res.end(JSON.stringify({
+            success: false,
+            error: 'PENDING_BILLS_EXIST',
+            count: pendingSummary.count,
+            totalAmount: pendingSummary.totalAmount,
+            items: pendingSummary.items,
+            message: `Cannot Start New Day: ${pendingSummary.count} pending bill(s) (Rs. ${pendingSummary.totalAmount.toLocaleString()}) must be settled first.`,
+          }));
+          return;
+        }
+        const openShift = (Array.isArray(serverState.shifts) ? serverState.shifts : []).find((s) => s && s.status === 'open');
+        if (openShift && !closeOpenShifts) {
+          res.writeHead(409, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+          res.end(JSON.stringify({
+            success: false,
+            error: 'OPEN_SHIFT_ACTIVE',
+            activeShiftId: openShift.id,
+            cashierName: openShift.cashierName,
+            message: `Cannot Start New Day while Shift ${openShift.id} is still OPEN. Close the active shift manually first.`,
+          }));
+          return;
+        }
+      }
 
       try {
         if (!fs.existsSync(BACKUP_DIR)) fs.mkdirSync(BACKUP_DIR, { recursive: true });
@@ -8199,9 +8314,10 @@ async function handleRequest(req, res) {
         lastSettledAt: now,
       }));
 
-      if (closeOpenShifts && Array.isArray(serverState.shifts)) {
+      if (closeOpenShifts && force && Array.isArray(serverState.shifts)) {
+        const actor = String(body?.actorName || 'Admin Force New Day').trim();
         serverState.shifts = serverState.shifts.map((s) =>
-          s && s.status === 'open' ? { ...s, status: 'closed', closedAt: s.closedAt || now } : s
+          s && s.status === 'open' ? { ...s, status: 'closed', closedAt: s.closedAt || now, closedBy: s.closedBy || actor } : s
         );
         serverState.activeShiftId = null;
       }
@@ -9422,6 +9538,22 @@ async function handleRequest(req, res) {
       res.writeHead(400, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ success: false, error: err.message }));
     }
+    return;
+  }
+
+  if (url.pathname === '/api/shift/pending-bills' && req.method === 'GET') {
+    const summary = collectServerPendingBills(serverState);
+    const openShift = (Array.isArray(serverState.shifts) ? serverState.shifts : []).find((s) => s && s.status === 'open') || null;
+    res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+    res.end(JSON.stringify({
+      success: true,
+      count: summary.count,
+      totalAmount: summary.totalAmount,
+      items: summary.items,
+      hasOpenShift: Boolean(openShift),
+      activeShiftId: openShift ? openShift.id : null,
+      serverTime: Date.now(),
+    }));
     return;
   }
 
@@ -11749,21 +11881,53 @@ function applyStateUpdate(partialState, senderId, originWs = null, options = {})
             for (const c of currShifts) {
               if (c && c.id) sMap.set(c.id, c);
             }
+            // Pass 1: Merge existing shifts first — STRICTLY block unattributed auto-close (missing closedBy)
+            let blockedUnattributedAutoClose = false;
+            const pendingNewShifts = [];
             for (const inc of incShifts) {
               if (!inc || !inc.id) continue;
               const prev = sMap.get(inc.id);
               if (!prev) {
-                sMap.set(inc.id, inc);
+                pendingNewShifts.push(inc);
               } else {
                 const mergedDrawers = mergeShiftDrawers(prev.cashierDrawers, inc.cashierDrawers);
-                const chosen = getShiftVerTs(inc) >= getShiftVerTs(prev) ? inc : prev;
-                sMap.set(inc.id, {
-                  ...chosen,
-                  ...(mergedDrawers ? { cashierDrawers: mergedDrawers } : {}),
-                });
+                const isUnattributedAutoClose =
+                  prev.status === 'open' &&
+                  inc.status !== 'open' &&
+                  !String(inc.closedBy || '').trim();
+                if (isUnattributedAutoClose) {
+                  blockedUnattributedAutoClose = true;
+                  console.log(`🛡️ [SHIFT GUARD] Blocked automatic shift close without closedBy for ${prev.id}`);
+                  sMap.set(prev.id, {
+                    ...prev,
+                    ...(mergedDrawers ? { cashierDrawers: mergedDrawers } : {}),
+                  });
+                } else {
+                  const chosen = getShiftVerTs(inc) >= getShiftVerTs(prev) ? inc : prev;
+                  sMap.set(inc.id, {
+                    ...chosen,
+                    ...(mergedDrawers ? { cashierDrawers: mergedDrawers } : {}),
+                  });
+                }
               }
             }
+            // Pass 2: Insert newly created shifts — if the same packet tried to silently auto-close an open shift,
+            // reject any new 'open' shift from that rogue packet so two shifts never overlap!
+            for (const inc of pendingNewShifts) {
+              if (blockedUnattributedAutoClose && inc.status === 'open') {
+                console.log(`🛡️ [SHIFT GUARD] Blocked new shift ${inc.id} while previous open shift was protected from auto-close`);
+                continue;
+              }
+              sMap.set(inc.id, inc);
+            }
             serverState.shifts = Array.from(sMap.values()).sort((a, b) => Number(b.openedAt || 0) - Number(a.openedAt || 0));
+            const currentActiveObj = serverState.activeShiftId
+              ? serverState.shifts.find((s) => s && s.id === serverState.activeShiftId && s.status === 'open')
+              : null;
+            if (!currentActiveObj) {
+              const anyOpenShift = serverState.shifts.find((s) => s && s.status === 'open');
+              serverState.activeShiftId = anyOpenShift ? anyOpenShift.id : null;
+            }
           }
         } else if (key === 'staff') {
           const incStaff = Array.isArray(sanitized) ? sanitized : [];

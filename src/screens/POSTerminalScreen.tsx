@@ -673,6 +673,17 @@ export default function POSTerminalScreen({
   }, [activeShift, isCashierOrManagement, isOrderTakerRole, user?.staffId, user?.name]);
 
   const handleConfirmPosStartShift = async () => {
+    // STRICT RULE: Never start a new shift while a previous shift is still open!
+    const latestShifts = useShiftStore.getState().shifts || [];
+    const existingOpenShift = latestShifts.find((s) => s && s.status === 'open');
+    if (existingOpenShift) {
+      const msg = `Active Shift (${existingOpenShift.id} • ${existingOpenShift.cashierName}) abhi OPEN hai!\n\nNayi shift start karne ke liye pehle purani shift ko manually CLOSE karein.`;
+      setShiftStartModalVisible(false);
+      if (Platform.OS === 'web') window.alert(msg);
+      else Alert.alert('Close Previous Shift First • پہلے پرانی شفٹ بند کریں', msg);
+      return;
+    }
+
     const floatNum = parseFloat(shiftOpeningFloat);
     if (isNaN(floatNum) || floatNum < 0) {
       const msg = 'Please enter a valid Opening Drawer Balance (0 or more).';
@@ -696,6 +707,13 @@ export default function POSTerminalScreen({
         openedBy: user?.name ? `${user.name} (${user.role || 'Cashier'})` : resolvedName,
         openingFloat: floatNum,
       });
+      if (!created) {
+        const msg = 'Pehle se aik shift OPEN hai. Nayi shift start karne se pehle purani shift close karein.';
+        setShiftStartModalVisible(false);
+        if (Platform.OS === 'web') window.alert(msg);
+        else Alert.alert('Previous Shift Still Open', msg);
+        return;
+      }
       broadcastImmediately();
 
       try {

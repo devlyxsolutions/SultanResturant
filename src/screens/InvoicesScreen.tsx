@@ -1,6 +1,6 @@
 import { Ionicons } from '@expo/vector-icons';
-import { useRouter } from 'expo-router';
-import { useMemo, useState } from 'react';
+import { useLocalSearchParams, useRouter } from 'expo-router';
+import { useEffect, useMemo, useState } from 'react';
 import {
   Alert,
   Image,
@@ -31,6 +31,11 @@ import { useRolePermissions } from '../store/roleStore';
 import { useSettingsStore } from '../store/settingsStore';
 import { useShiftStore } from '../store/shiftStore';
 import {
+  collectPendingBills,
+  getPendingBillsTotal,
+  PendingBillItem,
+} from '../utils/pendingBillsHelper';
+import {
   buildInvoicesLedgerPrintHtml,
   downloadHtmlAsPdf,
   printHtmlDocument,
@@ -44,6 +49,7 @@ interface InvoicesScreenProps {
 
 export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute = '/admin/dashboard' }: InvoicesScreenProps) {
   const router = useRouter();
+  const routeParams = useLocalSearchParams<{ tab?: string }>();
   const { width } = useWindowDimensions();
   const isMobile = width < 850;
   const isSmallMobile = width < 480;
@@ -82,6 +88,8 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
   const invoices = useMemo(() => rawInvoices || [], [rawInvoices]);
   const staff = useRestaurantStore((state) => state.staff) || [];
   const tables = useRestaurantStore((state) => state.tables) || [];
+  const pendingTakeaways = useRestaurantStore((state) => state.pendingTakeaways) || [];
+  const tickets = useRestaurantStore((state) => state.tickets) || [];
   const menuItems = useRestaurantStore((state) => state.menuItems) || [];
   const voidInvoice = useRestaurantStore((state) => state.voidInvoice);
   const updateInvoice = useRestaurantStore((state) => state.updateInvoice);
@@ -97,11 +105,55 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
   const [floorFilter, setFloorFilter] = useState<string>('all');
   const [orderTypeFilter, setOrderTypeFilter] = useState<'all' | 'dine-in' | 'takeaway' | 'delivery'>('all');
   const [paymentFilter, setPaymentFilter] = useState<'all' | 'cash' | 'card' | 'online'>('all');
-  const [statusFilter, setStatusFilter] = useState<'all' | 'settled' | 'voided' | 'refunded'>('all');
+  const [statusFilter, setStatusFilter] = useState<'all' | 'pending' | 'settled' | 'voided' | 'refunded'>(
+    routeParams?.tab === 'pending' ? 'pending' : 'all'
+  );
+  const [selectedPendingBill, setSelectedPendingBill] = useState<PendingBillItem | null>(null);
+  const [pendingPanelExpanded, setPendingPanelExpanded] = useState(true);
   const [selectedCashiers, setSelectedCashiers] = useState<string[]>([]);
   const [sortBy, setSortBy] = useState<'newest' | 'oldest' | 'amount_high' | 'amount_low'>('newest');
   const [isSavingPdf, setIsSavingPdf] = useState(false);
   const [actionToast, setActionToast] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (routeParams?.tab === 'pending') {
+      setStatusFilter('pending');
+      setPendingPanelExpanded(true);
+    }
+  }, [routeParams?.tab]);
+
+  const posBaseRoute = userRole === 'admin' ? '/admin/pos' : '/manager/pos';
+
+  // Live Pending Bills (Billed tables, Running tables, Unsettled Takeaways, Unpaid Invoices)
+  const allPendingBills = useMemo(
+    () => collectPendingBills({ tables, pendingTakeaways, tickets, invoices }),
+    [tables, pendingTakeaways, tickets, invoices]
+  );
+  const pendingBillsTotal = useMemo(() => getPendingBillsTotal(allPendingBills), [allPendingBills]);
+
+  const filteredPendingBills = useMemo(() => {
+    let list = [...allPendingBills];
+    if (floorFilter !== 'all') {
+      list = list.filter((pb) => pb.floor.toLowerCase() === floorFilter.toLowerCase());
+    }
+    if (orderTypeFilter !== 'all') {
+      list = list.filter((pb) => pb.orderType === orderTypeFilter);
+    }
+    if (searchQuery.trim()) {
+      const q = searchQuery.toLowerCase().trim();
+      list = list.filter(
+        (pb) =>
+          pb.label.toLowerCase().includes(q) ||
+          pb.invoiceRef.toLowerCase().includes(q) ||
+          pb.floor.toLowerCase().includes(q) ||
+          pb.server.toLowerCase().includes(q) ||
+          (pb.customerName || '').toLowerCase().includes(q) ||
+          (pb.customerPhone || '').includes(q) ||
+          pb.itemsSummary.toLowerCase().includes(q)
+      );
+    }
+    return list;
+  }, [allPendingBills, floorFilter, orderTypeFilter, searchQuery]);
 
   const showToast = (msg: string) => {
     setActionToast(msg);
@@ -311,8 +363,10 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
     }
 
     // Status Filter
-    if (statusFilter === 'settled') {
-      result = result.filter((inv) => inv.status !== 'voided' && inv.status !== 'refunded');
+    if (statusFilter === 'pending') {
+      return [];
+    } else if (statusFilter === 'settled') {
+      result = result.filter((inv) => inv.status !== 'voided' && inv.status !== 'refunded' && inv.status !== 'unpaid' && !inv.isUnpaidBill);
     } else if (statusFilter === 'voided') {
       result = result.filter((inv) => inv.status === 'voided');
     } else if (statusFilter === 'refunded') {
@@ -1006,7 +1060,442 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
               <Text style={[styles.kpiSub, { color: '#991B1B' }, isSmallMobile && { fontSize: 10 }]}>Tax: Rs. {metrics.totalTax.toLocaleString()}</Text>
             </View>
           </View>
+
+          <TouchableOpacity
+            activeOpacity={0.85}
+            onPress={() => {
+              setStatusFilter((prev) => (prev === 'pending' ? 'all' : 'pending'));
+              setPendingPanelExpanded(true);
+            }}
+            style={[
+              styles.kpiCard,
+              kpiCardResponsiveStyle,
+              {
+                backgroundColor: allPendingBills.length > 0 ? '#FFF7ED' : '#F0FDF4',
+                borderColor:
+                  statusFilter === 'pending'
+                    ? '#EA580C'
+                    : allPendingBills.length > 0
+                      ? '#FDBA74'
+                      : '#BBF7D0',
+                borderWidth: statusFilter === 'pending' ? 2 : 1.5,
+              },
+            ]}
+            {...(Platform.OS === 'web' ? { className: 'interactive-card' } : {})}
+          >
+            <View
+              style={[
+                styles.kpiIconWrap,
+                { backgroundColor: allPendingBills.length > 0 ? 'rgba(234, 88, 12, 0.16)' : 'rgba(16, 185, 129, 0.16)' },
+              ]}
+            >
+              <Ionicons
+                name={allPendingBills.length > 0 ? 'hourglass' : 'checkmark-done-circle'}
+                size={20}
+                color={allPendingBills.length > 0 ? '#EA580C' : '#059669'}
+              />
+            </View>
+            <View style={{ flex: 1 }}>
+              <Text
+                style={[
+                  styles.kpiLabel,
+                  { color: allPendingBills.length > 0 ? '#9A3412' : '#065F46' },
+                  isSmallMobile && { fontSize: 10 },
+                ]}
+              >
+                Pending Bills (Live)
+              </Text>
+              <Text
+                style={[
+                  styles.kpiValue,
+                  { color: allPendingBills.length > 0 ? '#C2410C' : '#047857' },
+                  isSmallMobile && { fontSize: 16 },
+                ]}
+              >
+                {allPendingBills.length > 0
+                  ? `${allPendingBills.length} Open`
+                  : '0 Pending'}
+              </Text>
+              <Text
+                style={[
+                  styles.kpiSub,
+                  { color: allPendingBills.length > 0 ? '#9A3412' : '#065F46' },
+                  isSmallMobile && { fontSize: 10 },
+                ]}
+              >
+                {allPendingBills.length > 0
+                  ? `Rs. ${pendingBillsTotal.toLocaleString()} • Tap to view`
+                  : 'All bills settled'}
+              </Text>
+            </View>
+          </TouchableOpacity>
         </View>
+
+        {/* QUICK VIEW PILLS: ALL BILLS | LIVE PENDING BILLS | SETTLED */}
+        <View
+          style={{
+            flexDirection: 'row',
+            alignItems: 'center',
+            gap: 8,
+            paddingHorizontal: 16,
+            marginBottom: 10,
+            flexWrap: 'wrap',
+          }}
+        >
+          {(
+            [
+              { key: 'all', label: `All Invoices (${invoices.length})`, icon: 'layers-outline' as const },
+              {
+                key: 'pending',
+                label: `Pending Bills (${allPendingBills.length})`,
+                icon: 'hourglass-outline' as const,
+                badgeAmount: allPendingBills.length > 0 ? `Rs. ${pendingBillsTotal.toLocaleString()}` : undefined,
+              },
+              { key: 'settled', label: 'Settled / Paid', icon: 'checkmark-circle-outline' as const },
+            ] as const
+          ).map((tab) => {
+            const active = statusFilter === tab.key;
+            const isPendingTab = tab.key === 'pending';
+            return (
+              <TouchableOpacity
+                key={tab.key}
+                onPress={() => {
+                  setStatusFilter(tab.key);
+                  if (isPendingTab) setPendingPanelExpanded(true);
+                }}
+                activeOpacity={0.85}
+                style={{
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  gap: 6,
+                  paddingHorizontal: 13,
+                  paddingVertical: 8,
+                  borderRadius: 999,
+                  backgroundColor: active
+                    ? isPendingTab
+                      ? '#C2410C'
+                      : '#52141C'
+                    : isPendingTab && allPendingBills.length > 0
+                      ? '#FFF7ED'
+                      : '#FFFFFF',
+                  borderWidth: 1.5,
+                  borderColor: active
+                    ? isPendingTab
+                      ? '#C2410C'
+                      : '#52141C'
+                    : isPendingTab && allPendingBills.length > 0
+                      ? '#FB923C'
+                      : '#CBD5E1',
+                }}
+              >
+                <Ionicons
+                  name={tab.icon}
+                  size={14}
+                  color={
+                    active
+                      ? '#FFFFFF'
+                      : isPendingTab && allPendingBills.length > 0
+                        ? '#C2410C'
+                        : '#475569'
+                  }
+                />
+                <Text
+                  style={{
+                    fontSize: 12.5,
+                    fontWeight: '900',
+                    color: active
+                      ? '#FFFFFF'
+                      : isPendingTab && allPendingBills.length > 0
+                        ? '#9A3412'
+                        : '#334155',
+                  }}
+                >
+                  {tab.label}
+                </Text>
+                {'badgeAmount' in tab && tab.badgeAmount ? (
+                  <View
+                    style={{
+                      backgroundColor: active ? 'rgba(255,255,255,0.22)' : '#FFEDD5',
+                      paddingHorizontal: 7,
+                      paddingVertical: 1.5,
+                      borderRadius: 999,
+                    }}
+                  >
+                    <Text
+                      style={{
+                        fontSize: 10.5,
+                        fontWeight: '900',
+                        color: active ? '#FEF3C7' : '#C2410C',
+                      }}
+                    >
+                      {tab.badgeAmount}
+                    </Text>
+                  </View>
+                ) : null}
+              </TouchableOpacity>
+            );
+          })}
+        </View>
+
+        {/* LIVE PENDING BILLS PANEL (ALWAYS SHOWN ON 'PENDING' TAB OR WHEN PENDING BILLS EXIST ON 'ALL') */}
+        {(statusFilter === 'pending' || (statusFilter === 'all' && filteredPendingBills.length > 0)) && (
+          <View
+            style={{
+              marginHorizontal: 16,
+              marginBottom: 14,
+              backgroundColor: '#FFFFFF',
+              borderRadius: 15,
+              borderWidth: 1.5,
+              borderColor: filteredPendingBills.length > 0 ? '#FDBA74' : '#BBF7D0',
+              overflow: 'hidden',
+            }}
+          >
+            {/* Panel Header */}
+            <TouchableOpacity
+              activeOpacity={0.85}
+              onPress={() => {
+                if (statusFilter !== 'pending') setPendingPanelExpanded((p) => !p);
+              }}
+              style={{
+                backgroundColor: filteredPendingBills.length > 0 ? '#FFF7ED' : '#F0FDF4',
+                paddingHorizontal: 14,
+                paddingVertical: 11,
+                flexDirection: 'row',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                flexWrap: 'wrap',
+                gap: 8,
+                borderBottomWidth: pendingPanelExpanded || statusFilter === 'pending' ? 1 : 0,
+                borderBottomColor: filteredPendingBills.length > 0 ? '#FED7AA' : '#BBF7D0',
+              }}
+            >
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flex: 1 }}>
+                <View
+                  style={{
+                    width: 32,
+                    height: 32,
+                    borderRadius: 9,
+                    backgroundColor: filteredPendingBills.length > 0 ? '#FFEDD5' : '#DCFCE7',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                  }}
+                >
+                  <Ionicons
+                    name={filteredPendingBills.length > 0 ? 'hourglass' : 'checkmark-circle'}
+                    size={18}
+                    color={filteredPendingBills.length > 0 ? '#C2410C' : '#059669'}
+                  />
+                </View>
+                <View style={{ flex: 1 }}>
+                  <Text
+                    style={{
+                      fontSize: 14,
+                      fontWeight: '900',
+                      color: filteredPendingBills.length > 0 ? '#9A3412' : '#065F46',
+                    }}
+                  >
+                    Live Pending Bills • پینڈنگ بلز ({filteredPendingBills.length})
+                  </Text>
+                  <Text
+                    style={{
+                      fontSize: 11.5,
+                      color: filteredPendingBills.length > 0 ? '#C2410C' : '#047857',
+                      fontWeight: '700',
+                    }}
+                  >
+                    {filteredPendingBills.length > 0
+                      ? `Unsettled Total: Rs. ${getPendingBillsTotal(filteredPendingBills).toLocaleString()} • Shift close se pehle in sab ko settle karein`
+                      : 'All tables & takeaways settled — Zero pending bills!'}
+                  </Text>
+                </View>
+              </View>
+
+              {statusFilter !== 'pending' && (
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+                  <Text style={{ fontSize: 11.5, fontWeight: '800', color: '#9A3412' }}>
+                    {pendingPanelExpanded ? 'Hide' : 'Show'}
+                  </Text>
+                  <Ionicons
+                    name={pendingPanelExpanded ? 'chevron-up' : 'chevron-down'}
+                    size={16}
+                    color="#9A3412"
+                  />
+                </View>
+              )}
+            </TouchableOpacity>
+
+            {/* Panel Body */}
+            {(statusFilter === 'pending' || pendingPanelExpanded) && (
+              <View style={{ padding: 12, gap: 9 }}>
+                {filteredPendingBills.length === 0 ? (
+                  <View style={{ alignItems: 'center', paddingVertical: 24, gap: 6 }}>
+                    <Ionicons name="checkmark-done-circle" size={44} color="#10B981" />
+                    <Text style={{ fontSize: 15, fontWeight: '900', color: '#065F46' }}>
+                      Zero Pending Bills! • تمام بل کلیئر ہیں
+                    </Text>
+                    <Text style={{ fontSize: 12, color: '#64748B', textAlign: 'center' }}>
+                      Koi bhi unpaid table, running order, ya pending takeaway baqi nahi hai.
+                    </Text>
+                  </View>
+                ) : (
+                  filteredPendingBills.map((pb) => {
+                    const isBilled = pb.kind === 'billed_table' || pb.kind === 'unpaid_invoice';
+                    const isTakeaway = pb.kind === 'pending_takeaway';
+                    const badgeBg = pb.waiterCollected
+                      ? '#DBEAFE'
+                      : isBilled
+                        ? '#FEF3C7'
+                        : isTakeaway
+                          ? '#F3E8FF'
+                          : '#FEE2E2';
+                    const badgeColor = pb.waiterCollected
+                      ? '#1D4ED8'
+                      : isBilled
+                        ? '#92400E'
+                        : isTakeaway
+                          ? '#6B21A8'
+                          : '#B91C1C';
+                    const minsAgo = Math.max(0, Math.round((Date.now() - pb.openedAt) / 60000));
+                    const elapsedLabel =
+                      minsAgo < 60
+                        ? `${minsAgo}m ago`
+                        : `${Math.floor(minsAgo / 60)}h ${minsAgo % 60}m ago`;
+
+                    return (
+                      <View
+                        key={pb.id}
+                        style={{
+                          borderWidth: 1,
+                          borderColor: isBilled ? '#FDE68A' : '#E2E8F0',
+                          backgroundColor: isBilled ? '#FFFBEB' : '#F8FAFC',
+                          borderRadius: 12,
+                          padding: 12,
+                          flexDirection: isMobile ? 'column' : 'row',
+                          alignItems: isMobile ? 'stretch' : 'center',
+                          justifyContent: 'space-between',
+                          gap: 10,
+                        }}
+                      >
+                        <View style={{ flex: 1, gap: 4 }}>
+                          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                            <View
+                              style={{
+                                backgroundColor: badgeBg,
+                                paddingHorizontal: 7,
+                                paddingVertical: 2,
+                                borderRadius: 6,
+                              }}
+                            >
+                              <Text style={{ fontSize: 10, fontWeight: '900', color: badgeColor }}>
+                                {pb.statusLabel}
+                              </Text>
+                            </View>
+                            <Text style={{ fontSize: 14.5, fontWeight: '900', color: '#0F172A' }}>
+                              {pb.label}
+                            </Text>
+                            <View
+                              style={{
+                                backgroundColor: '#EFF6FF',
+                                borderWidth: 1,
+                                borderColor: '#BFDBFE',
+                                paddingHorizontal: 7,
+                                paddingVertical: 1.5,
+                                borderRadius: 6,
+                              }}
+                            >
+                              <Text style={{ fontSize: 10.5, fontWeight: '800', color: '#1E40AF' }}>
+                                {pb.floor}
+                              </Text>
+                            </View>
+                            <Text style={{ fontSize: 11.5, fontWeight: '700', color: '#64748B' }}>
+                              Ref: {pb.invoiceRef}
+                            </Text>
+                          </View>
+
+                          <Text style={{ fontSize: 12, color: '#334155', fontWeight: '600' }} numberOfLines={2}>
+                            {pb.itemsCount} item(s): {pb.itemsSummary}
+                          </Text>
+
+                          <Text style={{ fontSize: 11, color: '#64748B' }}>
+                            Server: <Text style={{ fontWeight: '800', color: '#334155' }}>{pb.server}</Text>
+                            {pb.customerName ? ` • Guest: ${pb.customerName}` : ''}
+                            {' • '}Open since {formatDateTime(pb.openedAt)} ({elapsedLabel})
+                          </Text>
+
+                          {pb.waiterCollected && (
+                            <Text style={{ fontSize: 11, fontWeight: '800', color: '#1D4ED8' }}>
+                              Waiter {pb.waiterCollectedBy} collected Rs. {Math.round(Number(pb.waiterCollectedAmount || pb.amount)).toLocaleString()} — Cashier handover pending
+                            </Text>
+                          )}
+                        </View>
+
+                        <View
+                          style={{
+                            flexDirection: isMobile ? 'row' : 'column',
+                            alignItems: isMobile ? 'center' : 'flex-end',
+                            justifyContent: 'space-between',
+                            gap: 8,
+                          }}
+                        >
+                          <View style={{ alignItems: isMobile ? 'flex-start' : 'flex-end' }}>
+                            <Text style={{ fontSize: 10, fontWeight: '800', color: '#9A3412' }}>PENDING AMOUNT</Text>
+                            <Text style={{ fontSize: 17, fontWeight: '900', color: '#C2410C' }}>
+                              Rs. {pb.amount.toLocaleString()}
+                            </Text>
+                          </View>
+                          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 7 }}>
+                            <TouchableOpacity
+                              onPress={() => setSelectedPendingBill(pb)}
+                              style={{
+                                flexDirection: 'row',
+                                alignItems: 'center',
+                                gap: 4,
+                                backgroundColor: '#FFFFFF',
+                                borderWidth: 1,
+                                borderColor: '#CBD5E1',
+                                paddingHorizontal: 10,
+                                paddingVertical: 7,
+                                borderRadius: 8,
+                              }}
+                              activeOpacity={0.8}
+                            >
+                              <Ionicons name="eye-outline" size={14} color="#334155" />
+                              <Text style={{ fontSize: 11.5, fontWeight: '800', color: '#334155' }}>Details</Text>
+                            </TouchableOpacity>
+                            <TouchableOpacity
+                              onPress={() =>
+                                router.push(
+                                  (pb.tableId
+                                    ? `${posBaseRoute}?tableId=${encodeURIComponent(pb.tableId)}`
+                                    : posBaseRoute) as any
+                                )
+                              }
+                              style={{
+                                flexDirection: 'row',
+                                alignItems: 'center',
+                                gap: 5,
+                                backgroundColor: '#52141C',
+                                paddingHorizontal: 12,
+                                paddingVertical: 7,
+                                borderRadius: 8,
+                              }}
+                              activeOpacity={0.85}
+                            >
+                              <Ionicons name="cash-outline" size={14} color="#F3D179" />
+                              <Text style={{ fontSize: 11.5, fontWeight: '900', color: '#F3D179' }}>
+                                Settle in POS
+                              </Text>
+                            </TouchableOpacity>
+                          </View>
+                        </View>
+                      </View>
+                    );
+                  })
+                )}
+              </View>
+            )}
+          </View>
+        )}
 
         {/* ADMIN / MASTER SHIFT-WISE DATA PANEL */}
         {isActualAdmin && shiftSummaries.length > 0 && (
@@ -1249,6 +1738,7 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
                 label="Invoice Status"
                 options={[
                   { label: 'All Statuses', value: 'all' },
+                  { label: `Pending Bills (${allPendingBills.length})`, value: 'pending' },
                   { label: 'Settled', value: 'settled' },
                   { label: 'Refunded', value: 'refunded' },
                   { label: 'Voided', value: 'voided' },
@@ -1557,8 +2047,8 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
           )}
         </View>
 
-        {/* Invoices List */}
-        {filteredInvoices.length === 0 ? (
+        {/* Invoices List (hidden when viewing ONLY Live Pending Bills above) */}
+        {statusFilter === 'pending' ? null : filteredInvoices.length === 0 ? (
           <View style={styles.emptyContainer}>
             <Ionicons name="receipt-outline" size={54} color="#C7C7CC" />
             <Text style={styles.emptyTitle}>No Invoices Found</Text>
@@ -3059,6 +3549,156 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
                     Save Invoice Changes
                   </Text>
                 </TouchableOpacity>
+              </View>
+            </View>
+          )}
+        </View>
+      </Modal>
+
+      {/* PENDING BILL QUICK DETAILS MODAL */}
+      <Modal
+        visible={Boolean(selectedPendingBill)}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setSelectedPendingBill(null)}
+      >
+        <View
+          style={{
+            flex: 1,
+            backgroundColor: 'rgba(15, 23, 42, 0.58)',
+            justifyContent: 'center',
+            alignItems: 'center',
+            padding: 16,
+          }}
+        >
+          {selectedPendingBill && (
+            <View
+              style={{
+                width: '100%',
+                maxWidth: 500,
+                maxHeight: '84%',
+                backgroundColor: '#FFFFFF',
+                borderRadius: 18,
+                overflow: 'hidden',
+                borderWidth: 1.5,
+                borderColor: '#FDBA74',
+              }}
+            >
+              <View
+                style={{
+                  backgroundColor: '#52141C',
+                  paddingHorizontal: 16,
+                  paddingVertical: 14,
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                }}
+              >
+                <View style={{ flex: 1 }}>
+                  <Text style={{ fontSize: 15.5, fontWeight: '900', color: '#F3D179' }}>
+                    {selectedPendingBill.label} • {selectedPendingBill.statusLabel}
+                  </Text>
+                  <Text style={{ fontSize: 11.5, color: '#E2E8F0', marginTop: 2 }}>
+                    {selectedPendingBill.floor} • Ref: {selectedPendingBill.invoiceRef} • Server: {selectedPendingBill.server}
+                  </Text>
+                </View>
+                <TouchableOpacity onPress={() => setSelectedPendingBill(null)} style={{ padding: 4 }}>
+                  <Ionicons name="close" size={22} color="#FFFFFF" />
+                </TouchableOpacity>
+              </View>
+
+              <ScrollView style={{ maxHeight: 340 }} contentContainerStyle={{ padding: 14, gap: 8 }}>
+                <Text style={{ fontSize: 11.5, fontWeight: '800', color: '#64748B' }}>
+                  OPENED: {formatDateTime(selectedPendingBill.openedAt)}
+                </Text>
+                {selectedPendingBill.items.length === 0 ? (
+                  <Text style={{ fontSize: 12.5, color: '#64748B', paddingVertical: 12 }}>
+                    No item breakdown attached yet. Open in POS to inspect or settle.
+                  </Text>
+                ) : (
+                  selectedPendingBill.items.map((it, idx) => (
+                    <View
+                      key={`${it.id}_${idx}`}
+                      style={{
+                        flexDirection: 'row',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        paddingVertical: 7,
+                        borderBottomWidth: 1,
+                        borderBottomColor: '#F1F5F9',
+                        gap: 8,
+                      }}
+                    >
+                      <View style={{ flex: 1 }}>
+                        <Text style={{ fontSize: 13, fontWeight: '800', color: '#0F172A' }}>
+                          {it.qty}x {it.name}
+                        </Text>
+                        {it.notes ? (
+                          <Text style={{ fontSize: 11, color: '#64748B' }}>Note: {it.notes}</Text>
+                        ) : null}
+                      </View>
+                      <Text style={{ fontSize: 13, fontWeight: '900', color: '#334155' }}>
+                        Rs. {Math.round(Number(it.price || 0) * Number(it.qty || 0)).toLocaleString()}
+                      </Text>
+                    </View>
+                  ))
+                )}
+              </ScrollView>
+
+              <View
+                style={{
+                  padding: 14,
+                  backgroundColor: '#FFF7ED',
+                  borderTopWidth: 1,
+                  borderTopColor: '#FED7AA',
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: 10,
+                }}
+              >
+                <View>
+                  <Text style={{ fontSize: 10.5, fontWeight: '800', color: '#9A3412' }}>TOTAL PENDING</Text>
+                  <Text style={{ fontSize: 18, fontWeight: '900', color: '#C2410C' }}>
+                    Rs. {selectedPendingBill.amount.toLocaleString()}
+                  </Text>
+                </View>
+                <View style={{ flexDirection: 'row', gap: 8 }}>
+                  <TouchableOpacity
+                    onPress={() => setSelectedPendingBill(null)}
+                    style={{
+                      paddingHorizontal: 14,
+                      paddingVertical: 9,
+                      borderRadius: 9,
+                      backgroundColor: '#FFFFFF',
+                      borderWidth: 1,
+                      borderColor: '#CBD5E1',
+                    }}
+                  >
+                    <Text style={{ fontSize: 12.5, fontWeight: '800', color: '#334155' }}>Close</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    onPress={() => {
+                      const targetUrl = selectedPendingBill.tableId
+                        ? `${posBaseRoute}?tableId=${encodeURIComponent(selectedPendingBill.tableId)}`
+                        : posBaseRoute;
+                      setSelectedPendingBill(null);
+                      router.push(targetUrl as any);
+                    }}
+                    style={{
+                      flexDirection: 'row',
+                      alignItems: 'center',
+                      gap: 5,
+                      paddingHorizontal: 14,
+                      paddingVertical: 9,
+                      borderRadius: 9,
+                      backgroundColor: '#52141C',
+                    }}
+                  >
+                    <Ionicons name="cash-outline" size={15} color="#F3D179" />
+                    <Text style={{ fontSize: 12.5, fontWeight: '900', color: '#F3D179' }}>Settle in POS</Text>
+                  </TouchableOpacity>
+                </View>
               </View>
             </View>
           )}

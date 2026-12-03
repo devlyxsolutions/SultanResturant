@@ -2227,7 +2227,138 @@ async function runTests() {
     assert.strictEqual((syncAfter41.categories || []).includes('Dips'), false, 'Foreign Dips category MUST NOT appear in serverState.categories');
     assert.strictEqual((syncAfter41.categories || []).includes('Pasta'), false, 'Foreign Pasta category MUST NOT appear in serverState.categories');
 
-    console.log('ALL 41 MULTI-FLOOR SYNC, DUAL-CASHIER SIMULTANEOUS KOT, SESSION PERSISTENCE, ANTI-LOOP, PAID-GUARD, ANTI-GHOST, SINGLE-PRINT, MENU-MERGE, DUPLICATE-REPRINT, MULTI-CASHIER-SHIFT, INVOICE-EDIT, OUTBOX-HEAL, ANTI-PINGPONG & FOREIGN-MENU-BLOCK TESTS PASSED!');
+    // =========================================================================
+    // TEST 42: Strict Shift No-Auto-Close, Pending Bills API & Start-New-Day Guard
+    // 1. An open shift MUST NEVER be silently closed without closedBy
+    // 2. A second open shift injected by an auto-closing rogue client MUST be blocked
+    // 3. GET /api/shift/pending-bills MUST report active occupied/billed tables
+    // 4. POST /api/admin/start-new-day MUST return 409 while pending bills or open shift exist
+    // 5. Explicit manual close WITH closedBy MUST cleanly close the shift
+    // =========================================================================
+    const ts42 = Date.now();
+    const shift42A = `SH-42A-${ts42}`;
+    const shift42B = `SH-42B-${ts42}`;
+    await fetch(`${baseUrl}/api/sync`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        senderId: 'CASHIER_42_OPEN',
+        packetId: 'pkt_42_open_a',
+        timestamp: ts42,
+        state: {
+          shifts: [{
+            id: shift42A,
+            shiftType: 'Evening',
+            registerId: 'Counter #1',
+            cashierId: 'st-emp-f16',
+            cashierName: 'Sharjeel',
+            openedAt: ts42,
+            openedBy: 'Sharjeel (Cashier)',
+            openingFloat: 10000,
+            status: 'open',
+            updatedAt: ts42,
+          }],
+          activeShiftId: shift42A,
+        },
+      }),
+    });
+
+    // Simulate an old/rogue client trying to auto-close shift42A (NO closedBy!) and open shift42B simultaneously
+    await fetch(`${baseUrl}/api/sync`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        senderId: 'ROGUE_AUTOCLOSE_42',
+        packetId: 'pkt_42_autoclose_attempt',
+        timestamp: ts42 + 1500,
+        state: {
+          shifts: [
+            {
+              id: shift42B,
+              shiftType: 'Night',
+              registerId: 'Counter #1',
+              cashierId: 'st-emp-f25',
+              cashierName: 'Tanveer',
+              openedAt: ts42 + 1500,
+              openedBy: 'Tanveer (Cashier)',
+              openingFloat: 5000,
+              status: 'open',
+              updatedAt: ts42 + 1500,
+            },
+            {
+              id: shift42A,
+              shiftType: 'Evening',
+              registerId: 'Counter #1',
+              cashierId: 'st-emp-f16',
+              cashierName: 'Sharjeel',
+              openedAt: ts42,
+              openedBy: 'Sharjeel (Cashier)',
+              openingFloat: 10000,
+              status: 'closed',
+              closedAt: ts42 + 1500,
+              updatedAt: ts42 + 1500,
+            },
+          ],
+          activeShiftId: shift42B,
+        },
+      }),
+    });
+
+    const syncAfterAutoClose42 = await (await fetch(`${baseUrl}/api/sync`)).json();
+    const sh42AAfterRogue = (syncAfterAutoClose42.shifts || []).find((s) => s && s.id === shift42A);
+    const sh42BAfterRogue = (syncAfterAutoClose42.shifts || []).find((s) => s && s.id === shift42B);
+    assert.strictEqual(sh42AAfterRogue?.status, 'open', 'Open shift MUST NEVER be auto-closed without explicit closedBy');
+    assert.strictEqual(Boolean(sh42BAfterRogue), false, 'New shift from an auto-closing packet MUST be rejected while previous shift stays open');
+
+    // Verify GET /api/shift/pending-bills detects live occupied table F-02 from Test 40
+    const pendingRes42 = await (await fetch(`${baseUrl}/api/shift/pending-bills`)).json();
+    assert.strictEqual(pendingRes42.success, true, 'GET /api/shift/pending-bills returns success: true');
+    assert.ok(pendingRes42.count >= 1, 'Pending bills API MUST detect live open table F-02');
+    assert.ok((pendingRes42.items || []).some((it) => it && it.tableId === tbl40Id), 'Pending bills API items MUST include occupied table F-02');
+
+    // Verify POST /api/admin/start-new-day refuses with HTTP 409 while pending bills exist
+    const newDayBlockedRes = await fetch(`${baseUrl}/api/admin/start-new-day`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ preserveAllInvoices: true }),
+    });
+    assert.strictEqual(newDayBlockedRes.status, 409, 'Start New Day MUST return 409 while pending bills exist');
+    const newDayBlockedBody = await newDayBlockedRes.json();
+    assert.strictEqual(newDayBlockedBody.error, 'PENDING_BILLS_EXIST', 'Start New Day 409 MUST report PENDING_BILLS_EXIST');
+
+    // Now verify EXPLICIT manual shift close WITH closedBy succeeds cleanly
+    await fetch(`${baseUrl}/api/sync`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        senderId: 'CASHIER_42_MANUAL_CLOSE',
+        packetId: 'pkt_42_manual_close',
+        timestamp: ts42 + 3000,
+        state: {
+          shifts: [{
+            id: shift42A,
+            shiftType: 'Evening',
+            registerId: 'Counter #1',
+            cashierId: 'st-emp-f16',
+            cashierName: 'Sharjeel',
+            openedAt: ts42,
+            openedBy: 'Sharjeel (Cashier)',
+            openingFloat: 10000,
+            status: 'closed',
+            closedAt: ts42 + 3000,
+            closedBy: 'Sharjeel (Cashier)',
+            actualCountedCash: 10000,
+            updatedAt: ts42 + 3000,
+          }],
+        },
+      }),
+    });
+    const syncAfterManualClose42 = await (await fetch(`${baseUrl}/api/sync`)).json();
+    const sh42AClosed = (syncAfterManualClose42.shifts || []).find((s) => s && s.id === shift42A);
+    assert.strictEqual(sh42AClosed?.status, 'closed', 'Explicit manual shift close with closedBy MUST close shift cleanly');
+    assert.strictEqual(sh42AClosed?.closedBy, 'Sharjeel (Cashier)', 'closedBy audit attribution MUST be preserved');
+
+    console.log('ALL 42 MULTI-FLOOR SYNC, DUAL-CASHIER SIMULTANEOUS KOT, SESSION PERSISTENCE, ANTI-LOOP, PAID-GUARD, ANTI-GHOST, SINGLE-PRINT, MENU-MERGE, DUPLICATE-REPRINT, MULTI-CASHIER-SHIFT, INVOICE-EDIT, OUTBOX-HEAL, ANTI-PINGPONG, FOREIGN-MENU-BLOCK & STRICT-SHIFT-PENDING-BILL TESTS PASSED!');
   } finally {
     try { if (wsKds) wsKds.close(); } catch (_) { }
     try { srvProc.kill('SIGKILL'); } catch (_) { }
