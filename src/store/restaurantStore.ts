@@ -1011,7 +1011,8 @@ export const LEGACY_DUMMY_NAMES = new Set([
 ]);
 export function isLegacyDummyDish(m: any): boolean {
   if (!m) return true;
-  if (m.id && LEGACY_DUMMY_IDS.has(m.id)) return true;
+  const id = String(m.id || '').trim().toLowerCase();
+  if (id && (LEGACY_DUMMY_IDS.has(id) || id.startsWith('kf-'))) return true;
   return false;
 }
 
@@ -5670,9 +5671,10 @@ export const useRestaurantStore = create<RestaurantState>()(
             } : {}),
             ...(remoteState.categories ? {
               categories: (() => {
-                const activeItems = remoteState.menuItems !== undefined
+                const activeItems = (remoteState.menuItems !== undefined
                   ? (Array.isArray(remoteState.menuItems) ? remoteState.menuItems : [])
-                  : (state.menuItems || []);
+                  : (state.menuItems || [])
+                ).filter((m: any) => !isLegacyDummyDish(m));
                 const usedCats = new Set(activeItems.map((m: any) => m?.category).filter(Boolean));
                 return Array.from(new Set(['All', ...Array.from(usedCats)]));
               })()

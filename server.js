@@ -2798,7 +2798,8 @@ const LEGACY_DUMMY_NAMES = new Set([
 ]);
 function isLegacyDummyDish(m) {
   if (!m) return true;
-  if (m.id && LEGACY_DUMMY_IDS.has(m.id)) return true;
+  const id = String(m.id || '').trim().toLowerCase();
+  if (id && (LEGACY_DUMMY_IDS.has(id) || id.startsWith('kf-'))) return true;
   return false;
 }
 
@@ -3044,10 +3045,16 @@ try {
     if (bestBak && mergeMissingOpsFromBackup(serverState, bestBak.state)) {
       console.log(`[Sultan Hub Recovery] Restored missing inventory/categories from backup: ${path.basename(bestBak.path)}`);
     }
+    let strippedForeignMenuCount = 0;
     if (!Array.isArray(serverState.menuItems) || serverState.menuItems.length === 0) {
       serverState.menuItems = INITIAL_STATE.menuItems;
     } else if (Array.isArray(serverState.menuItems)) {
+      const beforeCount = serverState.menuItems.length;
       serverState.menuItems = serverState.menuItems.filter(m => !isLegacyDummyDish(m));
+      strippedForeignMenuCount = beforeCount - serverState.menuItems.length;
+      if (strippedForeignMenuCount > 0) {
+        console.log(`[Sultan Hub] Stripped ${strippedForeignMenuCount} foreign/legacy dummy menu item(s) on boot.`);
+      }
       if (serverState.menuItems.length === 0) {
         serverState.menuItems = INITIAL_STATE.menuItems;
       }
@@ -3073,8 +3080,10 @@ try {
           repairedMenuCount++;
         }
       }
-      if (repairedMenuCount > 0) {
-        console.log(`[Sultan Hub] Repaired station/image tags on ${repairedMenuCount} menu items.`);
+      if (repairedMenuCount > 0 || strippedForeignMenuCount > 0) {
+        console.log(`[Sultan Hub] Saved cleaned menu (${serverState.menuItems.length} items, repaired=${repairedMenuCount}, stripped=${strippedForeignMenuCount}).`);
+        const usedCatsClean = new Set((serverState.menuItems || []).map(m => m.category).filter(Boolean));
+        serverState.categories = ['All', ...Array.from(usedCatsClean)];
         try {
           fs.writeFileSync(DATA_FILE, JSON.stringify(serverState, null, 2));
         } catch (_) { }
@@ -7040,7 +7049,7 @@ async function handleRequest(req, res) {
       const ua = String(req.headers['user-agent'] || '');
       const isAndroidClient = /android|okhttp|dalvik/i.test(ua);
       const clientWebVer = Number(url.searchParams.get('webVer') || '0');
-      const targetWebVer = 83;
+      const targetWebVer = 84;
       const targetApkVer = 47;
       const reportedApkVersion = !isAndroidClient && clientWebVer < targetWebVer ? targetWebVer : targetApkVer;
 

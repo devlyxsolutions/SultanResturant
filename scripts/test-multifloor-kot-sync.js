@@ -2199,7 +2199,35 @@ async function runTests() {
     const tblAfterAddon40 = (syncAfterAddon40.tables || []).find((t) => t && t.id === tbl40Id);
     assert.strictEqual(tblAfterAddon40.billTotal, 5028, 'Strictly newer ordersUpdatedAt MUST cleanly update table billTotal');
 
-    console.log('ALL 40 MULTI-FLOOR SYNC, DUAL-CASHIER SIMULTANEOUS KOT, SESSION PERSISTENCE, ANTI-LOOP, PAID-GUARD, ANTI-GHOST, SINGLE-PRINT, MENU-MERGE, DUPLICATE-REPRINT, MULTI-CASHIER-SHIFT, INVOICE-EDIT, OUTBOX-HEAL & ANTI-PINGPONG TESTS PASSED!');
+    // =========================================================================
+    // TEST 41: Foreign Kanaf (kf-*) Menu Item & Extra Category Rejection Guard
+    // A stale browser pushing kf-* items & foreign categories (e.g. Dips, Pasta,
+    // Kanaf Special Pizza) MUST be stripped cleanly so Sultan menu stays pure!
+    // =========================================================================
+    await fetch(`${baseUrl}/api/sync`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        senderId: 'STALE_KANAF_BROWSER_41',
+        packetId: 'pkt_41_kanaf_inject',
+        timestamp: Date.now(),
+        state: {
+          menuItems: [
+            { id: 'kf-pz-8', name: 'Kanaf Special Pizza', category: 'Pizza', price: 750, station: 'main' },
+            { id: 'kf-dp-4', name: 'Kanaf Special Dip', category: 'Dips', price: 80, station: 'main' },
+            { id: 'kf-ps-3', name: 'Kanaf Special Pasta', category: 'Pasta', price: 950, station: 'main' },
+          ],
+          categories: ['All', 'Pizza', 'Dips', 'Pasta'],
+        },
+      }),
+    });
+    const syncAfter41 = await (await fetch(`${baseUrl}/api/sync`)).json();
+    const kfRemains = (syncAfter41.menuItems || []).filter((m) => m && String(m.id || '').toLowerCase().startsWith('kf-'));
+    assert.strictEqual(kfRemains.length, 0, 'Foreign kf-* menu items MUST NEVER enter serverState.menuItems');
+    assert.strictEqual((syncAfter41.categories || []).includes('Dips'), false, 'Foreign Dips category MUST NOT appear in serverState.categories');
+    assert.strictEqual((syncAfter41.categories || []).includes('Pasta'), false, 'Foreign Pasta category MUST NOT appear in serverState.categories');
+
+    console.log('ALL 41 MULTI-FLOOR SYNC, DUAL-CASHIER SIMULTANEOUS KOT, SESSION PERSISTENCE, ANTI-LOOP, PAID-GUARD, ANTI-GHOST, SINGLE-PRINT, MENU-MERGE, DUPLICATE-REPRINT, MULTI-CASHIER-SHIFT, INVOICE-EDIT, OUTBOX-HEAL, ANTI-PINGPONG & FOREIGN-MENU-BLOCK TESTS PASSED!');
   } finally {
     try { if (wsKds) wsKds.close(); } catch (_) { }
     try { srvProc.kill('SIGKILL'); } catch (_) { }
