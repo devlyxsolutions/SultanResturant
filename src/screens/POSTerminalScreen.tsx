@@ -2303,7 +2303,8 @@ export default function POSTerminalScreen({
     setPendingOrdersModalVisible(false);
 
     if (autoOpenCheckout) {
-      if (!tw.hasKotSent && systemSettings.enableKdsModule !== false) {
+      const isPendingTakeawayBill = tw.status === 'billed' || tw.isBillPrinted === true;
+      if (!tw.hasKotSent && !isPendingTakeawayBill && systemSettings.enableKdsModule !== false) {
         setMobileTab('cart');
         setKotBlockedModal({
           actionLabel: 'Pay & Generate Bill',
@@ -2665,6 +2666,19 @@ export default function POSTerminalScreen({
       return true;
     }
     if (cart.length === 0) return true;
+    // If a Pending / Temporary Bill was already printed/saved (or order was restored onto a table without KOT),
+    // allow settling it cleanly WITHOUT forcing a duplicate KOT!
+    if (orderType === 'dine-in' && selectedTableId) {
+      const tbl = tables.find((t) => t && t.id === selectedTableId);
+      if (tbl && (tbl.status === 'billed' || (tbl.status === 'occupied' && Array.isArray(tbl.orders) && tbl.orders.length > 0 && computeTableBaseline(selectedTableId).tableTickets.length === 0))) {
+        return true;
+      }
+    } else if (orderType === 'takeaway' && activeTakeawayPendingId) {
+      const existingTw = activePendingTakeaways.find((p) => p && p.id === activeTakeawayPendingId);
+      if (existingTw && (existingTw.status === 'billed' || existingTw.isBillPrinted)) {
+        return true;
+      }
+    }
     const { addedKotItems, hasPriorSentOrder } = buildCartDeltas();
     if (!hasPriorSentOrder || addedKotItems.length > 0) {
       const unsentQty = addedKotItems.reduce((sum, x) => sum + (x.qty || 1), 0);
@@ -3121,7 +3135,7 @@ export default function POSTerminalScreen({
       showKdsToast('Please select the table first before printing Temporary / Pending Bill.');
       return;
     }
-    if (!ensureKotSentBeforeBilling('Pending / Temporary Bill')) return;
+    // Pending / Temporary Bill does NOT require KOT to be sent first (prints provisional bill only, zero KOT dispatched).
 
     let takeawayName = '';
     let takeawayId = activeTakeawayPendingId;

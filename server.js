@@ -2754,17 +2754,17 @@ const INITIAL_STATE = {
 };
 
 const LEGACY_DUMMY_TABLE_IDS = new Set([
-  '1','2','3','4','5',
-  't1791104164902','t1791106748755','t1791106748755_g02','t1791106748756','tGF04','tGF05','tGF06','t1791106748757','tGF08','tGF09','tGF10',
-  't1791106748758','tF102','tF103','tF104','t1791106748759','tF106','tF107','tF108','t1791106748760','tF110',
-  'tF201','tF202','tF203','t1791106748761','tF205','tF206','tF207','t1791106748762',
-  'tF301','tF302','tF303','t1791106748763','tF305','tF306',
-  'f1-t1','f1-t2','f1-c1','f1-c2','f1-m1','f1-m2','f1-m3','f1-m4',
-  'f2-t1','f2-c1','f2-m1','f3-t1','f3-c1','f3-m1',
-  'rt-1','rt-2','rt-3',
-  't1795334746673','t1795334778313','t1795334856073','t1795334998297',
-  't1795158237847','t1795159429043-2t7b6','t1795159429046-z2vez',
-  't-1795517837788-0-terq','t-1795517837788-1-tikf','t-1795517837788-2-caho','t-1795517837788-3-l21n','t-1795517837788-4-hhqq','t-1795517837788-5-myy6','t-1795517837788-6-19k3'
+  '1', '2', '3', '4', '5',
+  't1791104164902', 't1791106748755', 't1791106748755_g02', 't1791106748756', 'tGF04', 'tGF05', 'tGF06', 't1791106748757', 'tGF08', 'tGF09', 'tGF10',
+  't1791106748758', 'tF102', 'tF103', 'tF104', 't1791106748759', 'tF106', 'tF107', 'tF108', 't1791106748760', 'tF110',
+  'tF201', 'tF202', 'tF203', 't1791106748761', 'tF205', 'tF206', 'tF207', 't1791106748762',
+  'tF301', 'tF302', 'tF303', 't1791106748763', 'tF305', 'tF306',
+  'f1-t1', 'f1-t2', 'f1-c1', 'f1-c2', 'f1-m1', 'f1-m2', 'f1-m3', 'f1-m4',
+  'f2-t1', 'f2-c1', 'f2-m1', 'f3-t1', 'f3-c1', 'f3-m1',
+  'rt-1', 'rt-2', 'rt-3',
+  't1795334746673', 't1795334778313', 't1795334856073', 't1795334998297',
+  't1795158237847', 't1795159429043-2t7b6', 't1795159429046-z2vez',
+  't-1795517837788-0-terq', 't-1795517837788-1-tikf', 't-1795517837788-2-caho', 't-1795517837788-3-l21n', 't-1795517837788-4-hhqq', 't-1795517837788-5-myy6', 't-1795517837788-6-19k3'
 ]);
 const LEGACY_DUMMY_FLOOR_IDS = new Set(['fl-1f', 'fl-2f', 'fl-3f']);
 const LEGACY_DUMMY_FLOOR_NAMES = new Set(['1st floor', '2nd floor', '3rd floor']);
@@ -7059,7 +7059,7 @@ async function handleRequest(req, res) {
       const ua = String(req.headers['user-agent'] || '');
       const isAndroidClient = /android|okhttp|dalvik/i.test(ua);
       const clientWebVer = Number(url.searchParams.get('webVer') || '0');
-      const targetWebVer = 87;
+      const targetWebVer = 88;
       const targetApkVer = 47;
       const reportedApkVersion = !isAndroidClient && clientWebVer < targetWebVer ? targetWebVer : targetApkVer;
 
@@ -7635,7 +7635,7 @@ async function handleRequest(req, res) {
 
       if (!validStatuses.includes(status)) {
         res.writeHead(400, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ success: false, error: `Invalid status.Must be one of: ${ validStatuses.join(', ') } ` }));
+        res.end(JSON.stringify({ success: false, error: `Invalid status.Must be one of: ${validStatuses.join(', ')} ` }));
         return;
       }
 
@@ -7663,7 +7663,7 @@ async function handleRequest(req, res) {
       if (status === 'CONFIRMED') {
         if (!ticket) {
           ticket = {
-            id: `KOT - ${ (order.orderNumber || order.id).replace(/\D/g, '') || Math.floor(1000 + Math.random() * 9000) } `,
+            id: `KOT - ${(order.orderNumber || order.id).replace(/\D/g, '') || Math.floor(1000 + Math.random() * 9000)} `,
             orderId: order.id,
             orderNumber: order.orderNumber,
             tableId: order.tableId || 'DINE-IN-APP',
@@ -7755,14 +7755,14 @@ async function handleRequest(req, res) {
           actorRole: riderName || status === 'OUT_FOR_DELIVERY' || status === 'DELIVERED' ? 'Delivery' : 'Manager',
           page: '/admin/app-orders',
           module: 'ONLINE_DELIVERY',
-          action: `ONLINE_ORDER_${ status } `,
+          action: `ONLINE_ORDER_${status} `,
           actionType: status === 'CANCELLED' ? 'CANCEL' : 'STATUS_CHANGE',
           severity: status === 'CANCELLED' ? 'critical' : (status === 'DELIVERED' || status === 'SERVED' ? 'success' : 'info'),
           entityType: 'OnlineOrder',
           entityId: order.id,
           entityName: order.orderNumber,
           amount: Number(order.total || 0),
-          summary: `Order #${ order.orderNumber } (${ order.orderType }) marked ${ status }${ riderName ? ` • Rider: ${riderName}` : '' }${ assignedWaiter ? ` • Server: ${assignedWaiter}` : '' }${ managerNotes ? ` (${managerNotes})` : '' } `,
+          summary: `Order #${order.orderNumber} (${order.orderType}) marked ${status}${riderName ? ` • Rider: ${riderName}` : ''}${assignedWaiter ? ` • Server: ${assignedWaiter}` : ''}${managerNotes ? ` (${managerNotes})` : ''} `,
           details: { orderId: order.id, orderNumber: order.orderNumber, status, riderName, riderPhone, assignedWaiter, managerNotes },
         },
         { ip: clientIp }
@@ -7780,7 +7780,7 @@ async function handleRequest(req, res) {
       });
 
       res.writeHead(200, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ success: true, data: order, message: `Status updated to ${ status } ` }));
+      res.end(JSON.stringify({ success: true, data: order, message: `Status updated to ${status} ` }));
     } catch (e) {
       res.writeHead(400, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ success: false, error: e.message }));
@@ -7811,9 +7811,9 @@ async function handleRequest(req, res) {
       }
 
       const newReq = {
-        id: `sr - ${ Date.now() } -${ Math.floor(Math.random() * 1000) } `,
+        id: `sr - ${Date.now()} -${Math.floor(Math.random() * 1000)} `,
         tableId,
-        tableName: tableName || `Table ${ tableId } `,
+        tableName: tableName || `Table ${tableId} `,
         zone: zone || 'Dining Hall',
         type, // 'call_waiter' | 'bill' | 'water' | 'cleaning' | 'complaint'
         note: note || '',
