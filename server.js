@@ -3881,11 +3881,21 @@ function hasStationKotAlreadyQueuedOrPrinted(station, ticketOrId) {
 
 function touchPrintAgentHeartbeat(station) {
   if (connectedPrintAgents[station]) {
-    connectedPrintAgents[station].lastSeen = Date.now();
+    const now = Date.now();
+    connectedPrintAgents[station].lastSeen = now;
     if (!serverState.lastKnownPrintAgents || typeof serverState.lastKnownPrintAgents !== 'object') {
       serverState.lastKnownPrintAgents = {};
     }
-    serverState.lastKnownPrintAgents[station] = connectedPrintAgents[station];
+    const prev = serverState.lastKnownPrintAgents[station];
+    const metaChanged =
+      !prev ||
+      prev.pcName !== connectedPrintAgents[station].pcName ||
+      prev.activePrinter !== connectedPrintAgents[station].activePrinter ||
+      prev.ip !== connectedPrintAgents[station].ip ||
+      now - Number(prev.lastSeen || 0) >= 60000;
+    if (metaChanged) {
+      serverState.lastKnownPrintAgents[station] = { ...connectedPrintAgents[station] };
+    }
   }
 }
 
@@ -7049,7 +7059,7 @@ async function handleRequest(req, res) {
       const ua = String(req.headers['user-agent'] || '');
       const isAndroidClient = /android|okhttp|dalvik/i.test(ua);
       const clientWebVer = Number(url.searchParams.get('webVer') || '0');
-      const targetWebVer = 85;
+      const targetWebVer = 86;
       const targetApkVer = 47;
       const reportedApkVersion = !isAndroidClient && clientWebVer < targetWebVer ? targetWebVer : targetApkVer;
 
@@ -8387,7 +8397,7 @@ async function handleRequest(req, res) {
   }
 
   if (url.pathname === '/api/sync' && req.method === 'GET') {
-    const rawSyncJson = JSON.stringify(serverState);
+    const rawSyncJson = getCachedFullSyncJson();
     const acceptEnc = String(req.headers['accept-encoding'] || '');
     if (/\bgzip\b/i.test(acceptEnc)) {
       const gzBuf = getGzippedSyncPayload(rawSyncJson);
@@ -10329,12 +10339,23 @@ try {
   server80 = http.createServer(handleRequest);
 } catch (e) { }
 
+let syncRawCache = { key: '', raw: '' };
+function getCachedFullSyncJson() {
+  const cacheKey = `${Number(serverState.lastUpdated || 0)}:${lastStateFingerprint}:${(serverState.invoices || []).length}:${(serverState.tickets || []).length}`;
+  if (syncRawCache.key === cacheKey && syncRawCache.raw) {
+    return syncRawCache.raw;
+  }
+  const raw = JSON.stringify(serverState);
+  syncRawCache = { key: cacheKey, raw };
+  return raw;
+}
+
 let syncGzipCache = { raw: '', gzipped: null };
 function getGzippedSyncPayload(rawJson) {
   if (syncGzipCache.raw === rawJson && syncGzipCache.gzipped) {
     return syncGzipCache.gzipped;
   }
-  const gz = zlib.gzipSync(Buffer.from(rawJson, 'utf8'), { level: 3 });
+  const gz = zlib.gzipSync(Buffer.from(rawJson, 'utf8'), { level: 1 });
   syncGzipCache = { raw: rawJson, gzipped: gz };
   return gz;
 }
@@ -10342,11 +10363,12 @@ function getGzippedSyncPayload(rawJson) {
 const wss = new WebSocketServer({
   noServer: true,
   perMessageDeflate: {
-    zlibDeflateOptions: { level: 3 },
+    zlibDeflateOptions: { level: 1 },
     zlibInflateOptions: { chunkSize: 16 * 1024 },
     clientNoContextTakeover: true,
     serverNoContextTakeover: true,
-    threshold: 1024,
+    concurrencyLimit: 4,
+    threshold: 2048,
   },
 });
 
@@ -10362,9 +10384,102 @@ bindUpgrade(server);
 bindUpgrade(server5000);
 if (server80) bindUpgrade(server80);
 
+// Build lean SERVER_BROADCAST state: omits server-internal bloat (~240KB) and unchanged multi-MB ledgers
+// (invoices ~1.2MB, kitchenConsumption ~816KB, tickets ~640KB) — clients preserve omitted keys untouched!
+// Full state is always delivered on INIT_STATE (connect) and GET /api/sync.
+function buildLeanBroadcastState(st, opts = {}) {
+  const includeInvoices = opts.includeInvoices !== false;
+  const includeTickets = opts.includeTickets !== false;
+  const includeKitchenConsumption = opts.includeKitchenConsumption === true;
+  const out = {};
+  for (const k of Object.keys(st || {})) {
+    if (
+      k === 'printedKotDedupKeys' ||
+      k === 'settledTicketIds' ||
+      k === 'processedKotClientRequestIds' ||
+      k === 'remotePrintOutbox'
+    ) {
+      continue;
+    }
+    if (k === 'invoices' && !includeInvoices) continue;
+    if (k === 'tickets' && !includeTickets) continue;
+    if (k === 'kitchenConsumption' && !includeKitchenConsumption) continue;
+    if (k === 'kotSequenceState' && st.kotSequenceState && typeof st.kotSequenceState === 'object') {
+      out.kotSequenceState = {
+        shiftId: st.kotSequenceState.shiftId || null,
+        shiftStartedAt: st.kotSequenceState.shiftStartedAt || 0,
+        kitchenSeq: st.kotSequenceState.kitchenSeq || 0,
+        juiceSeq: st.kotSequenceState.juiceSeq || 0,
+      };
+      continue;
+    }
+    out[k] = st[k];
+  }
+  return out;
+}
+
+let coalescedBroadcastTimer = null;
+let coalescedBroadcastFlags = {
+  includeInvoices: false,
+  includeTickets: false,
+  includeKitchenConsumption: false,
+  senderId: 'SERVER',
+  excludeWs: null,
+  multipleSenders: false,
+};
+
+function scheduleCoalescedStateBroadcast(flags = {}) {
+  coalescedBroadcastFlags.includeInvoices = coalescedBroadcastFlags.includeInvoices || Boolean(flags.includeInvoices);
+  coalescedBroadcastFlags.includeTickets = coalescedBroadcastFlags.includeTickets || Boolean(flags.includeTickets);
+  coalescedBroadcastFlags.includeKitchenConsumption =
+    coalescedBroadcastFlags.includeKitchenConsumption || Boolean(flags.includeKitchenConsumption);
+  if (coalescedBroadcastTimer) {
+    if (coalescedBroadcastFlags.excludeWs !== (flags.excludeWs || null)) {
+      coalescedBroadcastFlags.multipleSenders = true;
+      coalescedBroadcastFlags.excludeWs = null;
+    }
+    coalescedBroadcastFlags.senderId = flags.senderId || coalescedBroadcastFlags.senderId;
+    return;
+  }
+  coalescedBroadcastFlags.senderId = flags.senderId || 'SERVER';
+  coalescedBroadcastFlags.excludeWs = flags.excludeWs || null;
+  coalescedBroadcastFlags.multipleSenders = false;
+
+  coalescedBroadcastTimer = setTimeout(() => {
+    const f = { ...coalescedBroadcastFlags };
+    coalescedBroadcastTimer = null;
+    coalescedBroadcastFlags = {
+      includeInvoices: false,
+      includeTickets: false,
+      includeKitchenConsumption: false,
+      senderId: 'SERVER',
+      excludeWs: null,
+      multipleSenders: false,
+    };
+    const leanState = buildLeanBroadcastState(serverState, {
+      includeInvoices: f.includeInvoices,
+      includeTickets: f.includeTickets,
+      includeKitchenConsumption: f.includeKitchenConsumption,
+    });
+    broadcastToClients(
+      {
+        type: 'SERVER_BROADCAST',
+        state: leanState,
+        senderId: f.senderId,
+        timestamp: serverState.lastUpdated || Date.now(),
+      },
+      f.multipleSenders ? null : f.excludeWs
+    );
+  }, 80);
+}
+
 function broadcastToClients(msgObj, excludeWs = null) {
-  const payload = JSON.stringify(msgObj);
   const isFullStateBroadcast = Boolean(msgObj && msgObj.type === 'SERVER_BROADCAST');
+  const wireMsg =
+    isFullStateBroadcast && msgObj.state === serverState
+      ? { ...msgObj, state: buildLeanBroadcastState(serverState, { includeInvoices: true, includeTickets: true, includeKitchenConsumption: false }) }
+      : msgObj;
+  const payload = JSON.stringify(wireMsg);
   for (const client of wss.clients) {
     if (client !== excludeWs && client.readyState === WebSocket.OPEN) {
       // Multi-floor Wi-Fi backpressure guard (Basement -> Rooftop):
@@ -10395,8 +10510,13 @@ let lastStateFingerprint = '';
 function computeStateFingerprint(st) {
   try {
     const raw = JSON.stringify({
-      tickets: st.tickets || [],
-      deletedTicketIds: st.deletedTicketIds || [],
+      tickets: (st.tickets || []).map((t) =>
+        t
+          ? `${t.id}:${t.status}:${t.isSettled ? 1 : 0}:${t.tableId || ''}:${Array.isArray(t.items) ? t.items.length : 0}:${t.itemsUpdatedAt || 0}:${t.stationStatuses?.main || ''}/${t.stationStatuses?.juice || ''}:${t.kotDelivery?.main?.status || ''}/${t.kotDelivery?.juice?.status || ''}`
+          : ''
+      ),
+      deletedTicketCount: Array.isArray(st.deletedTicketIds) ? st.deletedTicketIds.length : 0,
+      deletedTicketTail: Array.isArray(st.deletedTicketIds) ? st.deletedTicketIds.slice(-15) : [],
       deletedTableIds: st.deletedTableIds || [],
       deletedFloorIds: st.deletedFloorIds || [],
       floorsLen: Array.isArray(st.floors) ? st.floors.map(f => `${f.id}:${f.name}`).join(',') : '',
@@ -10851,12 +10971,22 @@ function applyStateUpdate(partialState, senderId, originWs = null, options = {})
     }
     return true;
   });
-  if (filteredIncomingDeleted.length > 0) {
+  const existingDeletedTicketSet = new Set(serverState.deletedTicketIds);
+  const newlyRelevantDeleted = filteredIncomingDeleted.filter((id) => {
+    if (!id || existingDeletedTicketSet.has(id)) return false;
+    // Prevent 400-element sliding-window ping-pong across devices holding different old tombstones:
+    // Only record an incoming deletedTicketId if it deletes a live ticket on server, is a fresh cancel (<2m), or list is below cap.
+    return serverTicketById.has(id) || explicitCancelledIds.has(id) || serverState.deletedTicketIds.length < 400;
+  });
+  if (newlyRelevantDeleted.length > 0) {
     serverState.deletedTicketIds = Array.from(
-      new Set([...serverState.deletedTicketIds, ...filteredIncomingDeleted])
-    ).slice(-400);
+      new Set([...serverState.deletedTicketIds, ...newlyRelevantDeleted])
+    ).slice(-1200);
   }
   const deletedSet = new Set(serverState.deletedTicketIds);
+  const prevInvoicesSig = `${(serverState.invoices || []).length}:${(serverState.invoices || []).reduce((m, i) => Math.max(m, Number(i?.updatedAt || 0)), 0)}:${(serverState.invoices || []).slice(0, 10).map((i) => `${i?.id}:${i?.status || ''}:${i?.total || 0}`).join(',')}`;
+  const prevTicketsSig = (serverState.tickets || []).map((t) => t ? `${t.id}:${t.status}:${t.isSettled ? 1 : 0}:${t.tableId || ''}:${(t.items || []).length}:${t.itemsUpdatedAt || 0}` : '').join('|');
+  const prevKcLen = Array.isArray(serverState.kitchenConsumption) ? serverState.kitchenConsumption.length : 0;
 
   // Merge printedKotDedupKeys from Master/peers so secondary servers NEVER re-queue KOTs already printed by Master!
   if (Array.isArray(partialState.printedKotDedupKeys) && partialState.printedKotDedupKeys.length > 0) {
@@ -12133,6 +12263,22 @@ function applyStateUpdate(partialState, senderId, originWs = null, options = {})
           } else if (!currAlert || (incAlert.time || 0) >= (currAlert.time || 0)) {
             serverState[key] = incAlert;
           }
+        } else if (key === 'lastFoodReadyAlert' || key === 'lastBillPaidAlert' || key === 'pendingFloorOrderAlert') {
+          // Strict monotonic guard: prevent multi-terminal alert ping-pong (cook_KOT-197 <-> null <-> cook_KOT-191)!
+          const incAlert = sanitized;
+          const currAlert = serverState[key];
+          const nowAlertTs = Date.now();
+          const currTs = Number(currAlert?.time || currAlert?.timestamp || 0);
+          const incTs = Number(incAlert?.time || incAlert?.timestamp || 0);
+          if (!incAlert) {
+            if (currAlert && currTs > 0 && nowAlertTs - currTs > 60000) {
+              serverState[key] = null;
+            }
+          } else if (incTs > currTs && nowAlertTs - incTs < 120000) {
+            serverState[key] = incAlert;
+          } else if (!currAlert && (!incTs || nowAlertTs - incTs < 120000)) {
+            serverState[key] = incAlert;
+          }
         } else if (key === 'kitchenConsumption' && Array.isArray(sanitized)) {
           // Union-merge kitchenConsumption by id so stale clients/peers never shrink/flip the ledger back and forth
           const currKc = Array.isArray(serverState.kitchenConsumption) ? serverState.kitchenConsumption : [];
@@ -12251,12 +12397,16 @@ function applyStateUpdate(partialState, senderId, originWs = null, options = {})
         timestamp: Date.now()
       });
     }
-    broadcastToClients({
-      type: 'SERVER_BROADCAST',
-      state: serverState,
+    const nextInvoicesSig = `${(serverState.invoices || []).length}:${(serverState.invoices || []).reduce((m, i) => Math.max(m, Number(i?.updatedAt || 0)), 0)}:${(serverState.invoices || []).slice(0, 10).map((i) => `${i?.id}:${i?.status || ''}:${i?.total || 0}`).join(',')}`;
+    const nextTicketsSig = (serverState.tickets || []).map((t) => t ? `${t.id}:${t.status}:${t.isSettled ? 1 : 0}:${t.tableId || ''}:${(t.items || []).length}:${t.itemsUpdatedAt || 0}` : '').join('|');
+    const nextKcLen = Array.isArray(serverState.kitchenConsumption) ? serverState.kitchenConsumption.length : 0;
+    scheduleCoalescedStateBroadcast({
+      includeInvoices: nextInvoicesSig !== prevInvoicesSig,
+      includeTickets: nextTicketsSig !== prevTicketsSig,
+      includeKitchenConsumption: nextKcLen !== prevKcLen,
       senderId: senderId || 'SERVER',
-      timestamp: serverState.lastUpdated
-    }, originWs);
+      excludeWs: originWs,
+    });
     if (!options?.skipPeerPush) {
       pushStateToLanPeers();
     }

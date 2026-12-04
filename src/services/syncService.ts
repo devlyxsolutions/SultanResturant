@@ -47,11 +47,11 @@ function isLanWebTerminal(): boolean {
 const IS_CLOUD_FIREBASE_DISABLED = IS_NATIVE_LOCAL_ONLY || isLanWebTerminal();
 
 function isNativeWaiterSession(): boolean {
-  if (!IS_NATIVE_LOCAL_ONLY) return false;
   try {
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     const { useAuthStore } = require('../store/authStore');
     const role = String(useAuthStore?.getState?.()?.user?.role || '').toLowerCase();
+    // Apply ultra-light ~25KB waiter sync payload on BOTH Native APKs AND Web Chrome Android Order Takers!
     return role === 'waiter' || role === 'order taker' || role === 'ordertaker';
   } catch {
     return false;

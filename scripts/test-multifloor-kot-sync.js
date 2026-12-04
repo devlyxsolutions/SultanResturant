@@ -2358,7 +2358,64 @@ async function runTests() {
     assert.strictEqual(sh42AClosed?.status, 'closed', 'Explicit manual shift close with closedBy MUST close shift cleanly');
     assert.strictEqual(sh42AClosed?.closedBy, 'Sharjeel (Cashier)', 'closedBy audit attribution MUST be preserved');
 
-    console.log('ALL 42 MULTI-FLOOR SYNC, DUAL-CASHIER SIMULTANEOUS KOT, SESSION PERSISTENCE, ANTI-LOOP, PAID-GUARD, ANTI-GHOST, SINGLE-PRINT, MENU-MERGE, DUPLICATE-REPRINT, MULTI-CASHIER-SHIFT, INVOICE-EDIT, OUTBOX-HEAL, ANTI-PINGPONG, FOREIGN-MENU-BLOCK & STRICT-SHIFT-PENDING-BILL TESTS PASSED!');
+    // =========================================================================
+    // TEST 43: Anti-Broadcast-Storm Protection (deletedTicketIds & Alert Ping-Pong)
+    // Stale devices sending different 400-element deletedTicketIds or flipping
+    // lastFoodReadyAlert (older alert / null) MUST NOT change server fingerprint
+    // or trigger infinite SERVER_BROADCAST storms!
+    // =========================================================================
+    const ts43 = Date.now();
+    // Push a fresh food ready alert first
+    await fetch(`${baseUrl}/api/sync`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        senderId: 'KDS_43_FRESH',
+        packetId: 'pkt_43_fresh_alert',
+        timestamp: ts43,
+        state: {
+          lastFoodReadyAlert: { id: 'cook_KOT-43_new', ticketId: 'KOT-43', time: ts43 },
+          deletedTicketIds: Array.from({ length: 420 }, (_, i) => `KOT-OLD-A-${i}`),
+        },
+      }),
+    });
+    const sync43Baseline = await (await fetch(`${baseUrl}/api/sync`)).json();
+    assert.strictEqual(sync43Baseline.lastFoodReadyAlert?.id, 'cook_KOT-43_new', 'Fresh lastFoodReadyAlert accepted');
+    const baseLastUpd43 = Number(sync43Baseline.lastUpdated || 0);
+
+    // Now simulate a stale device sending an OLDER alert + different ancient deletedTicketIds (not in active tickets!)
+    await new Promise((r) => setTimeout(r, 30));
+    await fetch(`${baseUrl}/api/sync`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        senderId: 'STALE_PINGPONG_43',
+        packetId: 'pkt_43_stale_pingpong',
+        timestamp: ts43 + 50,
+        state: {
+          lastFoodReadyAlert: { id: 'cook_KOT-43_stale_older', ticketId: 'KOT-42', time: ts43 - 60000 },
+          deletedTicketIds: Array.from({ length: 420 }, (_, i) => `KOT-OLD-B-${i}`),
+        },
+      }),
+    });
+    // Also simulate a second client sending lastFoodReadyAlert: null immediately (<60s old)
+    await fetch(`${baseUrl}/api/sync`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        senderId: 'DISMISS_PINGPONG_43',
+        packetId: 'pkt_43_null_pingpong',
+        timestamp: ts43 + 100,
+        state: {
+          lastFoodReadyAlert: null,
+        },
+      }),
+    });
+    const sync43After = await (await fetch(`${baseUrl}/api/sync`)).json();
+    assert.strictEqual(sync43After.lastFoodReadyAlert?.id, 'cook_KOT-43_new', 'Older/null lastFoodReadyAlert MUST NOT overwrite fresher alert (<60s)');
+    assert.strictEqual(Number(sync43After.lastUpdated || 0), baseLastUpd43, 'Irrelevant ancient deletedTicketIds + stale alerts MUST NOT mutate state or trigger broadcast storm');
+
+    console.log('ALL 43 MULTI-FLOOR SYNC, DUAL-CASHIER SIMULTANEOUS KOT, SESSION PERSISTENCE, ANTI-LOOP, PAID-GUARD, ANTI-GHOST, SINGLE-PRINT, MENU-MERGE, DUPLICATE-REPRINT, MULTI-CASHIER-SHIFT, INVOICE-EDIT, OUTBOX-HEAL, ANTI-PINGPONG, FOREIGN-MENU-BLOCK, STRICT-SHIFT-PENDING-BILL & ANTI-BROADCAST-STORM TESTS PASSED!');
   } finally {
     try { if (wsKds) wsKds.close(); } catch (_) { }
     try { srvProc.kill('SIGKILL'); } catch (_) { }
