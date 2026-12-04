@@ -2415,7 +2415,82 @@ async function runTests() {
     assert.strictEqual(sync43After.lastFoodReadyAlert?.id, 'cook_KOT-43_new', 'Older/null lastFoodReadyAlert MUST NOT overwrite fresher alert (<60s)');
     assert.strictEqual(Number(sync43After.lastUpdated || 0), baseLastUpd43, 'Irrelevant ancient deletedTicketIds + stale alerts MUST NOT mutate state or trigger broadcast storm');
 
-    console.log('ALL 43 MULTI-FLOOR SYNC, DUAL-CASHIER SIMULTANEOUS KOT, SESSION PERSISTENCE, ANTI-LOOP, PAID-GUARD, ANTI-GHOST, SINGLE-PRINT, MENU-MERGE, DUPLICATE-REPRINT, MULTI-CASHIER-SHIFT, INVOICE-EDIT, OUTBOX-HEAL, ANTI-PINGPONG, FOREIGN-MENU-BLOCK, STRICT-SHIFT-PENDING-BILL & ANTI-BROADCAST-STORM TESTS PASSED!');
+    // =========================================================================
+    // TEST 44: Stale 'billed' Echo Protection (F-04 / F-07 Move & Re-Sitting Bug)
+    // After a table is settled and a NEW guest is billed (INV-173), a stale terminal
+    // carrying an older 'billed' sitting (INV-132, older billedAt, lastMovedFrom: F-07)
+    // MUST NEVER clobber lastInvoiceId, billedAt, occupiedSince, or lastMovedFrom!
+    // =========================================================================
+    const ts44 = Date.now();
+    const tbl44Id = 't-f04-guard-44';
+    // Step 1: Table F-04 settled at ts44 - 60000, then NEW guest billed at ts44 as INV-173 (Rs. 4428)
+    await fetch(`${baseUrl}/api/sync`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        senderId: 'CASHIER_44_NEW_BILL',
+        packetId: 'pkt_44_new_bill',
+        timestamp: ts44,
+        state: {
+          tables: [{
+            id: tbl44Id,
+            name: 'F-04',
+            floor: 'Family Floor',
+            zone: 'Family Floor',
+            seats: 4,
+            status: 'billed',
+            isPaid: false,
+            lastInvoiceId: 'INV-173',
+            server: 'Qasim',
+            lastSettledAt: ts44 - 60000,
+            occupiedSince: ts44 - 30000,
+            billedAt: ts44,
+            ordersUpdatedAt: ts44,
+            billTotal: 4428,
+            orders: [{ id: 'it-44-new', name: 'Mutton Shanwari (Half)', price: 2299, qty: 1 }],
+          }],
+        },
+      }),
+    });
+    // Step 2: Stale terminal pushes older sitting (INV-132, billedAt ts44 - 300000, lastMovedFrom: F-07)
+    await fetch(`${baseUrl}/api/sync`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        senderId: 'STALE_44_OLD_SITTING',
+        packetId: 'pkt_44_stale_billed',
+        timestamp: ts44 + 500,
+        state: {
+          tables: [{
+            id: tbl44Id,
+            name: 'F-04',
+            floor: 'Family Floor',
+            zone: 'Family Floor',
+            seats: 4,
+            status: 'billed',
+            isPaid: false,
+            lastInvoiceId: 'INV-132',
+            server: 'Sharjeel (Cashier)',
+            lastSettledAt: ts44 - 600000,
+            occupiedSince: ts44 - 360000,
+            billedAt: ts44 - 300000,
+            ordersUpdatedAt: ts44 - 300000,
+            lastMovedFrom: 'F-07',
+            lastMovedAt: ts44 - 360000,
+            billTotal: 5656,
+            orders: [{ id: 'it-44-old', name: 'Chicken Masala Rice', price: 999, qty: 1 }],
+          }],
+        },
+      }),
+    });
+    const sync44After = await (await fetch(`${baseUrl}/api/sync`)).json();
+    const tbl44After = (sync44After.tables || []).find((t) => t && t.id === tbl44Id);
+    assert.strictEqual(tbl44After?.lastInvoiceId, 'INV-173', 'Stale billed echo MUST NOT overwrite newer lastInvoiceId INV-173 with old INV-132');
+    assert.strictEqual(tbl44After?.billedAt, ts44, 'Stale billed echo MUST NOT roll back newer billedAt');
+    assert.strictEqual(tbl44After?.billTotal, 4428, 'Stale billed echo MUST NOT alter current guest billTotal');
+    assert.strictEqual(tbl44After?.lastMovedFrom, undefined, 'Stale moved-from tag from old sitting MUST NOT resurrect on new guest');
+
+    console.log('ALL 44 MULTI-FLOOR SYNC, DUAL-CASHIER SIMULTANEOUS KOT, SESSION PERSISTENCE, ANTI-LOOP, PAID-GUARD, ANTI-GHOST, SINGLE-PRINT, MENU-MERGE, DUPLICATE-REPRINT, MULTI-CASHIER-SHIFT, INVOICE-EDIT, OUTBOX-HEAL, ANTI-PINGPONG, FOREIGN-MENU-BLOCK, STRICT-SHIFT-PENDING-BILL, ANTI-BROADCAST-STORM & STALE-BILLED-GUARD TESTS PASSED!');
   } finally {
     try { if (wsKds) wsKds.close(); } catch (_) { }
     try { srvProc.kill('SIGKILL'); } catch (_) { }

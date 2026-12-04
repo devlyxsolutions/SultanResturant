@@ -7059,7 +7059,7 @@ async function handleRequest(req, res) {
       const ua = String(req.headers['user-agent'] || '');
       const isAndroidClient = /android|okhttp|dalvik/i.test(ua);
       const clientWebVer = Number(url.searchParams.get('webVer') || '0');
-      const targetWebVer = 86;
+      const targetWebVer = 87;
       const targetApkVer = 47;
       const reportedApkVersion = !isAndroidClient && clientWebVer < targetWebVer ? targetWebVer : targetApkVer;
 
@@ -10935,12 +10935,35 @@ function applyStateUpdate(partialState, senderId, originWs = null, options = {})
         incSettledTs > currLatestActivityTs;
       if (newlyBilled || newlySettledByTimestamp) {
         const cutoff = incT.lastSettledAt || Date.now();
+        const nowRetire = Date.now();
+        const allKnownInvoices = [
+          ...(Array.isArray(partialState.invoices) ? partialState.invoices : []),
+          ...(Array.isArray(serverState.invoices) ? serverState.invoices : []),
+        ];
+        const allKnownCancels = [
+          ...(Array.isArray(partialState.cancelledOrderLogs) ? partialState.cancelledOrderLogs : []),
+          ...(Array.isArray(serverState.cancelledOrderLogs) ? serverState.cancelledOrderLogs : []),
+        ];
         for (let idx = 0; idx < (serverState.tickets || []).length; idx++) {
           const tk = serverState.tickets[idx];
           if (tk && !tk.isSettled && tk.tableId === incT.id && (!tk.timePlaced || tk.timePlaced <= cutoff + 2000)) {
             const incTk = incomingTicketMapForRetire.get(tk.id);
             if (incTk && incTk.tableId && incTk.tableId !== incT.id && (incTk.lastMovedAt || 0) > 0) {
               continue;
+            }
+            // Fresh-KOT Anti-Vanish Guard (prevents clock-skewed stale 'available' echoes from retiring a brand-new KOT like F-05 KOT-197!):
+            // If ticket is < 30s old, ONLY retire if backed by an actual invoice or cancel log for this table/ticket!
+            const tkAgeMs = nowRetire - Number(tk.timePlaced || 0);
+            if (!newlyBilled && tkAgeMs >= 0 && tkAgeMs < 30000) {
+              const hasBackingInvoice = allKnownInvoices.some(
+                (inv) => inv && inv.tableId === incT.id && Number(inv.timeSettled || inv.timePlaced || 0) >= Number(tk.timePlaced || 0) - 5000
+              );
+              const hasBackingCancel = allKnownCancels.some(
+                (c) => c && (c.ticketId === tk.id || c.tableId === incT.id) && Number(c.cancelledAt || 0) >= Number(tk.timePlaced || 0) - 5000
+              );
+              if (!hasBackingInvoice && !hasBackingCancel) {
+                continue;
+              }
             }
             autoSettledTicketIds.add(tk.id);
             serverState.tickets[idx] = archiveServerTicketForSettlement(tk, cutoff);
@@ -11533,27 +11556,55 @@ function applyStateUpdate(partialState, senderId, originWs = null, options = {})
               if (inc.status === 'available') {
                 // Only allow release if active tickets are cleared (handled in Case 2 above if tableTickets === 0)
               } else {
+                const incBilledAt = Number(inc.billedAt || 0);
+                const currBilledAt = Number(curr.billedAt || 0);
+                // Reject stale 'billed' metadata from an earlier sitting (e.g. old INV-132 / moved-from tag clobbering new INV-173!)
+                const isStaleOldSittingBilled =
+                  inc.status === 'billed' &&
+                  ((currReleaseTs > 0 && incBilledAt > 0 && incBilledAt <= currReleaseTs) ||
+                    (curr.status === 'billed' && currBilledAt > 0 && incBilledAt > 0 && incBilledAt < currBilledAt));
+                if (isStaleOldSittingBilled) {
+                  return curr;
+                }
+                const incIsFreshBilled =
+                  inc.status === 'billed' &&
+                  (curr.status !== 'billed' || incBilledAt >= currBilledAt || incOrdersAt > currOrdersAt);
                 const useIncomingOrders = incOrdersAt > currOrdersAt && Array.isArray(inc.orders);
                 const nextOrders = useIncomingOrders
                   ? inc.orders
-                  : (currOrdersAt === 0 && inc.status === 'billed' && Array.isArray(inc.orders) && inc.orders.length > (curr.orders?.length || 0)
+                  : (currOrdersAt === 0 && incIsFreshBilled && Array.isArray(inc.orders) && inc.orders.length > (curr.orders?.length || 0)
                     ? inc.orders
                     : (Array.isArray(curr.orders) && curr.orders.length > 0 ? curr.orders : (Array.isArray(inc.orders) ? inc.orders : [])));
                 const nextBill = useIncomingOrders && typeof inc.billTotal === 'number'
                   ? inc.billTotal
                   : (currOrdersAt > 0 && typeof curr.billTotal === 'number' && curr.billTotal > 0
                     ? curr.billTotal
-                    : (inc.status === 'billed' && typeof inc.billTotal === 'number' && inc.billTotal > 0
+                    : (incIsFreshBilled && typeof inc.billTotal === 'number' && inc.billTotal > 0
                       ? inc.billTotal
                       : (typeof curr.billTotal === 'number' && curr.billTotal > 0
                         ? curr.billTotal
                         : nextOrders.reduce((s, it) => s + ((it.price || 0) * (it.qty || 1)), 0))));
+                const nextBilledAt = Math.max(incBilledAt, currBilledAt) || Date.now();
+                const nextOccupiedSince =
+                  Math.max(
+                    Number(curr.occupiedSince || 0),
+                    incIsFreshBilled ? Number(inc.occupiedSince || 0) : 0,
+                    currReleaseTs > 0 ? currReleaseTs + 1 : 0
+                  ) || nextBilledAt;
+                const clearStaleMoveMeta =
+                  currReleaseTs > 0 &&
+                  Number((incIsFreshBilled ? inc.lastMovedAt : curr.lastMovedAt) || 0) <= currReleaseTs;
                 return {
                   ...curr,
-                  ...(inc.status === 'billed' ? inc : {}),
+                  ...(incIsFreshBilled ? inc : {}),
                   status: 'billed',
                   isPaid: false,
-                  billedAt: Number(inc.billedAt || curr.billedAt || Date.now()),
+                  billedAt: nextBilledAt,
+                  occupiedSince: nextOccupiedSince,
+                  lastInvoiceId: incIsFreshBilled
+                    ? (inc.lastInvoiceId || curr.lastInvoiceId)
+                    : (curr.lastInvoiceId || inc.lastInvoiceId),
+                  ...(clearStaleMoveMeta ? { lastMovedFrom: undefined, lastMoveNote: undefined, lastMovedBy: undefined } : {}),
                   orders: nextOrders,
                   billTotal: nextBill,
                   ordersUpdatedAt: Math.max(incOrdersAt, currOrdersAt) || Date.now(),
@@ -11620,13 +11671,15 @@ function applyStateUpdate(partialState, senderId, originWs = null, options = {})
               inc.status !== 'available' &&
               (incOccTs > currReleaseTs || tableTickets.length > 0 || (inc.status === 'reserved' && inc.reservationId))
             ) {
+              const incMoveIsFresh = Number(inc.lastMovedAt || 0) > currReleaseTs;
               return {
                 ...curr,
                 ...inc,
+                ...(!incMoveIsFresh ? { lastMovedFrom: undefined, lastMoveNote: undefined, lastMovedBy: undefined } : {}),
                 ...(monotonicLastSettledAt ? { lastSettledAt: monotonicLastSettledAt } : {}),
                 occupiedSince: inc.status === 'occupied'
                   ? Math.max(incOccTs, currReleaseTs + 1, Date.now())
-                  : inc.occupiedSince,
+                  : Math.max(Number(inc.occupiedSince || 0), currReleaseTs + 1),
               };
             }
 
