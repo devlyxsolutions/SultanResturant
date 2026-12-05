@@ -2631,7 +2631,28 @@ async function runTests() {
     assert.strictEqual(tk46After?.notes, 'Serve Starters First • Less Oil', 'Server ticket merge MUST preserve ticket.notes');
     assert.strictEqual(tk46After?.items?.[0]?.notes, 'takeaway • extra tartar', 'Server ticket merge MUST preserve item.notes');
 
-    console.log('ALL 46 MULTI-FLOOR SYNC, DUAL-CASHIER SIMULTANEOUS KOT, SESSION PERSISTENCE, ANTI-LOOP, PAID-GUARD, ANTI-GHOST, SINGLE-PRINT, MENU-MERGE, DUPLICATE-REPRINT, MULTI-CASHIER-SHIFT, INVOICE-EDIT, OUTBOX-HEAL, ANTI-PINGPONG, FOREIGN-MENU-BLOCK, STRICT-SHIFT-PENDING-BILL, ANTI-BROADCAST-STORM, STALE-BILLED-GUARD, KDS-NOTIF-TOGGLE & PRINT-NOTES TESTS PASSED!');
+    // =========================================================================
+    // TEST 47 (Server Health): Read-only /api/server/health & /server-health dashboard
+    // =========================================================================
+    const pre47Fp = (await (await fetch(`${baseUrl}/health`)).json()).fingerprint;
+    const h47Res = await fetch(`${baseUrl}/api/server/health`);
+    assert.strictEqual(h47Res.status, 200, '/api/server/health returns 200');
+    const h47 = await h47Res.json();
+    assert.ok(['HEALTHY', 'WARNING', 'CRITICAL'].includes(h47.status), 'Health status is valid enum');
+    assert.strictEqual(h47.server?.webVersion, 89, 'Health reports live webVersion 89');
+    assert.strictEqual(typeof h47.performance?.cpuPercent, 'number', 'Health reports numeric cpuPercent');
+    assert.strictEqual(typeof h47.performance?.ramRssMb, 'number', 'Health reports numeric ramRssMb');
+    assert.strictEqual(typeof h47.performance?.broadcastsPerMin, 'number', 'Health reports broadcastsPerMin');
+    assert.ok(h47.printers?.kitchen && h47.printers?.juice, 'Health includes kitchen & juice printer diagnostics');
+    assert.strictEqual(typeof h47.operations?.occupiedTables, 'number', 'Health reports occupiedTables');
+    const dashRes = await fetch(`${baseUrl}/server-health`);
+    assert.strictEqual(dashRes.status, 200, '/server-health HTML returns 200');
+    const dashHtml = await dashRes.text();
+    assert.ok(dashHtml.includes('Live Server Health Monitor') && dashHtml.includes('/api/server/health'), '/server-health serves complete standalone dashboard');
+    const post47Fp = (await (await fetch(`${baseUrl}/health`)).json()).fingerprint;
+    assert.strictEqual(post47Fp, pre47Fp, 'Health endpoints MUST be 100% read-only (zero state mutation)');
+
+    console.log('ALL 47 MULTI-FLOOR SYNC, DUAL-CASHIER SIMULTANEOUS KOT, SESSION PERSISTENCE, ANTI-LOOP, PAID-GUARD, ANTI-GHOST, SINGLE-PRINT, MENU-MERGE, DUPLICATE-REPRINT, MULTI-CASHIER-SHIFT, INVOICE-EDIT, OUTBOX-HEAL, ANTI-PINGPONG, FOREIGN-MENU-BLOCK, STRICT-SHIFT-PENDING-BILL, ANTI-BROADCAST-STORM, STALE-BILLED-GUARD, KDS-NOTIF-TOGGLE, PRINT-NOTES & SERVER-HEALTH TESTS PASSED!');
   } finally {
     try { if (wsKds) wsKds.close(); } catch (_) { }
     try { srvProc.kill('SIGKILL'); } catch (_) { }

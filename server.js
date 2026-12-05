@@ -4895,6 +4895,7 @@ async function runAsyncMirrorBackups() {
 }
 
 function persistState() {
+  serverHealthMetrics.lastPersistAt = Date.now();
   if (!primaryFlushTimer) {
     primaryFlushTimer = setTimeout(() => {
       primaryFlushTimer = null;
@@ -5282,6 +5283,496 @@ function readRequestBody(req) {
   });
 }
 
+// =========================================================================
+// READ-ONLY SERVER HEALTH TELEMETRY (Zero state mutation, ~0.1ms snapshot)
+// =========================================================================
+const SERVER_WEB_VERSION = 89;
+const serverHealthMetrics = {
+  startedAt: Date.now(),
+  lastCpuUsage: process.cpuUsage(),
+  lastCpuWallAt: Date.now(),
+  cpuPercent: 0,
+  eventLoopLagMs: 0,
+  maxEventLoopLagMs: 0,
+  lastPersistAt: Date.now(),
+  broadcastTimestamps: [],
+  syncPostTimestamps: [],
+  kotSendTimestamps: [],
+  totalKotsSinceStart: 0,
+  cachedBackupInfo: { checkedAt: 0, name: null, mtimeMs: 0 },
+  cachedDbSizeMb: { checkedAt: 0, mb: 0 },
+};
+
+function recordRollingMetric(arr, nowMs = Date.now()) {
+  arr.push(nowMs);
+  if (arr.length > 600) {
+    arr.splice(0, arr.length - 400);
+  }
+}
+
+function countLastMinute(arr, nowMs = Date.now()) {
+  const cutoff = nowMs - 60000;
+  let i = 0;
+  while (i < arr.length && arr[i] < cutoff) i++;
+  if (i > 0) arr.splice(0, i);
+  return arr.length;
+}
+
+// Lightweight 2s background sampler (unref'd so clean shutdown/tests never hang)
+let healthSamplerExpectedAt = Date.now() + 2000;
+const healthSamplerTimer = setInterval(() => {
+  const now = Date.now();
+  const lag = Math.max(0, now - healthSamplerExpectedAt);
+  healthSamplerExpectedAt = now + 2000;
+  serverHealthMetrics.eventLoopLagMs = lag;
+  if (lag > serverHealthMetrics.maxEventLoopLagMs) {
+    serverHealthMetrics.maxEventLoopLagMs = lag;
+  }
+  const wallDeltaMs = Math.max(1, now - serverHealthMetrics.lastCpuWallAt);
+  const cpuDelta = process.cpuUsage(serverHealthMetrics.lastCpuUsage);
+  serverHealthMetrics.lastCpuUsage = process.cpuUsage();
+  serverHealthMetrics.lastCpuWallAt = now;
+  const pct = ((cpuDelta.user + cpuDelta.system) / (wallDeltaMs * 1000)) * 100;
+  serverHealthMetrics.cpuPercent = Math.round(pct * 10) / 10;
+}, 2000);
+if (typeof healthSamplerTimer.unref === 'function') healthSamplerTimer.unref();
+
+function getStorageHealthCached(nowMs) {
+  if (nowMs - serverHealthMetrics.cachedDbSizeMb.checkedAt > 15000) {
+    try {
+      const st = fs.statSync(DATA_FILE);
+      serverHealthMetrics.cachedDbSizeMb = {
+        checkedAt: nowMs,
+        mb: Math.round((st.size / (1024 * 1024)) * 100) / 100,
+      };
+    } catch (_) {
+      serverHealthMetrics.cachedDbSizeMb = { checkedAt: nowMs, mb: 0 };
+    }
+  }
+  if (nowMs - serverHealthMetrics.cachedBackupInfo.checkedAt > 30000) {
+    let latestName = null;
+    let latestMtime = 0;
+    try {
+      const bDir = path.join(__dirname, 'backups');
+      if (fs.existsSync(bDir)) {
+        for (const f of fs.readdirSync(bDir)) {
+          if (!f.endsWith('.json')) continue;
+          const st = fs.statSync(path.join(bDir, f));
+          if (st.mtimeMs > latestMtime) {
+            latestMtime = st.mtimeMs;
+            latestName = f;
+          }
+        }
+      }
+    } catch (_) { }
+    serverHealthMetrics.cachedBackupInfo = { checkedAt: nowMs, name: latestName, mtimeMs: latestMtime };
+  }
+  return {
+    dbFileSizeMb: serverHealthMetrics.cachedDbSizeMb.mb,
+    lastPersistAgoSec: Math.max(0, Math.round((nowMs - serverHealthMetrics.lastPersistAt) / 1000)),
+    lastBackupName: serverHealthMetrics.cachedBackupInfo.name,
+    lastBackupAgoSec: serverHealthMetrics.cachedBackupInfo.mtimeMs > 0
+      ? Math.max(0, Math.round((nowMs - serverHealthMetrics.cachedBackupInfo.mtimeMs) / 1000))
+      : null,
+  };
+}
+
+function buildServerHealthSnapshot() {
+  const now = Date.now();
+  const mem = process.memoryUsage();
+  const ramRssMb = Math.round((mem.rss / (1024 * 1024)) * 10) / 10;
+  const heapUsedMb = Math.round((mem.heapUsed / (1024 * 1024)) * 10) / 10;
+  const heapTotalMb = Math.round((mem.heapTotal / (1024 * 1024)) * 10) / 10;
+  const osFreeMemMb = Math.round(os.freemem() / (1024 * 1024));
+  const osTotalMemMb = Math.round(os.totalmem() / (1024 * 1024));
+
+  const broadcastsPerMin = countLastMinute(serverHealthMetrics.broadcastTimestamps, now);
+  const syncPostsPerMin = countLastMinute(serverHealthMetrics.syncPostTimestamps, now);
+  const kotsPerMin = countLastMinute(serverHealthMetrics.kotSendTimestamps, now);
+
+  const tables = Array.isArray(serverState.tables) ? serverState.tables : [];
+  let occupiedTables = 0;
+  let billedTables = 0;
+  let availableTables = 0;
+  let openPendingAmount = 0;
+  for (const t of tables) {
+    if (!t) continue;
+    if (t.status === 'occupied') {
+      occupiedTables++;
+      openPendingAmount += Number(t.billTotal || 0);
+    } else if (t.status === 'billed') {
+      billedTables++;
+      openPendingAmount += Number(t.billTotal || 0);
+    } else {
+      availableTables++;
+    }
+  }
+
+  const tickets = Array.isArray(serverState.tickets) ? serverState.tickets : [];
+  const activeTickets = tickets.filter((tk) => tk && !tk.isSettled && tk.tableId !== 'SETTLED-HISTORY').length;
+  const shifts = Array.isArray(serverState.shifts) ? serverState.shifts : [];
+  const activeShift = shifts.find((s) => s && s.id === serverState.activeShiftId) || shifts.find((s) => s && s.status === 'open') || null;
+
+  const mkPrinter = (stKey) => {
+    const cfg = getStationPrinterConfig(stKey);
+    const ag = connectedPrintAgents[stKey] || {};
+    const online = cfg.mode === 'agent' ? isPrintAgentOnline(stKey) : cfg.mode !== 'disabled';
+    const pendingJobs = Array.isArray(remotePrintQueues[stKey]) ? remotePrintQueues[stKey].length : 0;
+    const lastSeenAgoSec = ag.lastSeen ? Math.max(0, Math.round((now - ag.lastSeen) / 1000)) : null;
+    return {
+      station: stKey,
+      mode: cfg.mode,
+      online,
+      pcName: ag.pcName || (cfg.mode === 'windows' ? os.hostname() : null),
+      ip: ag.ip ? String(ag.ip).replace(/^::ffff:/, '') : null,
+      activePrinter: ag.activePrinter || cfg.printerName || 'AUTO',
+      printEngine: ag.printEngine || cfg.mode,
+      pendingJobs,
+      lastSeenAgoSec,
+    };
+  };
+  const kitchen = mkPrinter('main');
+  const juice = mkPrinter('juice');
+
+  const rawSessions = Array.isArray(serverState.activeStaffSessions) ? serverState.activeStaffSessions : [];
+  const freshSessions = rawSessions
+    .filter((s) => s && (!s.lastActiveAt || now - Number(s.lastActiveAt) < 12 * 60 * 60 * 1000))
+    .slice(0, 40)
+    .map((s) => ({
+      name: s.staffName || s.username || 'Staff',
+      role: s.role || '-',
+      deviceName: s.deviceName || s.platform || 'Device',
+      ip: s.ip ? String(s.ip).replace(/^::ffff:/, '') : '-',
+      lastActiveAgoSec: s.lastActiveAt ? Math.max(0, Math.round((now - Number(s.lastActiveAt)) / 1000)) : null,
+    }));
+
+  const alerts = [];
+  let level = 'HEALTHY';
+  const elevate = (nextLvl, msg) => {
+    alerts.push({ level: nextLvl, message: msg });
+    if (nextLvl === 'CRITICAL') level = 'CRITICAL';
+    else if (nextLvl === 'WARNING' && level !== 'CRITICAL') level = 'WARNING';
+  };
+
+  if (serverHealthMetrics.cpuPercent >= 70) elevate('CRITICAL', `High Server CPU: ${serverHealthMetrics.cpuPercent}%`);
+  else if (serverHealthMetrics.cpuPercent >= 35) elevate('WARNING', `Elevated Server CPU: ${serverHealthMetrics.cpuPercent}%`);
+
+  if (serverHealthMetrics.eventLoopLagMs >= 250) elevate('CRITICAL', `Event-loop stall: ${serverHealthMetrics.eventLoopLagMs}ms`);
+  else if (serverHealthMetrics.eventLoopLagMs >= 80) elevate('WARNING', `Event-loop lag: ${serverHealthMetrics.eventLoopLagMs}ms`);
+
+  if (broadcastsPerMin >= 250) elevate('CRITICAL', `High sync broadcast storm: ${broadcastsPerMin}/min`);
+  else if (broadcastsPerMin >= 120) elevate('WARNING', `Elevated sync traffic: ${broadcastsPerMin}/min`);
+
+  if (ramRssMb >= 900) elevate('WARNING', `High Node.js RAM usage: ${ramRssMb} MB`);
+
+  if (kitchen.mode === 'agent' && !kitchen.online) elevate('WARNING', 'Kitchen Print Agent is OFFLINE');
+  if (juice.mode === 'agent' && !juice.online) elevate('WARNING', 'Juice Bar Print Agent is OFFLINE');
+
+  const totalPendingPrints = kitchen.pendingJobs + juice.pendingJobs;
+  if (totalPendingPrints >= 8) elevate('CRITICAL', `${totalPendingPrints} KOT print jobs queued/stuck`);
+  else if (totalPendingPrints >= 3) elevate('WARNING', `${totalPendingPrints} KOT print jobs waiting in queue`);
+
+  return {
+    status: level,
+    alerts,
+    timestamp: now,
+    server: {
+      webVersion: SERVER_WEB_VERSION,
+      instanceId: SERVER_INSTANCE_ID,
+      lanIp: getServerLanIp(),
+      hostname: os.hostname(),
+      nodeVersion: process.version,
+      pid: process.pid,
+      uptimeSec: Math.floor((now - serverHealthMetrics.startedAt) / 1000),
+      startedAt: serverHealthMetrics.startedAt,
+    },
+    performance: {
+      cpuPercent: serverHealthMetrics.cpuPercent,
+      ramRssMb,
+      heapUsedMb,
+      heapTotalMb,
+      osFreeMemMb,
+      osTotalMemMb,
+      eventLoopLagMs: serverHealthMetrics.eventLoopLagMs,
+      maxEventLoopLagMs: serverHealthMetrics.maxEventLoopLagMs,
+      broadcastsPerMin,
+      syncPostsPerMin,
+      kotsPerMin,
+      totalKotsSinceStart: serverHealthMetrics.totalKotsSinceStart,
+    },
+    printers: { kitchen, juice },
+    operations: {
+      activeShiftId: activeShift ? activeShift.id : (serverState.activeShiftId || null),
+      activeShiftStatus: activeShift ? activeShift.status : 'none',
+      activeShiftOpenedAt: activeShift ? (activeShift.openedAt || activeShift.startTime || null) : null,
+      occupiedTables,
+      billedTables,
+      availableTables,
+      totalTables: tables.length,
+      openPendingAmount: Math.round(openPendingAmount),
+      activeTickets,
+      totalTickets: tickets.length,
+      totalInvoices: Array.isArray(serverState.invoices) ? serverState.invoices.length : 0,
+      kdsNotificationsEnabled: isKdsNotificationsEnabled(),
+      kdsSoundAlertsEnabled: !(serverState.systemSettings && serverState.systemSettings.kdsSoundAlerts === false),
+      lastFoodReadyAlertActive: Boolean(serverState.lastFoodReadyAlert),
+    },
+    network: {
+      wsClients: wss ? wss.clients.size : 0,
+      lanPeers: discoveredLanPeers ? discoveredLanPeers.size : 0,
+      activeStaffSessionsCount: freshSessions.length,
+      activeStaffSessions: freshSessions,
+    },
+    storage: getStorageHealthCached(now),
+  };
+}
+
+function buildServerHealthDashboardHtml() {
+  return `<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Sultan POS — Live Server Health Monitor</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif;
+    background: #0F131A;
+    color: #E5E9F0;
+    padding: 16px;
+    line-height: 1.45;
+  }
+  .wrap { max-width: 1120px; margin: 0 auto; }
+  .header {
+    background: linear-gradient(135deg, #4A1018 0%, #6A1B27 65%, #3C0C13 100%);
+    border: 1px solid rgba(213, 169, 67, 0.45);
+    border-bottom: 3px solid #D5A943;
+    border-radius: 12px;
+    padding: 16px 20px;
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: center;
+    gap: 12px;
+    margin-bottom: 14px;
+  }
+  .brand { font-size: 11px; letter-spacing: 2px; text-transform: uppercase; color: #F1CF7A; font-weight: 700; }
+  .title { font-size: 21px; font-weight: 800; color: #FFF; margin-top: 2px; }
+  .sub { font-size: 12.5px; color: #E8D7DA; margin-top: 2px; }
+  .controls { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .pill {
+    display: inline-flex; align-items: center; gap: 7px;
+    padding: 7px 14px; border-radius: 999px; font-size: 12.5px; font-weight: 800; letter-spacing: 0.5px;
+  }
+  .pill-HEALTHY { background: #0E3B25; color: #6CE9A6; border: 1px solid #16A34A; }
+  .pill-WARNING { background: #422B08; color: #FDE047; border: 1px solid #D97706; }
+  .pill-CRITICAL { background: #451010; color: #FDA29B; border: 1px solid #DC2626; }
+  .dot { width: 9px; height: 9px; border-radius: 50%; background: currentColor; box-shadow: 0 0 8px currentColor; }
+  button {
+    background: rgba(255,255,255,0.1); color: #FFF; border: 1px solid rgba(255,255,255,0.22);
+    border-radius: 8px; padding: 7px 12px; font-size: 12px; font-weight: 700; cursor: pointer;
+  }
+  button:hover { background: rgba(255,255,255,0.18); }
+  .alerts { margin-bottom: 12px; display: none; flex-direction: column; gap: 6px; }
+  .alert-item {
+    padding: 9px 13px; border-radius: 8px; font-size: 13px; font-weight: 700;
+  }
+  .alert-WARNING { background: #3B2809; border-left: 4px solid #F59E0B; color: #FDE68A; }
+  .alert-CRITICAL { background: #3E1214; border-left: 4px solid #EF4444; color: #FECACA; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(175px, 1fr)); gap: 10px; margin-bottom: 14px; }
+  .card {
+    background: #171D27; border: 1px solid #263042; border-radius: 10px; padding: 13px 15px;
+  }
+  .card .lbl { font-size: 11px; text-transform: uppercase; letter-spacing: 0.7px; color: #94A3B8; font-weight: 700; }
+  .card .val { font-size: 23px; font-weight: 800; color: #F8FAFC; margin: 4px 0 2px; font-variant-numeric: tabular-nums; }
+  .card .meta { font-size: 11.5px; color: #94A3B8; }
+  .ok { color: #4ADE80 !important; }
+  .warn { color: #FBBF24 !important; }
+  .bad { color: #F87171 !important; }
+  .two-col { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 12px; margin-bottom: 14px; }
+  .panel { background: #171D27; border: 1px solid #263042; border-radius: 10px; padding: 14px 16px; }
+  .panel h2 { font-size: 13.5px; font-weight: 800; color: #F1CF7A; text-transform: uppercase; letter-spacing: 0.8px; margin-bottom: 10px; border-bottom: 1px solid #263042; padding-bottom: 6px; }
+  .row { display: flex; justify-content: space-between; align-items: center; padding: 6px 0; border-bottom: 1px solid #1F2735; font-size: 12.8px; gap: 8px; }
+  .row:last-child { border-bottom: none; }
+  .k { color: #94A3B8; }
+  .v { font-weight: 700; color: #F1F5F9; text-align: right; }
+  .tag { display: inline-block; padding: 2px 8px; border-radius: 6px; font-size: 11px; font-weight: 800; }
+  .tag-on { background: #0E3B25; color: #6CE9A6; }
+  .tag-off { background: #451010; color: #FDA29B; }
+  .tag-muted { background: #263042; color: #CBD5E1; }
+  table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+  th { text-align: left; color: #94A3B8; font-size: 11px; text-transform: uppercase; padding: 6px 8px; border-bottom: 1px solid #2B364A; }
+  td { padding: 6px 8px; border-bottom: 1px solid #1F2735; color: #E2E8F0; }
+  .foot { text-align: center; font-size: 11.5px; color: #64748B; margin-top: 12px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="header">
+    <div>
+      <div class="brand">Sultan Restaurant POS &bull; Read-Only Diagnostics</div>
+      <div class="title">Live Server Health Monitor</div>
+      <div class="sub" id="subMeta">Connecting to local hub...</div>
+    </div>
+    <div class="controls">
+      <span id="statusPill" class="pill pill-HEALTHY"><span class="dot"></span><span id="statusTxt">LOADING</span></span>
+      <button id="btnRefresh" onclick="loadHealth()">Refresh Now</button>
+      <button id="btnPause" onclick="togglePause()">Pause (5s)</button>
+    </div>
+  </div>
+
+  <div id="alertsBox" class="alerts"></div>
+
+  <div class="grid">
+    <div class="card"><div class="lbl">Server CPU</div><div class="val" id="kCpu">-</div><div class="meta" id="kLag">Event-loop lag: -</div></div>
+    <div class="card"><div class="lbl">Node.js RAM</div><div class="val" id="kRam">-</div><div class="meta" id="kOsMem">System free: -</div></div>
+    <div class="card"><div class="lbl">Sync Traffic</div><div class="val" id="kSync">-</div><div class="meta" id="kKotRate">KOTs/min: -</div></div>
+    <div class="card"><div class="lbl">Connected Devices</div><div class="val" id="kClients">-</div><div class="meta" id="kSessions">Active staff: -</div></div>
+    <div class="card"><div class="lbl">Open / Pending Tables</div><div class="val" id="kTables">-</div><div class="meta" id="kPendingAmt">Pending total: -</div></div>
+    <div class="card"><div class="lbl">Server Uptime</div><div class="val" id="kUptime">-</div><div class="meta" id="kVer">Web version: -</div></div>
+  </div>
+
+  <div class="two-col">
+    <div class="panel">
+      <h2>Station Print Agents (KOT Printers)</h2>
+      <div id="printersBody">Loading...</div>
+    </div>
+    <div class="panel">
+      <h2>Operations, KDS &amp; Database Storage</h2>
+      <div id="opsBody">Loading...</div>
+    </div>
+  </div>
+
+  <div class="panel">
+    <h2>Active Staff Sessions</h2>
+    <div style="overflow-x:auto">
+      <table>
+        <thead><tr><th>Staff</th><th>Role</th><th>Device</th><th>IP Address</th><th>Last Active</th></tr></thead>
+        <tbody id="sessionsBody"><tr><td colspan="5" style="color:#94A3B8">Loading...</td></tr></tbody>
+      </table>
+    </div>
+  </div>
+
+  <div class="foot" id="footTxt">Zero-Impact Read-Only Monitor &bull; Auto-pauses when tab is hidden</div>
+</div>
+<script>
+  let paused = false;
+  function fmtUptime(s) {
+    const d = Math.floor(s / 86400), h = Math.floor((s % 86400) / 3600), m = Math.floor((s % 3600) / 60), sec = s % 60;
+    if (d > 0) return d + 'd ' + h + 'h ' + m + 'm';
+    if (h > 0) return h + 'h ' + m + 'm';
+    if (m > 0) return m + 'm ' + sec + 's';
+    return sec + 's';
+  }
+  function fmtAgo(s) {
+    if (s == null) return '-';
+    if (s < 60) return s + 's ago';
+    if (s < 3600) return Math.floor(s / 60) + 'm ago';
+    return Math.floor(s / 3600) + 'h ' + Math.floor((s % 3600) / 60) + 'm ago';
+  }
+  function esc(v) {
+    return String(v == null ? '-' : v).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+  }
+  function setClass(el, cls) {
+    el.classList.remove('ok','warn','bad');
+    if (cls) el.classList.add(cls);
+  }
+  async function loadHealth() {
+    try {
+      const t0 = performance.now();
+      const res = await fetch('/api/server/health?t=' + Date.now(), { cache: 'no-store' });
+      const data = await res.json();
+      const rtt = Math.round(performance.now() - t0);
+
+      const pill = document.getElementById('statusPill');
+      pill.className = 'pill pill-' + data.status;
+      document.getElementById('statusTxt').textContent = data.status;
+      document.getElementById('subMeta').textContent =
+        'Host: ' + data.server.hostname + ' (' + data.server.lanIp + ':5050) • Node ' + data.server.nodeVersion + ' • PID ' + data.server.pid + ' • RTT ' + rtt + 'ms';
+
+      const alertsBox = document.getElementById('alertsBox');
+      if (data.alerts && data.alerts.length) {
+        alertsBox.style.display = 'flex';
+        alertsBox.innerHTML = data.alerts.map(a => '<div class="alert-item alert-' + esc(a.level) + '">[' + esc(a.level) + '] ' + esc(a.message) + '</div>').join('');
+      } else {
+        alertsBox.style.display = 'none';
+        alertsBox.innerHTML = '';
+      }
+
+      const cpuEl = document.getElementById('kCpu');
+      cpuEl.textContent = data.performance.cpuPercent.toFixed(1) + '%';
+      setClass(cpuEl, data.performance.cpuPercent >= 70 ? 'bad' : data.performance.cpuPercent >= 35 ? 'warn' : 'ok');
+      document.getElementById('kLag').textContent = 'Loop lag: ' + data.performance.eventLoopLagMs + 'ms (max ' + data.performance.maxEventLoopLagMs + 'ms)';
+
+      const ramEl = document.getElementById('kRam');
+      ramEl.textContent = data.performance.ramRssMb + ' MB';
+      setClass(ramEl, data.performance.ramRssMb >= 900 ? 'warn' : 'ok');
+      document.getElementById('kOsMem').textContent = 'Heap ' + data.performance.heapUsedMb + ' MB • Free OS ' + data.performance.osFreeMemMb + ' MB';
+
+      const syncEl = document.getElementById('kSync');
+      syncEl.textContent = data.performance.broadcastsPerMin + '/m';
+      setClass(syncEl, data.performance.broadcastsPerMin >= 250 ? 'bad' : data.performance.broadcastsPerMin >= 120 ? 'warn' : 'ok');
+      document.getElementById('kKotRate').textContent = 'POSTs: ' + data.performance.syncPostsPerMin + '/m • KOTs: ' + data.performance.kotsPerMin + '/m';
+
+      document.getElementById('kClients').textContent = data.network.wsClients;
+      document.getElementById('kSessions').textContent = 'Staff sessions: ' + data.network.activeStaffSessionsCount + ' • LAN peers: ' + data.network.lanPeers;
+
+      document.getElementById('kTables').textContent = (data.operations.occupiedTables + data.operations.billedTables) + ' / ' + data.operations.totalTables;
+      document.getElementById('kPendingAmt').textContent =
+        data.operations.occupiedTables + ' occ • ' + data.operations.billedTables + ' billed • Rs. ' + Number(data.operations.openPendingAmount || 0).toLocaleString();
+
+      document.getElementById('kUptime').textContent = fmtUptime(data.server.uptimeSec);
+      document.getElementById('kVer').textContent = 'POS Web v' + data.server.webVersion + ' • Active KOTs: ' + data.operations.activeTickets;
+
+      const mkP = (label, p) => {
+        const badge = p.online ? '<span class="tag tag-on">ONLINE</span>' : '<span class="tag tag-off">OFFLINE</span>';
+        const qCls = p.pendingJobs > 0 ? 'warn' : 'ok';
+        return '<div class="row"><span class="k"><b>' + label + '</b> (' + esc(p.pcName || p.mode) + ')</span><span class="v">' + badge + '</span></div>' +
+               '<div class="row"><span class="k">Printer / IP</span><span class="v">' + esc(p.activePrinter) + (p.ip ? ' &bull; ' + esc(p.ip) : '') + '</span></div>' +
+               '<div class="row"><span class="k">Queued KOT Jobs / Heartbeat</span><span class="v"><span class="' + qCls + '">' + p.pendingJobs + ' pending</span> &bull; ' + fmtAgo(p.lastSeenAgoSec) + '</span></div>';
+      };
+      document.getElementById('printersBody').innerHTML = mkP('Kitchen Printer', data.printers.kitchen) + mkP('Juice Bar Printer', data.printers.juice);
+
+      const kdsTag = data.operations.kdsNotificationsEnabled
+        ? '<span class="tag tag-on">ON</span>'
+        : '<span class="tag tag-muted">OFF (LOCKED)</span>';
+      document.getElementById('opsBody').innerHTML =
+        '<div class="row"><span class="k">Active Shift</span><span class="v">' + esc(data.operations.activeShiftId || 'None') + ' (' + esc(data.operations.activeShiftStatus) + ')</span></div>' +
+        '<div class="row"><span class="k">Total Invoices / Tickets in DB</span><span class="v">' + data.operations.totalInvoices + ' invoices &bull; ' + data.operations.totalTickets + ' tickets</span></div>' +
+        '<div class="row"><span class="k">KDS Ready / Cooking Notifications</span><span class="v">' + kdsTag + '</span></div>' +
+        '<div class="row"><span class="k">Database File Size</span><span class="v">' + data.storage.dbFileSizeMb + ' MB (saved ' + fmtAgo(data.storage.lastPersistAgoSec) + ')</span></div>' +
+        '<div class="row"><span class="k">Latest Backup</span><span class="v">' + (data.storage.lastBackupName ? esc(data.storage.lastBackupName) + ' (' + fmtAgo(data.storage.lastBackupAgoSec) + ')' : 'None') + '</span></div>';
+
+      const sessBody = document.getElementById('sessionsBody');
+      const list = data.network.activeStaffSessions || [];
+      if (!list.length) {
+        sessBody.innerHTML = '<tr><td colspan="5" style="color:#94A3B8">No active staff sessions recorded</td></tr>';
+      } else {
+        sessBody.innerHTML = list.map(s =>
+          '<tr><td><b>' + esc(s.name) + '</b></td><td>' + esc(s.role) + '</td><td>' + esc(s.deviceName) + '</td><td>' + esc(s.ip) + '</td><td>' + fmtAgo(s.lastActiveAgoSec) + '</td></tr>'
+        ).join('');
+      }
+      document.getElementById('footTxt').textContent = 'Last checked: ' + new Date(data.timestamp).toLocaleTimeString() + ' • Read-Only Zero-Impact Monitor';
+    } catch (e) {
+      const pill = document.getElementById('statusPill');
+      pill.className = 'pill pill-CRITICAL';
+      document.getElementById('statusTxt').textContent = 'UNREACHABLE';
+      document.getElementById('subMeta').textContent = 'Error contacting server: ' + (e && e.message ? e.message : e);
+    }
+  }
+  function togglePause() {
+    paused = !paused;
+    document.getElementById('btnPause').textContent = paused ? 'Resume (5s)' : 'Pause (5s)';
+  }
+  loadHealth();
+  setInterval(() => { if (!paused && !document.hidden) loadHealth(); }, 5000);
+</script>
+</body>
+</html>`;
+}
+
+
 // Central Request Handler
 async function handleRequest(req, res) {
   const clientIp = req.socket.remoteAddress || 'unknown';
@@ -5327,6 +5818,25 @@ async function handleRequest(req, res) {
       registeredAppUsers: (serverState.appUsers || []).length,
       timestamp: Date.now()
     }));
+    return;
+  }
+
+  // 1b. Read-Only Detailed Server Health JSON API & Live Dashboard Page (/server-health)
+  if (url.pathname === '/api/server/health' && req.method === 'GET') {
+    res.writeHead(200, {
+      'Content-Type': 'application/json',
+      'Cache-Control': 'no-cache, no-store, must-revalidate',
+    });
+    res.end(JSON.stringify(buildServerHealthSnapshot()));
+    return;
+  }
+
+  if ((url.pathname === '/server-health' || url.pathname === '/server-health/') && req.method === 'GET') {
+    res.writeHead(200, {
+      'Content-Type': 'text/html; charset=utf-8',
+      'Cache-Control': 'no-cache, no-store, must-revalidate',
+    });
+    res.end(buildServerHealthDashboardHtml());
     return;
   }
 
@@ -8435,6 +8945,7 @@ async function handleRequest(req, res) {
   }
 
   if (url.pathname === '/api/sync' && req.method === 'POST') {
+    recordRollingMetric(serverHealthMetrics.syncPostTimestamps);
     try {
       const data = await readRequestBody(req);
       const clientIp = req.socket?.remoteAddress || 'unknown';
@@ -8493,6 +9004,8 @@ async function handleRequest(req, res) {
 
   // Atomic, Idempotent, Non-Blocking POS KOT Dispatch with Station Isolation & Delivery ACK Tracking
   if (url.pathname === '/api/pos/send-kot' && req.method === 'POST') {
+    recordRollingMetric(serverHealthMetrics.kotSendTimestamps);
+    serverHealthMetrics.totalKotsSinceStart++;
     try {
       const body = await readRequestBody(req);
       const clientRequestId = body?.clientRequestId ? String(body.clientRequestId).trim() : '';
@@ -10492,6 +11005,7 @@ function scheduleCoalescedStateBroadcast(flags = {}) {
 }
 
 function broadcastToClients(msgObj, excludeWs = null) {
+  recordRollingMetric(serverHealthMetrics.broadcastTimestamps);
   const isFullStateBroadcast = Boolean(msgObj && msgObj.type === 'SERVER_BROADCAST');
   const wireMsg =
     isFullStateBroadcast && msgObj.state === serverState
