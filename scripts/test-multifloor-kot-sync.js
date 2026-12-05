@@ -2880,7 +2880,26 @@ async function runTests() {
     assert.strictEqual(idx51, 0, `Newest remote Rooftop invoice MUST be at index 0 (not appended after 350 old bills! got idx=${idx51})`);
     assert.ok((sync51.invoices || []).slice(0, 350).some((i) => i && i.id === 'INV-ROOFTOP-51-NEWEST'), 'Top 350 cloud slice MUST include newest synced Rooftop invoice');
 
-    console.log('ALL 51 MULTI-FLOOR SYNC, DUAL-CASHIER SIMULTANEOUS KOT, SESSION PERSISTENCE, ANTI-LOOP, PAID-GUARD, ANTI-GHOST, SINGLE-PRINT, MENU-MERGE, DUPLICATE-REPRINT, MULTI-CASHIER-SHIFT, INVOICE-EDIT, OUTBOX-HEAL, ANTI-PINGPONG, FOREIGN-MENU-BLOCK, STRICT-SHIFT-PENDING-BILL, ANTI-BROADCAST-STORM, STALE-BILLED-GUARD, KDS-NOTIF-TOGGLE, PRINT-NOTES, SERVER-HEALTH, ADDON-DELTA-KOT, NO-UNPAID-ON-KOT, CASHIER-PRINTED-ACK & FIREBASE-INVOICE-SORT TESTS PASSED!');
+    // =========================================================================
+    // TEST 52 (Anti-Stale-Cloud-Overwrite & Anti-Archive-Echo Permanent Guard):
+    // 1) restaurantStore.ts syncFromServer MUST NOT echo archived local invoices older than the
+    //    350-invoice cloud window back to Firestore, and MUST sort merged invoices newest-first.
+    // 2) syncService.ts Firestore client push MUST sort invoices newest-first before .slice(0, 350).
+    // 3) server.js pollFirestoreCloud MUST reject stale non-server cloud overwrites BEFORE applyStateUpdate
+    //    and auto-heal Firestore live_state.
+    // =========================================================================
+    const storeSrc52 = fs.readFileSync(path.join(__dirname, '..', 'src', 'store', 'restaurantStore.ts'), 'utf8');
+    const syncSvcSrc52 = fs.readFileSync(path.join(__dirname, '..', 'src', 'services', 'syncService.ts'), 'utf8');
+    const serverSrc52 = fs.readFileSync(path.join(__dirname, '..', 'server.js'), 'utf8');
+    assert.ok(storeSrc52.includes('genuinelyUnsynced') && storeSrc52.includes('isSlimWindow'), 'restaurantStore.ts MUST filter out old archived invoices before echoing to cloud');
+    assert.ok(storeSrc52.includes('return [...localUnsynced, ...remoteList].sort((a, b) => getInvTs(b) - getInvTs(a));'), 'restaurantStore.ts MUST sort merged invoices newest-first');
+    assert.ok(syncSvcSrc52.includes('cleanPayload.state.invoices = [...cleanPayload.state.invoices]') && syncSvcSrc52.includes('.slice(0, 350);'), 'syncService.ts MUST sort invoices newest-first before .slice(0, 350) cloud write');
+    const pollFnIdx52 = serverSrc52.indexOf('async function pollFirestoreCloud()');
+    const guardIdx52 = serverSrc52.indexOf('Rejected stale cloud overwrite from', pollFnIdx52);
+    const applyIdx52 = serverSrc52.indexOf('applyStateUpdate(decodedState, senderId);', pollFnIdx52);
+    assert.ok(pollFnIdx52 > 0 && guardIdx52 > pollFnIdx52 && applyIdx52 > guardIdx52, 'server.js pollFirestoreCloud MUST reject & auto-heal stale cloud overwrites BEFORE applyStateUpdate');
+
+    console.log('ALL 52 MULTI-FLOOR SYNC, DUAL-CASHIER SIMULTANEOUS KOT, SESSION PERSISTENCE, ANTI-LOOP, PAID-GUARD, ANTI-GHOST, SINGLE-PRINT, MENU-MERGE, DUPLICATE-REPRINT, MULTI-CASHIER-SHIFT, INVOICE-EDIT, OUTBOX-HEAL, ANTI-PINGPONG, FOREIGN-MENU-BLOCK, STRICT-SHIFT-PENDING-BILL, ANTI-BROADCAST-STORM, STALE-BILLED-GUARD, KDS-NOTIF-TOGGLE, PRINT-NOTES, SERVER-HEALTH, ADDON-DELTA-KOT, NO-UNPAID-ON-KOT, CASHIER-PRINTED-ACK, FIREBASE-INVOICE-SORT & STALE-CLOUD-HEAL TESTS PASSED!');
   } finally {
     try { if (wsKds) wsKds.close(); } catch (_) { }
     try { srvProc.kill('SIGKILL'); } catch (_) { }

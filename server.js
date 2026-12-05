@@ -13384,12 +13384,34 @@ async function pollFirestoreCloud() {
     const senderId = fields.senderId?.stringValue;
     if (hasInitialFirestorePollCompleted && (senderId === SERVER_INSTANCE_ID || senderId === 'SERVER_POS_HUB')) return;
     const timestamp = Number(fields.timestamp?.integerValue || 0);
-    if (timestamp && timestamp === lastProcessedCloudTimestamp) return;
-    if (hasInitialFirestorePollCompleted && timestamp && serverState.lastUpdated && timestamp < serverState.lastUpdated) return;
 
     if (fields.state?.mapValue?.fields) {
       const decodedState = decodeFirestoreValue(fields.state);
       if (decodedState && typeof decodedState === 'object') {
+        // Stale-Cloud-Client Guard & Auto-Heal (runs BEFORE applyStateUpdate and timestamp checks!):
+        // Legacy online browser tabs (e.g. cached v62 with old localStorage invoices) can echo old Nov invoices
+        // back to Firestore 15s after a push, wiping today's/yesterday's bills. NEVER merge such stale cloud
+        // payloads into Master Server, and immediately auto-heal Firestore back to authoritative newest-first state!
+        const cloudInvs = Array.isArray(decodedState.invoices) ? decodedState.invoices : [];
+        const cloudNewestTs = cloudInvs.reduce((mx, i) => Math.max(mx, Number(i?.timeSettled || i?.timePlaced || i?.updatedAt || 0)), 0);
+        const localNewestTs = (serverState.invoices || []).reduce((mx, i) => Math.max(mx, Number(i?.timeSettled || i?.timePlaced || i?.updatedAt || 0)), 0);
+        const isNonServerSender = Boolean(senderId && !String(senderId).startsWith('SRV_') && senderId !== 'SERVER_POS_HUB');
+        if (
+          isNonServerSender &&
+          localNewestTs > 0 &&
+          (cloudInvs.length === 0 || cloudNewestTs + 60000 < localNewestTs)
+        ) {
+          console.warn(`[Sultan Hub Cloud] Rejected stale cloud overwrite from ${senderId} (cloudNewest=${cloudNewestTs} < localNewest=${localNewestTs}, count=${cloudInvs.length}) — auto-healing Firestore live_state.`);
+          lastProcessedCloudTimestamp = timestamp || Date.now();
+          if (doc.updateTime) lastProcessedCloudUpdateTime = doc.updateTime;
+          lastPushedCloudFingerprint = '';
+          setTimeout(() => pushToFirestoreCloud(true), 500);
+          return;
+        }
+
+        if (timestamp && timestamp === lastProcessedCloudTimestamp) return;
+        if (hasInitialFirestorePollCompleted && timestamp && serverState.lastUpdated && timestamp < serverState.lastUpdated) return;
+
         if (hasInitialFirestorePollCompleted) {
           const hasOpenLocalShift = Array.isArray(serverState.shifts) && serverState.shifts.some(s => s && s.status === 'open');
           if (hasOpenLocalShift && !decodedState.activeShiftId) {
@@ -13413,6 +13435,7 @@ async function pollFirestoreCloud() {
 // Push authoritative local serverState to Cloud Firestore FIRST on boot (only on Primary Master 192.168.1.10!)
 if (IS_CLOUD_SYNC_ENABLED) {
   setTimeout(() => pushToFirestoreCloud(true), 2000);
+  setTimeout(() => pollFirestoreCloud(), 30000);
   setInterval(pollFirestoreCloud, firestorePollInterval);
 }
 

@@ -1519,8 +1519,13 @@ function broadcastLocalState(force = false) {
                 : m
             );
           }
-          if (Array.isArray(cleanPayload.state.invoices) && cleanPayload.state.invoices.length > 400) {
-            cleanPayload.state.invoices = cleanPayload.state.invoices.slice(0, 400);
+          if (Array.isArray(cleanPayload.state.invoices) && cleanPayload.state.invoices.length > 0) {
+            cleanPayload.state.invoices = [...cleanPayload.state.invoices]
+              .sort((a: any, b: any) =>
+                Number(b?.timeSettled || b?.timePlaced || b?.updatedAt || 0) -
+                Number(a?.timeSettled || a?.timePlaced || a?.updatedAt || 0)
+              )
+              .slice(0, 350);
           }
         }
         setDoc(doc(firestoreDb, 'sultan_restaurant', 'live_state'), cleanPayload)

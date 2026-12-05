@@ -5659,13 +5659,22 @@ export const useRestaurantStore = create<RestaurantState>()(
                 const deletedRecSet = new Set<string>(
                   Array.isArray((remoteState as any).deletedRecordIds) ? (remoteState as any).deletedRecordIds : []
                 );
+                const getInvTs = (i: any) => Number(i?.timeSettled || i?.timePlaced || i?.updatedAt || 0);
                 const remoteList = (remoteState.invoices || []).filter((i) => i && i.id && !deletedRecSet.has(i.id));
                 const remoteMap = new Map(remoteList.map(i => [i.id, i]));
                 const localUnsynced = state.invoices.filter(i => i && i.id && !remoteMap.has(i.id) && !deletedRecSet.has(i.id));
-                if (localUnsynced.length > 0) {
+                // Cloud Firestore sends the newest 350 invoices (slim window). Old local archived bills older
+                // than remoteOldestTs are NOT unsynced new orders — never echo them back over live cloud state!
+                const remoteOldestTs = remoteList.reduce((mn, i) => {
+                  const ts = getInvTs(i);
+                  return ts > 0 ? Math.min(mn, ts) : mn;
+                }, Infinity);
+                const isSlimWindow = remoteList.length >= 250 && Number.isFinite(remoteOldestTs);
+                const genuinelyUnsynced = localUnsynced.filter((i) => !isSlimWindow || getInvTs(i) > remoteOldestTs);
+                if (genuinelyUnsynced.length > 0) {
                   notifySyncFromServerThrottled();
                 }
-                return [...localUnsynced, ...remoteList];
+                return [...localUnsynced, ...remoteList].sort((a, b) => getInvTs(b) - getInvTs(a));
               })()
             } : {}),
             ...(remoteState.menuItems !== undefined ? {
