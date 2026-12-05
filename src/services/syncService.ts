@@ -22,6 +22,26 @@ import { FIREBASE_REST_BASE_URL, getFirebaseDb, getFirestoreDb, isFirebaseConfig
 
 export type SyncStatus = 'connected' | 'connecting' | 'offline';
 
+const kotDeliveryListeners = new Set<(ticketId: string, kotDelivery: any) => void>();
+
+export function subscribeKotDeliveryUpdate(
+  listener: (ticketId: string, kotDelivery: any) => void
+): () => void {
+  kotDeliveryListeners.add(listener);
+  return () => {
+    kotDeliveryListeners.delete(listener);
+  };
+}
+
+function notifyKotDeliveryListeners(ticketId: string, kotDelivery: any) {
+  if (!ticketId || !kotDelivery) return;
+  kotDeliveryListeners.forEach((fn) => {
+    try {
+      fn(ticketId, kotDelivery);
+    } catch { }
+  });
+}
+
 // Order Taker Android/iOS tablets communicate 100% EXCLUSIVELY with the local LAN Master Server
 // (ZERO Firebase/Firestore/RTDB reads, writes, listeners, or internet polling — eliminates tablet hangs!).
 // Dedicated Master Admin Cloud APK (IS_MASTER_ADMIN_APP) keeps full Cloud Firebase + LAN bidirectional sync so Owner can manage from anywhere!
@@ -1154,6 +1174,7 @@ function openVerifiedWebSocket(wsUrl: string) {
             }));
           }
         } else if (data.type === 'KOT_DELIVERY_UPDATE' && data.ticketId && data.kotDelivery) {
+          notifyKotDeliveryListeners(String(data.ticketId), data.kotDelivery);
           useRestaurantStore.setState((s) => ({
             tickets: (s.tickets || []).map((t) =>
               t && t.id === data.ticketId
@@ -1169,6 +1190,17 @@ function openVerifiedWebSocket(wsUrl: string) {
           }));
         } else if (data.type === 'TICKET_AUTO_PRINTED' && data.ticketId && (data.station === 'main' || data.station === 'juice')) {
           const stKey = data.station as 'main' | 'juice';
+          const printedPatch = {
+            serverAckAt: Date.now(),
+            [stKey]: {
+              status: 'printed',
+              ackAt: Number(data.timestamp || Date.now()),
+              printer: data.printer,
+              pcName: data.pcName,
+              updatedAt: Date.now(),
+            },
+          };
+          notifyKotDeliveryListeners(String(data.ticketId), printedPatch);
           useRestaurantStore.setState((s) => ({
             tickets: (s.tickets || []).map((t) =>
               t && t.id === data.ticketId
@@ -1177,13 +1209,7 @@ function openVerifiedWebSocket(wsUrl: string) {
                   kotDelivery: {
                     ...(t.kotDelivery || {}),
                     serverAckAt: t.kotDelivery?.serverAckAt || Date.now(),
-                    [stKey]: {
-                      status: 'printed',
-                      ackAt: Number(data.timestamp || Date.now()),
-                      printer: data.printer,
-                      pcName: data.pcName,
-                      updatedAt: Date.now(),
-                    },
+                    [stKey]: printedPatch[stKey],
                   },
                 }
                 : t

@@ -2639,7 +2639,7 @@ async function runTests() {
     assert.strictEqual(h47Res.status, 200, '/api/server/health returns 200');
     const h47 = await h47Res.json();
     assert.ok(['HEALTHY', 'WARNING', 'CRITICAL'].includes(h47.status), 'Health status is valid enum');
-    assert.strictEqual(h47.server?.webVersion, 89, 'Health reports live webVersion 89');
+    assert.strictEqual(h47.server?.webVersion, 90, 'Health reports live webVersion 90');
     assert.strictEqual(typeof h47.performance?.cpuPercent, 'number', 'Health reports numeric cpuPercent');
     assert.strictEqual(typeof h47.performance?.ramRssMb, 'number', 'Health reports numeric ramRssMb');
     assert.strictEqual(typeof h47.performance?.broadcastsPerMin, 'number', 'Health reports broadcastsPerMin');
@@ -2652,7 +2652,178 @@ async function runTests() {
     const post47Fp = (await (await fetch(`${baseUrl}/health`)).json()).fingerprint;
     assert.strictEqual(post47Fp, pre47Fp, 'Health endpoints MUST be 100% read-only (zero state mutation)');
 
-    console.log('ALL 47 MULTI-FLOOR SYNC, DUAL-CASHIER SIMULTANEOUS KOT, SESSION PERSISTENCE, ANTI-LOOP, PAID-GUARD, ANTI-GHOST, SINGLE-PRINT, MENU-MERGE, DUPLICATE-REPRINT, MULTI-CASHIER-SHIFT, INVOICE-EDIT, OUTBOX-HEAL, ANTI-PINGPONG, FOREIGN-MENU-BLOCK, STRICT-SHIFT-PENDING-BILL, ANTI-BROADCAST-STORM, STALE-BILLED-GUARD, KDS-NOTIF-TOGGLE, PRINT-NOTES & SERVER-HEALTH TESTS PASSED!');
+    // =========================================================================
+    // TEST 48 (v90): Strict Add-On Delta KOT Only (NEVER re-print old table items!)
+    // Even if a stale client accidentally sends full cartOrders on an occupied table,
+    // server strips already-sent items and prints STRICTLY the newly added particular items.
+    // =========================================================================
+    const tbl48Id = 't-addon-delta-48';
+    const ts48 = Date.now();
+    // Round 1: Initial KOT with 1x Lahori Chicken Karahi (Half) + 2x Plain Roti
+    const r48_1 = await (await fetch(`${baseUrl}/api/pos/send-kot`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        clientRequestId: `kotreq_48_r1_${ts48}`,
+        ownerKey: tbl48Id,
+        tableId: tbl48Id,
+        cartOrders: [
+          { id: 'it-48-karahi', name: 'Lahori Chicken Karahi (Half)', price: 1299, qty: 1, station: 'main' },
+          { id: 'it-48-roti', name: 'Plain Roti', price: 60, qty: 2, station: 'main' },
+        ],
+        subTotal: 1419,
+        ticket: {
+          id: `KOT-48-R1-${ts48}`,
+          tableId: tbl48Id,
+          tableName: 'F-12',
+          server: 'Sharjeel (Cashier)',
+          timePlaced: ts48,
+          status: 'pending',
+          roundNumber: 1,
+          isAddOn: false,
+          items: [
+            { id: 'it-48-karahi', name: 'Lahori Chicken Karahi (Half)', price: 1299, qty: 1, station: 'main' },
+            { id: 'it-48-roti', name: 'Plain Roti', price: 60, qty: 2, station: 'main' },
+          ],
+        },
+        createdAt: ts48,
+      }),
+    })).json();
+    assert.strictEqual(r48_1.success, true, 'Round 1 KOT accepted');
+
+    // Round 2: Stale client adds +2x Plain Roti & +1x Sultan Special Pizza, accidentally sends FULL cart as ticket.items!
+    const r48_2 = await (await fetch(`${baseUrl}/api/pos/send-kot`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        clientRequestId: `kotreq_48_r2_${ts48 + 40000}`,
+        ownerKey: tbl48Id,
+        tableId: tbl48Id,
+        cartOrders: [
+          { id: 'it-48-karahi', name: 'Lahori Chicken Karahi (Half)', price: 1299, qty: 1, station: 'main' },
+          { id: 'it-48-roti', name: 'Plain Roti', price: 60, qty: 4, station: 'main' },
+          { id: 'it-48-pizza', name: 'Sultan Special Pizza (Medium)', price: 1450, qty: 1, station: 'main' },
+        ],
+        subTotal: 2989,
+        ticket: {
+          id: `KOT-48-R2-${ts48}`,
+          tableId: tbl48Id,
+          tableName: 'F-12',
+          server: 'Sharjeel (Cashier)',
+          timePlaced: ts48 + 40000,
+          status: 'pending',
+          roundNumber: 1,
+          isAddOn: false,
+          items: [
+            { id: 'it-48-karahi', name: 'Lahori Chicken Karahi (Half)', price: 1299, qty: 1, station: 'main' },
+            { id: 'it-48-roti', name: 'Plain Roti', price: 60, qty: 4, station: 'main' },
+            { id: 'it-48-pizza', name: 'Sultan Special Pizza (Medium)', price: 1450, qty: 1, station: 'main' },
+          ],
+        },
+        createdAt: ts48 + 40000,
+      }),
+    })).json();
+    assert.strictEqual(r48_2.success, true, 'Round 2 Add-On KOT accepted');
+    assert.strictEqual(r48_2.ticket?.isAddOn, true, 'Server forced isAddOn=true on subsequent table KOT');
+    assert.strictEqual(r48_2.ticket?.items?.length, 2, 'Add-On KOT MUST contain ONLY the 2 newly added/incremented items (old Karahi stripped!)');
+    const r48Roti = r48_2.ticket.items.find((i) => i.name === 'Plain Roti');
+    const r48Pizza = r48_2.ticket.items.find((i) => i.name === 'Sultan Special Pizza (Medium)');
+    const r48Karahi = r48_2.ticket.items.find((i) => i.name === 'Lahori Chicken Karahi (Half)');
+    assert.strictEqual(r48Roti?.qty, 2, 'Add-On KOT MUST print ONLY the +2 newly added Roti (not 4!)');
+    assert.strictEqual(r48Pizza?.qty, 1, 'Add-On KOT MUST print the 1 newly added Pizza');
+    assert.strictEqual(r48Karahi, undefined, 'Already-sent Karahi MUST NEVER appear on the Add-On KOT');
+
+    // =========================================================================
+    // TEST 49 (v90): Live Print-Agent ACK broadcasts KOT_DELIVERY_UPDATE -> printed!
+    // Guarantees Cashier popup receives real-time "PRINTED ✓" status immediately.
+    // =========================================================================
+    await fetch(`${baseUrl}/api/print/config`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ kitchenPrinterMode: 'agent', kitchenPrinterName: 'POS-80' }),
+    });
+    // Drain any queued jobs from earlier tests so Test 49 leases its own exact KOT cleanly
+    while (true) {
+      const drain = await (await fetch(`${baseUrl}/api/print-agent/poll?station=main&pc=KITCHEN-TEST&printer=POS-80&hello=1`)).json();
+      if (!drain || !drain.jobId) break;
+      await fetch(`${baseUrl}/api/print-agent/ack`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ station: 'main', jobId: drain.jobId, ticketId: drain.ticketId, success: true, printerName: 'POS-80', pcName: 'KITCHEN-TEST' }),
+      });
+    }
+    const ws49 = new WebSocket(wsUrl);
+    await new Promise((resolve, reject) => {
+      ws49.once('open', resolve);
+      ws49.once('error', reject);
+    });
+    let gotPrintedWsEvent = null;
+    ws49.on('message', (raw) => {
+      try {
+        const msg = JSON.parse(String(raw));
+        if (msg.type === 'KOT_DELIVERY_UPDATE' && msg.kotDelivery?.main?.status === 'printed') {
+          gotPrintedWsEvent = msg;
+        }
+      } catch { }
+    });
+    const ts49 = Date.now();
+    const r49 = await (await fetch(`${baseUrl}/api/pos/send-kot`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        clientRequestId: `kotreq_49_ack_${ts49}`,
+        ownerKey: 't-49-ack',
+        tableId: 't-49-ack',
+        cartOrders: [{ id: 'it-49', name: 'Chicken Chowmein', price: 1199, qty: 1, station: 'main' }],
+        subTotal: 1199,
+        ticket: {
+          id: `KOT-49-ACK-${ts49}`,
+          tableId: 't-49-ack',
+          tableName: 'G-03',
+          server: 'Sharjeel (Cashier)',
+          timePlaced: ts49,
+          status: 'pending',
+          items: [{ id: 'it-49', name: 'Chicken Chowmein', price: 1199, qty: 1, station: 'main' }],
+        },
+        createdAt: ts49,
+      }),
+    })).json();
+    assert.strictEqual(r49.success, true, 'Test 49 KOT queued');
+    const poll49 = await (await fetch(`${baseUrl}/api/print-agent/poll?station=main&pc=KITCHEN-TEST&printer=POS-80&hello=1`)).json();
+    assert.ok(poll49 && poll49.jobId && poll49.ticketId === r49.ticket.id, `Kitchen agent received exact Test 49 KOT (got ${poll49?.ticketId}, expected ${r49.ticket.id})`);
+    const ack49 = await (await fetch(`${baseUrl}/api/print-agent/ack`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        station: 'main',
+        jobId: poll49.jobId,
+        ticketId: poll49.ticketId,
+        success: true,
+        printerName: 'POS-80',
+        pcName: 'KITCHEN-TEST',
+      }),
+    })).json();
+    assert.strictEqual(Boolean(ack49.ok || ack49.success), true, 'Print agent ACK accepted');
+    await new Promise((r) => setTimeout(r, 150));
+    try { ws49.close(); } catch { }
+    assert.ok(gotPrintedWsEvent && gotPrintedWsEvent.ticketId === r49.ticket.id, 'WS broadcast MUST emit KOT_DELIVERY_UPDATE with status=printed immediately on print ACK');
+    assert.strictEqual(gotPrintedWsEvent.kotDelivery.main.printer, 'POS-80', 'WS printed event carries exact printer name');
+
+    // =========================================================================
+    // TEST 50 (v90): Permanent POS Source-Code Contracts (Never Broken by Future Updates!)
+    // 1) Send KOT button (sendToKitchen) MUST NEVER auto-print an Unpaid Bill.
+    // 2) Printed KOT status MUST ONLY be visible to Cashiers (isCashierOnlyPrintStatus).
+    // =========================================================================
+    const posSrc50 = fs.readFileSync(path.join(__dirname, '..', 'src', 'screens', 'POSTerminalScreen.tsx'), 'utf8');
+    const sendStart50 = posSrc50.indexOf('const sendToKitchen = async () => {');
+    const sendEnd50 = posSrc50.indexOf('const ensureKotSentBeforeBilling', sendStart50);
+    assert.ok(sendStart50 > 0 && sendEnd50 > sendStart50, 'Located sendToKitchen function in POSTerminalScreen.tsx');
+    const sendBody50 = posSrc50.slice(sendStart50, sendEnd50);
+    assert.strictEqual(sendBody50.includes('printInvoiceReceipt('), false, 'sendToKitchen MUST NEVER auto-print an Unpaid Bill slip!');
+    assert.ok(posSrc50.includes('isCashierOnlyPrintStatus'), 'POSTerminalScreen MUST enforce Cashier-only KOT printed status visibility');
+    assert.ok(posSrc50.includes('isCashierOnlyPrintStatus && (') || posSrc50.includes('{isCashierOnlyPrintStatus && ('), 'KOT Printed confirmation pills MUST be gated by isCashierOnlyPrintStatus');
+
+    console.log('ALL 50 MULTI-FLOOR SYNC, DUAL-CASHIER SIMULTANEOUS KOT, SESSION PERSISTENCE, ANTI-LOOP, PAID-GUARD, ANTI-GHOST, SINGLE-PRINT, MENU-MERGE, DUPLICATE-REPRINT, MULTI-CASHIER-SHIFT, INVOICE-EDIT, OUTBOX-HEAL, ANTI-PINGPONG, FOREIGN-MENU-BLOCK, STRICT-SHIFT-PENDING-BILL, ANTI-BROADCAST-STORM, STALE-BILLED-GUARD, KDS-NOTIF-TOGGLE, PRINT-NOTES, SERVER-HEALTH, ADDON-DELTA-KOT, NO-UNPAID-ON-KOT & CASHIER-PRINTED-ACK TESTS PASSED!');
   } finally {
     try { if (wsKds) wsKds.close(); } catch (_) { }
     try { srvProc.kill('SIGKILL'); } catch (_) { }

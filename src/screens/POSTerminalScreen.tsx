@@ -39,7 +39,7 @@ import {
   publishCustomerDisplayState,
   subscribeToCustomerDisplay,
 } from '../services/customerDisplaySync';
-import { broadcastImmediately, getActiveServerHttpUrl, postPosAtomicEndpoint } from '../services/syncService';
+import { broadcastImmediately, getActiveServerHttpUrl, postPosAtomicEndpoint, subscribeKotDeliveryUpdate } from '../services/syncService';
 import {
   EventDiscount,
   Invoice,
@@ -385,6 +385,21 @@ export default function POSTerminalScreen({
   const upsertCashierDrawer = useShiftStore((state) => state.upsertCashierDrawer);
   const activeShift = shifts.find((s) => s.id === activeShiftId && s.status === 'open');
   const activeStaffRecord = useMemo(() => findActiveStaffMember(user, staff), [user, staff]);
+  // Strict Cashier-only KOT Print Status visibility:
+  // Live "Printing... -> PRINTED ✓" status is ONLY shown to Cashiers (NEVER Waiters, Order Takers, Floor Managers, etc.)
+  const isCashierOnlyPrintStatus = useMemo(() => {
+    if (isOrderTakerRole || hidePrices) return false;
+    const uRole = String(user?.role || '').toLowerCase().trim();
+    const cRole = String(user?.customRoleId || '').toLowerCase().trim();
+    const staffRole = String(activeStaffRecord?.role || '').toLowerCase().trim();
+    const staffDesig = String(activeStaffRecord?.designation || '').toLowerCase().trim();
+    return (
+      cRole === 'role-cashier' ||
+      uRole === 'cashier' ||
+      staffRole === 'cashier' ||
+      staffDesig.includes('cashier')
+    );
+  }, [isOrderTakerRole, hidePrices, user?.role, user?.customRoleId, activeStaffRecord]);
   const assignedCashierFloors = useMemo(() => {
     if (role === 'admin') return [];
     return getStaffAssignedFloors(activeStaffRecord);
@@ -417,14 +432,24 @@ export default function POSTerminalScreen({
   const [activeDeliverySessionId, setActiveDeliverySessionId] = useState<string | null>(null);
   const [pendingOutboxCount, setPendingOutboxCount] = useState<number>(0);
   const [kotSentPopup, setKotSentPopup] = useState<{
+    ticketId: string;
     kotSeq: number;
     invoiceLabel: string;
     targetLabel: string;
     stationSummary: string;
     itemSummary: string;
+    sentItemsList: { name: string; qty: number; station: 'main' | 'juice'; isCancel?: boolean }[];
+    expectedStations: ('main' | 'juice')[];
+    serverAcked: boolean;
+    kotDelivery?: {
+      serverAckAt?: number;
+      main?: { status?: string; printer?: string; pcName?: string; ackAt?: number; error?: string };
+      juice?: { status?: string; printer?: string; pcName?: string; ackAt?: number; error?: string };
+    };
     prepMins: number;
     isAddOn: boolean;
     isCancelOnly: boolean;
+    sentAt: number;
   } | null>(null);
   const kotSentPopupTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [kotBlockedModal, setKotBlockedModal] = useState<{
@@ -873,7 +898,7 @@ export default function POSTerminalScreen({
       .slice(0, 8);
   }, [invoices]);
 
-  const normalizeCartItemName = (name?: string) => (name || '').trim().toLowerCase();
+  const normalizeCartItemName = (name?: string) => (name || '').replace(/\s+/g, ' ').trim().toLowerCase();
 
   const mergeNotesText = (a?: string, b?: string): string | undefined => {
     const parts = [a, b]
@@ -1911,13 +1936,34 @@ export default function POSTerminalScreen({
 
     let hasPriorSentOrder = false;
     if (orderType === 'dine-in' && selectedTableId) {
-      // For Dine-In, active unsettled KOT tickets are the single source of truth for what Kitchen actually received.
-      // A table with only a Pending / Temp Bill has tableTickets.length === 0, so Send KOT (F8) will still send it if pressed later.
+      // For Dine-In, active unsettled KOT tickets are the source of truth for what Kitchen already received.
+      // When prior KOT(s) already exist for this table, also guard with Math.max against loadedCart so
+      // previously sent items NEVER re-print on an Add-On KOT — ONLY newly added items/qty print!
+      // (A table with ONLY a Pending / Temp Bill has tableTickets.length === 0, so Send KOT (F8) still sends it cleanly.)
       const { tableTickets } = computeTableBaseline(selectedTableId);
       hasPriorSentOrder = tableTickets.length > 0;
       tableTickets.forEach((tk) => {
         (tk.items || []).forEach(addToBaseMap);
       });
+      if (hasPriorSentOrder && loadedCart.length > 0) {
+        const loadedAgg = new Map<string, { item: OrderItem; qty: number; normName: string }>();
+        loadedCart.forEach((lc) => {
+          const normName = normalizeCartItemName(lc.name);
+          const key = findCanonicalKey(loadedAgg, lc.id, normName);
+          const prev = loadedAgg.get(key);
+          if (prev) prev.qty += lc.qty;
+          else loadedAgg.set(key, { item: lc, qty: lc.qty, normName });
+        });
+        loadedAgg.forEach(({ item: lItem, qty: lQty, normName }, lKey) => {
+          const baseKey = findCanonicalKey(baseMap, lKey, normName);
+          const existingBase = baseMap.get(baseKey);
+          if (existingBase) {
+            existingBase.qty = Math.max(existingBase.qty, lQty);
+          } else {
+            baseMap.set(baseKey, { item: lItem, qty: lQty, normName });
+          }
+        });
+      }
     } else if (orderType === 'takeaway' && activeTakeawayPendingId) {
       const existingTw = activePendingTakeaways.find((p) => p && p.id === activeTakeawayPendingId);
       const twTickets = tickets.filter(
@@ -2161,36 +2207,57 @@ export default function POSTerminalScreen({
                 continue; // Stale/settled job cleanly dropped by Master — do NOT mutate live store tickets!
               }
               const authSeq = Number(resp.orderSeq || 0);
-              const tId = job.ticket?.id;
+              const tId = job.ticket?.id || job.minusTicket?.id;
               if (tId) {
                 const authTicketId = resp.ticket?.id || tId;
-                useRestaurantStore.setState((s) => {
-                  const mapped = (s.tickets || []).map((tk) =>
-                    tk && tk.id === tId
-                      ? {
-                        ...tk,
-                        ...(resp.ticket ? resp.ticket : {}),
-                        id: authTicketId,
-                        unifiedOrderSeq: authSeq || tk.unifiedOrderSeq,
-                        kotDelivery: {
-                          ...(tk.kotDelivery || {}),
-                          ...(resp.kotDelivery || {}),
-                          serverAckAt: Date.now(),
-                        },
-                      }
-                      : tk
-                  );
-                  const seen = new Set<string>();
-                  const deduped = mapped.filter((tk) => {
-                    if (!tk || !tk.id || seen.has(tk.id)) return false;
-                    seen.add(tk.id);
-                    return true;
-                  });
+                const mergedAckDelivery = {
+                  ...(resp.ticket?.kotDelivery || {}),
+                  ...(resp.kotDelivery || {}),
+                  serverAckAt: Date.now(),
+                };
+                setKotSentPopup((prev) => {
+                  if (!prev) return prev;
+                  if (prev.ticketId !== tId && prev.ticketId !== authTicketId) return prev;
                   return {
-                    tickets: deduped,
-                    ...(resp.invoiceSequenceState ? { invoiceSequenceState: resp.invoiceSequenceState } : {}),
+                    ...prev,
+                    ticketId: authTicketId,
+                    kotSeq: authSeq || prev.kotSeq,
+                    invoiceLabel: authSeq ? `INV-${authSeq}` : prev.invoiceLabel,
+                    serverAcked: true,
+                    kotDelivery: {
+                      ...(prev.kotDelivery || {}),
+                      ...mergedAckDelivery,
+                    },
                   };
                 });
+                if (job.ticket?.id) {
+                  useRestaurantStore.setState((s) => {
+                    const mapped = (s.tickets || []).map((tk) =>
+                      tk && tk.id === tId
+                        ? {
+                          ...tk,
+                          ...(resp.ticket ? resp.ticket : {}),
+                          id: authTicketId,
+                          unifiedOrderSeq: authSeq || tk.unifiedOrderSeq,
+                          kotDelivery: {
+                            ...(tk.kotDelivery || {}),
+                            ...mergedAckDelivery,
+                          },
+                        }
+                        : tk
+                    );
+                    const seen = new Set<string>();
+                    const deduped = mapped.filter((tk) => {
+                      if (!tk || !tk.id || seen.has(tk.id)) return false;
+                      seen.add(tk.id);
+                      return true;
+                    });
+                    return {
+                      tickets: deduped,
+                      ...(resp.invoiceSequenceState ? { invoiceSequenceState: resp.invoiceSequenceState } : {}),
+                    };
+                  });
+                }
               }
               continue; // Successfully ACKed by Master Server -> remove from outbox!
             }
@@ -2205,6 +2272,38 @@ export default function POSTerminalScreen({
       isFlushingKotOutboxRef.current = false;
     }
   };
+
+  useEffect(() => {
+    return subscribeKotDeliveryUpdate((ticketId, deliveryPatch) => {
+      setKotSentPopup((prev) => {
+        if (!prev || prev.ticketId !== ticketId) return prev;
+        return {
+          ...prev,
+          serverAcked: true,
+          kotDelivery: {
+            ...(prev.kotDelivery || {}),
+            ...deliveryPatch,
+          },
+        };
+      });
+    });
+  }, []);
+
+  // Also mirror live ticket kotDelivery updates into the open KOT popup and schedule smooth auto-close once PRINTED
+  useEffect(() => {
+    if (!kotSentPopup || !isCashierOnlyPrintStatus) return;
+    const liveTk = tickets.find((tk) => tk && tk.id === kotSentPopup.ticketId);
+    const liveDel = liveTk?.kotDelivery || kotSentPopup.kotDelivery;
+    const expected = kotSentPopup.expectedStations.length > 0 ? kotSentPopup.expectedStations : (['main'] as ('main' | 'juice')[]);
+    const allPrinted = expected.every((st) => liveDel?.[st]?.status === 'printed');
+    if (allPrinted) {
+      if (kotSentPopupTimerRef.current) clearTimeout(kotSentPopupTimerRef.current);
+      kotSentPopupTimerRef.current = setTimeout(() => {
+        setKotSentPopup(null);
+        kotSentPopupTimerRef.current = null;
+      }, 3200);
+    }
+  }, [kotSentPopup, tickets, isCashierOnlyPrintStatus]);
 
   useEffect(() => {
     setPendingOutboxCount(readPosKotOutbox().length);
@@ -2587,9 +2686,8 @@ export default function POSTerminalScreen({
       cleanOrderTakerName
     );
 
-    const shouldAutoPrintCustomerUnpaidSlip =
-      !hidePrices && cart.length > 0 && (role === 'admin' || can('posCanPrintUnpaidBill'));
-
+    // STRICT RULE: Never auto-print an Unpaid Customer Bill when clicking "Send KOT (F8)".
+    // Unpaid / Pending Bills ONLY print when the Cashier explicitly clicks "Pending / Temp Bill".
     let pendingRecord: PendingTakeawayOrder | undefined;
     if (orderType === 'takeaway' && takeawayId && takeawayName) {
       if (cart.length === 0 && minusKotItems.length > 0) {
@@ -2617,9 +2715,9 @@ export default function POSTerminalScreen({
           notes: orderNotes.trim() || undefined,
           server: cleanOrderTakerName,
           cashier: formatStaffWithExactRole(user?.name, 'Cashier'),
-          status: (existingTw?.isBillPrinted || shouldAutoPrintCustomerUnpaidSlip) ? 'billed' : 'kot_pending',
+          status: existingTw?.isBillPrinted ? 'billed' : 'kot_pending',
           hasKotSent: true,
-          isBillPrinted: Boolean(existingTw?.isBillPrinted || shouldAutoPrintCustomerUnpaidSlip),
+          isBillPrinted: Boolean(existingTw?.isBillPrinted),
           pendingBillId: existingTw?.pendingBillId || `INV-${unifiedSeq}`,
           ticketIds: nextTicketIds,
           createdAt: existingTw?.createdAt || Date.now(),
@@ -2666,49 +2764,6 @@ export default function POSTerminalScreen({
     // Sync loadedCart baseline immediately without wiping cart (so customer bill/collection remains intact)
     setLoadedCart(JSON.parse(JSON.stringify(cart)));
 
-    // Print 1 Customer Unpaid Slip at the Cashier printer whenever Send KOT (F8) is pressed on POS
-    if (shouldAutoPrintCustomerUnpaidSlip) {
-      const resolvedKotCustomer =
-        selectedCustomerObj ||
-        (orderType === 'takeaway' && takeawayName
-          ? {
-            id: takeawayId || `tw-${Date.now()}`,
-            name: takeawayName,
-            phone: '',
-            totalOrders: 0,
-            totalSpent: 0,
-          }
-          : undefined);
-      const kotUnpaidInvoice: Invoice = {
-        id: allocatedKotSeq.dailyInvoiceNumber,
-        invoiceSeq: unifiedSeq,
-        dailyInvoiceNumber: allocatedKotSeq.dailyInvoiceNumber,
-        kotNumbers: [`#${unifiedSeq}`],
-        orderType: orderType === 'dine-in' ? 'dine-in' : (orderType as any),
-        tableId: selectedTableId || undefined,
-        tableName: targetTableName,
-        customer: resolvedKotCustomer,
-        server: cleanOrderTakerName,
-        orderTakenBy: cleanOrderTakerName,
-        cashier: formatStaffWithExactRole(user?.name, 'Cashier'),
-        timePlaced: Date.now(),
-        timeSettled: Date.now(),
-        items: cart.map((i) => ({ ...i })),
-        subTotal,
-        discount: discountVal,
-        extraCharge: extraChargeVal > 0 ? extraChargeVal : undefined,
-        extraChargeReason: extraChargeVal > 0 ? (extraChargeReason.trim() || 'Extra Portion / Manual Charge') : undefined,
-        tax,
-        serviceCharge: serviceCharge > 0 ? serviceCharge : undefined,
-        total,
-        payments: [],
-        status: 'unpaid',
-        isUnpaidBill: true,
-        notes: orderNotes.trim() || undefined,
-      };
-      printInvoiceReceipt(kotUnpaidInvoice);
-    }
-
     const deltaSummaryParts = [];
     if (addedKotItems.length > 0) {
       deltaSummaryParts.push(`${hasPriorSentOrder ? 'ADD-ON ' : ''}+${addedKotItems.reduce((s, i) => s + i.qty, 0)}`);
@@ -2726,20 +2781,45 @@ export default function POSTerminalScreen({
     if (kotSentPopupTimerRef.current) {
       clearTimeout(kotSentPopupTimerRef.current);
     }
+    const expectedStationsList: ('main' | 'juice')[] = [];
+    if (hasMain) expectedStationsList.push('main');
+    if (hasJuice) expectedStationsList.push('juice');
+    const sentItemsList = [
+      ...addedKotItems.map((k) => ({
+        name: k.item.name,
+        qty: k.qty,
+        station: (k.item.station === 'juice' ? 'juice' : 'main') as 'main' | 'juice',
+        isCancel: false,
+      })),
+      ...minusKotItems.map((k) => ({
+        name: k.item.name,
+        qty: k.qty,
+        station: (k.item.station === 'juice' ? 'juice' : 'main') as 'main' | 'juice',
+        isCancel: true,
+      })),
+    ];
     setKotSentPopup({
+      ticketId: createdTicketId || cancelTicketPayload?.id || '',
       kotSeq: unifiedSeq,
       invoiceLabel: `INV-${unifiedSeq}`,
       targetLabel: orderType === 'takeaway' && takeawayName ? `Takeaway • ${takeawayName}` : targetTableName,
       stationSummary,
       itemSummary: deltaSummaryParts.length > 0 ? `${deltaSummaryParts.join(' / ')} item(s)` : `${changedItems.reduce((s, i) => s + i.qty, 0)} item(s)`,
+      sentItemsList,
+      expectedStations: expectedStationsList.length > 0 ? expectedStationsList : ['main'],
+      serverAcked: false,
+      kotDelivery: undefined,
       prepMins: sentPrepEst.totalPrepMins,
       isAddOn: Boolean(hasPriorSentOrder && addedKotItems.length > 0),
       isCancelOnly: addedKotItems.length === 0 && minusKotItems.length > 0,
+      sentAt: Date.now(),
     });
+    // Cashiers keep the popup open briefly while live PRINTED ✓ ACK arrives (auto-closes 3.2s after PRINTED, max 9s fallback).
+    // Non-cashier roles close after 2.4s without printer status.
     kotSentPopupTimerRef.current = setTimeout(() => {
       setKotSentPopup(null);
       kotSentPopupTimerRef.current = null;
-    }, 2400);
+    }, isCashierOnlyPrintStatus ? 9000 : 2400);
   };
 
   const ensureKotSentBeforeBilling = (actionLabel: string): boolean => {
@@ -5584,7 +5664,7 @@ export default function POSTerminalScreen({
                                     {srvAck ? '📡 Server OK ✓' : '⏳ Sending...'}
                                   </Text>
                                 </View>
-                                {hasM && (
+                                {isCashierOnlyPrintStatus && hasM && (
                                   <View
                                     style={{
                                       backgroundColor: dMain?.status === 'printed' ? '#DCFCE7' : dMain?.status === 'retrying' ? '#FEE2E2' : '#EFF6FF',
@@ -5610,7 +5690,7 @@ export default function POSTerminalScreen({
                                     </Text>
                                   </View>
                                 )}
-                                {hasJ && (
+                                {isCashierOnlyPrintStatus && hasJ && (
                                   <View
                                     style={{
                                       backgroundColor: dJuice?.status === 'printed' ? '#DCFCE7' : dJuice?.status === 'retrying' ? '#FEE2E2' : '#EFF6FF',
@@ -7429,7 +7509,7 @@ export default function POSTerminalScreen({
         </View>
       </Modal>
 
-      {/* KOT Sent Confirmation Popup Modal */}
+      {/* KOT Sending -> Printed Confirmation Popup Modal (Live PRINTED Status shown ONLY to Cashier!) */}
       <Modal
         visible={Boolean(kotSentPopup)}
         transparent
@@ -7442,94 +7522,222 @@ export default function POSTerminalScreen({
           setKotSentPopup(null);
         }}
       >
-        <View style={[styles.modalBackdrop, { justifyContent: 'center', alignItems: 'center', padding: 16 }]}>
-          <View
-            style={[
-              styles.modalCard,
-              {
-                maxWidth: 400,
-                width: '100%',
-                padding: 22,
-                alignItems: 'center',
-                gap: 10,
-                borderWidth: 2,
-                borderColor: kotSentPopup?.isCancelOnly ? '#DC2626' : kotSentPopup?.isAddOn ? '#D97706' : '#16A34A',
-              },
-            ]}
-          >
-            <View
-              style={{
-                width: 58,
-                height: 58,
-                borderRadius: 29,
-                backgroundColor: kotSentPopup?.isCancelOnly ? '#FEE2E2' : kotSentPopup?.isAddOn ? '#FEF3C7' : '#DCFCE7',
-                alignItems: 'center',
-                justifyContent: 'center',
-              }}
-            >
-              <Ionicons
-                name={kotSentPopup?.isCancelOnly ? 'close-circle' : kotSentPopup?.isAddOn ? 'add-circle' : 'checkmark-circle'}
-                size={38}
-                color={kotSentPopup?.isCancelOnly ? '#DC2626' : kotSentPopup?.isAddOn ? '#D97706' : '#16A34A'}
-              />
-            </View>
+        {(() => {
+          if (!kotSentPopup) return null;
+          const livePopupTicket = tickets.find((tk) => tk && tk.id === kotSentPopup.ticketId);
+          const mergedDelivery = {
+            ...(kotSentPopup.kotDelivery || {}),
+            ...(livePopupTicket?.kotDelivery || {}),
+          };
+          const expectedSt = kotSentPopup.expectedStations.length > 0 ? kotSentPopup.expectedStations : (['main'] as ('main' | 'juice')[]);
+          const allPrinted = expectedSt.every((st) => mergedDelivery?.[st]?.status === 'printed');
+          const anyRetrying = expectedSt.some((st) => mergedDelivery?.[st]?.status === 'retrying' || mergedDelivery?.[st]?.status === 'failed');
+          const isServerAcked = Boolean(kotSentPopup.serverAcked || mergedDelivery?.serverAckAt || livePopupTicket?.kotDelivery?.serverAckAt);
 
-            <Text style={{ fontSize: 20, fontWeight: '900', color: '#0F172A', textAlign: 'center' }}>
-              {kotSentPopup?.isCancelOnly
-                ? `Cancel KOT #${kotSentPopup.kotSeq} Sent!`
-                : kotSentPopup?.isAddOn
-                  ? `Add-On KOT #${kotSentPopup.kotSeq} Sent!`
-                  : `KOT #${kotSentPopup?.kotSeq || ''} Sent!`}
-            </Text>
-            <Text style={{ fontSize: 13, fontWeight: '700', color: '#15803D', textAlign: 'center' }}>
-              KOT کامیابی سے بھیج دی گئی
-            </Text>
+          const accentColor = kotSentPopup.isCancelOnly
+            ? '#DC2626'
+            : isCashierOnlyPrintStatus
+              ? allPrinted
+                ? '#16A34A'
+                : anyRetrying
+                  ? '#DC2626'
+                  : '#2563EB'
+              : kotSentPopup.isAddOn
+                ? '#D97706'
+                : '#16A34A';
+          const iconBg = kotSentPopup.isCancelOnly
+            ? '#FEE2E2'
+            : isCashierOnlyPrintStatus
+              ? allPrinted
+                ? '#DCFCE7'
+                : anyRetrying
+                  ? '#FEE2E2'
+                  : '#DBEAFE'
+              : kotSentPopup.isAddOn
+                ? '#FEF3C7'
+                : '#DCFCE7';
+          const iconName: keyof typeof Ionicons.glyphMap = kotSentPopup.isCancelOnly
+            ? 'close-circle'
+            : isCashierOnlyPrintStatus
+              ? allPrinted
+                ? 'checkmark-circle'
+                : anyRetrying
+                  ? 'warning'
+                  : 'print'
+              : kotSentPopup.isAddOn
+                ? 'add-circle'
+                : 'checkmark-circle';
 
-            <View
-              style={{
-                width: '100%',
-                backgroundColor: '#F8FAFC',
-                borderRadius: 10,
-                padding: 12,
-                borderWidth: 1,
-                borderColor: '#E2E8F0',
-                gap: 5,
-              }}
-            >
-              <Text style={{ fontSize: 14, fontWeight: '800', color: '#1E293B', textAlign: 'center' }}>
-                {kotSentPopup?.targetLabel}  •  {kotSentPopup?.invoiceLabel}
-              </Text>
-              <Text style={{ fontSize: 13, fontWeight: '700', color: '#475569', textAlign: 'center' }}>
-                {kotSentPopup?.stationSummary}  •  {kotSentPopup?.itemSummary}
-              </Text>
-              {!kotSentPopup?.isCancelOnly && (kotSentPopup?.prepMins || 0) > 0 && (
-                <Text style={{ fontSize: 12, fontWeight: '600', color: '#64748B', textAlign: 'center' }}>
-                  Est. Prep Time: ~{kotSentPopup?.prepMins} min
+          const headingText = kotSentPopup.isCancelOnly
+            ? (isCashierOnlyPrintStatus && allPrinted ? `Cancel KOT #${kotSentPopup.kotSeq} Printed ✓` : `Cancel KOT #${kotSentPopup.kotSeq} ${isServerAcked ? 'Sent' : 'Sending...'}`)
+            : kotSentPopup.isAddOn
+              ? (isCashierOnlyPrintStatus
+                ? (allPrinted ? `Add-On KOT #${kotSentPopup.kotSeq} Printed ✓` : anyRetrying ? `Add-On KOT #${kotSentPopup.kotSeq} Retry ⚠️` : isServerAcked ? `Add-On KOT #${kotSentPopup.kotSeq} Printing...` : `Sending Add-On KOT #${kotSentPopup.kotSeq}...`)
+                : `Add-On KOT #${kotSentPopup.kotSeq} Sent!`)
+              : (isCashierOnlyPrintStatus
+                ? (allPrinted ? `KOT #${kotSentPopup.kotSeq} Printed ✓` : anyRetrying ? `KOT #${kotSentPopup.kotSeq} Retry ⚠️` : isServerAcked ? `KOT #${kotSentPopup.kotSeq} Printing...` : `Sending KOT #${kotSentPopup.kotSeq}...`)
+                : `KOT #${kotSentPopup.kotSeq} Sent!`);
+
+          const urduSub = isCashierOnlyPrintStatus
+            ? (allPrinted
+              ? 'KOT کامیابی سے پرنٹ ہو گئی ✓'
+              : anyRetrying
+                ? 'پرنٹر جواب نہیں دے رہا — دوبارہ کوشش جاری ہے'
+                : isServerAcked
+                  ? 'KOT بھیج دی گئی — پرنٹ ہو رہی ہے...'
+                  : 'KOT بھیجی جا رہی ہے...')
+            : 'KOT کامیابی سے بھیج دی گئی';
+
+          return (
+            <View style={[styles.modalBackdrop, { justifyContent: 'center', alignItems: 'center', padding: 16 }]}>
+              <View
+                style={[
+                  styles.modalCard,
+                  {
+                    maxWidth: 420,
+                    width: '100%',
+                    padding: 22,
+                    alignItems: 'center',
+                    gap: 10,
+                    borderWidth: 2,
+                    borderColor: accentColor,
+                  },
+                ]}
+              >
+                <View
+                  style={{
+                    width: 58,
+                    height: 58,
+                    borderRadius: 29,
+                    backgroundColor: iconBg,
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                  }}
+                >
+                  <Ionicons name={iconName} size={36} color={accentColor} />
+                </View>
+
+                <Text style={{ fontSize: 19, fontWeight: '900', color: '#0F172A', textAlign: 'center' }}>
+                  {headingText}
                 </Text>
-              )}
-            </View>
+                <Text style={{ fontSize: 13, fontWeight: '700', color: accentColor, textAlign: 'center' }}>
+                  {urduSub}
+                </Text>
 
-            <TouchableOpacity
-              style={[
-                styles.modalPrimaryBtn,
-                {
-                  width: '100%',
-                  marginTop: 4,
-                  backgroundColor: kotSentPopup?.isCancelOnly ? '#DC2626' : kotSentPopup?.isAddOn ? '#D97706' : '#16A34A',
-                },
-              ]}
-              onPress={() => {
-                if (kotSentPopupTimerRef.current) {
-                  clearTimeout(kotSentPopupTimerRef.current);
-                  kotSentPopupTimerRef.current = null;
-                }
-                setKotSentPopup(null);
-              }}
-            >
-              <Text style={styles.modalPrimaryBtnText}>OK</Text>
-            </TouchableOpacity>
-          </View>
-        </View>
+                {/* Cashier-ONLY Live Real-Time Printer Confirmation Pills */}
+                {isCashierOnlyPrintStatus && (
+                  <View style={{ width: '100%', flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'center', gap: 8 }}>
+                    {expectedSt.map((st) => {
+                      const info = mergedDelivery?.[st];
+                      const isPrinted = info?.status === 'printed';
+                      const isRetry = info?.status === 'retrying' || info?.status === 'failed';
+                      const stLabel = st === 'juice' ? 'Juice Bar' : 'Kitchen';
+                      const printerTag = info?.printer ? ` (${info.printer})` : '';
+                      return (
+                        <View
+                          key={st}
+                          style={{
+                            flexDirection: 'row',
+                            alignItems: 'center',
+                            gap: 5,
+                            paddingHorizontal: 10,
+                            paddingVertical: 5,
+                            borderRadius: 8,
+                            borderWidth: 1.5,
+                            backgroundColor: isPrinted ? '#DCFCE7' : isRetry ? '#FEE2E2' : '#EFF6FF',
+                            borderColor: isPrinted ? '#22C55E' : isRetry ? '#EF4444' : '#60A5FA',
+                          }}
+                        >
+                          <Ionicons
+                            name={isPrinted ? 'checkmark-done-circle' : isRetry ? 'alert-circle' : 'print-outline'}
+                            size={15}
+                            color={isPrinted ? '#15803D' : isRetry ? '#B91C1C' : '#1D4ED8'}
+                          />
+                          <Text
+                            style={{
+                              fontSize: 12,
+                              fontWeight: '900',
+                              color: isPrinted ? '#15803D' : isRetry ? '#B91C1C' : '#1D4ED8',
+                            }}
+                          >
+                            {stLabel}: {isPrinted ? `PRINTED ✓${printerTag}` : isRetry ? 'RETRYING ⚠️' : isServerAcked ? 'PRINTING...' : 'SENDING...'}
+                          </Text>
+                        </View>
+                      );
+                    })}
+                  </View>
+                )}
+
+                <View
+                  style={{
+                    width: '100%',
+                    backgroundColor: '#F8FAFC',
+                    borderRadius: 10,
+                    padding: 12,
+                    borderWidth: 1,
+                    borderColor: '#E2E8F0',
+                    gap: 5,
+                  }}
+                >
+                  <Text style={{ fontSize: 14, fontWeight: '800', color: '#1E293B', textAlign: 'center' }}>
+                    {kotSentPopup.targetLabel}  •  {kotSentPopup.invoiceLabel}
+                  </Text>
+                  <Text style={{ fontSize: 12.5, fontWeight: '700', color: '#475569', textAlign: 'center' }}>
+                    {kotSentPopup.stationSummary}  •  {kotSentPopup.itemSummary}
+                  </Text>
+                  {kotSentPopup.sentItemsList.length > 0 && (
+                    <View style={{ marginTop: 4, paddingTop: 6, borderTopWidth: 1, borderTopColor: '#E2E8F0', gap: 2 }}>
+                      {kotSentPopup.sentItemsList.slice(0, 6).map((it, idx) => (
+                        <Text
+                          key={`${it.name}-${idx}`}
+                          style={{
+                            fontSize: 12,
+                            fontWeight: '800',
+                            color: it.isCancel ? '#B91C1C' : '#0F172A',
+                          }}
+                          numberOfLines={1}
+                        >
+                          {it.isCancel ? `−${it.qty}x ` : kotSentPopup.isAddOn ? `+${it.qty}x ` : `${it.qty}x `}
+                          {it.name}
+                        </Text>
+                      ))}
+                      {kotSentPopup.sentItemsList.length > 6 && (
+                        <Text style={{ fontSize: 11, fontWeight: '700', color: '#64748B' }}>
+                          +{kotSentPopup.sentItemsList.length - 6} more item(s)
+                        </Text>
+                      )}
+                    </View>
+                  )}
+                  {!kotSentPopup.isCancelOnly && (kotSentPopup.prepMins || 0) > 0 && (
+                    <Text style={{ fontSize: 11.5, fontWeight: '600', color: '#64748B', textAlign: 'center', marginTop: 2 }}>
+                      Est. Prep Time: ~{kotSentPopup.prepMins} min
+                    </Text>
+                  )}
+                </View>
+
+                <TouchableOpacity
+                  style={[
+                    styles.modalPrimaryBtn,
+                    {
+                      width: '100%',
+                      marginTop: 4,
+                      backgroundColor: accentColor,
+                    },
+                  ]}
+                  onPress={() => {
+                    if (kotSentPopupTimerRef.current) {
+                      clearTimeout(kotSentPopupTimerRef.current);
+                      kotSentPopupTimerRef.current = null;
+                    }
+                    setKotSentPopup(null);
+                  }}
+                >
+                  <Text style={styles.modalPrimaryBtnText}>OK</Text>
+                </TouchableOpacity>
+              </View>
+            </View>
+          );
+        })()}
       </Modal>
 
       {/* Per-Cashier Opening Balance Popup (when Main Shift is already open) */}

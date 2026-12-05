@@ -3842,17 +3842,35 @@ function updateTicketKotDelivery(ticketId, station, patch) {
   if (!ticketId || (station !== 'main' && station !== 'juice')) return null;
   if (!Array.isArray(serverState.tickets)) return null;
   const idx = serverState.tickets.findIndex((t) => t && String(t.id) === String(ticketId));
-  if (idx < 0) return null;
+  const nowTs = Date.now();
+  if (idx < 0) {
+    // Even for Cancel/Minus KOTs (not stored in active tickets array), still broadcast live printer ACK!
+    const ephemeralDelivery = {
+      serverAckAt: nowTs,
+      [station]: {
+        ...patch,
+        updatedAt: nowTs,
+      },
+    };
+    broadcastToClients({
+      type: 'KOT_DELIVERY_UPDATE',
+      ticketId: String(ticketId),
+      station,
+      kotDelivery: ephemeralDelivery,
+      timestamp: nowTs,
+    });
+    return ephemeralDelivery;
+  }
   const tk = serverState.tickets[idx];
   const prevDelivery = tk.kotDelivery && typeof tk.kotDelivery === 'object' ? tk.kotDelivery : {};
   const prevStation = prevDelivery[station] && typeof prevDelivery[station] === 'object' ? prevDelivery[station] : {};
   const updatedDelivery = {
     ...prevDelivery,
-    serverAckAt: prevDelivery.serverAckAt || Date.now(),
+    serverAckAt: prevDelivery.serverAckAt || nowTs,
     [station]: {
       ...prevStation,
       ...patch,
-      updatedAt: Date.now(),
+      updatedAt: nowTs,
     },
   };
   serverState.tickets[idx] = {
@@ -3864,7 +3882,7 @@ function updateTicketKotDelivery(ticketId, station, patch) {
     ticketId: String(ticketId),
     station,
     kotDelivery: updatedDelivery,
-    timestamp: Date.now(),
+    timestamp: nowTs,
   });
   return updatedDelivery;
 }
@@ -5286,7 +5304,7 @@ function readRequestBody(req) {
 // =========================================================================
 // READ-ONLY SERVER HEALTH TELEMETRY (Zero state mutation, ~0.1ms snapshot)
 // =========================================================================
-const SERVER_WEB_VERSION = 89;
+const SERVER_WEB_VERSION = 90;
 const serverHealthMetrics = {
   startedAt: Date.now(),
   lastCpuUsage: process.cpuUsage(),
@@ -7587,7 +7605,7 @@ async function handleRequest(req, res) {
       const ua = String(req.headers['user-agent'] || '');
       const isAndroidClient = /android|okhttp|dalvik/i.test(ua);
       const clientWebVer = Number(url.searchParams.get('webVer') || '0');
-      const targetWebVer = 89;
+      const targetWebVer = 90;
       const targetApkVer = 47;
       const reportedApkVersion = !isAndroidClient && clientWebVer < targetWebVer ? targetWebVer : targetApkVer;
 
@@ -9195,12 +9213,85 @@ async function handleRequest(req, res) {
       let finalTicket = null;
       const originalRawTicketId = rawTicket?.id ? String(rawTicket.id) : '';
       if (rawTicket && rawTicket.id) {
-        const roundNum = Number(rawTicket.roundNumber || 1);
+        let roundNum = Number(rawTicket.roundNumber || 1);
         const tblId = String(rawTicket.tableId || '');
-        const existingIdx = serverState.tickets.findIndex((t) => {
+        const isRealTableKot = Boolean(tblId && tblId !== 'takeaway' && tblId !== 'delivery' && !tblId.startsWith('TW-') && !tblId.startsWith('ORD-'));
+
+        // STRICT ADD-ON DELTA KOT GUARD (Permanent Server Protection):
+        // If this table ALREADY has active unsettled KOT(s) and a stale/legacy client accidentally sent
+        // the FULL cartOrders instead of only the newly added items, strip already-sent quantities so
+        // ONLY the newly added particular items ever print on the Add-On KOT!
+        let effectiveRawTicket = rawTicket;
+        let strippedAllAlreadySent = false;
+        if (isRealTableKot && !isCancelOrMinusTicket(rawTicket) && Array.isArray(rawTicket.items) && rawTicket.items.length > 0) {
+          const priorActiveTableTickets = (serverState.tickets || []).filter(
+            (t) => t && !t.isSettled && !isCancelOrMinusTicket(t) && String(t.tableId || '') === tblId && t.id !== rawTicket.id
+          );
+          if (priorActiveTableTickets.length > 0 && Array.isArray(body?.cartOrders) && body.cartOrders.length > 0) {
+            const normNm = (s) => String(s || '').replace(/\s+/g, ' ').trim().toLowerCase();
+            const sumMap = (arr) => {
+              const m = new Map();
+              for (const it of arr) {
+                if (!it) continue;
+                const k = normNm(it.name) || String(it.id || '');
+                if (!k) continue;
+                m.set(k, (m.get(k) || 0) + Number(it.qty || 1));
+              }
+              return m;
+            };
+            const rawMap = sumMap(rawTicket.items);
+            const cartMap = sumMap(body.cartOrders);
+            const priorMap = new Map();
+            for (const pt of priorActiveTableTickets) {
+              for (const it of (Array.isArray(pt.items) ? pt.items : [])) {
+                if (!it) continue;
+                const k = normNm(it.name) || String(it.id || '');
+                if (!k) continue;
+                priorMap.set(k, (priorMap.get(k) || 0) + Number(it.qty || 1));
+              }
+            }
+            const rawMatchesFullCart =
+              rawMap.size === cartMap.size &&
+              Array.from(cartMap.entries()).every(([k, q]) => rawMap.get(k) === q);
+            const overlapsPrior = Array.from(priorMap.keys()).some((k) => rawMap.has(k));
+            if (rawMatchesFullCart && overlapsPrior) {
+              const remainingPrior = new Map(priorMap);
+              const deltaOnlyItems = [];
+              for (const it of rawTicket.items) {
+                const k = normNm(it.name) || String(it.id || '');
+                const sentQty = remainingPrior.get(k) || 0;
+                const curQty = Number(it.qty || 1);
+                if (sentQty >= curQty) {
+                  remainingPrior.set(k, sentQty - curQty);
+                } else {
+                  if (sentQty > 0) remainingPrior.set(k, 0);
+                  deltaOnlyItems.push({ ...it, qty: curQty - sentQty });
+                }
+              }
+              if (deltaOnlyItems.length === 0) {
+                strippedAllAlreadySent = true;
+              } else {
+                roundNum = Math.max(roundNum, priorActiveTableTickets.length + 1);
+                const cleanBaseTblName = String(rawTicket.tableName || '').replace(/\s*\(Add-on\s*#\d+\)\s*/i, '').trim() || tblId;
+                effectiveRawTicket = {
+                  ...rawTicket,
+                  isAddOn: true,
+                  kotType: 'ADD',
+                  roundNumber: roundNum,
+                  tableName: `${cleanBaseTblName} (Add-on #${roundNum})`,
+                  items: deltaOnlyItems,
+                };
+              }
+            }
+          }
+        }
+
+        const existingIdx = strippedAllAlreadySent
+          ? serverState.tickets.findIndex((t) => t && !t.isSettled && !isCancelOrMinusTicket(t) && String(t.tableId || '') === tblId)
+          : serverState.tickets.findIndex((t) => {
           if (!t || t.isSettled) return false;
           // Match same ticket ID ONLY if it belongs to the SAME table/takeaway owner (prevents dual-cashier simultaneous KOT-XX collision!)
-          if (t.id === rawTicket.id && String(t.tableId || '') === tblId) return true;
+          if (t.id === effectiveRawTicket.id && String(t.tableId || '') === tblId) return true;
           if (
             tblId &&
             tblId !== 'takeaway' &&
@@ -9216,12 +9307,14 @@ async function handleRequest(req, res) {
         });
         if (existingIdx >= 0) {
           finalTicket = serverState.tickets[existingIdx];
-          queueAutoPrintTicket(finalTicket, 'auto');
+          if (!strippedAllAlreadySent) {
+            queueAutoPrintTicket(finalTicket, 'auto');
+          }
         } else {
-          const idTakenByOther = serverState.tickets.some((t) => t && t.id === rawTicket.id) ||
-            (Array.isArray(serverState.deletedTicketIds) && serverState.deletedTicketIds.includes(rawTicket.id));
-          let resolvedTicketId = String(rawTicket.id);
-          if (idTakenByOther || (Number(rawTicket.unifiedOrderSeq || 0) > 0 && Number(rawTicket.unifiedOrderSeq) !== orderSeq)) {
+          const idTakenByOther = serverState.tickets.some((t) => t && t.id === effectiveRawTicket.id) ||
+            (Array.isArray(serverState.deletedTicketIds) && serverState.deletedTicketIds.includes(effectiveRawTicket.id));
+          let resolvedTicketId = String(effectiveRawTicket.id);
+          if (idTakenByOther || (Number(effectiveRawTicket.unifiedOrderSeq || 0) > 0 && Number(effectiveRawTicket.unifiedOrderSeq) !== orderSeq)) {
             resolvedTicketId = roundNum > 1 ? `KOT-${orderSeq}-R${roundNum}` : `KOT-${orderSeq}`;
             let bump = 1;
             while (
@@ -9232,13 +9325,13 @@ async function handleRequest(req, res) {
             }
           }
           finalTicket = {
-            ...rawTicket,
+            ...effectiveRawTicket,
             id: resolvedTicketId,
             unifiedOrderSeq: orderSeq,
             kitchenKotSeq: undefined,
             juiceKotSeq: undefined,
             invoiceNumber: `INV-${orderSeq}`,
-            timePlaced: Number(rawTicket.timePlaced || now),
+            timePlaced: Number(effectiveRawTicket.timePlaced || now),
             kotDelivery: { serverAckAt: now },
           };
           assignStationKotSequences(finalTicket, true);
