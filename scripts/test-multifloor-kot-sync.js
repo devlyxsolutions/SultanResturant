@@ -2901,7 +2901,36 @@ async function runTests() {
     const applyIdx52 = serverSrc52.indexOf('applyStateUpdate(decodedState, senderId);', pollFnIdx52);
     assert.ok(pollFnIdx52 > 0 && guardIdx52 > pollFnIdx52 && applyIdx52 > guardIdx52, 'server.js pollFirestoreCloud MUST reject & auto-heal stale cloud overwrites BEFORE applyStateUpdate');
 
-    console.log('ALL 52 MULTI-FLOOR SYNC, DUAL-CASHIER SIMULTANEOUS KOT, SESSION PERSISTENCE, ANTI-LOOP, PAID-GUARD, ANTI-GHOST, SINGLE-PRINT, MENU-MERGE, DUPLICATE-REPRINT, MULTI-CASHIER-SHIFT, INVOICE-EDIT, OUTBOX-HEAL, ANTI-PINGPONG, FOREIGN-MENU-BLOCK, STRICT-SHIFT-PENDING-BILL, ANTI-BROADCAST-STORM, STALE-BILLED-GUARD, KDS-NOTIF-TOGGLE, PRINT-NOTES, SERVER-HEALTH, ADDON-DELTA-KOT, NO-UNPAID-ON-KOT, CASHIER-PRINTED-ACK, FIREBASE-INVOICE-SORT & STALE-CLOUD-HEAL TESTS PASSED!');
+    // =========================================================================
+    // TEST 53 (Anti-Order-Flip Broadcast Storm Guard):
+    // Two clients sending identical tickets in reversed array order MUST produce the
+    // EXACT same state fingerprint and trigger ZERO extra state broadcasts!
+    // =========================================================================
+    const tk53A = { id: 'KOT-53-A', tableId: 't-gf-1', tableName: 'G-01', status: 'cooking', timePlaced: Date.now() - 2000, items: [{ id: 'i1', name: 'Roti', price: 60, qty: 2, station: 'main', itemStatus: 'cooking' }] };
+    const tk53B = { id: 'KOT-53-B', tableId: 't-gf-1', tableName: 'G-01 (Add-on #2)', status: 'cooking', roundNumber: 2, isAddOn: true, timePlaced: Date.now() - 1000, items: [{ id: 'i2', name: 'Water', price: 100, qty: 1, station: 'juice', itemStatus: 'cooking' }] };
+    await fetch(`${baseUrl}/api/sync`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ senderId: 'ORDER_53_A', packetId: 'pkt_53_a', timestamp: Date.now(), state: { tickets: [tk53A, tk53B] } }),
+    });
+    await new Promise((r) => setTimeout(r, 150));
+    const h53Before = await (await fetch(`${baseUrl}/api/server/health`)).json();
+    const fp53Before = (await (await fetch(`${baseUrl}/health`)).json()).fingerprint;
+    const stateB53Before = Number(h53Before.performance?.stateBroadcastsPerMin || 0);
+    // Now second client sends the EXACT same 2 tickets in reversed array order [B, A]
+    await fetch(`${baseUrl}/api/sync`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ senderId: 'ORDER_53_B', packetId: 'pkt_53_b', timestamp: Date.now(), state: { tickets: [tk53B, tk53A] } }),
+    });
+    await new Promise((r) => setTimeout(r, 150));
+    const h53After = await (await fetch(`${baseUrl}/api/server/health`)).json();
+    const fp53After = (await (await fetch(`${baseUrl}/health`)).json()).fingerprint;
+    const stateB53After = Number(h53After.performance?.stateBroadcastsPerMin || 0);
+    assert.strictEqual(fp53After, fp53Before, 'Reversed ticket array order MUST produce identical fingerprint (prevents 100/m broadcast storms!)');
+    assert.strictEqual(stateB53After, stateB53Before, 'Reversed ticket array order MUST NOT emit a duplicate SERVER_BROADCAST');
+
+    console.log('ALL 53 MULTI-FLOOR SYNC, DUAL-CASHIER SIMULTANEOUS KOT, SESSION PERSISTENCE, ANTI-LOOP, PAID-GUARD, ANTI-GHOST, SINGLE-PRINT, MENU-MERGE, DUPLICATE-REPRINT, MULTI-CASHIER-SHIFT, INVOICE-EDIT, OUTBOX-HEAL, ANTI-PINGPONG, FOREIGN-MENU-BLOCK, STRICT-SHIFT-PENDING-BILL, ANTI-BROADCAST-STORM, STALE-BILLED-GUARD, KDS-NOTIF-TOGGLE, PRINT-NOTES, SERVER-HEALTH, ADDON-DELTA-KOT, NO-UNPAID-ON-KOT, CASHIER-PRINTED-ACK, FIREBASE-INVOICE-SORT, STALE-CLOUD-HEAL & ORDER-INVARIANT-FINGERPRINT TESTS PASSED!');
   } finally {
     try { if (wsKds) wsKds.close(); } catch (_) { }
     try { srvProc.kill('SIGKILL'); } catch (_) { }

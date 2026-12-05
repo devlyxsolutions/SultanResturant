@@ -5328,9 +5328,12 @@ const serverHealthMetrics = {
   maxEventLoopLagMs: 0,
   lastPersistAt: Date.now(),
   broadcastTimestamps: [],
+  stateBroadcastTimestamps: [],
   syncPostTimestamps: [],
+  wsUpdateTimestamps: [],
   kotSendTimestamps: [],
   totalKotsSinceStart: 0,
+  recentBroadcasts: [],
   history: [],
   cachedBackupInfo: { checkedAt: 0, name: null, mtimeMs: 0 },
   cachedDbSizeMb: { checkedAt: 0, mb: 0 },
@@ -5387,7 +5390,8 @@ const healthSamplerTimer = setInterval(() => {
     ram: Math.round((mem.rss / (1024 * 1024)) * 10) / 10,
     heap: Math.round((mem.heapUsed / (1024 * 1024)) * 10) / 10,
     sync: countLastMinute(serverHealthMetrics.broadcastTimestamps, now),
-    posts: countLastMinute(serverHealthMetrics.syncPostTimestamps, now),
+    stateSync: countLastMinute(serverHealthMetrics.stateBroadcastTimestamps, now),
+    posts: countLastMinute(serverHealthMetrics.syncPostTimestamps, now) + countLastMinute(serverHealthMetrics.wsUpdateTimestamps, now),
     kots: countLastMinute(serverHealthMetrics.kotSendTimestamps, now),
     ws: wsCount,
   });
@@ -5447,7 +5451,9 @@ function buildServerHealthSnapshot() {
   const osTotalMemMb = Math.round(os.totalmem() / (1024 * 1024));
 
   const broadcastsPerMin = countLastMinute(serverHealthMetrics.broadcastTimestamps, now);
+  const stateBroadcastsPerMin = countLastMinute(serverHealthMetrics.stateBroadcastTimestamps, now);
   const syncPostsPerMin = countLastMinute(serverHealthMetrics.syncPostTimestamps, now);
+  const wsUpdatesPerMin = countLastMinute(serverHealthMetrics.wsUpdateTimestamps, now);
   const kotsPerMin = countLastMinute(serverHealthMetrics.kotSendTimestamps, now);
 
   const tables = Array.isArray(serverState.tables) ? serverState.tables : [];
@@ -5580,9 +5586,12 @@ function buildServerHealthSnapshot() {
       eventLoopLagMs: serverHealthMetrics.eventLoopLagMs,
       maxEventLoopLagMs: serverHealthMetrics.maxEventLoopLagMs,
       broadcastsPerMin,
+      stateBroadcastsPerMin,
       syncPostsPerMin,
+      wsUpdatesPerMin,
       kotsPerMin,
       totalKotsSinceStart: serverHealthMetrics.totalKotsSinceStart,
+      recentBroadcasts: serverHealthMetrics.recentBroadcasts.slice(-6),
     },
     history: historyPoints,
     printers: { kitchen, juice },
@@ -6015,15 +6024,18 @@ function buildServerHealthDashboardHtml() {
     });
 
     const peakSync = pts.reduce((m, p) => Math.max(m, Number(p.sync || 0)), 0);
+    const recentB = Array.isArray(data.performance.recentBroadcasts) ? data.performance.recentBroadcasts : [];
+    const lastB = recentB.length ? recentB[recentB.length - 1] : null;
+    const lastBStr = lastB ? (' • Last: ' + lastB.type + ' (' + lastB.sender + ')') : '';
     document.getElementById('syncChartMeta').textContent =
-      'Now: ' + data.performance.broadcastsPerMin + '/m • Peak: ' + peakSync + '/m • KOTs: ' + data.performance.kotsPerMin + '/m';
+      'All: ' + data.performance.broadcastsPerMin + '/m (State: ' + (data.performance.stateBroadcastsPerMin || 0) + '/m) • Peak: ' + peakSync + '/m' + lastBStr;
     renderLineChart('chartSync', pts, {
       unit: '',
       minMax: 50,
       warnAt: 120,
       series: [
         { key: 'sync', label: 'Broadcasts/m', color: '#38BDF8', width: 2.2, fill: true, unit: '/m' },
-        { key: 'posts', label: 'Sync POSTs/m', color: '#F1CF7A', width: 1.8, unit: '/m' },
+        { key: 'posts', label: 'Updates/m', color: '#F1CF7A', width: 1.8, unit: '/m' },
         { key: 'kots', label: 'KOTs/m', color: '#4ADE80', width: 1.8, unit: '/m' },
       ],
     });
@@ -6101,7 +6113,8 @@ function buildServerHealthDashboardHtml() {
       const syncEl = document.getElementById('kSync');
       syncEl.textContent = data.performance.broadcastsPerMin + '/m';
       setClass(syncEl, data.performance.broadcastsPerMin >= 250 ? 'bad' : data.performance.broadcastsPerMin >= 120 ? 'warn' : 'ok');
-      document.getElementById('kKotRate').textContent = 'POSTs: ' + data.performance.syncPostsPerMin + '/m • KOTs: ' + data.performance.kotsPerMin + '/m';
+      document.getElementById('kKotRate').textContent =
+        'State: ' + (data.performance.stateBroadcastsPerMin || 0) + '/m • WS/POST: ' + ((data.performance.wsUpdatesPerMin || 0) + (data.performance.syncPostsPerMin || 0)) + '/m • KOTs: ' + data.performance.kotsPerMin + '/m';
 
       document.getElementById('kClients').textContent = data.network.wsClients;
       document.getElementById('kSessions').textContent = 'Staff sessions: ' + data.network.activeStaffSessionsCount + ' • LAN peers: ' + data.network.lanPeers;
@@ -11470,13 +11483,26 @@ function scheduleCoalescedStateBroadcast(flags = {}) {
 }
 
 function broadcastToClients(msgObj, excludeWs = null) {
-  recordRollingMetric(serverHealthMetrics.broadcastTimestamps);
+  const nowB = Date.now();
+  recordRollingMetric(serverHealthMetrics.broadcastTimestamps, nowB);
   const isFullStateBroadcast = Boolean(msgObj && msgObj.type === 'SERVER_BROADCAST');
+  if (isFullStateBroadcast) {
+    recordRollingMetric(serverHealthMetrics.stateBroadcastTimestamps, nowB);
+  }
   const wireMsg =
     isFullStateBroadcast && msgObj.state === serverState
       ? { ...msgObj, state: buildLeanBroadcastState(serverState, { includeInvoices: true, includeTickets: true, includeKitchenConsumption: false }) }
       : msgObj;
   const payload = JSON.stringify(wireMsg);
+  serverHealthMetrics.recentBroadcasts.push({
+    t: nowB,
+    type: String(msgObj?.type || 'UNKNOWN'),
+    sender: String(msgObj?.senderId || 'SERVER').slice(0, 28),
+    kb: Math.round((payload.length / 1024) * 10) / 10,
+  });
+  if (serverHealthMetrics.recentBroadcasts.length > 20) {
+    serverHealthMetrics.recentBroadcasts.splice(0, serverHealthMetrics.recentBroadcasts.length - 20);
+  }
   for (const client of wss.clients) {
     if (client !== excludeWs && client.readyState === WebSocket.OPEN) {
       // Multi-floor Wi-Fi backpressure guard (Basement -> Rooftop):
@@ -11507,16 +11533,18 @@ let lastStateFingerprint = '';
 function computeStateFingerprint(st) {
   try {
     const raw = JSON.stringify({
+      // Order-invariant sorted arrays prevent two multi-floor clients carrying the same tickets/tables/sessions
+      // in different array order from ping-ponging SERVER_BROADCAST + 3MB disk flushes at 100/min!
       tickets: (st.tickets || []).map((t) =>
         t
           ? `${t.id}:${t.status}:${t.isSettled ? 1 : 0}:${t.tableId || ''}:${Array.isArray(t.items) ? t.items.length : 0}:${t.itemsUpdatedAt || 0}:${t.stationStatuses?.main || ''}/${t.stationStatuses?.juice || ''}:${t.kotDelivery?.main?.status || ''}/${t.kotDelivery?.juice?.status || ''}`
           : ''
-      ),
+      ).sort(),
       deletedTicketCount: Array.isArray(st.deletedTicketIds) ? st.deletedTicketIds.length : 0,
-      deletedTicketTail: Array.isArray(st.deletedTicketIds) ? st.deletedTicketIds.slice(-15) : [],
-      deletedTableIds: st.deletedTableIds || [],
-      deletedFloorIds: st.deletedFloorIds || [],
-      floorsLen: Array.isArray(st.floors) ? st.floors.map(f => `${f.id}:${f.name}`).join(',') : '',
+      deletedTicketTail: Array.isArray(st.deletedTicketIds) ? [...st.deletedTicketIds.slice(-15)].sort() : [],
+      deletedTableIds: Array.isArray(st.deletedTableIds) ? [...st.deletedTableIds].sort() : [],
+      deletedFloorIds: Array.isArray(st.deletedFloorIds) ? [...st.deletedFloorIds].sort() : [],
+      floorsLen: Array.isArray(st.floors) ? st.floors.map(f => `${f.id}:${f.name}`).sort().join(',') : '',
       tables: (st.tables || []).map(t => ({
         id: t.id,
         name: t.name,
@@ -11532,10 +11560,10 @@ function computeStateFingerprint(st) {
         lastSettledAt: t.lastSettledAt,
         waiterPayId: t.waiterPaymentCollection?.id || '',
         ordersLen: Array.isArray(t.orders) ? t.orders.length : 0,
-      })),
-      onlineOrdersLen: Array.isArray(st.onlineOrders) ? st.onlineOrders.map(o => `${o.id}:${o.status}`).join(',') : '',
+      })).sort((a, b) => String(a.id || '').localeCompare(String(b.id || ''))),
+      onlineOrdersLen: Array.isArray(st.onlineOrders) ? st.onlineOrders.map(o => `${o.id}:${o.status}`).sort().join(',') : '',
       pendingTakeawaysKey: Array.isArray(st.pendingTakeaways)
-        ? st.pendingTakeaways.map(p => `${p?.id}:${p?.status}:${p?.updatedAt || 0}:${p?.total || 0}`).join(',')
+        ? st.pendingTakeaways.map(p => `${p?.id}:${p?.status}:${p?.updatedAt || 0}:${p?.total || 0}`).sort().join(',')
         : '',
       invoicesKey: Array.isArray(st.invoices)
         ? `${st.invoices.length}:${st.invoices.reduce((m, i) => Math.max(m, Number(i?.updatedAt || 0)), 0)}:${st.invoices.slice(0, 25).map(i => `${i?.id}:${i?.status || 'paid'}:${i?.total || 0}:${i?.updatedAt || 0}`).join(',')}`
@@ -11611,7 +11639,7 @@ function computeStateFingerprint(st) {
       lastBillPaidAlert: st.lastBillPaidAlert || null,
       lastFoodReadyAlert: st.lastFoodReadyAlert || null,
       pendingFloorOrderAlert: st.pendingFloorOrderAlert || null,
-      activeStaffSessions: (st.activeStaffSessions || []).map(s => `${s.sessionId}:${s.deviceId}:${s.staffId}:${s.loginTime}`),
+      activeStaffSessions: (st.activeStaffSessions || []).map(s => `${s.sessionId}:${s.deviceId}:${s.staffId}:${s.loginTime}`).sort(),
       revokedSessions: Object.keys(st.revokedSessions || {}).sort().join(','),
       revokedDeviceIds: Object.keys(st.revokedDeviceIds || {}).sort().join(','),
       shiftsCount: Array.isArray(st.shifts)
@@ -13821,6 +13849,7 @@ wss.on('connection', (ws, req) => {
     try {
       const data = JSON.parse(message.toString());
       if (data.type === 'CLIENT_UPDATE' && data.state) {
+        recordRollingMetric(serverHealthMetrics.wsUpdateTimestamps);
         const ticketCount = Array.isArray(data.state.tickets) ? data.state.tickets.length : '?';
         console.log(`[Sultan Hub] WS CLIENT_UPDATE from ${data.senderId || 'CLIENT'} tickets=${ticketCount}`);
         if (!hasProcessedServerPacket(data.packetId)) {
