@@ -3489,7 +3489,18 @@ function sanitizeInvoicesCashierRoleLabels(list) {
   return list;
 }
 
+function sortInvoicesNewestFirst(list) {
+  if (!Array.isArray(list) || list.length <= 1) return list;
+  list.sort((a, b) => {
+    const tb = Number(b?.timeSettled || b?.timePlaced || b?.updatedAt || 0);
+    const ta = Number(a?.timeSettled || a?.timePlaced || a?.updatedAt || 0);
+    return tb - ta;
+  });
+  return list;
+}
+
 sanitizeInvoicesCashierRoleLabels(serverState.invoices);
+sortInvoicesNewestFirst(serverState.invoices);
 sanitizeInvoicesCashierRoleLabels(serverState.tickets);
 try {
   fs.writeFileSync(DATA_FILE, JSON.stringify(serverState, null, 2));
@@ -12821,7 +12832,14 @@ function applyStateUpdate(partialState, senderId, originWs = null, options = {})
               }
             }
             const mergedRecords = Array.from(rMap.values());
-            serverState[key] = key === 'invoices' ? sanitizeInvoicesCashierRoleLabels(mergedRecords) : mergedRecords;
+            if (key === 'invoices') {
+              serverState[key] = sortInvoicesNewestFirst(sanitizeInvoicesCashierRoleLabels(mergedRecords));
+            } else if (['expenses', 'purchaseOrders', 'supplierPayments', 'damageRecords'].includes(key)) {
+              mergedRecords.sort((a, b) => getRecTs(b) - getRecTs(a));
+              serverState[key] = mergedRecords;
+            } else {
+              serverState[key] = mergedRecords;
+            }
           }
         } else if (key === 'inventoryCategories' || key === 'assetCategories' || key === 'expenseCategories') {
           const incCats = Array.isArray(sanitized) ? sanitized.map((c) => String(c || '').trim()).filter(Boolean) : [];
@@ -13195,7 +13213,7 @@ function buildSlimCloudState() {
     deletedTicketIds: (serverState.deletedTicketIds || []).slice(-120),
     operationalDayStartAt: serverState.operationalDayStartAt || 0,
     invoiceSequenceState: serverState.invoiceSequenceState || { dayStartAt: 0, lastSeq: 0, pendingByTableId: {} },
-    invoices: (serverState.invoices || []).slice(0, 350),
+    invoices: sortInvoicesNewestFirst([...(serverState.invoices || [])]).slice(0, 350),
     customers: (serverState.customers || []).slice(0, 200),
     reservations: (serverState.reservations || []).slice(0, 80),
     attendance: (serverState.attendance || []).slice(0, 150),

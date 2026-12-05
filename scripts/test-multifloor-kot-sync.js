@@ -2823,7 +2823,64 @@ async function runTests() {
     assert.ok(posSrc50.includes('isCashierOnlyPrintStatus'), 'POSTerminalScreen MUST enforce Cashier-only KOT printed status visibility');
     assert.ok(posSrc50.includes('isCashierOnlyPrintStatus && (') || posSrc50.includes('{isCashierOnlyPrintStatus && ('), 'KOT Printed confirmation pills MUST be gated by isCashierOnlyPrintStatus');
 
-    console.log('ALL 50 MULTI-FLOOR SYNC, DUAL-CASHIER SIMULTANEOUS KOT, SESSION PERSISTENCE, ANTI-LOOP, PAID-GUARD, ANTI-GHOST, SINGLE-PRINT, MENU-MERGE, DUPLICATE-REPRINT, MULTI-CASHIER-SHIFT, INVOICE-EDIT, OUTBOX-HEAL, ANTI-PINGPONG, FOREIGN-MENU-BLOCK, STRICT-SHIFT-PENDING-BILL, ANTI-BROADCAST-STORM, STALE-BILLED-GUARD, KDS-NOTIF-TOGGLE, PRINT-NOTES, SERVER-HEALTH, ADDON-DELTA-KOT, NO-UNPAID-ON-KOT & CASHIER-PRINTED-ACK TESTS PASSED!');
+    // =========================================================================
+    // TEST 51 (Firebase Invoice Sync Sort): Remote counter invoices synced via POST /api/sync
+    // MUST ALWAYS sort newest-first so Cloud Firestore's 350-invoice slice NEVER drops recent bills!
+    // =========================================================================
+    const oldBatch51 = [];
+    const baseOldTs51 = Date.now() - 10 * 24 * 60 * 60 * 1000;
+    for (let k = 0; k < 365; k++) {
+      oldBatch51.push({
+        id: `INV-OLD-51-${k}`,
+        orderType: 'dine-in',
+        tableName: 'G-01',
+        total: 500,
+        subTotal: 500,
+        timePlaced: baseOldTs51 + k * 1000,
+        timeSettled: baseOldTs51 + k * 1000,
+        items: [{ id: 'i1', name: 'Plain Roti', price: 500, qty: 1 }],
+        payments: [{ type: 'cash', amount: 500 }],
+      });
+    }
+    await fetch(`${baseUrl}/api/sync`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        senderId: 'SEED_OLD_51',
+        packetId: 'pkt_51_old_batch',
+        timestamp: Date.now(),
+        state: { invoices: oldBatch51 },
+      }),
+    });
+    const freshRooftopTs51 = Date.now() + 5000;
+    await fetch(`${baseUrl}/api/sync`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        senderId: 'ROOFTOP_CASHIER_51',
+        packetId: 'pkt_51_rooftop_fresh',
+        timestamp: freshRooftopTs51,
+        state: {
+          invoices: [{
+            id: 'INV-ROOFTOP-51-NEWEST',
+            orderType: 'dine-in',
+            tableName: 'R-M-03',
+            total: 12535,
+            subTotal: 12535,
+            timePlaced: freshRooftopTs51,
+            timeSettled: freshRooftopTs51,
+            items: [{ id: 'i2', name: 'Mutton Karahi', price: 12535, qty: 1 }],
+            payments: [{ type: 'cash', amount: 12535 }],
+          }],
+        },
+      }),
+    });
+    const sync51 = await (await fetch(`${baseUrl}/api/sync`)).json();
+    const idx51 = (sync51.invoices || []).findIndex((i) => i && i.id === 'INV-ROOFTOP-51-NEWEST');
+    assert.strictEqual(idx51, 0, `Newest remote Rooftop invoice MUST be at index 0 (not appended after 350 old bills! got idx=${idx51})`);
+    assert.ok((sync51.invoices || []).slice(0, 350).some((i) => i && i.id === 'INV-ROOFTOP-51-NEWEST'), 'Top 350 cloud slice MUST include newest synced Rooftop invoice');
+
+    console.log('ALL 51 MULTI-FLOOR SYNC, DUAL-CASHIER SIMULTANEOUS KOT, SESSION PERSISTENCE, ANTI-LOOP, PAID-GUARD, ANTI-GHOST, SINGLE-PRINT, MENU-MERGE, DUPLICATE-REPRINT, MULTI-CASHIER-SHIFT, INVOICE-EDIT, OUTBOX-HEAL, ANTI-PINGPONG, FOREIGN-MENU-BLOCK, STRICT-SHIFT-PENDING-BILL, ANTI-BROADCAST-STORM, STALE-BILLED-GUARD, KDS-NOTIF-TOGGLE, PRINT-NOTES, SERVER-HEALTH, ADDON-DELTA-KOT, NO-UNPAID-ON-KOT, CASHIER-PRINTED-ACK & FIREBASE-INVOICE-SORT TESTS PASSED!');
   } finally {
     try { if (wsKds) wsKds.close(); } catch (_) { }
     try { srvProc.kill('SIGKILL'); } catch (_) { }
