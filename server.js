@@ -5316,11 +5316,14 @@ function readRequestBody(req) {
 // READ-ONLY SERVER HEALTH TELEMETRY (Zero state mutation, ~0.1ms snapshot)
 // =========================================================================
 const SERVER_WEB_VERSION = 90;
+const MAX_HEALTH_HISTORY = 180; // 6 minutes @ 2s intervals (~15 KB RAM)
 const serverHealthMetrics = {
   startedAt: Date.now(),
   lastCpuUsage: process.cpuUsage(),
   lastCpuWallAt: Date.now(),
   cpuPercent: 0,
+  cpuInstantPercent: 0,
+  cpuRollingSamples: [],
   eventLoopLagMs: 0,
   maxEventLoopLagMs: 0,
   lastPersistAt: Date.now(),
@@ -5328,6 +5331,7 @@ const serverHealthMetrics = {
   syncPostTimestamps: [],
   kotSendTimestamps: [],
   totalKotsSinceStart: 0,
+  history: [],
   cachedBackupInfo: { checkedAt: 0, name: null, mtimeMs: 0 },
   cachedDbSizeMb: { checkedAt: 0, mb: 0 },
 };
@@ -5361,8 +5365,35 @@ const healthSamplerTimer = setInterval(() => {
   const cpuDelta = process.cpuUsage(serverHealthMetrics.lastCpuUsage);
   serverHealthMetrics.lastCpuUsage = process.cpuUsage();
   serverHealthMetrics.lastCpuWallAt = now;
-  const pct = ((cpuDelta.user + cpuDelta.system) / (wallDeltaMs * 1000)) * 100;
-  serverHealthMetrics.cpuPercent = Math.round(pct * 10) / 10;
+  const rawPct = Math.round((((cpuDelta.user + cpuDelta.system) / (wallDeltaMs * 1000)) * 100) * 10) / 10;
+  serverHealthMetrics.cpuInstantPercent = rawPct;
+  serverHealthMetrics.cpuRollingSamples.push(rawPct);
+  if (serverHealthMetrics.cpuRollingSamples.length > 5) {
+    serverHealthMetrics.cpuRollingSamples.shift();
+  }
+  const avgPct = Math.round(
+    (serverHealthMetrics.cpuRollingSamples.reduce((a, b) => a + b, 0) / serverHealthMetrics.cpuRollingSamples.length) * 10
+  ) / 10;
+  serverHealthMetrics.cpuPercent = avgPct;
+
+  const mem = process.memoryUsage();
+  let wsCount = 0;
+  try { wsCount = wss && wss.clients ? wss.clients.size : 0; } catch (_) { }
+  serverHealthMetrics.history.push({
+    t: now,
+    cpu: avgPct,
+    cpuRaw: rawPct,
+    lag,
+    ram: Math.round((mem.rss / (1024 * 1024)) * 10) / 10,
+    heap: Math.round((mem.heapUsed / (1024 * 1024)) * 10) / 10,
+    sync: countLastMinute(serverHealthMetrics.broadcastTimestamps, now),
+    posts: countLastMinute(serverHealthMetrics.syncPostTimestamps, now),
+    kots: countLastMinute(serverHealthMetrics.kotSendTimestamps, now),
+    ws: wsCount,
+  });
+  if (serverHealthMetrics.history.length > MAX_HEALTH_HISTORY) {
+    serverHealthMetrics.history.splice(0, serverHealthMetrics.history.length - MAX_HEALTH_HISTORY);
+  }
 }, 2000);
 if (typeof healthSamplerTimer.unref === 'function') healthSamplerTimer.unref();
 
@@ -5465,15 +5496,22 @@ function buildServerHealthSnapshot() {
 
   const rawSessions = Array.isArray(serverState.activeStaffSessions) ? serverState.activeStaffSessions : [];
   const freshSessions = rawSessions
-    .filter((s) => s && (!s.lastActiveAt || now - Number(s.lastActiveAt) < 12 * 60 * 60 * 1000))
+    .filter((s) => {
+      if (!s) return false;
+      const actTs = Number(s.lastActiveAt || s.loginTime || 0);
+      return !actTs || now - actTs < 12 * 60 * 60 * 1000;
+    })
     .slice(0, 40)
-    .map((s) => ({
-      name: s.staffName || s.username || 'Staff',
-      role: s.role || '-',
-      deviceName: s.deviceName || s.platform || 'Device',
-      ip: s.ip ? String(s.ip).replace(/^::ffff:/, '') : '-',
-      lastActiveAgoSec: s.lastActiveAt ? Math.max(0, Math.round((now - Number(s.lastActiveAt)) / 1000)) : null,
-    }));
+    .map((s) => {
+      const actTs = Number(s.lastActiveAt || s.loginTime || 0);
+      return {
+        name: s.staffName || s.username || 'Staff',
+        role: s.role || '-',
+        deviceName: s.deviceName || s.platform || 'Device',
+        ip: s.ip ? String(s.ip).replace(/^::ffff:/, '') : '-',
+        lastActiveAgoSec: actTs > 0 ? Math.max(0, Math.round((now - actTs) / 1000)) : null,
+      };
+    });
 
   const alerts = [];
   let level = 'HEALTHY';
@@ -5483,8 +5521,8 @@ function buildServerHealthSnapshot() {
     else if (nextLvl === 'WARNING' && level !== 'CRITICAL') level = 'WARNING';
   };
 
-  if (serverHealthMetrics.cpuPercent >= 70) elevate('CRITICAL', `High Server CPU: ${serverHealthMetrics.cpuPercent}%`);
-  else if (serverHealthMetrics.cpuPercent >= 35) elevate('WARNING', `Elevated Server CPU: ${serverHealthMetrics.cpuPercent}%`);
+  if (serverHealthMetrics.cpuPercent >= 70) elevate('CRITICAL', `High Server CPU (10s avg): ${serverHealthMetrics.cpuPercent}%`);
+  else if (serverHealthMetrics.cpuPercent >= 35) elevate('WARNING', `Elevated Server CPU (10s avg): ${serverHealthMetrics.cpuPercent}%`);
 
   if (serverHealthMetrics.eventLoopLagMs >= 250) elevate('CRITICAL', `Event-loop stall: ${serverHealthMetrics.eventLoopLagMs}ms`);
   else if (serverHealthMetrics.eventLoopLagMs >= 80) elevate('WARNING', `Event-loop lag: ${serverHealthMetrics.eventLoopLagMs}ms`);
@@ -5500,6 +5538,22 @@ function buildServerHealthSnapshot() {
   const totalPendingPrints = kitchen.pendingJobs + juice.pendingJobs;
   if (totalPendingPrints >= 8) elevate('CRITICAL', `${totalPendingPrints} KOT print jobs queued/stuck`);
   else if (totalPendingPrints >= 3) elevate('WARNING', `${totalPendingPrints} KOT print jobs waiting in queue`);
+
+  const wsClientsCount = wss ? wss.clients.size : 0;
+  const historyPoints = serverHealthMetrics.history.length > 0
+    ? serverHealthMetrics.history
+    : [{
+      t: now,
+      cpu: serverHealthMetrics.cpuPercent,
+      cpuRaw: serverHealthMetrics.cpuInstantPercent,
+      lag: serverHealthMetrics.eventLoopLagMs,
+      ram: ramRssMb,
+      heap: heapUsedMb,
+      sync: broadcastsPerMin,
+      posts: syncPostsPerMin,
+      kots: kotsPerMin,
+      ws: wsClientsCount,
+    }];
 
   return {
     status: level,
@@ -5517,6 +5571,7 @@ function buildServerHealthSnapshot() {
     },
     performance: {
       cpuPercent: serverHealthMetrics.cpuPercent,
+      cpuInstantPercent: serverHealthMetrics.cpuInstantPercent,
       ramRssMb,
       heapUsedMb,
       heapTotalMb,
@@ -5529,6 +5584,7 @@ function buildServerHealthSnapshot() {
       kotsPerMin,
       totalKotsSinceStart: serverHealthMetrics.totalKotsSinceStart,
     },
+    history: historyPoints,
     printers: { kitchen, juice },
     operations: {
       activeShiftId: activeShift ? activeShift.id : (serverState.activeShiftId || null),
@@ -5547,7 +5603,7 @@ function buildServerHealthSnapshot() {
       lastFoodReadyAlertActive: Boolean(serverState.lastFoodReadyAlert),
     },
     network: {
-      wsClients: wss ? wss.clients.size : 0,
+      wsClients: wsClientsCount,
       lanPeers: discoveredLanPeers ? discoveredLanPeers.size : 0,
       activeStaffSessionsCount: freshSessions.length,
       activeStaffSessions: freshSessions,
@@ -5572,7 +5628,7 @@ function buildServerHealthDashboardHtml() {
     padding: 16px;
     line-height: 1.45;
   }
-  .wrap { max-width: 1120px; margin: 0 auto; }
+  .wrap { max-width: 1160px; margin: 0 auto; }
   .header {
     background: linear-gradient(135deg, #4A1018 0%, #6A1B27 65%, #3C0C13 100%);
     border: 1px solid rgba(213, 169, 67, 0.45);
@@ -5603,22 +5659,51 @@ function buildServerHealthDashboardHtml() {
     border-radius: 8px; padding: 7px 12px; font-size: 12px; font-weight: 700; cursor: pointer;
   }
   button:hover { background: rgba(255,255,255,0.18); }
+  .btn-seg { padding: 4px 10px; font-size: 11px; border-radius: 6px; background: #1E2736; border: 1px solid #2D3A4F; color: #94A3B8; }
+  .btn-seg.active { background: #5C1621; border-color: #D5A943; color: #FDE68A; }
   .alerts { margin-bottom: 12px; display: none; flex-direction: column; gap: 6px; }
-  .alert-item {
-    padding: 9px 13px; border-radius: 8px; font-size: 13px; font-weight: 700;
-  }
+  .alert-item { padding: 9px 13px; border-radius: 8px; font-size: 13px; font-weight: 700; }
   .alert-WARNING { background: #3B2809; border-left: 4px solid #F59E0B; color: #FDE68A; }
   .alert-CRITICAL { background: #3E1214; border-left: 4px solid #EF4444; color: #FECACA; }
   .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(175px, 1fr)); gap: 10px; margin-bottom: 14px; }
-  .card {
-    background: #171D27; border: 1px solid #263042; border-radius: 10px; padding: 13px 15px;
-  }
+  .card { background: #171D27; border: 1px solid #263042; border-radius: 10px; padding: 13px 15px; }
   .card .lbl { font-size: 11px; text-transform: uppercase; letter-spacing: 0.7px; color: #94A3B8; font-weight: 700; }
   .card .val { font-size: 23px; font-weight: 800; color: #F8FAFC; margin: 4px 0 2px; font-variant-numeric: tabular-nums; }
   .card .meta { font-size: 11.5px; color: #94A3B8; }
   .ok { color: #4ADE80 !important; }
   .warn { color: #FBBF24 !important; }
   .bad { color: #F87171 !important; }
+  .section-bar {
+    display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px;
+    margin: 4px 0 10px;
+  }
+  .section-bar h3 { font-size: 12.5px; font-weight: 800; text-transform: uppercase; letter-spacing: 1px; color: #F1CF7A; }
+  .charts-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(460px, 1fr)); gap: 12px; margin-bottom: 14px; }
+  @media (max-width: 600px) { .charts-grid { grid-template-columns: 1fr; } }
+  .chart-card {
+    background: #171D27; border: 1px solid #263042; border-radius: 10px; padding: 13px 15px;
+    position: relative;
+  }
+  .chart-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; margin-bottom: 8px; flex-wrap: wrap; }
+  .chart-title { font-size: 12.5px; font-weight: 800; color: #F8FAFC; letter-spacing: 0.3px; }
+  .chart-sub { font-size: 11px; color: #94A3B8; margin-top: 2px; }
+  .legend { display: flex; gap: 10px; flex-wrap: wrap; font-size: 11px; color: #CBD5E1; align-items: center; }
+  .lg-item { display: inline-flex; align-items: center; gap: 5px; }
+  .lg-dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
+  .svg-wrap { width: 100%; height: 155px; position: relative; }
+  .svg-wrap svg { width: 100%; height: 100%; display: block; overflow: visible; }
+  .chart-tip {
+    position: fixed; pointer-events: none; z-index: 9999; display: none;
+    background: rgba(15, 19, 26, 0.96); border: 1px solid #D5A943; border-radius: 8px;
+    padding: 7px 10px; font-size: 11.5px; color: #F8FAFC; box-shadow: 0 8px 24px rgba(0,0,0,0.45);
+    min-width: 150px;
+  }
+  .occ-bar-wrap { margin-top: 10px; padding-top: 9px; border-top: 1px solid #232D3F; }
+  .occ-bar-head { display: flex; justify-content: space-between; font-size: 11px; color: #94A3B8; margin-bottom: 5px; }
+  .occ-bar { height: 10px; border-radius: 999px; background: #1E293B; overflow: hidden; display: flex; }
+  .occ-seg-occ { background: #F59E0B; transition: width 0.35s ease; }
+  .occ-seg-bill { background: #38BDF8; transition: width 0.35s ease; }
+  .occ-seg-free { background: #16A34A; transition: width 0.35s ease; }
   .two-col { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 12px; margin-bottom: 14px; }
   .panel { background: #171D27; border: 1px solid #263042; border-radius: 10px; padding: 14px 16px; }
   .panel h2 { font-size: 13.5px; font-weight: 800; color: #F1CF7A; text-transform: uppercase; letter-spacing: 0.8px; margin-bottom: 10px; border-bottom: 1px solid #263042; padding-bottom: 6px; }
@@ -5654,12 +5739,91 @@ function buildServerHealthDashboardHtml() {
   <div id="alertsBox" class="alerts"></div>
 
   <div class="grid">
-    <div class="card"><div class="lbl">Server CPU</div><div class="val" id="kCpu">-</div><div class="meta" id="kLag">Event-loop lag: -</div></div>
+    <div class="card"><div class="lbl">Server CPU (10s Avg)</div><div class="val" id="kCpu">-</div><div class="meta" id="kLag">Event-loop lag: -</div></div>
     <div class="card"><div class="lbl">Node.js RAM</div><div class="val" id="kRam">-</div><div class="meta" id="kOsMem">System free: -</div></div>
     <div class="card"><div class="lbl">Sync Traffic</div><div class="val" id="kSync">-</div><div class="meta" id="kKotRate">KOTs/min: -</div></div>
     <div class="card"><div class="lbl">Connected Devices</div><div class="val" id="kClients">-</div><div class="meta" id="kSessions">Active staff: -</div></div>
     <div class="card"><div class="lbl">Open / Pending Tables</div><div class="val" id="kTables">-</div><div class="meta" id="kPendingAmt">Pending total: -</div></div>
     <div class="card"><div class="lbl">Server Uptime</div><div class="val" id="kUptime">-</div><div class="meta" id="kVer">Web version: -</div></div>
+  </div>
+
+  <div class="section-bar">
+    <h3>Live Telemetry Graphs (Offline SVG &bull; Hover for Exact Values)</h3>
+    <div style="display:flex;gap:6px;align-items:center">
+      <span style="font-size:11px;color:#94A3B8">Window:</span>
+      <button id="win2m" class="btn-seg" onclick="setWindow(60)">Last 2m</button>
+      <button id="win6m" class="btn-seg active" onclick="setWindow(180)">Last 6m</button>
+    </div>
+  </div>
+
+  <div class="charts-grid">
+    <div class="chart-card">
+      <div class="chart-head">
+        <div>
+          <div class="chart-title">Server CPU (%) &amp; Event-Loop Lag (ms)</div>
+          <div class="chart-sub" id="cpuChartMeta">Waiting for samples...</div>
+        </div>
+        <div class="legend">
+          <span class="lg-item"><span class="lg-dot" style="background:#4ADE80"></span>CPU 10s Avg</span>
+          <span class="lg-item"><span class="lg-dot" style="background:#FBBF24"></span>CPU Spike</span>
+          <span class="lg-item"><span class="lg-dot" style="background:#F472B6"></span>Lag (ms)</span>
+        </div>
+      </div>
+      <div class="svg-wrap" id="chartCpu"></div>
+    </div>
+
+    <div class="chart-card">
+      <div class="chart-head">
+        <div>
+          <div class="chart-title">Sync Broadcasts, POSTs &amp; KOT Velocity (/min)</div>
+          <div class="chart-sub" id="syncChartMeta">Waiting for samples...</div>
+        </div>
+        <div class="legend">
+          <span class="lg-item"><span class="lg-dot" style="background:#38BDF8"></span>Broadcasts/m</span>
+          <span class="lg-item"><span class="lg-dot" style="background:#F1CF7A"></span>POSTs/m</span>
+          <span class="lg-item"><span class="lg-dot" style="background:#4ADE80"></span>KOTs/m</span>
+        </div>
+      </div>
+      <div class="svg-wrap" id="chartSync"></div>
+    </div>
+
+    <div class="chart-card">
+      <div class="chart-head">
+        <div>
+          <div class="chart-title">Node.js Memory Usage — RAM RSS vs V8 Heap (MB)</div>
+          <div class="chart-sub" id="ramChartMeta">Waiting for samples...</div>
+        </div>
+        <div class="legend">
+          <span class="lg-item"><span class="lg-dot" style="background:#A78BFA"></span>RSS RAM (MB)</span>
+          <span class="lg-item"><span class="lg-dot" style="background:#2DD4BF"></span>V8 Heap (MB)</span>
+        </div>
+      </div>
+      <div class="svg-wrap" id="chartRam"></div>
+    </div>
+
+    <div class="chart-card">
+      <div class="chart-head">
+        <div>
+          <div class="chart-title">Connected Live Devices &amp; Table Occupancy</div>
+          <div class="chart-sub" id="netChartMeta">Waiting for samples...</div>
+        </div>
+        <div class="legend">
+          <span class="lg-item"><span class="lg-dot" style="background:#34D399"></span>WS Devices</span>
+        </div>
+      </div>
+      <div class="svg-wrap" id="chartNet" style="height:112px"></div>
+      <div class="occ-bar-wrap">
+        <div class="occ-bar-head">
+          <span id="occBarLbl">Table Occupancy</span>
+          <span id="occBarPct">-</span>
+        </div>
+        <div class="occ-bar">
+          <div class="occ-seg-occ" id="occSegOcc" style="width:0%"></div>
+          <div class="occ-seg-bill" id="occSegBill" style="width:0%"></div>
+          <div class="occ-seg-free" id="occSegFree" style="width:100%"></div>
+        </div>
+      </div>
+    </div>
   </div>
 
   <div class="two-col">
@@ -5685,8 +5849,18 @@ function buildServerHealthDashboardHtml() {
 
   <div class="foot" id="footTxt">Zero-Impact Read-Only Monitor &bull; Auto-pauses when tab is hidden</div>
 </div>
+<div id="chartTip" class="chart-tip"></div>
 <script>
   let paused = false;
+  let maxWindowPts = 180;
+  let lastData = null;
+
+  function setWindow(pts) {
+    maxWindowPts = pts;
+    document.getElementById('win2m').classList.toggle('active', pts === 60);
+    document.getElementById('win6m').classList.toggle('active', pts === 180);
+    if (lastData) renderAllCharts(lastData);
+  }
   function fmtUptime(s) {
     const d = Math.floor(s / 86400), h = Math.floor((s % 86400) / 3600), m = Math.floor((s % 3600) / 60), sec = s % 60;
     if (d > 0) return d + 'd ' + h + 'h ' + m + 'm';
@@ -5700,6 +5874,10 @@ function buildServerHealthDashboardHtml() {
     if (s < 3600) return Math.floor(s / 60) + 'm ago';
     return Math.floor(s / 3600) + 'h ' + Math.floor((s % 3600) / 60) + 'm ago';
   }
+  function fmtClock(ms) {
+    try { return new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }); }
+    catch (_) { return ''; }
+  }
   function esc(v) {
     return String(v == null ? '-' : v).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
   }
@@ -5707,11 +5885,191 @@ function buildServerHealthDashboardHtml() {
     el.classList.remove('ok','warn','bad');
     if (cls) el.classList.add(cls);
   }
+
+  function renderLineChart(containerId, pts, opts) {
+    const el = document.getElementById(containerId);
+    if (!el) return;
+    const W = 520, H = opts.height || 155;
+    const padL = 40, padR = 12, padT = 10, padB = 22;
+    const plotW = W - padL - padR;
+    const plotH = H - padT - padB;
+
+    if (!pts || !pts.length) {
+      el.innerHTML = '<div style="color:#64748B;font-size:12px;padding:40px 0;text-align:center">Collecting live telemetry...</div>';
+      return;
+    }
+    const series = opts.series || [];
+    let maxVal = opts.minMax || 10;
+    for (const p of pts) {
+      for (const s of series) {
+        const v = Number(p[s.key] || 0);
+        if (v > maxVal) maxVal = v;
+      }
+    }
+    if (opts.fixedMax && maxVal < opts.fixedMax) maxVal = opts.fixedMax;
+    // Nice ceiling
+    const step = maxVal <= 10 ? 2 : maxVal <= 50 ? 10 : maxVal <= 120 ? 25 : maxVal <= 500 ? 100 : 200;
+    const yMax = Math.ceil((maxVal * 1.12) / step) * step;
+    const yMin = opts.yMin != null ? opts.yMin : 0;
+    const ySpan = Math.max(1, yMax - yMin);
+
+    const xAt = (idx) => pts.length === 1 ? padL + plotW : padL + (idx / (pts.length - 1)) * plotW;
+    const yAt = (v) => padT + plotH - ((Math.max(yMin, Number(v || 0)) - yMin) / ySpan) * plotH;
+
+    let gridSvg = '';
+    for (let g = 0; g <= 3; g++) {
+      const gv = yMin + (ySpan * g) / 3;
+      const gy = yAt(gv);
+      gridSvg += '<line x1="' + padL + '" y1="' + gy.toFixed(1) + '" x2="' + (W - padR) + '" y2="' + gy.toFixed(1) + '" stroke="#222C3D" stroke-width="1" />';
+      gridSvg += '<text x="' + (padL - 6) + '" y="' + (gy + 3.5).toFixed(1) + '" text-anchor="end" fill="#64748B" font-size="9.5">' + Math.round(gv) + (opts.unit || '') + '</text>';
+    }
+
+    if (opts.warnAt && opts.warnAt <= yMax) {
+      const wy = yAt(opts.warnAt);
+      gridSvg += '<line x1="' + padL + '" y1="' + wy.toFixed(1) + '" x2="' + (W - padR) + '" y2="' + wy.toFixed(1) + '" stroke="#D97706" stroke-width="1" stroke-dasharray="4 4" opacity="0.65" />';
+    }
+
+    let defsSvg = '<defs>';
+    let pathsSvg = '';
+    series.forEach((s, si) => {
+      const gradId = containerId + '_g_' + si;
+      if (s.fill) {
+        defsSvg += '<linearGradient id="' + gradId + '" x1="0" y1="0" x2="0" y2="1">' +
+          '<stop offset="0%" stop-color="' + s.color + '" stop-opacity="0.28"/>' +
+          '<stop offset="100%" stop-color="' + s.color + '" stop-opacity="0.01"/>' +
+          '</linearGradient>';
+      }
+      const coords = pts.map((p, i) => [xAt(i), yAt(p[s.key])]);
+      const lineD = coords.map((c, i) => (i === 0 ? 'M' : 'L') + c[0].toFixed(1) + ',' + c[1].toFixed(1)).join(' ');
+      if (s.fill && coords.length > 1) {
+        const areaD = lineD + ' L' + coords[coords.length - 1][0].toFixed(1) + ',' + (padT + plotH).toFixed(1) + ' L' + coords[0][0].toFixed(1) + ',' + (padT + plotH).toFixed(1) + ' Z';
+        pathsSvg += '<path d="' + areaD + '" fill="url(#' + gradId + ')" />';
+      }
+      pathsSvg += '<path d="' + lineD + '" fill="none" stroke="' + s.color + '" stroke-width="' + (s.width || 2) + '"' + (s.dash ? ' stroke-dasharray="' + s.dash + '"' : '') + ' stroke-linejoin="round" stroke-linecap="round" />';
+      const last = coords[coords.length - 1];
+      pathsSvg += '<circle cx="' + last[0].toFixed(1) + '" cy="' + last[1].toFixed(1) + '" r="3" fill="' + s.color + '" />';
+    });
+    defsSvg += '</defs>';
+
+    const t0 = fmtClock(pts[0].t);
+    const tMid = fmtClock(pts[Math.floor(pts.length / 2)].t);
+    const tEnd = fmtClock(pts[pts.length - 1].t);
+    const axisSvg =
+      '<text x="' + padL + '" y="' + (H - 5) + '" fill="#64748B" font-size="9.5">' + t0 + '</text>' +
+      '<text x="' + (padL + plotW / 2) + '" y="' + (H - 5) + '" text-anchor="middle" fill="#64748B" font-size="9.5">' + tMid + '</text>' +
+      '<text x="' + (W - padR) + '" y="' + (H - 5) + '" text-anchor="end" fill="#94A3B8" font-size="9.5">' + tEnd + '</text>';
+
+    const hoverLineId = containerId + '_hline';
+    el.innerHTML =
+      '<svg viewBox="0 0 ' + W + ' ' + H + '" preserveAspectRatio="none">' +
+        defsSvg + gridSvg + pathsSvg + axisSvg +
+        '<line id="' + hoverLineId + '" x1="0" y1="' + padT + '" x2="0" y2="' + (padT + plotH) + '" stroke="#D5A943" stroke-width="1" stroke-dasharray="3 3" style="display:none" />' +
+        '<rect x="' + padL + '" y="' + padT + '" width="' + plotW + '" height="' + plotH + '" fill="transparent" style="cursor:crosshair" />' +
+      '</svg>';
+
+    const svgEl = el.querySelector('svg');
+    const hLine = document.getElementById(hoverLineId);
+    const tip = document.getElementById('chartTip');
+    svgEl.onmousemove = (ev) => {
+      const rect = svgEl.getBoundingClientRect();
+      const relX = ((ev.clientX - rect.left) / Math.max(1, rect.width)) * W;
+      const frac = Math.max(0, Math.min(1, (relX - padL) / plotW));
+      const idx = Math.round(frac * (pts.length - 1));
+      const pt = pts[idx];
+      if (!pt) return;
+      const cx = xAt(idx);
+      hLine.setAttribute('x1', cx.toFixed(1));
+      hLine.setAttribute('x2', cx.toFixed(1));
+      hLine.style.display = 'block';
+      tip.innerHTML = '<div style="color:#F1CF7A;font-weight:800;margin-bottom:3px">' + fmtClock(pt.t) + '</div>' +
+        series.map(s => '<div style="display:flex;justify-content:space-between;gap:12px"><span style="color:' + s.color + '">' + s.label + '</span><b>' + Number(pt[s.key] || 0) + (s.unit || '') + '</b></div>').join('');
+      tip.style.display = 'block';
+      const tx = Math.min(window.innerWidth - 190, ev.clientX + 14);
+      const ty = Math.max(12, ev.clientY - 20);
+      tip.style.left = tx + 'px';
+      tip.style.top = ty + 'px';
+    };
+    svgEl.onmouseleave = () => {
+      hLine.style.display = 'none';
+      tip.style.display = 'none';
+    };
+  }
+
+  function renderAllCharts(data) {
+    const rawHist = Array.isArray(data.history) ? data.history : [];
+    const pts = rawHist.slice(-maxWindowPts);
+
+    const peakCpu = pts.reduce((m, p) => Math.max(m, Number(p.cpuRaw || p.cpu || 0)), 0);
+    const peakLag = pts.reduce((m, p) => Math.max(m, Number(p.lag || 0)), 0);
+    document.getElementById('cpuChartMeta').textContent =
+      'Avg: ' + data.performance.cpuPercent.toFixed(1) + '% • Peak spike: ' + peakCpu.toFixed(1) + '% • Peak lag: ' + peakLag + 'ms';
+    renderLineChart('chartCpu', pts, {
+      unit: '',
+      minMax: 40,
+      warnAt: 35,
+      series: [
+        { key: 'cpuRaw', label: 'CPU Spike', color: '#FBBF24', width: 1.4, dash: '3 2', unit: '%' },
+        { key: 'lag', label: 'Event Lag', color: '#F472B6', width: 1.5, unit: 'ms' },
+        { key: 'cpu', label: 'CPU 10s Avg', color: '#4ADE80', width: 2.3, fill: true, unit: '%' },
+      ],
+    });
+
+    const peakSync = pts.reduce((m, p) => Math.max(m, Number(p.sync || 0)), 0);
+    document.getElementById('syncChartMeta').textContent =
+      'Now: ' + data.performance.broadcastsPerMin + '/m • Peak: ' + peakSync + '/m • KOTs: ' + data.performance.kotsPerMin + '/m';
+    renderLineChart('chartSync', pts, {
+      unit: '',
+      minMax: 50,
+      warnAt: 120,
+      series: [
+        { key: 'sync', label: 'Broadcasts/m', color: '#38BDF8', width: 2.2, fill: true, unit: '/m' },
+        { key: 'posts', label: 'Sync POSTs/m', color: '#F1CF7A', width: 1.8, unit: '/m' },
+        { key: 'kots', label: 'KOTs/m', color: '#4ADE80', width: 1.8, unit: '/m' },
+      ],
+    });
+
+    const peakRam = pts.reduce((m, p) => Math.max(m, Number(p.ram || 0)), 0);
+    document.getElementById('ramChartMeta').textContent =
+      'RSS: ' + data.performance.ramRssMb + ' MB (Peak ' + peakRam.toFixed(1) + ' MB) • Heap: ' + data.performance.heapUsedMb + ' MB';
+    renderLineChart('chartRam', pts, {
+      unit: 'M',
+      minMax: 350,
+      series: [
+        { key: 'ram', label: 'RAM RSS', color: '#A78BFA', width: 2.2, fill: true, unit: ' MB' },
+        { key: 'heap', label: 'V8 Heap', color: '#2DD4BF', width: 2, fill: true, unit: ' MB' },
+      ],
+    });
+
+    const peakWs = pts.reduce((m, p) => Math.max(m, Number(p.ws || 0)), 0);
+    document.getElementById('netChartMeta').textContent =
+      'Active WS: ' + data.network.wsClients + ' (Peak ' + peakWs + ') • Staff Sessions: ' + data.network.activeStaffSessionsCount;
+    renderLineChart('chartNet', pts, {
+      height: 112,
+      minMax: 12,
+      series: [
+        { key: 'ws', label: 'Connected WS', color: '#34D399', width: 2.2, fill: true, unit: ' devices' },
+      ],
+    });
+
+    const totT = Math.max(1, Number(data.operations.totalTables || 1));
+    const occT = Number(data.operations.occupiedTables || 0);
+    const billT = Number(data.operations.billedTables || 0);
+    const freeT = Math.max(0, totT - occT - billT);
+    const pctOcc = Math.round(((occT + billT) / totT) * 100);
+    document.getElementById('occBarLbl').textContent =
+      'Tables: ' + occT + ' Occupied • ' + billT + ' Billed • ' + freeT + ' Free';
+    document.getElementById('occBarPct').textContent = pctOcc + '% busy';
+    document.getElementById('occSegOcc').style.width = ((occT / totT) * 100).toFixed(1) + '%';
+    document.getElementById('occSegBill').style.width = ((billT / totT) * 100).toFixed(1) + '%';
+    document.getElementById('occSegFree').style.width = ((freeT / totT) * 100).toFixed(1) + '%';
+  }
+
   async function loadHealth() {
     try {
       const t0 = performance.now();
       const res = await fetch('/api/server/health?t=' + Date.now(), { cache: 'no-store' });
       const data = await res.json();
+      lastData = data;
       const rtt = Math.round(performance.now() - t0);
 
       const pill = document.getElementById('statusPill');
@@ -5732,7 +6090,8 @@ function buildServerHealthDashboardHtml() {
       const cpuEl = document.getElementById('kCpu');
       cpuEl.textContent = data.performance.cpuPercent.toFixed(1) + '%';
       setClass(cpuEl, data.performance.cpuPercent >= 70 ? 'bad' : data.performance.cpuPercent >= 35 ? 'warn' : 'ok');
-      document.getElementById('kLag').textContent = 'Loop lag: ' + data.performance.eventLoopLagMs + 'ms (max ' + data.performance.maxEventLoopLagMs + 'ms)';
+      document.getElementById('kLag').textContent =
+        'Instant: ' + Number(data.performance.cpuInstantPercent || 0).toFixed(1) + '% • Lag: ' + data.performance.eventLoopLagMs + 'ms';
 
       const ramEl = document.getElementById('kRam');
       ramEl.textContent = data.performance.ramRssMb + ' MB';
@@ -5753,6 +6112,8 @@ function buildServerHealthDashboardHtml() {
 
       document.getElementById('kUptime').textContent = fmtUptime(data.server.uptimeSec);
       document.getElementById('kVer').textContent = 'POS Web v' + data.server.webVersion + ' • Active KOTs: ' + data.operations.activeTickets;
+
+      renderAllCharts(data);
 
       const mkP = (label, p) => {
         const badge = p.online ? '<span class="tag tag-on">ONLINE</span>' : '<span class="tag tag-off">OFFLINE</span>';

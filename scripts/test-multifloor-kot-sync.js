@@ -2645,10 +2645,12 @@ async function runTests() {
     assert.strictEqual(typeof h47.performance?.broadcastsPerMin, 'number', 'Health reports broadcastsPerMin');
     assert.ok(h47.printers?.kitchen && h47.printers?.juice, 'Health includes kitchen & juice printer diagnostics');
     assert.strictEqual(typeof h47.operations?.occupiedTables, 'number', 'Health reports occupiedTables');
+    assert.ok(Array.isArray(h47.history) && h47.history.length >= 1, 'Health API returns rolling telemetry history array for live graphs');
     const dashRes = await fetch(`${baseUrl}/server-health`);
     assert.strictEqual(dashRes.status, 200, '/server-health HTML returns 200');
     const dashHtml = await dashRes.text();
     assert.ok(dashHtml.includes('Live Server Health Monitor') && dashHtml.includes('/api/server/health'), '/server-health serves complete standalone dashboard');
+    assert.ok(dashHtml.includes('chartCpu') && dashHtml.includes('chartSync') && dashHtml.includes('chartRam') && dashHtml.includes('chartNet'), '/server-health includes all 4 live SVG telemetry charts');
     const post47Fp = (await (await fetch(`${baseUrl}/health`)).json()).fingerprint;
     assert.strictEqual(post47Fp, pre47Fp, 'Health endpoints MUST be 100% read-only (zero state mutation)');
 
