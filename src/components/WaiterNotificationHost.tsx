@@ -13,6 +13,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
 import { useRestaurantStore, FoodReadyAlert, Ticket } from '../store/restaurantStore';
 import { useAuthStore } from '../store';
+import { useSettingsStore } from '../store/settingsStore';
 import { getTableFloor } from '../constants/floors';
 import { broadcastImmediately } from '../services/syncService';
 import { playNotificationSound } from '../../modules/call-detector/src';
@@ -123,6 +124,7 @@ export default function WaiterNotificationHost() {
   const tickets = useRestaurantStore((state) => state.tickets) || [];
   const staff = useRestaurantStore((state) => state.staff) || [];
   const user = useAuthStore((state) => state.user);
+  const enableKdsNotifications = useSettingsStore((state) => state.settings?.enableKdsNotifications === true);
 
   // Active Toast State
   const [activeToast, setActiveToast] = useState<{
@@ -211,6 +213,7 @@ export default function WaiterNotificationHost() {
 
   // Pick the latest KDS alert authorized for THIS user (prevents another Order Taker's alert from hiding ours!)
   const latestAuthorizedFoodAlert = useMemo(() => {
+    if (!enableKdsNotifications) return null;
     const candidates: FoodReadyAlert[] = [];
     if (lastFoodReadyAlert) candidates.push(lastFoodReadyAlert);
     for (const a of foodReadyAlerts) {
@@ -227,7 +230,7 @@ export default function WaiterNotificationHost() {
         return isFoodAlertAuthorized(a);
       }) || null
     );
-  }, [lastFoodReadyAlert, foodReadyAlerts, isFoodAlertAuthorized]);
+  }, [enableKdsNotifications, lastFoodReadyAlert, foodReadyAlerts, isFoodAlertAuthorized]);
 
   const isTableAuthorizedForBill = useCallback(
     (tableId: string, tableName?: string): boolean => {
@@ -288,6 +291,10 @@ export default function WaiterNotificationHost() {
 
   // 2. Watch for KDS Status / Food Ready Alerts strictly scoped to this user
   useEffect(() => {
+    if (!enableKdsNotifications) {
+      setActiveToast((prev) => (prev && prev.type !== 'bill' ? null : prev));
+      return;
+    }
     const alert = latestAuthorizedFoodAlert;
     if (!alert) return;
     if (alert.id === lastProcessedFoodAlertId.current) return;
@@ -360,7 +367,7 @@ export default function WaiterNotificationHost() {
     }, 12000);
 
     return () => clearTimeout(toastTimer);
-  }, [latestAuthorizedFoodAlert, slideAnim, hideToast]);
+  }, [enableKdsNotifications, latestAuthorizedFoodAlert, slideAnim, hideToast]);
 
   // 3. Watch for Bill Paid Alerts (Admin / Manager / Cashier / Floor Manager ONLY — NEVER Order Takers)
   useEffect(() => {

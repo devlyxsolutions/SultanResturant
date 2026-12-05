@@ -2490,7 +2490,148 @@ async function runTests() {
     assert.strictEqual(tbl44After?.billTotal, 4428, 'Stale billed echo MUST NOT alter current guest billTotal');
     assert.strictEqual(tbl44After?.lastMovedFrom, undefined, 'Stale moved-from tag from old sitting MUST NOT resurrect on new guest');
 
-    console.log('ALL 44 MULTI-FLOOR SYNC, DUAL-CASHIER SIMULTANEOUS KOT, SESSION PERSISTENCE, ANTI-LOOP, PAID-GUARD, ANTI-GHOST, SINGLE-PRINT, MENU-MERGE, DUPLICATE-REPRINT, MULTI-CASHIER-SHIFT, INVOICE-EDIT, OUTBOX-HEAL, ANTI-PINGPONG, FOREIGN-MENU-BLOCK, STRICT-SHIFT-PENDING-BILL, ANTI-BROADCAST-STORM & STALE-BILLED-GUARD TESTS PASSED!');
+    // =========================================================================
+    // TEST 45 (v89): KDS Ready/Cooking Notifications Toggle (enableKdsNotifications: false)
+    // Suppresses lastFoodReadyAlert cleanly without choking, KOT delays, or touching tables!
+    // =========================================================================
+    const ts45 = Date.now() + 2000;
+    await fetch(`${baseUrl}/api/sync`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        senderId: 'ADMIN_45_TOGGLE_OFF',
+        packetId: 'pkt_45_toggle_off',
+        timestamp: ts45,
+        state: {
+          systemSettings: {
+            enableKdsNotifications: false,
+            updatedAt: ts45,
+          },
+        },
+      }),
+    });
+    const sync45Off = await (await fetch(`${baseUrl}/api/sync`)).json();
+    assert.strictEqual(sync45Off.systemSettings?.enableKdsNotifications, false, 'enableKdsNotifications=false persisted in systemSettings');
+    assert.strictEqual(sync45Off.lastFoodReadyAlert, null, 'Disabling KDS notifications clears existing lastFoodReadyAlert immediately');
+    // Push a fresh KDS food ready alert while toggle is OFF -> MUST be suppressed & tables remain intact
+    await fetch(`${baseUrl}/api/sync`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        senderId: 'KDS_45_PUSH_WHILE_OFF',
+        packetId: 'pkt_45_alert_while_off',
+        timestamp: ts45 + 1000,
+        state: {
+          lastFoodReadyAlert: { id: 'ready_KOT-45_suppressed', ticketId: 'KOT-45', time: ts45 + 1000 },
+        },
+      }),
+    });
+    const sync45Suppressed = await (await fetch(`${baseUrl}/api/sync`)).json();
+    assert.strictEqual(sync45Suppressed.lastFoodReadyAlert, null, 'Incoming lastFoodReadyAlert MUST be suppressed when enableKdsNotifications is false');
+    const tbl44StillSafe = (sync45Suppressed.tables || []).find((t) => t && t.id === tbl44Id);
+    assert.strictEqual(tbl44StillSafe?.status, 'billed', 'Disabling KDS notifications MUST NOT disturb existing billed tables');
+    assert.strictEqual(tbl44StillSafe?.lastInvoiceId, 'INV-173', 'Disabling KDS notifications MUST NOT alter table invoice metadata');
+    // Re-enable KDS notifications and confirm fresh alerts work again
+    const ts45On = ts45 + 3000;
+    await fetch(`${baseUrl}/api/sync`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        senderId: 'ADMIN_45_TOGGLE_ON',
+        packetId: 'pkt_45_toggle_on',
+        timestamp: ts45On,
+        state: {
+          systemSettings: {
+            enableKdsNotifications: true,
+            updatedAt: ts45On,
+          },
+          lastFoodReadyAlert: { id: 'ready_KOT-45_enabled', ticketId: 'KOT-45', time: ts45On },
+        },
+      }),
+    });
+    const sync45On = await (await fetch(`${baseUrl}/api/sync`)).json();
+    assert.strictEqual(sync45On.systemSettings?.enableKdsNotifications, true, 'Re-enabling KDS notifications persists cleanly');
+    assert.strictEqual(sync45On.lastFoodReadyAlert?.id, 'ready_KOT-45_enabled', 'Fresh lastFoodReadyAlert flows normally once re-enabled');
+
+    // =========================================================================
+    // TEST 46 (v89): KOT & Bill Print Notes (ESC/POS KOT, Plain-Text KOT, ESC/POS Bill & Sync Merge)
+    // =========================================================================
+    const printerHelper46 = require(path.join(__dirname, '..', 'printerHelper.js'));
+    const noteTicket46 = {
+      id: 'KOT-46-NOTES',
+      unifiedOrderSeq: 46,
+      tableId: 't-46-notes',
+      tableName: 'F-M-22',
+      server: 'Sharjeel (Cashier)',
+      timePlaced: Date.now(),
+      status: 'pending',
+      notes: 'Serve Starters First • Less Oil',
+      items: [
+        { id: 'it-46-1', name: 'Finger Fish', qty: 1, price: 999, station: 'main', notes: 'takeaway • extra tartar' },
+      ],
+    };
+    const kotEscText = printerHelper46.buildEscPosKotBuffer(noteTicket46, 'main').toString('ascii').replace(/\s+/g, ' ');
+    assert.ok(kotEscText.includes('ORDER NOTE: Serve Starters First - Less Oil'), 'ESC/POS KOT MUST print sanitized ORDER NOTE');
+    assert.ok(kotEscText.includes('>> NOTE: takeaway - extra tartar'), 'ESC/POS KOT MUST print prominent per-item note');
+
+    const kotPlainText = printerHelper46.buildPlainTextKot(noteTicket46, 'main').replace(/\s+/g, ' ');
+    assert.ok(kotPlainText.includes('ORDER NOTE: Serve Starters First - Less Oil'), 'Plain-text KOT MUST print sanitized ORDER NOTE');
+    assert.ok(kotPlainText.includes('>> NOTE: takeaway - extra tartar'), 'Plain-text KOT MUST print per-item note');
+
+    const billEscText = printerHelper46.buildEscPosBillBuffer({
+      id: 'INV-46',
+      dailyInvoiceNumber: 'INV-46',
+      kotNumbers: ['#46'],
+      orderType: 'dine-in',
+      tableName: 'F-M-22',
+      server: 'Sharjeel (Cashier)',
+      cashier: 'Sharjeel (Cashier)',
+      timePlaced: Date.now(),
+      timeSettled: Date.now(),
+      items: noteTicket46.items,
+      subTotal: 999,
+      discount: 0,
+      tax: 0,
+      total: 999,
+      notes: 'Serve Starters First • Birthday Table',
+    }).toString('ascii').replace(/\s+/g, ' ');
+    assert.ok(billEscText.includes('* Note: takeaway - extra tartar'), 'ESC/POS Thermal Bill MUST print per-item note');
+    assert.ok(billEscText.includes('ORDER NOTE: Serve Starters First - Birthday Table'), 'ESC/POS Thermal Bill MUST print ORDER NOTE');
+
+    // Sync merge must preserve ticket.notes and item.notes even when a status-higher copy lacks notes
+    await fetch(`${baseUrl}/api/sync`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        senderId: 'POS_46_NOTES',
+        packetId: 'pkt_46_notes_1',
+        timestamp: Date.now(),
+        state: { tickets: [noteTicket46] },
+      }),
+    });
+    await fetch(`${baseUrl}/api/sync`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        senderId: 'KDS_46_COOKING_NO_NOTES',
+        packetId: 'pkt_46_notes_2',
+        timestamp: Date.now() + 500,
+        state: {
+          tickets: [{
+            ...noteTicket46,
+            status: 'cooking',
+            notes: undefined,
+            items: [{ id: 'it-46-1', name: 'Finger Fish', qty: 1, price: 999, station: 'main', itemStatus: 'cooking' }],
+          }],
+        },
+      }),
+    });
+    const sync46After = await (await fetch(`${baseUrl}/api/sync`)).json();
+    const tk46After = (sync46After.tickets || []).find((t) => t && t.id === 'KOT-46-NOTES');
+    assert.strictEqual(tk46After?.notes, 'Serve Starters First • Less Oil', 'Server ticket merge MUST preserve ticket.notes');
+    assert.strictEqual(tk46After?.items?.[0]?.notes, 'takeaway • extra tartar', 'Server ticket merge MUST preserve item.notes');
+
+    console.log('ALL 46 MULTI-FLOOR SYNC, DUAL-CASHIER SIMULTANEOUS KOT, SESSION PERSISTENCE, ANTI-LOOP, PAID-GUARD, ANTI-GHOST, SINGLE-PRINT, MENU-MERGE, DUPLICATE-REPRINT, MULTI-CASHIER-SHIFT, INVOICE-EDIT, OUTBOX-HEAL, ANTI-PINGPONG, FOREIGN-MENU-BLOCK, STRICT-SHIFT-PENDING-BILL, ANTI-BROADCAST-STORM, STALE-BILLED-GUARD, KDS-NOTIF-TOGGLE & PRINT-NOTES TESTS PASSED!');
   } finally {
     try { if (wsKds) wsKds.close(); } catch (_) { }
     try { srvProc.kill('SIGKILL'); } catch (_) { }

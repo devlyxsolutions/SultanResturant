@@ -611,6 +611,11 @@ const MODULE_CONTROL_GROUPS: ModuleControlGroup[] = [
         sub: 'Play sound notification on Kitchen & Juice Bar screens for new KOTs',
       },
       {
+        key: 'enableKdsNotifications',
+        label: 'KDS Ready / Cooking Notifications',
+        sub: 'Show Food Ready & Cooking Started popups/chimes on Waiter & Cashier screens (KOT printing stays active when OFF)',
+      },
+      {
         key: 'kdsAutoRouteBeverages',
         label: 'Auto-Route Beverages to Juice Bar KDS',
         sub: 'Separate juices, shakes, mocktails & tea automatically to Juice Bar screen',

@@ -291,6 +291,9 @@ export async function printInvoiceReceipt(invoice: Invoice, precomputedQrCode?: 
     text += `--------------------------------\n`;
     invoice.items.forEach(i => {
       text += `${i.name.padEnd(16).substring(0, 16)} ${String(i.qty + 'x').padEnd(4)} ${String((i.price || 0).toLocaleString()).padStart(5)} ${String(((i.price || 0) * i.qty).toLocaleString()).padStart(7)}\n`;
+      if (i.notes && String(i.notes).trim()) {
+        text += `  * Note: ${String(i.notes).trim()}\n`;
+      }
     });
     text += `--------------------------------\n`;
     text += `Sub Total: Rs. ${(invoice.subTotal || 0).toLocaleString()}\n`;
@@ -348,7 +351,7 @@ export async function printInvoiceReceipt(invoice: Invoice, precomputedQrCode?: 
       <td class="col-item">
         <div style="font-weight: 700;">${item.name}</div>
         ${(item as any).selectedVariant ? `<div style="font-size: 9.5px; font-weight: normal; color: #222;">Option: ${(item as any).selectedVariant}</div>` : ''}
-        ${item.notes ? `<div style="font-size: 9px; font-style: italic; color: #333;">* ${item.notes}</div>` : ''}
+        ${item.notes ? `<div style="font-size: 10.5px; font-weight: 800; color: #000000; margin-top: 2px;">* Note: ${item.notes}</div>` : ''}
       </td>
       <td class="col-qty">${item.qty}x</td>
       <td class="col-rate">${(item.price || 0).toLocaleString()}</td>
@@ -724,9 +727,8 @@ export async function printInvoiceReceipt(invoice: Invoice, precomputedQrCode?: 
           </div>
         ` : ''}
         ${(invoice.notes || invoice.packagingNotes) ? `
-          <div class="summary-row" style="font-size: 9.5px; color: #000; margin-top: 3px;">
-            <span>Notes:</span>
-            <span style="font-style: italic;">${[invoice.notes, invoice.packagingNotes].filter(Boolean).join(' | ')}</span>
+          <div style="border: 1.5px solid #000000; padding: 4px 6px; margin: 5px 0; font-size: 10.5px; color: #000000; font-weight: 800;">
+            <div>ORDER NOTE: ${[invoice.notes, invoice.packagingNotes].filter(Boolean).join(' | ')}</div>
           </div>
         ` : ''}
 
@@ -993,15 +995,22 @@ export default function InvoiceComponent({ invoice, onClose }: InvoiceProps) {
         </View>
 
         {invoice.items.map((item, idx) => (
-          <View key={idx} style={styles.itemRow}>
-            <Text style={[styles.colText, { width: '43%' }]}>{item.name}</Text>
-            <Text style={[styles.colText, { width: '13%', textAlign: 'center', fontWeight: 'bold' }]}>{item.qty}x</Text>
-            <Text style={[styles.colText, { width: '21%', textAlign: 'right' }]}>
-              {(item.price || 0).toLocaleString()}
-            </Text>
-            <Text style={[styles.colText, { width: '23%', textAlign: 'right', fontWeight: 'bold' }]}>
-              {((item.price || 0) * item.qty).toLocaleString()}
-            </Text>
+          <View key={idx} style={{ marginBottom: 4 }}>
+            <View style={styles.itemRow}>
+              <Text style={[styles.colText, { width: '43%' }]}>{item.name}</Text>
+              <Text style={[styles.colText, { width: '13%', textAlign: 'center', fontWeight: 'bold' }]}>{item.qty}x</Text>
+              <Text style={[styles.colText, { width: '21%', textAlign: 'right' }]}>
+                {(item.price || 0).toLocaleString()}
+              </Text>
+              <Text style={[styles.colText, { width: '23%', textAlign: 'right', fontWeight: 'bold' }]}>
+                {((item.price || 0) * item.qty).toLocaleString()}
+              </Text>
+            </View>
+            {!!item.notes && (
+              <Text style={{ fontSize: 11, fontWeight: '700', color: '#1E293B', marginTop: 1, paddingLeft: 4 }}>
+                * Note: {item.notes}
+              </Text>
+            )}
           </View>
         ))}
 
@@ -1039,9 +1048,9 @@ export default function InvoiceComponent({ invoice, onClose }: InvoiceProps) {
           </View>
         )}
         {(invoice.notes || invoice.packagingNotes) && (
-          <View style={[styles.summaryRow, { marginTop: 4 }]}>
-            <Text style={[styles.summaryKey, { fontSize: 11, color: '#666' }]}>Instructions:</Text>
-            <Text style={[styles.summaryVal, { fontSize: 11, color: '#666', fontStyle: 'italic' }]}>
+          <View style={[styles.summaryRow, { marginTop: 4, paddingVertical: 4, paddingHorizontal: 6, borderWidth: 1, borderColor: '#334155', borderRadius: 4 }]}>
+            <Text style={[styles.summaryKey, { fontSize: 11.5, color: '#0F172A', fontWeight: '800' }]}>Order Note:</Text>
+            <Text style={[styles.summaryVal, { fontSize: 11.5, color: '#0F172A', fontWeight: '700', flexShrink: 1, textAlign: 'right' }]}>
               {[invoice.notes, invoice.packagingNotes].filter(Boolean).join(' | ')}
             </Text>
           </View>

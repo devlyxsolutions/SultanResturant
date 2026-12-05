@@ -51,6 +51,7 @@ export interface SystemSettings {
   // Group 3 — Kitchen (KDS), Juice Bar & Recipe BOM
   enableKdsModule: boolean;
   kdsSoundAlerts: boolean;
+  enableKdsNotifications: boolean;
   kdsAutoRouteBeverages: boolean;
   kdsTargetPrepMinutes: number;
   enableKitchenHandoverModule: boolean;
@@ -167,6 +168,7 @@ export const DEFAULT_SYSTEM_SETTINGS: SystemSettings = {
   // Group 3 — Kitchen (KDS), Juice Bar & Recipe BOM
   enableKdsModule: true,
   kdsSoundAlerts: true,
+  enableKdsNotifications: false,
   kdsAutoRouteBeverages: true,
   kdsTargetPrepMinutes: 20,
   enableKitchenHandoverModule: true,

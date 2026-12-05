@@ -488,7 +488,18 @@ export default function POSTerminalScreen({
   const saveItemNote = () => {
     if (!editingNoteItem) return;
     const clean = noteDraft.trim() || undefined;
-    setCart((prev) => prev.map((i) => (i.id === editingNoteItem.id ? { ...i, notes: clean } : i)));
+    const nextCart = cart.map((i) => (i.id === editingNoteItem.id ? { ...i, notes: clean } : i));
+    setCart(nextCart);
+    // Keep live table order notes synchronized when editing a note on an active table
+    if (orderType === 'dine-in' && selectedTableId) {
+      const targetTable = tables.find((t) => t && t.id === selectedTableId);
+      if (targetTable && Array.isArray(targetTable.orders) && targetTable.orders.some((o) => o && o.id === editingNoteItem.id)) {
+        useRestaurantStore.getState().updateTable(selectedTableId, {
+          orders: targetTable.orders.map((o) => (o && o.id === editingNoteItem.id ? { ...o, notes: clean } : o)),
+          ordersUpdatedAt: Date.now(),
+        });
+      }
+    }
     setEditingNoteItem(null);
     setNoteDraft('');
   };
@@ -864,6 +875,60 @@ export default function POSTerminalScreen({
 
   const normalizeCartItemName = (name?: string) => (name || '').trim().toLowerCase();
 
+  const mergeNotesText = (a?: string, b?: string): string | undefined => {
+    const parts = [a, b]
+      .map((s) => String(s || '').trim())
+      .filter(Boolean);
+    if (parts.length === 0) return undefined;
+    const unique: string[] = [];
+    for (const p of parts) {
+      if (!unique.some((u) => u.toLowerCase() === p.toLowerCase())) {
+        unique.push(p);
+      }
+    }
+    return unique.join(' • ');
+  };
+
+  const extractOrderNotesFromTickets = (tkList: typeof tickets): string => {
+    const collected: string[] = [];
+    for (const tk of tkList) {
+      const raw = String(tk?.notes || '').trim();
+      if (!raw) continue;
+      if (raw === 'ITEM CANCELLED FROM RUNNING ORDER') continue;
+      if (/^\[Moved from .+\]$/i.test(raw)) continue;
+      if (!collected.some((c) => c.toLowerCase() === raw.toLowerCase())) {
+        collected.push(raw);
+      }
+    }
+    return collected.join(' | ');
+  };
+
+  const enrichItemsWithTicketNotes = (srcItems: OrderItem[], tkList: typeof tickets): OrderItem[] => {
+    if (!Array.isArray(tkList) || tkList.length === 0) return srcItems.map((i) => ({ ...i }));
+    const noteById = new Map<string, string>();
+    const noteByName = new Map<string, string>();
+    for (const tk of tkList) {
+      for (const it of tk?.items || []) {
+        const n = String(it?.notes || '').trim();
+        if (!n) continue;
+        if (it.id) {
+          noteById.set(it.id, mergeNotesText(noteById.get(it.id), n) || n);
+        }
+        const norm = normalizeCartItemName(it.name);
+        if (norm) {
+          noteByName.set(norm, mergeNotesText(noteByName.get(norm), n) || n);
+        }
+      }
+    }
+    return srcItems.map((ci) => {
+      const mergedNote = mergeNotesText(
+        ci.notes,
+        noteById.get(ci.id) || noteByName.get(normalizeCartItemName(ci.name))
+      );
+      return mergedNote ? { ...ci, notes: mergedNote } : { ...ci };
+    });
+  };
+
   const computeTableBaseline = (tId: string) => {
     const targetTable = tables.find((t) => t.id === tId || t.name.toLowerCase() === tId.toLowerCase());
     const tableTickets = tickets.filter(
@@ -891,6 +956,8 @@ export default function POSTerminalScreen({
       );
       if (existing) {
         existing.qty += item.qty;
+        const mergedNote = mergeNotesText(existing.notes, item.notes);
+        if (mergedNote) existing.notes = mergedNote;
       } else {
         combinedItems.push({ ...item });
       }
@@ -920,18 +987,24 @@ export default function POSTerminalScreen({
             );
             if (!existing) {
               combinedItems.push({ ...to });
+            } else {
+              const mergedNote = mergeNotesText(existing.notes, to.notes);
+              if (mergedNote) existing.notes = mergedNote;
             }
           });
         }
       }
     }
 
-    return { targetTable, tableTickets, combinedItems };
+    const enrichedItems = enrichItemsWithTicketNotes(combinedItems, tableTickets);
+    const tableOrderNotes = extractOrderNotesFromTickets(tableTickets);
+
+    return { targetTable, tableTickets, combinedItems: enrichedItems, tableOrderNotes };
   };
 
   const buildCartSignature = (list: OrderItem[]) =>
     list
-      .map((i) => `${i.id}:${normalizeCartItemName(i.name)}:${i.qty}`)
+      .map((i) => `${i.id}:${normalizeCartItemName(i.name)}:${i.qty}:${String(i.notes || '').trim()}`)
       .sort()
       .join('|');
 
@@ -957,7 +1030,7 @@ export default function POSTerminalScreen({
     setTakeawayNameError(false);
     setTableModalVisible(false);
 
-    const { targetTable, tableTickets, combinedItems } = computeTableBaseline(tId);
+    const { targetTable, tableTickets, combinedItems, tableOrderNotes } = computeTableBaseline(tId);
 
     const foundWaiterRaw =
       targetTable?.server || tableTickets.find((t) => t.server && !t.server.toLowerCase().includes('pos'))?.server;
@@ -965,6 +1038,7 @@ export default function POSTerminalScreen({
       ? String(foundWaiterRaw).replace(/\s*\((order taker|waiter|cashier|admin|manager|floor manager|pos|staff)\)\s*$/i, '').trim()
       : '';
     setSelectedServer(foundWaiterClean);
+    setOrderNotes(tableOrderNotes || '');
 
     if (combinedItems.length > 0) {
       setCart(combinedItems);
@@ -996,6 +1070,7 @@ export default function POSTerminalScreen({
         settleBill(selectedTableId);
         setCart([]);
         setLoadedCart([]);
+        setOrderNotes('');
         setSelectedTableId('');
         setExtraChargeAmount('0');
         setExtraChargeReason('');
@@ -1012,6 +1087,7 @@ export default function POSTerminalScreen({
             settleBill(selectedTableId);
             setCart([]);
             setLoadedCart([]);
+            setOrderNotes('');
             setSelectedTableId('');
             setExtraChargeAmount('0');
             setExtraChargeReason('');
@@ -1813,8 +1889,13 @@ export default function POSTerminalScreen({
       const normName = normalizeCartItemName(c.name);
       const key = findCanonicalKey(cartMap, c.id, normName);
       const prev = cartMap.get(key);
-      if (prev) prev.qty += c.qty;
-      else cartMap.set(key, { item: c, qty: c.qty, normName });
+      if (prev) {
+        prev.qty += c.qty;
+        const merged = mergeNotesText(prev.item.notes, c.notes);
+        if (merged) prev.item = { ...prev.item, notes: merged };
+      } else {
+        cartMap.set(key, { item: { ...c }, qty: c.qty, normName });
+      }
     });
 
     // Baseline = strictly items ALREADY SENT to Kitchen/Juice Bar via KOT tickets.
@@ -2868,6 +2949,12 @@ export default function POSTerminalScreen({
     const invoiceKotNumbers = extractKotNumbersFromTickets(linkedTicketsForInvoice);
     const settlementOwnerKey =
       selectedTableObj?.id || settledPendingTwId || activeDeliverySessionId || undefined;
+    const resolvedInvoiceNotes =
+      orderNotes.trim() ||
+      settledPendingTwObj?.notes?.trim() ||
+      extractOrderNotesFromTickets(linkedTicketsForInvoice) ||
+      undefined;
+    const resolvedInvoiceItems = enrichItemsWithTicketNotes(cart, linkedTicketsForInvoice);
 
     const invoice = createInvoicePayload({
       ownerKey: settlementOwnerKey,
@@ -2879,7 +2966,7 @@ export default function POSTerminalScreen({
       customer: resolvedInvoiceCustomer,
       tableName: resolvedInvoiceTableName,
       tableId: selectedTableObj?.id,
-      items: cart,
+      items: resolvedInvoiceItems,
       subTotal,
       discount: discountVal,
       extraCharge: extraChargeVal > 0 ? extraChargeVal : undefined,
@@ -2890,6 +2977,7 @@ export default function POSTerminalScreen({
       payments: invoicePayments,
       tenderedAmount: totalCollected,
       changeReturned: changeDueAmount,
+      notes: resolvedInvoiceNotes,
     });
 
     // Clear prior table / pending takeaway tickets on bill settlement.
@@ -3205,6 +3293,11 @@ export default function POSTerminalScreen({
     const unpaidKotNumbers = extractKotNumbersFromTickets(linkedTicketsForUnpaid);
     const resolvedUnpaidKotNumbers =
       unpaidKotNumbers.length > 0 ? unpaidKotNumbers : [`#${pendingSeq.seq}`];
+    const resolvedUnpaidNotes =
+      orderNotes.trim() ||
+      extractOrderNotesFromTickets(linkedTicketsForUnpaid) ||
+      undefined;
+    const resolvedUnpaidItems = enrichItemsWithTicketNotes(cart, linkedTicketsForUnpaid);
 
     const unpaidInvoice: Invoice = {
       id: pendingSeq.dailyInvoiceNumber,
@@ -3220,7 +3313,7 @@ export default function POSTerminalScreen({
       cashier: formatStaffWithExactRole(user?.name, 'Cashier'),
       timePlaced: Date.now(),
       timeSettled: Date.now(),
-      items: cart,
+      items: resolvedUnpaidItems,
       subTotal,
       discount: discountVal,
       extraCharge: extraChargeVal > 0 ? extraChargeVal : undefined,
@@ -3231,7 +3324,7 @@ export default function POSTerminalScreen({
       payments: [],
       status: 'unpaid',
       isUnpaidBill: true,
-      notes: orderNotes.trim() || undefined,
+      notes: resolvedUnpaidNotes,
     };
 
     if (selectedTableId) {

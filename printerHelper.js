@@ -161,8 +161,19 @@ function filterItemsForStation(items, station = 'all') {
  * Format a ticket into ESC/POS binary buffer for 80mm thermal printers.
  * Returns null if there are ZERO items matching the requested station (prevents cross-station slip leaks).
  */
+function sanitizeThermalAscii(text) {
+  return String(text || '')
+    .replace(/[\u2022\u00B7]/g, '-')
+    .replace(/[\u2013\u2014]/g, '-')
+    .replace(/[\u2018\u2019]/g, "'")
+    .replace(/[\u201C\u201D]/g, '"')
+    .replace(/[^\x20-\x7E]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 function wrapThermalText(text, maxChars = 36) {
-  const clean = String(text || '').replace(/\s+/g, ' ').trim();
+  const clean = sanitizeThermalAscii(text);
   if (!clean) return [''];
   if (clean.length <= maxChars) return [clean];
   const words = clean.split(' ');
@@ -316,10 +327,11 @@ function buildEscPosKotBuffer(ticket, station = 'all') {
   parts.push(Buffer.from(esc + '!\x08', 'ascii')); // Crisp Bold Font A
   parts.push(Buffer.from(`Time: ${dateStr}`.padEnd(26) + `Qty: ${isMinus ? '-' : isAdd ? '+' : ''}${totalQty}\n`, 'ascii'));
 
-  if (ticket.notes && String(ticket.notes).trim()) {
+  const orderNoteText = sanitizeThermalAscii(ticket.notes || ticket.orderNotes || '');
+  if (orderNoteText) {
     parts.push(Buffer.from('----------------------------------------\n', 'ascii'));
-    parts.push(Buffer.from(esc + '!\x18', 'ascii'));
-    const noteLines = wrapThermalText(`NOTE: ${String(ticket.notes).trim()}`, 38);
+    parts.push(Buffer.from(esc + '!\x18', 'ascii')); // Double-Height + Bold
+    const noteLines = wrapThermalText(`ORDER NOTE: ${orderNoteText}`, 38);
     for (const nl of noteLines) {
       parts.push(Buffer.from(`${nl}\n`, 'ascii'));
     }
@@ -351,12 +363,14 @@ function buildEscPosKotBuffer(ticket, station = 'all') {
       parts.push(Buffer.from('      >>> [ X ITEM CANCELLED ] <<<\n', 'ascii'));
     }
 
-    if (item.notes && String(item.notes).trim()) {
-      parts.push(Buffer.from(esc + '!\x08', 'ascii'));
-      const itemNoteLines = wrapThermalText(`* ${String(item.notes).trim()}`, 34);
+    const itemNoteText = sanitizeThermalAscii(item.notes || item.specialInstructions || '');
+    if (itemNoteText) {
+      parts.push(Buffer.from(esc + '!\x18', 'ascii')); // Double-Height + Bold so chefs NEVER miss item instructions
+      const itemNoteLines = wrapThermalText(`>> NOTE: ${itemNoteText}`, 34);
       for (const inl of itemNoteLines) {
-        parts.push(Buffer.from(`      ${inl}\n`, 'ascii'));
+        parts.push(Buffer.from(`   ${inl}\n`, 'ascii'));
       }
+      parts.push(Buffer.from(esc + '!\x08', 'ascii'));
     }
   }
 
@@ -452,8 +466,8 @@ function buildPlainTextKot(ticket, station = 'all') {
     ...(isDuplicate ? ['COPY    : DUPLICATE (REPRINT)'] : []),
     ...(isAdd ? ['TYPE    : + ITEM ADDED'] : isMinus ? ['TYPE    : X ITEM CANCELLED'] : []),
     `Time: ${dateStr}  Qty: ${isMinus ? '-' : isAdd ? '+' : ''}${totalQty}`,
-    ...(ticket.notes && String(ticket.notes).trim()
-      ? ['------------------------------------', `NOTE: ${String(ticket.notes).trim().substring(0, 120)}`]
+    ...(sanitizeThermalAscii(ticket.notes || ticket.orderNotes || '')
+      ? ['------------------------------------', ...wrapThermalText(`ORDER NOTE: ${sanitizeThermalAscii(ticket.notes || ticket.orderNotes || '').substring(0, 140)}`, 36)]
       : []),
     '====================================',
     'QTY   ITEM DESCRIPTION',
@@ -474,8 +488,11 @@ function buildPlainTextKot(ticket, station = 'all') {
     } else if (isMinus) {
       lines.push('      >>> [ X ITEM CANCELLED ] <<<');
     }
-    if (item.notes && String(item.notes).trim()) {
-      lines.push(`      * ${String(item.notes).trim().substring(0, 64)}`);
+    const plainItemNote = sanitizeThermalAscii(item.notes || item.specialInstructions || '');
+    if (plainItemNote) {
+      for (const inl of wrapThermalText(`>> NOTE: ${plainItemNote.substring(0, 80)}`, 32)) {
+        lines.push(`   ${inl}`);
+      }
     }
   }
 
@@ -564,11 +581,17 @@ function buildEscPosBillBuffer(invoice) {
   parts.push(Buffer.from('------------------------------------\n', 'ascii'));
 
   for (const it of items) {
-    const nm = String(it.name || '').substring(0, 16).padEnd(17);
+    const nm = sanitizeThermalAscii(it.name || '').substring(0, 16).padEnd(17);
     const q = `${it.qty || 1}x`.padEnd(4);
     const rate = String(Number(it.price || 0).toLocaleString()).padStart(6);
     const amt = String(((it.price || 0) * (it.qty || 1)).toLocaleString()).padStart(9);
     parts.push(Buffer.from(`${nm}${q}${rate}${amt}\n`, 'ascii'));
+    const itNote = sanitizeThermalAscii(it.notes || it.specialInstructions || '');
+    if (itNote) {
+      for (const nl of wrapThermalText(`* Note: ${itNote}`, 34)) {
+        parts.push(Buffer.from(`  ${nl}\n`, 'ascii'));
+      }
+    }
   }
 
   parts.push(Buffer.from('------------------------------------\n', 'ascii'));
@@ -576,8 +599,20 @@ function buildEscPosBillBuffer(invoice) {
   if ((invoice.discount || 0) > 0) {
     parts.push(Buffer.from(`Discount:`.padEnd(24) + `-Rs. ${Number(invoice.discount || 0).toLocaleString()}\n`, 'ascii'));
   }
+  if ((invoice.extraCharge || 0) > 0) {
+    const reasonLabel = sanitizeThermalAscii(invoice.extraChargeReason || '');
+    const extraLbl = reasonLabel ? `Extra (${reasonLabel.substring(0, 14)}):` : 'Extra:';
+    parts.push(Buffer.from(extraLbl.padEnd(24) + `+Rs. ${Number(invoice.extraCharge || 0).toLocaleString()}\n`, 'ascii'));
+  }
   if ((invoice.tax || 0) > 0) {
     parts.push(Buffer.from(`Tax:`.padEnd(24) + `Rs. ${Number(invoice.tax || 0).toLocaleString()}\n`, 'ascii'));
+  }
+  const billNoteText = sanitizeThermalAscii([invoice.notes, invoice.packagingNotes].filter(Boolean).join(' | '));
+  if (billNoteText) {
+    parts.push(Buffer.from('------------------------------------\n', 'ascii'));
+    for (const nl of wrapThermalText(`ORDER NOTE: ${billNoteText}`, 36)) {
+      parts.push(Buffer.from(`${nl}\n`, 'ascii'));
+    }
   }
   parts.push(Buffer.from('====================================\n', 'ascii'));
   parts.push(Buffer.from(esc + '!\x18', 'ascii'));

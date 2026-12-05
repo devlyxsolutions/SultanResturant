@@ -3690,6 +3690,10 @@ function isAutoRouteBeveragesEnabled() {
   return !(serverState.systemSettings && serverState.systemSettings.kdsAutoRouteBeverages === false);
 }
 
+function isKdsNotificationsEnabled() {
+  return !(serverState.systemSettings && serverState.systemSettings.enableKdsNotifications === false);
+}
+
 function getStationPrinterConfig(station) {
   const s = serverState.systemSettings || {};
   if (station === 'juice') {
@@ -4977,8 +4981,9 @@ setInterval(() => {
         stateModified = true;
         console.log(`[Sultan Hub Auto-Cooking] Ticket #${ticket.id} (${ticket.tableName || 'Takeaway'}) auto-transitioned to COOKING after 30s.`);
 
+        const kdsNotifsOn = isKdsNotificationsEnabled();
         const stationLabel = 'Kitchen';
-        const cookingAlert = {
+        const cookingAlert = kdsNotifsOn ? {
           id: `cook_${ticket.id}_all_${now}`,
           ticketId: ticket.id,
           tableId: ticket.tableId,
@@ -4990,8 +4995,12 @@ setInterval(() => {
           type: 'cooking_started',
           estimatedMinutes: 15,
           time: now,
-        };
-        serverState.lastFoodReadyAlert = cookingAlert;
+        } : null;
+        if (kdsNotifsOn) {
+          serverState.lastFoodReadyAlert = cookingAlert;
+        } else {
+          serverState.lastFoodReadyAlert = null;
+        }
 
         // Auto-synchronize linked online order
         const targetOrdId = ticket.orderId || ticket.orderNumber;
@@ -5013,13 +5022,15 @@ setInterval(() => {
           }
         }
 
-        broadcastToClients({
-          type: 'COOKING_STARTED_ALERT',
-          ticketId: ticket.id,
-          ticket,
-          lastFoodReadyAlert: cookingAlert,
-          timestamp: now,
-        });
+        if (kdsNotifsOn && cookingAlert) {
+          broadcastToClients({
+            type: 'COOKING_STARTED_ALERT',
+            ticketId: ticket.id,
+            ticket,
+            lastFoodReadyAlert: cookingAlert,
+            timestamp: now,
+          });
+        }
       }
     }
 
@@ -5057,8 +5068,9 @@ setInterval(() => {
         stateModified = true;
         console.log(`[Sultan Hub Auto-Ready] Ticket #${ticket.id} (${ticket.tableName || 'Takeaway'}) prep timer (${prepMins}m) expired. Auto-transitioned to READY.`);
 
+        const kdsNotifsOn = isKdsNotificationsEnabled();
         const stationItems = (Array.isArray(ticket.items) ? ticket.items : []).map(i => `${i.qty || 1}x ${i.name}`).join(', ');
-        const readyAlert = {
+        const readyAlert = kdsNotifsOn ? {
           id: `ready_${ticket.id}_all_${now}`,
           ticketId: ticket.id,
           tableId: ticket.tableId,
@@ -5069,8 +5081,12 @@ setInterval(() => {
           itemsSummary: stationItems || 'Order Ready for Pickup',
           type: 'ready',
           time: now,
-        };
-        serverState.lastFoodReadyAlert = readyAlert;
+        } : null;
+        if (kdsNotifsOn) {
+          serverState.lastFoodReadyAlert = readyAlert;
+        } else {
+          serverState.lastFoodReadyAlert = null;
+        }
 
         // Auto-synchronize linked online order
         const targetOrdId = ticket.orderId || ticket.orderNumber;
@@ -5092,13 +5108,15 @@ setInterval(() => {
           }
         }
 
-        broadcastToClients({
-          type: 'FOOD_READY_ALERT',
-          ticketId: ticket.id,
-          ticket,
-          lastFoodReadyAlert: readyAlert,
-          timestamp: now,
-        });
+        if (kdsNotifsOn && readyAlert) {
+          broadcastToClients({
+            type: 'FOOD_READY_ALERT',
+            ticketId: ticket.id,
+            ticket,
+            lastFoodReadyAlert: readyAlert,
+            timestamp: now,
+          });
+        }
       }
     }
 
@@ -7059,7 +7077,7 @@ async function handleRequest(req, res) {
       const ua = String(req.headers['user-agent'] || '');
       const isAndroidClient = /android|okhttp|dalvik/i.test(ua);
       const clientWebVer = Number(url.searchParams.get('webVer') || '0');
-      const targetWebVer = 88;
+      const targetWebVer = 89;
       const targetApkVer = 47;
       const reportedApkVersion = !isAndroidClient && clientWebVer < targetWebVer ? targetWebVer : targetApkVer;
 
@@ -10756,7 +10774,7 @@ function applyStateUpdate(partialState, senderId, originWs = null, options = {})
   // so they MUST NOT appear in allowedKeys (otherwise the generic else-branch clobbers lastSeq backwards!).
   let modified = false;
   let hasNewSessionRevocation = false;
-  const allowedKeys = ['deletedTicketIds', 'deletedTableIds', 'deletedFloorIds', 'floors', 'inventoryResetEpoch', 'deletedInventoryIds', 'deletedStorageZoneIds', 'deletedInventoryCategories', 'deletedRecordIds', 'shifts', 'activeShiftId', 'tableMoveLogs', 'lastTableMoveAlert', 'tickets', 'pendingTakeaways', 'tables', 'onlineOrders', 'pendingFloorOrderAlert', 'appUsers', 'appUserLogs', 'invoices', 'menuItems', 'categories', 'regions', 'zones', 'staff', 'attendance', 'salaryPayments', 'feedbacks', 'salesReturns', 'customers', 'reservations', 'lastBillPaidAlert', 'lastFoodReadyAlert', 'cancelledOrderLogs', 'lastOrderCancelledAlert', 'serviceRequests', 'playlandTickets', 'playlandRides', 'inventory', 'storageZones', 'inventoryCategories', 'assetCategories', 'expenseCategories', 'stockMovements', 'chillerHandovers', 'expenses', 'feedback', 'unavailableItemIds', 'suppliers', 'purchaseOrders', 'supplierPayments', 'recipes', 'kitchenSessions', 'kitchenConsumption', 'kitchenManualUsage', 'kitchenCash', 'kitchenSettings', 'assets', 'damageRecords', 'roles', 'systemSettings', 'activeStaffSessions', 'revokedDeviceIds'];
+  const allowedKeys = ['systemSettings', 'deletedTicketIds', 'deletedTableIds', 'deletedFloorIds', 'floors', 'inventoryResetEpoch', 'deletedInventoryIds', 'deletedStorageZoneIds', 'deletedInventoryCategories', 'deletedRecordIds', 'shifts', 'activeShiftId', 'tableMoveLogs', 'lastTableMoveAlert', 'tickets', 'pendingTakeaways', 'tables', 'onlineOrders', 'pendingFloorOrderAlert', 'appUsers', 'appUserLogs', 'invoices', 'menuItems', 'categories', 'regions', 'zones', 'staff', 'attendance', 'salaryPayments', 'feedbacks', 'salesReturns', 'customers', 'reservations', 'lastBillPaidAlert', 'lastFoodReadyAlert', 'cancelledOrderLogs', 'lastOrderCancelledAlert', 'serviceRequests', 'playlandTickets', 'playlandRides', 'inventory', 'storageZones', 'inventoryCategories', 'assetCategories', 'expenseCategories', 'stockMovements', 'chillerHandovers', 'expenses', 'feedback', 'unavailableItemIds', 'suppliers', 'purchaseOrders', 'supplierPayments', 'recipes', 'kitchenSessions', 'kitchenConsumption', 'kitchenManualUsage', 'kitchenCash', 'kitchenSettings', 'assets', 'damageRecords', 'roles', 'activeStaffSessions', 'revokedDeviceIds'];
   if (partialState.operationalDayStartAt !== undefined) {
     const incDayStart = Number(partialState.operationalDayStartAt || 0);
     const curDayStart = Number(serverState.operationalDayStartAt || 0);
@@ -11120,6 +11138,11 @@ function applyStateUpdate(partialState, senderId, originWs = null, options = {})
               chosen.movedFromTableId = ext.movedFromTableId || inc.tableId;
             }
 
+            // Preserve ticket-level order notes when neither ticket was moved
+            if (!chosen.notes && (inc.notes || ext.notes)) {
+              chosen.notes = inc.notes || ext.notes;
+            }
+
             // If items on a ticket were reconciled/minus'd from POS, trust the newer items list
             const extItemsAt = Number(ext.itemsUpdatedAt) || 0;
             const incItemsAt = Number(inc.itemsUpdatedAt) || 0;
@@ -11134,12 +11157,13 @@ function applyStateUpdate(partialState, senderId, originWs = null, options = {})
               chosen.items = inc.items.map(incIt => {
                 const extIt = extItemsMap.get(incIt.id);
                 if (!extIt) return incIt;
+                const preservedItemNote = incIt.notes || extIt.notes;
                 const extItRank = extIt.itemStatus ? (STATUS_RANK[extIt.itemStatus] ?? 0) : (extIt.completed ? 2 : 0);
                 const incItRank = incIt.itemStatus ? (STATUS_RANK[incIt.itemStatus] ?? 0) : (incIt.completed ? 2 : 0);
                 if (extItRank > incItRank) {
-                  return { ...incIt, itemStatus: extIt.itemStatus, completed: extIt.completed, readyAt: extIt.readyAt };
+                  return { ...incIt, ...(preservedItemNote ? { notes: preservedItemNote } : {}), itemStatus: extIt.itemStatus, completed: extIt.completed, readyAt: extIt.readyAt };
                 }
-                return incIt;
+                return preservedItemNote ? { ...incIt, notes: preservedItemNote } : incIt;
               });
             }
 
@@ -11905,12 +11929,19 @@ function applyStateUpdate(partialState, senderId, originWs = null, options = {})
                 preservedPrinterConfig[pk] = prevSys[pk];
               }
             }
-            serverState.systemSettings = {
+            const nextSys = {
               ...prevSys,
               ...incSettings,
               ...preservedPrinterConfig,
             };
-            modified = true;
+            const settingsChanged = incUpdated > currUpdated || JSON.stringify(nextSys) !== JSON.stringify(prevSys);
+            if (settingsChanged) {
+              serverState.systemSettings = nextSys;
+              if (nextSys.enableKdsNotifications === false) {
+                serverState.lastFoodReadyAlert = null;
+              }
+              modified = true;
+            }
           }
         }
       } else if (key === 'roles') {
@@ -12317,20 +12348,24 @@ function applyStateUpdate(partialState, senderId, originWs = null, options = {})
             serverState[key] = incAlert;
           }
         } else if (key === 'lastFoodReadyAlert' || key === 'lastBillPaidAlert' || key === 'pendingFloorOrderAlert') {
-          // Strict monotonic guard: prevent multi-terminal alert ping-pong (cook_KOT-197 <-> null <-> cook_KOT-191)!
-          const incAlert = sanitized;
-          const currAlert = serverState[key];
-          const nowAlertTs = Date.now();
-          const currTs = Number(currAlert?.time || currAlert?.timestamp || 0);
-          const incTs = Number(incAlert?.time || incAlert?.timestamp || 0);
-          if (!incAlert) {
-            if (currAlert && currTs > 0 && nowAlertTs - currTs > 60000) {
-              serverState[key] = null;
+          if (key === 'lastFoodReadyAlert' && !isKdsNotificationsEnabled()) {
+            serverState.lastFoodReadyAlert = null;
+          } else {
+            // Strict monotonic guard: prevent multi-terminal alert ping-pong (cook_KOT-197 <-> null <-> cook_KOT-191)!
+            const incAlert = sanitized;
+            const currAlert = serverState[key];
+            const nowAlertTs = Date.now();
+            const currTs = Number(currAlert?.time || currAlert?.timestamp || 0);
+            const incTs = Number(incAlert?.time || incAlert?.timestamp || 0);
+            if (!incAlert) {
+              if (currAlert && currTs > 0 && nowAlertTs - currTs > 60000) {
+                serverState[key] = null;
+              }
+            } else if (incTs > currTs && nowAlertTs - incTs < 120000) {
+              serverState[key] = incAlert;
+            } else if (!currAlert && (!incTs || nowAlertTs - incTs < 120000)) {
+              serverState[key] = incAlert;
             }
-          } else if (incTs > currTs && nowAlertTs - incTs < 120000) {
-            serverState[key] = incAlert;
-          } else if (!currAlert && (!incTs || nowAlertTs - incTs < 120000)) {
-            serverState[key] = incAlert;
           }
         } else if (key === 'kitchenConsumption' && Array.isArray(sanitized)) {
           // Union-merge kitchenConsumption by id so stale clients/peers never shrink/flip the ledger back and forth
