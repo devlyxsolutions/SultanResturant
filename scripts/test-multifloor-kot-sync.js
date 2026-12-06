@@ -3738,25 +3738,35 @@ async function runTests() {
     assert.ok(mgrDash65.includes('computeCashierWiseShiftReport') && mgrDash65.includes('shiftCashiersGrid') && mgrDash65.includes('shiftCashierMiniCard'), 'Manager Dashboard Active Register Shift banner renders live cashier-wise cards');
 
     // =========================================================================
-    // TEST 67 (v100 Isolated Playland Hub & Counter Sync, Ride Tombstone, Refund Guard & Royal UI):
+    // TEST 67 (v100 Play Area + 2 Massage Chairs, Separate/Dine-In Pending & Paid Bills, Full-Screen & Admin Shell):
     // =========================================================================
     const pre67Sync = await (await fetch(`${baseUrl}/api/sync`)).json();
     const pre67InvCount = (pre67Sync.invoices || []).length;
     const pre67TkCount = (pre67Sync.tickets || []).length;
     const t67 = Date.now() + 10000;
 
-    // 1. Add custom ride + temp ride + issue ticket via isolated /api/playland/state
+    // 0. Default Playland catalog must contain ONLY Kids Play Area + Massage Chair 1 + Massage Chair 2 (Rs.300 / Rs.500)
+    const initPl67 = await (await fetch(`${baseUrl}/api/playland/state`)).json();
+    assert.strictEqual(initPl67.success, true, 'Initial GET /api/playland/state succeeds');
+    const initIds67 = (initPl67.playlandRides || []).map((r) => r.id);
+    assert.ok(initIds67.includes('PL-PLAY-AREA') && initIds67.includes('PL-CHAIR-1') && initIds67.includes('PL-CHAIR-2'), 'Default catalog has Kids Play Area + Massage Chair 1 + Massage Chair 2');
+    assert.strictEqual(initIds67.length, 3, 'Default Playland catalog has NO extra dummy rides (exactly 3 services)');
+    const chair1Init = (initPl67.playlandRides || []).find((r) => r.id === 'PL-CHAIR-1');
+    assert.strictEqual(chair1Init?.variants?.[0]?.price, 300, '60 Mins slot defaults to Rs. 300');
+    assert.strictEqual(chair1Init?.variants?.[1]?.price, 500, '120 Mins slot defaults to Rs. 500');
+
+    // 1. Issue Separate Pending Bill, Dine-In Table Tagged Pending Bill, Refundable Bill & Reference Bill
     const plPost1 = await (await fetch(`${baseUrl}/api/playland/state`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         playlandRides: [
-          { id: 'PLR-20261206-KEEP', name: 'Wonder Land Trampoline', category: 'softplay', price: 400, variants: [{ id: 'v1', name: '30 Mins', price: 400 }], icon: 'happy-outline', isActive: true, updatedAt: t67 },
-          { id: 'PLR-20261206-DEL', name: 'Temp Ride', category: 'jhoola', price: 200, variants: [{ id: 'v1', name: '5 Mins', price: 200 }], icon: 'rocket-outline', isActive: true, updatedAt: t67 },
+          { id: 'PLR-20261206-DEL', name: 'Temp Ride', category: 'service', price: 200, variants: [{ id: 'v1', name: '30 Mins', price: 200 }], icon: 'sparkles-outline', isActive: true, updatedAt: t67 },
         ],
         playlandTickets: [
-          { id: 'PL-20261206-T67', ticketCode: 'SLT-PL-670001', childName: 'Zain', parentPhone: '03001234567', items: [{ cartItemId: 'PLR-20261206-KEEP_v1', rideId: 'PLR-20261206-KEEP', name: 'Wonder Land Trampoline', variantId: 'v1', variantName: '30 Mins', price: 400, qty: 1, category: 'softplay' }], subTotal: 400, roundOff: 0, totalAmount: 400, paymentMethod: 'cash', issuedAt: t67, updatedAt: t67, issuedBy: 'Playland Counter', status: 'active', redeemedRidesCount: 0 },
-          { id: 'PL-20261206-T67-REF', ticketCode: 'SLT-PL-670002', childName: 'Ayan', parentPhone: '03007654321', items: [{ cartItemId: 'PLR-20261206-KEEP_v1', rideId: 'PLR-20261206-KEEP', name: 'Wonder Land Trampoline', variantId: 'v1', variantName: '30 Mins', price: 455, qty: 1, category: 'softplay' }], subTotal: 455, roundOff: -5, totalAmount: 450, paymentMethod: 'reference', referenceHeadId: 'refh_malik_pl', referenceHeadName: 'Malik Sahib', referencePaymentStatus: 'pending', referenceNote: 'Owner Kids', issuedAt: t67, updatedAt: t67, issuedBy: 'Playland Counter', status: 'active', redeemedRidesCount: 0 },
+          { id: 'PL-20261206-T67', ticketCode: 'SLT-PL-670001', childName: 'Zain', parentPhone: '03001234567', items: [{ cartItemId: 'PL-PLAY-AREA_pa-60', rideId: 'PL-PLAY-AREA', name: 'Kids Play Area', variantId: 'pa-60', variantName: '60 Mins (1 Hour)', durationMinutes: 60, price: 300, qty: 1, category: 'playarea' }], subTotal: 300, roundOff: 0, totalAmount: 300, billingMode: 'separate', billStatus: 'paid', paymentMethod: 'cash', issuedAt: t67, updatedAt: t67, issuedBy: 'Playland Counter', status: 'active', redeemedRidesCount: 0 },
+          { id: 'PL-20261206-T67-PEND', ticketCode: 'SLT-PL-670003', childName: 'Bilal', parentPhone: '03001112233', items: [{ cartItemId: 'PL-CHAIR-1_mc1-60', rideId: 'PL-CHAIR-1', name: 'Massage Chair 1', variantId: 'mc1-60', variantName: '60 Mins (1 Hour)', durationMinutes: 60, price: 300, qty: 1, category: 'massage' }], subTotal: 300, roundOff: 0, totalAmount: 300, billingMode: 'dine_in', linkedTableId: 'T-GF04', linkedTableName: 'GF-04', linkedFloor: 'Ground Floor', billStatus: 'pending', issuedAt: t67, updatedAt: t67, issuedBy: 'Playland Counter', status: 'active', redeemedRidesCount: 0 },
+          { id: 'PL-20261206-T67-REF', ticketCode: 'SLT-PL-670002', childName: 'Ayan', parentPhone: '03007654321', items: [{ cartItemId: 'PL-CHAIR-2_mc2-120', rideId: 'PL-CHAIR-2', name: 'Massage Chair 2', variantId: 'mc2-120', variantName: '120 Mins (2 Hours)', durationMinutes: 120, price: 500, qty: 1, category: 'massage' }], subTotal: 500, roundOff: -10, totalAmount: 490, billingMode: 'separate', billStatus: 'paid', paymentMethod: 'reference', referenceHeadId: 'refh_malik_pl', referenceHeadName: 'Malik Sahib', referencePaymentStatus: 'pending', referenceNote: 'Owner Guest', issuedAt: t67, updatedAt: t67, issuedBy: 'Playland Counter', status: 'active', redeemedRidesCount: 0 },
         ],
         playlandCustomers: [
           { id: 'cust-67', childName: 'Zain', parentPhone: '03001234567', totalVisits: 1, lastVisited: t67 },
@@ -3765,15 +3775,16 @@ async function runTests() {
     })).json();
     assert.strictEqual(plPost1.success, true, 'Isolated /api/playland/state POST accepted');
 
-    // 2. Delete Temp Ride with tombstone, refund T67, and mark T67-REF Reference Paid; stale peer tries to undo all
+    // 2. Delete Temp Ride with tombstone, Refund T67, Collect Pending Dine-In Bill -> Paid, and Mark Ref Paid; stale peer tries to undo all
     await fetch(`${baseUrl}/api/playland/state`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         deletedPlaylandRideIds: ['PLR-20261206-DEL'],
         playlandTickets: [
-          { id: 'PL-20261206-T67', ticketCode: 'SLT-PL-670001', childName: 'Zain', items: [], totalAmount: 400, paymentMethod: 'cash', issuedAt: t67, updatedAt: t67 + 2000, issuedBy: 'Playland Counter', status: 'refunded' },
-          { id: 'PL-20261206-T67-REF', ticketCode: 'SLT-PL-670002', childName: 'Ayan', items: [], subTotal: 455, roundOff: -5, totalAmount: 450, paymentMethod: 'reference', referenceHeadId: 'refh_malik_pl', referenceHeadName: 'Malik Sahib', referencePaymentStatus: 'paid', referencePaidAt: t67 + 3000, referencePaidBy: 'Master Admin', referencePaidMethod: 'online', issuedAt: t67, updatedAt: t67 + 3000, issuedBy: 'Playland Counter', status: 'active' },
+          { id: 'PL-20261206-T67', ticketCode: 'SLT-PL-670001', childName: 'Zain', items: [], totalAmount: 300, billStatus: 'refunded', paymentMethod: 'cash', issuedAt: t67, updatedAt: t67 + 2000, issuedBy: 'Playland Counter', status: 'refunded' },
+          { id: 'PL-20261206-T67-PEND', ticketCode: 'SLT-PL-670003', childName: 'Bilal', items: [], subTotal: 300, totalAmount: 300, billingMode: 'dine_in', linkedTableName: 'GF-04', billStatus: 'paid', paymentMethod: 'cash', paidAt: t67 + 2500, paidBy: 'Counter', issuedAt: t67, updatedAt: t67 + 2500, issuedBy: 'Playland Counter', status: 'used' },
+          { id: 'PL-20261206-T67-REF', ticketCode: 'SLT-PL-670002', childName: 'Ayan', items: [], subTotal: 500, roundOff: -10, totalAmount: 490, billingMode: 'separate', billStatus: 'paid', paymentMethod: 'reference', referenceHeadId: 'refh_malik_pl', referenceHeadName: 'Malik Sahib', referencePaymentStatus: 'paid', referencePaidAt: t67 + 3000, referencePaidBy: 'Master Admin', referencePaidMethod: 'online', issuedAt: t67, updatedAt: t67 + 3000, issuedBy: 'Playland Counter', status: 'active' },
         ],
       }),
     });
@@ -3782,23 +3793,27 @@ async function runTests() {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         playlandRides: [
-          { id: 'PLR-20261206-DEL', name: 'Temp Ride', category: 'jhoola', price: 200, variants: [{ id: 'v1', name: '5 Mins', price: 200 }], icon: 'rocket-outline', isActive: true, updatedAt: t67 },
+          { id: 'PLR-20261206-DEL', name: 'Temp Ride', category: 'service', price: 200, variants: [{ id: 'v1', name: '30 Mins', price: 200 }], icon: 'sparkles-outline', isActive: true, updatedAt: t67 },
         ],
         playlandTickets: [
-          { id: 'PL-20261206-T67', ticketCode: 'SLT-PL-670001', childName: 'Zain', items: [], totalAmount: 400, paymentMethod: 'cash', issuedAt: t67, updatedAt: t67, issuedBy: 'Playland Counter', status: 'active' },
-          { id: 'PL-20261206-T67-REF', ticketCode: 'SLT-PL-670002', childName: 'Ayan', items: [], subTotal: 455, roundOff: -5, totalAmount: 450, paymentMethod: 'reference', referenceHeadId: 'refh_malik_pl', referenceHeadName: 'Malik Sahib', referencePaymentStatus: 'pending', issuedAt: t67, updatedAt: t67, issuedBy: 'Playland Counter', status: 'active' },
+          { id: 'PL-20261206-T67', ticketCode: 'SLT-PL-670001', childName: 'Zain', items: [], totalAmount: 300, billStatus: 'paid', paymentMethod: 'cash', issuedAt: t67, updatedAt: t67, issuedBy: 'Playland Counter', status: 'active' },
+          { id: 'PL-20261206-T67-PEND', ticketCode: 'SLT-PL-670003', childName: 'Bilal', items: [], subTotal: 300, totalAmount: 300, billingMode: 'dine_in', linkedTableName: 'GF-04', billStatus: 'pending', issuedAt: t67, updatedAt: t67, issuedBy: 'Playland Counter', status: 'active' },
+          { id: 'PL-20261206-T67-REF', ticketCode: 'SLT-PL-670002', childName: 'Ayan', items: [], subTotal: 500, roundOff: -10, totalAmount: 490, billingMode: 'separate', billStatus: 'paid', paymentMethod: 'reference', referenceHeadId: 'refh_malik_pl', referenceHeadName: 'Malik Sahib', referencePaymentStatus: 'pending', issuedAt: t67, updatedAt: t67, issuedBy: 'Playland Counter', status: 'active' },
         ],
       }),
     });
 
     const plState67 = await (await fetch(`${baseUrl}/api/playland/state`)).json();
     assert.strictEqual(plState67.success, true, 'GET /api/playland/state succeeds');
-    assert.ok((plState67.playlandRides || []).some((r) => r && r.id === 'PLR-20261206-KEEP'), 'Active Playland ride persisted');
-    assert.ok(!(plState67.playlandRides || []).some((r) => r && r.id === 'PLR-20261206-DEL'), 'Deleted Playland ride MUST NOT be resurrected');
+    assert.ok(!(plState67.playlandRides || []).some((r) => r && r.id === 'PLR-20261206-DEL'), 'Deleted Playland service MUST NOT be resurrected');
     const tk67 = (plState67.playlandTickets || []).find((t) => t && t.id === 'PL-20261206-T67');
     assert.strictEqual(tk67?.status, 'refunded', 'Playland refunded ticket status protected against stale active packet');
+    const tk67Pend = (plState67.playlandTickets || []).find((t) => t && t.id === 'PL-20261206-T67-PEND');
+    assert.strictEqual(tk67Pend?.billingMode, 'dine_in', 'Dine-In table tag preserved');
+    assert.strictEqual(tk67Pend?.linkedTableName, 'GF-04', 'Dine-In linked table name preserved');
+    assert.strictEqual(tk67Pend?.billStatus, 'paid', 'Collected Playland bill MUST remain PAID against stale pending snapshot');
     const tk67Ref = (plState67.playlandTickets || []).find((t) => t && t.id === 'PL-20261206-T67-REF');
-    assert.strictEqual(tk67Ref?.roundOff, -5, 'Playland ticket roundOff (-5) persisted');
+    assert.strictEqual(tk67Ref?.roundOff, -10, 'Playland ticket roundOff (-10) persisted');
     assert.strictEqual(tk67Ref?.referenceHeadName, 'Malik Sahib', 'Playland ticket reference head persisted');
     assert.strictEqual(tk67Ref?.referencePaymentStatus, 'paid', 'Playland Reference ticket MUST remain PAID against stale pending snapshot');
 
@@ -3807,15 +3822,17 @@ async function runTests() {
     assert.strictEqual((post67Sync.invoices || []).length, pre67InvCount, 'Playland sync MUST NOT alter restaurant invoices');
     assert.strictEqual((post67Sync.tickets || []).length, pre67TkCount, 'Playland sync MUST NOT alter restaurant KOT tickets');
 
-    // 4. Verify Playland Royal UI, Round Off, Reference Heads & Unified Admin Shell Contracts
+    // 4. Verify Play Area + 2 Massage Chairs, Pending/Paid Ledger, Round Off, Reference Heads & Full-Screen/Admin Contracts
     const plStore67 = fs.readFileSync(path.join(__dirname, '..', 'src', 'store', 'playlandStore.ts'), 'utf8');
     const plAdmin67 = fs.readFileSync(path.join(__dirname, '..', 'src', 'app', 'admin', 'playland.tsx'), 'utf8');
     const plCounterView67 = fs.readFileSync(path.join(__dirname, '..', 'src', 'components', 'PlaylandCounterView.tsx'), 'utf8');
+    const plBills67 = fs.readFileSync(path.join(__dirname, '..', 'src', 'components', 'PlaylandBillsPanel.tsx'), 'utf8');
     const plCounter67 = fs.readFileSync(path.join(__dirname, '..', 'src', 'app', 'playland', 'index.tsx'), 'utf8');
-    assert.ok(plStore67.includes('buildUniquePlaylandId') && plStore67.includes('/api/playland/state') && plStore67.includes('markPlaylandReferencePaid') && plStore67.includes('roundOff'), 'playlandStore uses unique IDs, isolated /api/playland/state sync, Round Off & Reference Mark Paid');
-    assert.ok(plAdmin67.includes('Playland & Wonder Land Hub') && plAdmin67.includes('PlaylandCounterView') && plAdmin67.includes('embeddedInAdmin={true}') && plAdmin67.includes('Mark Ref Paid') && plAdmin67.includes('printPlaylandTicketSlip') && plAdmin67.includes('handleRefundConfirm') && plAdmin67.includes('jewelCard'), 'Admin Playland Hub embeds Ticketing Counter inside Admin Left Sidebar with Reference Mark Paid & thermal print');
-    assert.ok(plCounterView67.includes('Playland Ticketing Counter') && plCounterView67.includes('RIDE_CATEGORIES') && plCounterView67.includes('applyRoundOffMode') && plCounterView67.includes('roundOffBtn') && plCounterView67.includes('Select Reference Head') && plCounterView67.includes('printPlaylandTicketSlip') && plCounterView67.includes('syncFromServer'), 'PlaylandCounterView supports Round Off, Reference Heads, category search & 66mm thermal slip');
-    assert.ok(plCounter67.includes('PlaylandCounterView') && plCounter67.includes('embeddedInAdmin={false}'), 'Standalone /playland route renders unified PlaylandCounterView without double dark header');
+    assert.ok(plStore67.includes('PL-PLAY-AREA') && plStore67.includes('PL-CHAIR-1') && plStore67.includes('PL-CHAIR-2') && plStore67.includes('collectPendingTicketPayment') && plStore67.includes('updateTicketBillingLink') && plStore67.includes('LEGACY_DUMMY_RIDE_IDS'), 'playlandStore defines 1 Play Area + 2 Massage Chairs, Pending/Paid collection, Table Tag & legacy dummy purge');
+    assert.ok(plAdmin67.includes('Play Area &amp; Massage Hub') && plAdmin67.includes('PlaylandCounterView') && plAdmin67.includes('PlaylandBillsPanel') && plAdmin67.includes('embeddedInAdmin={true}') && plAdmin67.includes('PENDING BILLS (UNPAID)') && plAdmin67.includes('jewelCard'), 'Admin Playland Hub embeds Counter + Pending/Paid Bills inside Admin Left Sidebar');
+    assert.ok(plCounterView67.includes('Play Area &amp; Massage Counter') && plCounterView67.includes('Separate Bill') && plCounterView67.includes('Dine-In Table Tag') && plCounterView67.includes('Pending Bill') && plCounterView67.includes('applyRoundOffMode') && plCounterView67.includes('Select Reference Head') && plCounterView67.includes('syncFromServer'), 'PlaylandCounterView supports Separate/Dine-In Table Tag, Pending/Paid checkout, Round Off, Reference Heads & Full-Screen tabs');
+    assert.ok(plBills67.includes('Collect &amp; Mark Paid') && plBills67.includes('Mark Ref Paid') && plBills67.includes('printPlaylandTicketSlip') && plBills67.includes('STATUS: PENDING BILL (UNPAID)'), 'PlaylandBillsPanel handles Pending->Paid collection, Reference Mark Paid, Table Tag switching & thermal receipts');
+    assert.ok(plCounter67.includes('PlaylandCounterView') && plCounter67.includes('embeddedInAdmin={false}'), 'Standalone /playland route renders unified Full-Screen PlaylandCounterView');
 
     console.log('ALL 67 MULTI-FLOOR SYNC, DUAL-CASHIER SIMULTANEOUS KOT, SESSION PERSISTENCE, ANTI-LOOP, PAID-GUARD, ANTI-GHOST, SINGLE-PRINT, MENU-MERGE, DUPLICATE-REPRINT, MULTI-CASHIER-SHIFT, INVOICE-EDIT, OUTBOX-HEAL, ANTI-PINGPONG, FOREIGN-MENU-BLOCK, STRICT-SHIFT-PENDING-BILL, ANTI-BROADCAST-STORM, STALE-BILLED-GUARD, KDS-NOTIF-TOGGLE, PRINT-NOTES, SERVER-HEALTH, ADDON-DELTA-KOT, NO-UNPAID-ON-KOT, CASHIER-PRINTED-ACK, FIREBASE-INVOICE-SORT, STALE-CLOUD-HEAL, ORDER-INVARIANT-FINGERPRINT, CROSS-DAY-KOT-COLLISION, MIDNIGHT-SHIFT-CONTINUITY, ROLE-CASHIER-ISOLATION, UNIQUE-ID, MASTER-CANCELLATION-PASSWORD, PEAK-HOUR-LEAN-BROADCAST, RUSH-HOUR-ADAPTIVE-CLOUD-SYNC, INDEPENDENT-PER-CASHIER-SHIFT, REFERENCE-HEADS-ROUNDOFF-CENTERED-BAR, DASHBOARD-CASHIER-WISE-SHIFT & PLAYLAND-ROYAL-UI-ISOLATED-SYNC TESTS PASSED!');
   } finally {

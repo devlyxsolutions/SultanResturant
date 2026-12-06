@@ -1,9 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   Alert,
-  Image,
-  Modal,
-  Platform,
   ScrollView,
   StyleSheet,
   Text,
@@ -15,17 +12,28 @@ import {
 import { useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import {
+  getEffectiveBillStatus,
+  getStationActiveTickets,
+  getTicketBillingMode,
+  PlaylandBillingMode,
   PlaylandCustomer,
+  PlaylandPaymentMethod,
   PlaylandRide,
   PlaylandRideVariant,
   PlaylandTicket,
-  RideCategory,
   useAuthStore,
   usePlaylandStore,
   useRestaurantStore,
 } from '../store';
 import { useSettingsStore } from '../store/settingsStore';
-import { SULTAN_LOGO_BASE64 } from '../constants/logoBase64';
+import PlaylandBillsPanel, {
+  formatRemainingSession,
+  PlaylandCollectPaymentModal,
+  PlaylandReceiptModal,
+  printPlaylandTicketSlip,
+} from './PlaylandBillsPanel';
+
+export { printPlaylandTicketSlip };
 
 const BRAND = {
   bg: '#F8FAFC',
@@ -39,689 +47,827 @@ const BRAND = {
   textPrimary: '#0F172A',
   textSecondary: '#475569',
   textMuted: '#64748B',
+  emerald: '#059669',
+  emeraldLight: '#ECFDF5',
+  amber: '#D97706',
+  amberLight: '#FFFBEB',
+  blue: '#1D4ED8',
+  blueLight: '#EFF6FF',
 };
-
-const WRISTBAND_COLORS = [
-  { name: 'Gold', hex: '#D4AF37' },
-  { name: 'Sky Blue', hex: '#2563EB' },
-  { name: 'Pink', hex: '#EC4899' },
-  { name: 'Green', hex: '#10B981' },
-  { name: 'Purple', hex: '#7C3AED' },
-];
-
-const RIDE_CATEGORIES: { label: string; value: RideCategory | 'all'; icon: keyof typeof Ionicons.glyphMap }[] = [
-  { label: 'All Rides', value: 'all', icon: 'apps-outline' },
-  { label: 'Jhoolay', value: 'jhoola', icon: 'color-palette-outline' },
-  { label: 'Soft Play', value: 'softplay', icon: 'happy-outline' },
-  { label: '9D VR', value: 'vr', icon: 'glasses-outline' },
-  { label: 'Arcade', value: 'arcade', icon: 'game-controller-outline' },
-  { label: 'Passes', value: 'pass', icon: 'ribbon-outline' },
-];
-
-function escapeHtml(val: string): string {
-  return String(val || '')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
-}
-
-export function printPlaylandTicketSlip(ticket: PlaylandTicket) {
-  if (Platform.OS !== 'web' || typeof window === 'undefined' || typeof document === 'undefined') {
-    Alert.alert('Thermal Print', `Ticket ${ticket.ticketCode} — Rs. ${Math.round(ticket.totalAmount || 0).toLocaleString()}`);
-    return;
-  }
-
-  const itemsRows = (ticket.items || [])
-    .map(
-      (it) =>
-        `<div class="row"><span>${escapeHtml(it.name)}${it.variantName ? ` (${escapeHtml(it.variantName)})` : ''} x${it.qty}</span><span class="bold">Rs. ${Math.round((it.price || 0) * (it.qty || 1)).toLocaleString()}</span></div>`
-    )
-    .join('');
-
-  const ro = Number(ticket.roundOff || 0);
-  const subTotal = Number(ticket.subTotal ?? ticket.totalAmount ?? 0);
-  const isRef = ticket.paymentMethod === 'reference' || Boolean(ticket.referenceHeadId || ticket.referenceHeadName);
-  const refBlock = isRef
-    ? `<div style="border:1.5px solid #000;padding:4px 6px;margin:5px 0;text-align:center;">
-         <div style="font-size:11px;font-weight:900;">REFERENCE ACCOUNT: ${escapeHtml(ticket.referenceHeadName || 'Reference')}</div>
-         <div style="font-size:10px;font-weight:800;margin-top:2px;">STATUS: ${ticket.referencePaymentStatus === 'paid' ? `PAID${ticket.referencePaidMethod ? ` (${escapeHtml(String(ticket.referencePaidMethod).toUpperCase())})` : ''}` : 'REFERENCE PENDING (UNPAID)'}</div>
-         ${ticket.referenceNote ? `<div style="font-size:9.5px;margin-top:2px;">Note: ${escapeHtml(ticket.referenceNote)}</div>` : ''}
-       </div>`
-    : '';
-
-  const html = `<!DOCTYPE html><html><head><meta charset="utf-8"><title>Playland Slip ${escapeHtml(ticket.ticketCode)}</title><style>
-    @page { size: 72mm auto; margin: 0mm !important; }
-    * { box-sizing: border-box; margin: 0; padding: 0; color: #000 !important; }
-    html, body { margin: 0 !important; padding: 1.5mm 1.5mm 4mm 1mm !important; width: 66mm !important; max-width: 66mm !important; background: #fff !important; font-family: Arial, sans-serif; font-size: 11px; }
-    .center { text-align: center; }
-    .title { font-size: 15px; font-weight: 900; }
-    .sub { font-size: 10px; font-weight: 700; margin-bottom: 4px; }
-    .line { border-top: 1.5px dashed #000; margin: 5px 0; }
-    .row { display: flex; justify-content: space-between; margin: 2px 0; font-size: 11px; gap: 6px; }
-    .bold { font-weight: 800; }
-    .total { font-size: 14px; font-weight: 900; margin: 4px 0; }
-    .logo-img { width: 120px; height: 110px; object-fit: contain; display: block; margin: 0 auto 4px auto; }
-  </style></head><body>
-    <div class="center">
-      <img src="${SULTAN_LOGO_BASE64}" alt="Sultan Logo" class="logo-img" />
-      <div style="font-size:13px;font-weight:700;margin:2px 0;">جہاں ہر مہمان ہے سلطان</div>
-      <div class="title">SULTAN PLAYLAND HUB</div>
-      <div class="sub">Official Kids & Rides Ticket</div>
-    </div>
-    <div class="line"></div>
-    <div class="row"><span>TICKET #:</span><span class="bold">${escapeHtml(ticket.ticketCode)}</span></div>
-    <div class="row"><span>DATE:</span><span>${escapeHtml(new Date(ticket.issuedAt).toLocaleString('en-PK'))}</span></div>
-    <div class="row"><span>CHILD:</span><span class="bold">${escapeHtml(ticket.childName || 'Guest')}</span></div>
-    ${ticket.parentPhone && ticket.parentPhone !== 'N/A' ? `<div class="row"><span>PHONE:</span><span>${escapeHtml(ticket.parentPhone)}</span></div>` : ''}
-    <div class="row"><span>WRISTBAND:</span><span>${escapeHtml(ticket.wristbandColor || 'Gold')}</span></div>
-    <div class="row"><span>CASHIER:</span><span>${escapeHtml(ticket.issuedBy || 'Staff')}</span></div>
-    <div class="line"></div>
-    <div class="bold" style="margin-bottom:3px;">PURCHASED RIDES:</div>
-    ${itemsRows}
-    <div class="line"></div>
-    ${ro !== 0 ? `<div class="row"><span>SUB TOTAL:</span><span class="bold">Rs. ${Math.round(subTotal).toLocaleString()}</span></div>` : ''}
-    ${ro !== 0 ? `<div class="row"><span>ROUND OFF:</span><span class="bold">${ro < 0 ? '- ' : '+ '}Rs. ${Math.abs(ro).toLocaleString()}</span></div>` : ''}
-    <div class="row total"><span>TOTAL PAYABLE:</span><span>Rs. ${Math.round(ticket.totalAmount || 0).toLocaleString()}</span></div>
-    <div class="row"><span>PAYMENT:</span><span class="bold">${escapeHtml(isRef ? `REFERENCE (${ticket.referenceHeadName || 'Account'})` : (ticket.paymentMethod || 'CASH').toUpperCase())}</span></div>
-    ${refBlock}
-    ${ticket.status === 'refunded' ? `<div class="center bold" style="margin-top:4px;border:1.5px solid #000;padding:3px;">STATUS: REFUNDED</div>` : ''}
-    <div class="line"></div>
-    <div class="center" style="font-size:9.5px;margin-top:4px;">Please wear wristband at all times. Valid for today only.</div>
-    <div class="center" style="font-size:9px;font-weight:700;margin-top:3px;">Powered & Designed by Nizaam Digital Solution</div>
-  </body></html>`;
-
-  const old = document.getElementById('playland-print-frame');
-  if (old) old.remove();
-  const iframe = document.createElement('iframe');
-  iframe.id = 'playland-print-frame';
-  iframe.style.position = 'fixed';
-  iframe.style.top = '-9999px';
-  iframe.style.left = '-9999px';
-  iframe.style.width = '66mm';
-  iframe.style.height = '600px';
-  iframe.style.border = 'none';
-  document.body.appendChild(iframe);
-  const doc = iframe.contentWindow?.document;
-  if (doc) {
-    doc.open();
-    doc.write(html);
-    doc.close();
-    setTimeout(() => {
-      try {
-        iframe.contentWindow?.focus();
-        iframe.contentWindow?.print();
-      } catch { }
-    }, 180);
-  }
-}
 
 interface PlaylandCounterViewProps {
   embeddedInAdmin?: boolean;
+  onJumpToPendingTab?: () => void;
 }
 
-export default function PlaylandCounterView({ embeddedInAdmin = false }: PlaylandCounterViewProps) {
+export default function PlaylandCounterView({
+  embeddedInAdmin = false,
+  onJumpToPendingTab,
+}: PlaylandCounterViewProps) {
   const router = useRouter();
   const { width } = useWindowDimensions();
-  const isDesktop = width >= 960;
-  const isTwoColRides = width >= (embeddedInAdmin ? 1260 : 1180);
+  const isDesktop = width >= 980;
+  const isWideChairs = width >= (embeddedInAdmin ? 1160 : 960);
 
-  const user = useAuthStore((state) => state.user);
+  const user = useAuthStore((s) => s.user);
   const canReturnToAdminHub = !embeddedInAdmin && (user?.role === 'admin' || user?.role === 'manager');
-  const systemSettings = useSettingsStore((state) => state.settings);
+  const systemSettings = useSettingsStore((s) => s.settings);
 
-  // Read-only reference heads from shared store (zero mutation to restaurantStore!)
-  const rawReferenceHeads = useRestaurantStore((state) => state.referenceHeads);
+  // Read-only lookups from restaurantStore (ZERO mutation to restaurant POS/KOTs/Tables!)
+  const rawReferenceHeads = useRestaurantStore((s) => s.referenceHeads);
+  const rawTables = useRestaurantStore((s) => s.tables);
+
   const activeReferenceHeads = useMemo(
     () => (rawReferenceHeads || []).filter((h) => h && h.isActive !== false),
     [rawReferenceHeads]
   );
 
-  const rides = usePlaylandStore((state) => state.rides) || [];
-  const cart = usePlaylandStore((state) => state.cart) || [];
-  const tickets = usePlaylandStore((state) => state.tickets) || [];
-  const customers = usePlaylandStore((state) => state.customers) || [];
-  const addToCart = usePlaylandStore((state) => state.addToCart);
-  const updateQty = usePlaylandStore((state) => state.updateQty);
-  const removeFromCart = usePlaylandStore((state) => state.removeFromCart);
-  const clearCart = usePlaylandStore((state) => state.clearCart);
-  const issueTicket = usePlaylandStore((state) => state.issueTicket);
-  const syncFromServer = usePlaylandStore((state) => state.syncFromServer);
+  const occupiedTables = useMemo(
+    () =>
+      (rawTables || []).filter(
+        (t) => t && (t.status === 'occupied' || t.status === 'billed') && !t.mergedInto
+      ),
+    [rawTables]
+  );
 
-  // Catalog Filters
-  const [rideCategory, setRideCategory] = useState<RideCategory | 'all'>('all');
-  const [rideSearch, setRideSearch] = useState('');
+  // Playland isolated store
+  const rawRides = usePlaylandStore((s) => s.rides);
+  const rawCart = usePlaylandStore((s) => s.cart);
+  const rawTickets = usePlaylandStore((s) => s.tickets);
+  const rawCustomers = usePlaylandStore((s) => s.customers);
 
-  // Customer & Billing Form State
+  const rides = useMemo(() => rawRides || [], [rawRides]);
+  const cart = useMemo(() => rawCart || [], [rawCart]);
+  const tickets = useMemo(() => rawTickets || [], [rawTickets]);
+  const customers = useMemo(() => rawCustomers || [], [rawCustomers]);
+
+  const addToCart = usePlaylandStore((s) => s.addToCart);
+  const updateQty = usePlaylandStore((s) => s.updateQty);
+  const removeFromCart = usePlaylandStore((s) => s.removeFromCart);
+  const clearCart = usePlaylandStore((s) => s.clearCart);
+  const issueTicket = usePlaylandStore((s) => s.issueTicket);
+  const completeTicketSession = usePlaylandStore((s) => s.completeTicketSession);
+  const syncFromServer = usePlaylandStore((s) => s.syncFromServer);
+
+  // Full-Screen top workspace tabs
+  const [activeView, setActiveView] = useState<'counter' | 'pending' | 'paid' | 'families'>('counter');
+  const [isSyncing, setIsSyncing] = useState(false);
+  const [nowTick, setNowTick] = useState(() => Date.now());
+
+  // Billing Mode & Table Tag (Separate vs Dine-In Table Tag)
+  const [billingMode, setBillingMode] = useState<PlaylandBillingMode>('separate');
+  const [linkedTableId, setLinkedTableId] = useState('');
+  const [linkedTableName, setLinkedTableName] = useState('');
+  const [linkedFloor, setLinkedFloor] = useState('');
+
+  // Guest Details
   const [childName, setChildName] = useState('');
-  const [parentName, setParentName] = useState('');
   const [parentPhone, setParentPhone] = useState('');
-  const [childAge, setChildAge] = useState('');
-  const [wristbandColor, setWristbandColor] = useState('Gold');
-  const [paymentMethod, setPaymentMethod] = useState<'cash' | 'card' | 'online' | 'reference'>('cash');
+  const [notes, setNotes] = useState('');
+  const [showPhoneSuggestions, setShowPhoneSuggestions] = useState(false);
+
+  // Settlement Mode (Pay Now vs Save Pending Bill)
+  const [settlementChoice, setSettlementChoice] = useState<'paid' | 'pending'>('paid');
+  const [paymentMethod, setPaymentMethod] = useState<PlaylandPaymentMethod>('cash');
   const [selectedRefHeadId, setSelectedRefHeadId] = useState('');
   const [referenceNote, setReferenceNote] = useState('');
-  const [roundOffAmount, setRoundOffAmount] = useState<number>(0);
+
+  // Round Off
+  const [roundOffAmount, setRoundOffAmount] = useState(0);
   const [roundOffExpanded, setRoundOffExpanded] = useState(false);
-  const [notes, setNotes] = useState('');
-  const [showCustSuggestions, setShowCustSuggestions] = useState(false);
 
   // Modals
   const [completedTicket, setCompletedTicket] = useState<PlaylandTicket | null>(null);
-  const [showHistoryModal, setShowHistoryModal] = useState(false);
-  const [showCustomersModal, setShowCustomersModal] = useState(false);
+  const [quickCollectTicket, setQuickCollectTicket] = useState<PlaylandTicket | null>(null);
 
+  // Background isolated sync + 30s live session timer tick
   useEffect(() => {
-    if (embeddedInAdmin) return;
     syncFromServer().catch(() => { });
-    const timer = setInterval(() => {
+    const syncTimer = setInterval(() => {
       syncFromServer().catch(() => { });
     }, 25000);
-    return () => clearInterval(timer);
-  }, [syncFromServer, embeddedInAdmin]);
+    const clockTimer = setInterval(() => {
+      setNowTick(Date.now());
+    }, 30000);
+    return () => {
+      clearInterval(syncTimer);
+      clearInterval(clockTimer);
+    };
+  }, [syncFromServer]);
 
-  const activeRides = useMemo(() => {
-    const q = rideSearch.trim().toLowerCase();
-    return rides.filter((r) => {
-      if (!r || !r.isActive) return false;
-      if (rideCategory !== 'all' && r.category !== rideCategory) return false;
-      if (q && !r.name.toLowerCase().includes(q) && !r.category.toLowerCase().includes(q)) return false;
-      return true;
-    });
-  }, [rides, rideCategory, rideSearch]);
+  const handleManualSync = async () => {
+    setIsSyncing(true);
+    await syncFromServer();
+    setTimeout(() => setIsSyncing(false), 350);
+  };
 
+  // Active stations categorized cleanly
+  const activeServices = useMemo(() => rides.filter((r) => r && r.isActive), [rides]);
+  const playAreaService = useMemo(
+    () => activeServices.find((r) => r.id === 'PL-PLAY-AREA' || r.category === 'playarea'),
+    [activeServices]
+  );
+  const chairServices = useMemo(
+    () =>
+      activeServices.filter(
+        (r) => r.id === 'PL-CHAIR-1' || r.id === 'PL-CHAIR-2' || r.category === 'massage'
+      ),
+    [activeServices]
+  );
+  const extraCustomServices = useMemo(
+    () =>
+      activeServices.filter(
+        (r) =>
+          r.id !== playAreaService?.id &&
+          !chairServices.some((c) => c.id === r.id)
+      ),
+    [activeServices, playAreaService, chairServices]
+  );
+
+  // Live station occupancy & counts
+  const playAreaActiveTickets = useMemo(
+    () => (playAreaService ? getStationActiveTickets(tickets, playAreaService.id, nowTick) : []),
+    [tickets, playAreaService, nowTick]
+  );
+
+  const chairOccupancyMap = useMemo(() => {
+    const map: Record<string, PlaylandTicket[]> = {};
+    for (const ch of chairServices) {
+      map[ch.id] = getStationActiveTickets(tickets, ch.id, nowTick);
+    }
+    return map;
+  }, [tickets, chairServices, nowTick]);
+
+  // Pending & Paid counters
+  const pendingTickets = useMemo(
+    () => tickets.filter((t) => t && getEffectiveBillStatus(t) === 'pending'),
+    [tickets]
+  );
+  const paidTicketsToday = useMemo(() => {
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+    return tickets.filter(
+      (t) => t && t.issuedAt >= today.getTime() && getEffectiveBillStatus(t) === 'paid'
+    );
+  }, [tickets]);
+
+  const todayPaidRevenue = useMemo(
+    () => paidTicketsToday.reduce((sum, t) => sum + Number(t.totalAmount || 0), 0),
+    [paidTicketsToday]
+  );
+  const totalPendingAmount = useMemo(
+    () => pendingTickets.reduce((sum, t) => sum + Number(t.totalAmount || 0), 0),
+    [pendingTickets]
+  );
+
+  // Cart totals (derive effective roundOff without useEffect setState!)
   const cartSubTotal = useMemo(
     () => cart.reduce((sum, item) => sum + Number(item.price || 0) * Number(item.qty || 1), 0),
     [cart]
   );
-
-  const cartTotal = useMemo(
-    () => Math.max(0, cartSubTotal + roundOffAmount),
-    [cartSubTotal, roundOffAmount]
-  );
-
-  const cartTotalItems = useMemo(
-    () => cart.reduce((sum, item) => sum + Number(item.qty || 1), 0),
-    [cart]
-  );
-
-  useEffect(() => {
-    if (cart.length === 0 && roundOffAmount !== 0) {
-      setRoundOffAmount(0);
-      setRoundOffExpanded(false);
-    }
-  }, [cart.length, roundOffAmount]);
+  const effectiveRoundOff = cartSubTotal > 0 ? roundOffAmount : 0;
+  const cartTotal = Math.max(0, cartSubTotal + effectiveRoundOff);
 
   const applyRoundOffMode = (mode: 'smart' | 'to10' | 'down10' | 'down50' | 'down100' | 'clear') => {
     if (mode === 'clear' || cartSubTotal <= 0) {
       setRoundOffAmount(0);
       return;
     }
-    const base = Math.round(cartSubTotal);
-    let delta = 0;
+    let target = cartSubTotal;
     if (mode === 'smart') {
-      const rem10 = base % 10;
-      if (rem10 >= 8) delta = 10 - rem10;
-      else if (rem10 > 0) delta = -rem10;
-      else {
-        const rem50 = base % 50;
-        if (rem50 > 0) delta = -rem50;
-        else {
-          const rem100 = base % 100;
-          if (rem100 > 0 && base > 100) delta = -rem100;
-        }
+      const rem10 = cartSubTotal % 10;
+      if (rem10 !== 0) {
+        target = Math.round(cartSubTotal / 10) * 10;
+      } else {
+        const rem50 = cartSubTotal % 50;
+        target = rem50 !== 0 ? Math.floor(cartSubTotal / 50) * 50 : Math.floor(cartSubTotal / 100) * 100;
       }
     } else if (mode === 'to10') {
-      const rem = base % 10;
-      delta = rem === 0 ? 0 : rem >= 5 ? 10 - rem : -rem;
+      target = Math.round(cartSubTotal / 10) * 10;
     } else if (mode === 'down10') {
-      const rem = base % 10;
-      delta = rem > 0 ? -rem : 0;
+      target = Math.floor(cartSubTotal / 10) * 10;
     } else if (mode === 'down50') {
-      const rem = base % 50;
-      delta = rem > 0 ? -rem : 0;
+      target = Math.floor(cartSubTotal / 50) * 50;
     } else if (mode === 'down100') {
-      const rem = base % 100;
-      delta = rem > 0 && base > 100 ? -rem : 0;
+      target = Math.floor(cartSubTotal / 100) * 100;
     }
-    setRoundOffAmount(delta);
+    setRoundOffAmount(Math.round(target - cartSubTotal));
   };
 
-  const todayMetrics = useMemo(() => {
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
-    const todayStart = today.getTime();
-    const todayTickets = tickets.filter((t) => t && t.issuedAt >= todayStart && t.status !== 'refunded');
-    return {
-      todaySales: todayTickets.reduce((sum, t) => sum + Number(t.totalAmount || 0), 0),
-      todayCount: todayTickets.length,
-    };
-  }, [tickets]);
-
-  const customerSuggestions = useMemo(() => {
-    if (!parentPhone.trim() && !childName.trim()) return [];
-    const qPhone = parentPhone.toLowerCase().trim();
-    const qName = childName.toLowerCase().trim();
+  const phoneSuggestions = useMemo(() => {
+    if (!parentPhone.trim() || parentPhone.length < 3) return [];
+    const q = parentPhone.trim().toLowerCase();
     return customers
-      .filter((c) => {
-        if (qPhone && (c.parentPhone || '').toLowerCase().includes(qPhone)) return true;
-        if (qName && (c.childName || '').toLowerCase().includes(qName)) return true;
-        return false;
-      })
-      .slice(0, 3);
-  }, [customers, parentPhone, childName]);
+      .filter(
+        (c) =>
+          (c.parentPhone || '').toLowerCase().includes(q) ||
+          (c.childName || '').toLowerCase().includes(q)
+      )
+      .slice(0, 5);
+  }, [parentPhone, customers]);
 
   const handleSelectCustomer = (cust: PlaylandCustomer) => {
-    setChildName(cust.childName);
-    setParentName(cust.parentName || '');
-    setParentPhone(cust.parentPhone);
-    setShowCustSuggestions(false);
+    setChildName(cust.childName || '');
+    setParentPhone(cust.parentPhone || '');
+    setShowPhoneSuggestions(false);
   };
 
-  const handleSelectVariant = (ride: PlaylandRide, variant: PlaylandRideVariant) => {
-    addToCart(ride, variant, 1);
+  const handleSelectBillingMode = (mode: PlaylandBillingMode) => {
+    setBillingMode(mode);
+    if (mode === 'dine_in') {
+      // Suggest Pending Bill when tagging a Dine-In table (cashier can switch to Pay Now anytime!)
+      setSettlementChoice('pending');
+    } else {
+      setLinkedTableId('');
+      setLinkedTableName('');
+      setLinkedFloor('');
+    }
   };
 
-  const handleSelectPayMode = (mode: 'cash' | 'card' | 'online' | 'reference') => {
+  const handleSelectPayMode = (mode: PlaylandPaymentMethod) => {
     setPaymentMethod(mode);
-    if (mode === 'reference' && !selectedRefHeadId && activeReferenceHeads.length === 1) {
+    if (mode === 'reference' && !selectedRefHeadId && activeReferenceHeads.length > 0) {
       setSelectedRefHeadId(activeReferenceHeads[0].id);
     }
   };
 
   const handleIssueTicket = () => {
-    if (cart.length === 0) return;
-
-    const chosenRefHead =
-      paymentMethod === 'reference'
-        ? activeReferenceHeads.find((h) => h.id === selectedRefHeadId)
-        : undefined;
-
-    if (paymentMethod === 'reference' && !chosenRefHead) {
-      const msg = 'Please select a Reference Head before issuing a Reference Playland ticket.';
-      if (Platform.OS === 'web') window.alert(msg);
-      else Alert.alert('Select Reference Head', msg);
+    if (cart.length === 0) {
+      Alert.alert('Select a Service', 'Tap Play Area or Massage Chair 1 / 2 duration to add a ticket.');
       return;
     }
 
-    const newTicket = issueTicket({
-      childName: childName.trim() || 'Young Sultan Guest',
-      parentName: parentName.trim() || undefined,
+    if (billingMode === 'dine_in' && !linkedTableName.trim()) {
+      Alert.alert('Select Dine-In Table', 'Please pick a Dine-In Table or enter a table/cabin number.');
+      return;
+    }
+
+    const isPending = settlementChoice === 'pending';
+    let chosenRefHead: { id: string; name: string } | undefined;
+    if (!isPending && paymentMethod === 'reference') {
+      chosenRefHead = activeReferenceHeads.find((h) => h.id === selectedRefHeadId);
+      if (!chosenRefHead) {
+        Alert.alert('Select Reference Head', 'Please select a Reference Head before issuing a Reference ticket.');
+        return;
+      }
+    }
+
+    const ticket = issueTicket({
+      childName: childName.trim() || undefined,
       parentPhone: parentPhone.trim() || undefined,
-      childAge: childAge.trim() || undefined,
-      wristbandColor,
       notes: notes.trim() || undefined,
-      roundOff: roundOffAmount,
-      paymentMethod,
+      billingMode,
+      linkedTableId: billingMode === 'dine_in' ? linkedTableId : undefined,
+      linkedTableName: billingMode === 'dine_in' ? linkedTableName.trim() : undefined,
+      linkedFloor: billingMode === 'dine_in' ? linkedFloor : undefined,
+      billStatus: isPending ? 'pending' : 'paid',
+      roundOff: effectiveRoundOff,
+      paymentMethod: isPending ? undefined : paymentMethod,
       referenceHeadId: chosenRefHead?.id,
       referenceHeadName: chosenRefHead?.name,
-      referenceNote: chosenRefHead ? referenceNote.trim() || undefined : undefined,
-      issuedBy: user?.name || 'Playland Cashier',
+      referenceNote: referenceNote.trim() || undefined,
+      issuedBy: user?.name || 'Playland Counter',
     });
 
-    setCompletedTicket(newTicket);
+    setCompletedTicket(ticket);
     setChildName('');
-    setParentName('');
     setParentPhone('');
-    setChildAge('');
     setNotes('');
-    setRoundOffAmount(0);
-    setRoundOffExpanded(false);
+    setLinkedTableId('');
+    setLinkedTableName('');
+    setLinkedFloor('');
+    setBillingMode('separate');
+    setSettlementChoice('paid');
+    setPaymentMethod('cash');
     setSelectedRefHeadId('');
     setReferenceNote('');
-    setPaymentMethod('cash');
+    setRoundOffAmount(0);
+    setRoundOffExpanded(false);
   };
 
-  const renderServicesSection = () => (
-    <>
-      <View style={styles.catalogFilterCard}>
-        <View style={styles.searchBar}>
-          <Ionicons name="search-outline" size={16} color={BRAND.textMuted} />
-          <TextInput
-            style={styles.searchInput}
-            placeholder="Search rides, jhoolay, VR, passes..."
-            placeholderTextColor="#94A3B8"
-            value={rideSearch}
-            onChangeText={setRideSearch}
-          />
-          {rideSearch.length > 0 && (
-            <TouchableOpacity onPress={() => setRideSearch('')}>
-              <Ionicons name="close-circle" size={16} color="#94A3B8" />
-            </TouchableOpacity>
+  const renderServiceCard = (service: PlaylandRide, isChair: boolean) => {
+    const activeList = isChair ? chairOccupancyMap[service.id] || [] : playAreaActiveTickets;
+    const isOccupiedChair = isChair && activeList.length > 0;
+    const primaryActive = activeList[0];
+    const variants: PlaylandRideVariant[] =
+      service.variants && service.variants.length > 0
+        ? service.variants
+        : [{ id: 'std', name: service.duration || '60 Mins', durationMinutes: 60, price: service.price }];
+
+    const accent = service.color || BRAND.gold;
+
+    return (
+      <View
+        key={service.id}
+        style={[
+          styles.stationCard,
+          isChair && isWideChairs && { flex: 1, minWidth: 260 },
+          isOccupiedChair && styles.stationCardOccupied,
+        ]}
+      >
+        <View style={[styles.stationTopAccent, { backgroundColor: accent }]} />
+
+        <View style={styles.stationCardHeader}>
+          <View style={[styles.stationIconBox, { backgroundColor: `${accent}18`, borderColor: `${accent}40` }]}>
+            <Ionicons
+              name={(service.icon || (isChair ? 'sparkles-outline' : 'happy-outline')) as keyof typeof Ionicons.glyphMap}
+              size={22}
+              color={accent}
+            />
+          </View>
+
+          <View style={{ flex: 1 }}>
+            <Text style={styles.stationTitle}>{service.name}</Text>
+            <Text style={styles.stationSub}>
+              {service.minAge || (isChair ? 'Luxury Massage Chair' : 'Kids & Family Play Zone')}
+            </Text>
+          </View>
+
+          {/* Live Status Pill */}
+          {isChair ? (
+            <View style={[styles.liveStatusPill, isOccupiedChair ? styles.livePillBusy : styles.livePillFree]}>
+              <View style={[styles.liveDot, { backgroundColor: isOccupiedChair ? '#D97706' : '#059669' }]} />
+              <Text style={[styles.liveStatusText, { color: isOccupiedChair ? '#92400E' : '#065F46' }]}>
+                {isOccupiedChair
+                  ? `IN USE • ${formatRemainingSession(primaryActive, nowTick)}`
+                  : 'AVAILABLE'}
+              </Text>
+            </View>
+          ) : (
+            <View style={[styles.liveStatusPill, activeList.length > 0 ? styles.livePillGold : styles.livePillFree]}>
+              <View style={[styles.liveDot, { backgroundColor: activeList.length > 0 ? '#D97706' : '#059669' }]} />
+              <Text style={[styles.liveStatusText, { color: activeList.length > 0 ? '#92400E' : '#065F46' }]}>
+                {activeList.length > 0 ? `${activeList.length} ACTIVE INSIDE` : 'OPEN & READY'}
+              </Text>
+            </View>
           )}
         </View>
 
-        <ScrollView horizontal showsHorizontalScrollIndicator={false}>
-          <View style={{ flexDirection: 'row', gap: 7, paddingVertical: 2 }}>
-            {RIDE_CATEGORIES.map((cat) => {
-              const active = rideCategory === cat.value;
-              return (
-                <TouchableOpacity
-                  key={cat.value}
-                  style={[styles.catTabPill, active && styles.catTabPillActive]}
-                  onPress={() => setRideCategory(cat.value)}
-                >
-                  <Ionicons name={cat.icon} size={13} color={active ? BRAND.goldLight : BRAND.burgundy} />
-                  <Text style={[styles.catTabText, active && styles.catTabTextActive]}>{cat.label}</Text>
-                </TouchableOpacity>
-              );
-            })}
-          </View>
-        </ScrollView>
-      </View>
-
-      {activeRides.length === 0 ? (
-        <View style={styles.emptyCatalogCard}>
-          <Ionicons name="happy-outline" size={34} color={BRAND.textMuted} />
-          <Text style={{ fontSize: 15, fontWeight: '800', color: BRAND.textPrimary, marginTop: 8 }}>
-            No Matching Rides Found
-          </Text>
-          <Text style={{ fontSize: 12.5, color: BRAND.textMuted, marginTop: 2 }}>
-            Try another category or clear search filter.
-          </Text>
-        </View>
-      ) : (
-        <View style={styles.servicesGrid}>
-          {activeRides.map((ride) => {
-            const defaultSessionMins = systemSettings.playlandDefaultSessionMins || 60;
-            const variants =
-              ride.variants && ride.variants.length > 0
-                ? ride.variants
-                : [{ id: `v-${ride.id}`, name: ride.duration || `${defaultSessionMins} Mins`, durationMinutes: defaultSessionMins, price: ride.price }];
-
-            return (
-              <View key={ride.id} style={[styles.serviceCard, isTwoColRides && styles.serviceCardTwoCol]}>
-                <View style={styles.cardTopRow}>
-                  <View style={[styles.serviceIconCircle, { backgroundColor: ride.color || BRAND.burgundy }]}>
-                    <Ionicons name={(ride.icon as any) || 'color-palette-outline'} size={19} color="#FFFFFF" />
-                  </View>
-                  <View style={{ flex: 1, marginLeft: 10 }}>
-                    <Text style={styles.serviceCardTitle} numberOfLines={1}>
-                      {ride.name}
-                    </Text>
-                    <View style={styles.serviceMetaRow}>
-                      <View style={styles.categoryBadge}>
-                        <Text style={styles.categoryBadgeText}>{ride.category.toUpperCase()}</Text>
-                      </View>
-                      {ride.minAge ? <Text style={styles.ageText}>Age: {ride.minAge}</Text> : null}
-                    </View>
-                  </View>
-                </View>
-
-                <View style={styles.variantsRow}>
-                  {variants.map((v) => {
-                    const cartItemId = `${ride.id}_${v.id}`;
-                    const inCart = cart.find((c) => c.cartItemId === cartItemId);
-                    return (
-                      <TouchableOpacity
-                        key={v.id}
-                        style={[styles.variantButton, inCart && styles.variantButtonSelected]}
-                        onPress={() => handleSelectVariant(ride, v)}
-                        activeOpacity={0.8}
-                      >
-                        <View style={{ flex: 1 }}>
-                          <Text style={[styles.vName, inCart && styles.vNameSelected]} numberOfLines={1}>
-                            {v.name}
-                          </Text>
-                          <Text style={[styles.vPrice, inCart && styles.vPriceSelected]}>
-                            Rs. {Math.round(v.price || 0).toLocaleString()}
-                          </Text>
-                        </View>
-                        {inCart ? (
-                          <View style={styles.vBadgeCount}>
-                            <Text style={styles.vBadgeCountText}>{inCart.qty}</Text>
-                          </View>
-                        ) : (
-                          <View style={styles.vAddCircle}>
-                            <Ionicons name="add" size={14} color="#24050A" />
-                          </View>
-                        )}
-                      </TouchableOpacity>
-                    );
-                  })}
-                </View>
-              </View>
-            );
-          })}
-        </View>
-      )}
-    </>
-  );
-
-  const renderCustomerPanel = () => (
-    <View style={styles.whitePanel}>
-      <View style={styles.panelHeaderRow}>
-        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-          <Ionicons name="person-add" size={16} color={BRAND.burgundy} />
-          <Text style={styles.panelTitle}>Child & Family Details</Text>
-        </View>
-        <Text style={styles.panelOptional}>Optional</Text>
-      </View>
-
-      <View style={styles.inputRow}>
-        <View style={{ flex: 1.4 }}>
-          <TextInput
-            style={styles.cleanInput}
-            placeholder="Child Name (e.g. Ayan / Zain)"
-            value={childName}
-            onChangeText={(t) => {
-              setChildName(t);
-              setShowCustSuggestions(true);
-            }}
-            placeholderTextColor="#94A3B8"
-          />
-        </View>
-        <View style={{ width: 76 }}>
-          <TextInput
-            style={styles.cleanInput}
-            placeholder="Age"
-            value={childAge}
-            onChangeText={setChildAge}
-            placeholderTextColor="#94A3B8"
-          />
-        </View>
-      </View>
-
-      <View style={[styles.inputRow, { marginTop: 7 }]}>
-        <View style={{ flex: 1.2 }}>
-          <TextInput
-            style={styles.cleanInput}
-            placeholder="Parent Phone (0300-XXXXXXX)"
-            keyboardType="phone-pad"
-            value={parentPhone}
-            onChangeText={(t) => {
-              setParentPhone(t);
-              setShowCustSuggestions(true);
-            }}
-            placeholderTextColor="#94A3B8"
-          />
-        </View>
-        <View style={{ flex: 1 }}>
-          <TextInput
-            style={styles.cleanInput}
-            placeholder="Parent Name"
-            value={parentName}
-            onChangeText={setParentName}
-            placeholderTextColor="#94A3B8"
-          />
-        </View>
-      </View>
-
-      {showCustSuggestions && customerSuggestions.length > 0 && (
-        <View style={styles.suggestionsCard}>
-          <Text style={styles.suggestionsHeading}>Returning Family Found:</Text>
-          {customerSuggestions.map((c) => (
-            <TouchableOpacity key={c.id} style={styles.suggestionRow} onPress={() => handleSelectCustomer(c)}>
-              <Ionicons name="person-circle" size={16} color={BRAND.burgundy} />
-              <Text style={styles.suggestionMainText}>
-                {c.childName} ({c.parentPhone})
+        {/* Active chair occupant strip with quick Free Chair button */}
+        {isOccupiedChair && primaryActive && (
+          <View style={styles.occupantBar}>
+            <View style={{ flex: 1 }}>
+              <Text style={styles.occupantText} numberOfLines={1}>
+                Guest: {primaryActive.childName || 'Guest'}
+                {getTicketBillingMode(primaryActive) === 'dine_in' && primaryActive.linkedTableName
+                  ? ` • ${primaryActive.linkedTableName}`
+                  : ''}
+                {getEffectiveBillStatus(primaryActive) === 'pending' ? ' (Pending Bill)' : ' (Paid)'}
               </Text>
-              <Text style={styles.suggestionVisitsText}>{c.totalVisits} Visits</Text>
+            </View>
+            <TouchableOpacity
+              style={styles.freeChairBtn}
+              onPress={() => completeTicketSession(primaryActive.id)}
+            >
+              <Ionicons name="checkmark-done" size={13} color="#065F46" />
+              <Text style={styles.freeChairBtnText}>Free Chair</Text>
+            </TouchableOpacity>
+          </View>
+        )}
+
+        {/* Duration / Pricing Buttons */}
+        <View style={styles.variantsGrid}>
+          {variants.map((v) => (
+            <TouchableOpacity
+              key={v.id}
+              style={styles.variantTapBtn}
+              onPress={() => addToCart(service, v, 1)}
+              activeOpacity={0.78}
+            >
+              <View style={{ flex: 1 }}>
+                <Text style={styles.variantTapName}>{v.name}</Text>
+                <Text style={styles.variantTapPrice}>Rs. {Math.round(v.price || 0).toLocaleString()}</Text>
+              </View>
+              <View style={styles.variantPlusCircle}>
+                <Ionicons name="add" size={16} color="#24050A" />
+              </View>
             </TouchableOpacity>
           ))}
         </View>
+      </View>
+    );
+  };
+
+  const renderLeftWorkspace = () => (
+    <View style={{ gap: 14 }}>
+      {/* Live 3-Station Quick Status Bar */}
+      <View style={styles.statusSummaryRow}>
+        <View style={styles.statusSummaryChip}>
+          <Ionicons name="happy" size={15} color="#B45309" />
+          <Text style={styles.statusSummaryLbl}>Play Area:</Text>
+          <Text style={styles.statusSummaryVal}>{playAreaActiveTickets.length} Active</Text>
+        </View>
+
+        {chairServices.map((ch) => {
+          const busy = (chairOccupancyMap[ch.id] || []).length > 0;
+          return (
+            <View
+              key={ch.id}
+              style={[
+                styles.statusSummaryChip,
+                busy ? { backgroundColor: '#FFFBEB', borderColor: '#FCD34D' } : { backgroundColor: '#ECFDF5', borderColor: '#A7F3D0' },
+              ]}
+            >
+              <View style={[styles.liveDot, { backgroundColor: busy ? '#D97706' : '#059669' }]} />
+              <Text style={styles.statusSummaryLbl}>{ch.name}:</Text>
+              <Text style={[styles.statusSummaryVal, { color: busy ? '#92400E' : '#065F46' }]}>
+                {busy ? formatRemainingSession((chairOccupancyMap[ch.id] || [])[0], nowTick) : 'Free'}
+              </Text>
+            </View>
+          );
+        })}
+      </View>
+
+      {/* Featured Play Area Card */}
+      {playAreaService && renderServiceCard(playAreaService, false)}
+
+      {/* 2 Massage Chairs Side-by-Side */}
+      {chairServices.length > 0 && (
+        <View style={[styles.chairsRow, !isWideChairs && { flexDirection: 'column' }]}>
+          {chairServices.map((ch) => renderServiceCard(ch, true))}
+        </View>
       )}
 
-      <View style={styles.wristbandSelectorRow}>
-        <Text style={styles.wristbandLabel}>Wristband ({wristbandColor}):</Text>
-        <View style={styles.colorDotsWrap}>
-          {WRISTBAND_COLORS.map((clr) => (
-            <TouchableOpacity
-              key={clr.name}
-              style={[
-                styles.colorCircle,
-                { backgroundColor: clr.hex },
-                wristbandColor === clr.name && styles.colorCircleActive,
-              ]}
-              onPress={() => setWristbandColor(clr.name)}
-            />
-          ))}
+      {/* Any Extra Custom Service added by Admin */}
+      {extraCustomServices.length > 0 && (
+        <View style={{ gap: 10 }}>
+          {extraCustomServices.map((srv) => renderServiceCard(srv, false))}
         </View>
-      </View>
+      )}
+
+      {/* Quick Pending Bills Dock (visible when there are pending bills) */}
+      {pendingTickets.length > 0 && (
+        <View style={styles.pendingDock}>
+          <View style={styles.pendingDockHeader}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 7 }}>
+              <Ionicons name="time" size={17} color="#B45309" />
+              <Text style={styles.pendingDockTitle}>
+                Pending Bills ({pendingTickets.length}) • Rs. {Math.round(totalPendingAmount).toLocaleString()}
+              </Text>
+            </View>
+            <TouchableOpacity
+              onPress={() => {
+                if (embeddedInAdmin && onJumpToPendingTab) onJumpToPendingTab();
+                else setActiveView('pending');
+              }}
+            >
+              <Text style={styles.pendingDockLink}>Manage All Pending →</Text>
+            </TouchableOpacity>
+          </View>
+
+          <View style={{ gap: 7 }}>
+            {pendingTickets.slice(0, 4).map((pt) => {
+              const isDineIn = getTicketBillingMode(pt) === 'dine_in';
+              return (
+                <View key={pt.id} style={styles.pendingMiniRow}>
+                  <View style={{ flex: 1 }}>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                      <Text style={styles.pendingMiniCode}>{pt.ticketCode}</Text>
+                      <Text style={styles.pendingMiniGuest}>{pt.childName || 'Guest'}</Text>
+                      {isDineIn ? (
+                        <View style={styles.miniDineInTag}>
+                          <Text style={styles.miniDineInTagText}>{pt.linkedTableName || 'Dine-In'}</Text>
+                        </View>
+                      ) : (
+                        <View style={styles.miniSeparateTag}>
+                          <Text style={styles.miniSeparateTagText}>Separate</Text>
+                        </View>
+                      )}
+                    </View>
+                    <Text style={styles.pendingMiniItems} numberOfLines={1}>
+                      {(pt.items || []).map((i) => `${i.name} (${i.variantName}) x${i.qty}`).join(', ')}
+                    </Text>
+                  </View>
+
+                  <Text style={styles.pendingMiniAmt}>Rs. {Math.round(pt.totalAmount || 0).toLocaleString()}</Text>
+
+                  <TouchableOpacity
+                    style={styles.miniCollectBtn}
+                    onPress={() => setQuickCollectTicket(pt)}
+                  >
+                    <Ionicons name="cash-outline" size={13} color="#FFFFFF" />
+                    <Text style={styles.miniCollectBtnText}>Collect</Text>
+                  </TouchableOpacity>
+                </View>
+              );
+            })}
+          </View>
+        </View>
+      )}
     </View>
   );
 
-  const renderTicketBillPanel = () => (
-    <View style={styles.whitePanel}>
-      <View style={styles.panelHeaderRow}>
-        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-          <Ionicons name="receipt-outline" size={16} color={BRAND.burgundy} />
-          <Text style={styles.panelTitle}>
-            Ticket Cart {cartTotalItems > 0 ? `(${cartTotalItems})` : ''}
-          </Text>
+  const renderRightBillingPanel = () => (
+    <View style={{ gap: 12 }}>
+      {/* 1. Billing Type: Separate Playland Bill vs Dine-In Table Tag */}
+      <View style={styles.rightCard}>
+        <View style={styles.rightCardHead}>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+            <Ionicons name="receipt-outline" size={16} color={BRAND.burgundy} />
+            <Text style={styles.rightCardTitle}>Billing Type</Text>
+          </View>
+          <Text style={styles.rightCardHint}>Separate Ledger</Text>
         </View>
-        {cart.length > 0 && (
+
+        <View style={styles.modeSwitcherRow}>
           <TouchableOpacity
-            onPress={() => {
-              clearCart();
-              setRoundOffAmount(0);
-              setRoundOffExpanded(false);
-            }}
+            style={[styles.modeBtn, billingMode === 'separate' && styles.modeBtnActive]}
+            onPress={() => handleSelectBillingMode('separate')}
           >
-            <Text style={styles.clearBtnText}>Clear Cart</Text>
+            <Ionicons
+              name="person-outline"
+              size={14}
+              color={billingMode === 'separate' ? BRAND.goldLight : BRAND.textSecondary}
+            />
+            <Text style={[styles.modeBtnText, billingMode === 'separate' && styles.modeBtnTextActive]}>
+              Separate Bill
+            </Text>
           </TouchableOpacity>
-        )}
-      </View>
 
-      {cart.length === 0 ? (
-        <View style={styles.emptyBillBox}>
-          <Ionicons name="ticket-outline" size={32} color="#CBD5E1" />
-          <Text style={styles.emptyBillHeader}>No Rides Selected</Text>
-          <Text style={styles.emptyBillText}>Tap any ride duration button to add to ticket bill</Text>
-        </View>
-      ) : (
-        <View style={{ gap: 6, marginVertical: 4 }}>
-          {cart.map((item) => (
-            <View key={item.cartItemId} style={styles.billItemCard}>
-              <View style={{ flex: 1 }}>
-                <Text style={styles.billItemTitle}>{item.name}</Text>
-                <Text style={styles.billItemSub}>
-                  {item.variantName ? `${item.variantName} • ` : ''}Rs. {Math.round(item.price || 0).toLocaleString()} each
-                </Text>
-              </View>
-
-              <View style={styles.stepperWrap}>
-                <TouchableOpacity style={styles.stepperBtn} onPress={() => updateQty(item.cartItemId, -1)}>
-                  <Ionicons name="remove" size={13} color={BRAND.textPrimary} />
-                </TouchableOpacity>
-                <Text style={styles.stepperValue}>{item.qty}</Text>
-                <TouchableOpacity style={styles.stepperBtn} onPress={() => updateQty(item.cartItemId, 1)}>
-                  <Ionicons name="add" size={13} color={BRAND.textPrimary} />
-                </TouchableOpacity>
-              </View>
-
-              <Text style={styles.billItemTotal}>
-                Rs. {Math.round((item.price || 0) * (item.qty || 1)).toLocaleString()}
-              </Text>
-
-              <TouchableOpacity onPress={() => removeFromCart(item.cartItemId)}>
-                <Ionicons name="close-circle" size={18} color="#DC2626" />
-              </TouchableOpacity>
-            </View>
-          ))}
-        </View>
-      )}
-
-      <View style={styles.checkoutFooter}>
-        {/* Payment Method (Cash / Card / Online / Reference) */}
-        <Text style={styles.payOptionLabel}>Payment Method</Text>
-        <View style={styles.paymentButtonGroup}>
-          {(['cash', 'card', 'online', 'reference'] as const).map((mode) => {
-            const active = paymentMethod === mode;
-            const isRef = mode === 'reference';
-            return (
-              <TouchableOpacity
-                key={mode}
-                style={[
-                  styles.payMethodBtn,
-                  active && styles.payMethodBtnActive,
-                  isRef && active && { backgroundColor: '#B45309', borderColor: '#B45309' },
-                ]}
-                onPress={() => handleSelectPayMode(mode)}
-              >
-                <Text
-                  style={[
-                    styles.payMethodText,
-                    isRef && !active && { color: '#B45309' },
-                    active && styles.payMethodTextActive,
-                  ]}
-                >
-                  {isRef ? 'REF' : mode.toUpperCase()}
-                </Text>
-              </TouchableOpacity>
-            );
-          })}
+          <TouchableOpacity
+            style={[styles.modeBtn, billingMode === 'dine_in' && styles.modeBtnActiveBlue]}
+            onPress={() => handleSelectBillingMode('dine_in')}
+          >
+            <Ionicons
+              name="restaurant-outline"
+              size={14}
+              color={billingMode === 'dine_in' ? '#FFFFFF' : BRAND.blue}
+            />
+            <Text style={[styles.modeBtnText, billingMode === 'dine_in' && { color: '#FFFFFF' }]}>
+              Dine-In Table Tag
+            </Text>
+          </TouchableOpacity>
         </View>
 
-        {/* Reference Head Selector (when REF selected) */}
-        {paymentMethod === 'reference' && (
-          <View style={styles.referenceBox}>
+        {billingMode === 'dine_in' && (
+          <View style={styles.dineInPickerBox}>
             <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 6 }}>
-              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>
-                <Ionicons name="ribbon" size={14} color="#B45309" />
-                <Text style={{ fontSize: 12, fontWeight: '900', color: '#78350F' }}>
-                  Select Reference Head
-                </Text>
-              </View>
-              <Text style={{ fontSize: 10, fontWeight: '800', color: '#92400E' }}>PENDING UNTIL PAID</Text>
+              <Text style={{ fontSize: 11.5, fontWeight: '900', color: '#1E3A8A' }}>
+                Select Running Dine-In Table ({occupiedTables.length})
+              </Text>
+              <Text style={{ fontSize: 10, fontWeight: '700', color: '#3B82F6' }}>POS untouched</Text>
             </View>
 
-            {activeReferenceHeads.length === 0 ? (
-              <Text style={{ fontSize: 11.5, color: '#9A3412', fontWeight: '700' }}>
-                No active Reference Heads found. Admin can add heads in Invoices → Reference Bills.
-              </Text>
-            ) : (
-              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginBottom: 7 }}>
-                {activeReferenceHeads.map((head) => {
-                  const selected = selectedRefHeadId === head.id;
+            {occupiedTables.length > 0 ? (
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 5, marginBottom: 8 }}>
+                {occupiedTables.slice(0, 14).map((tb) => {
+                  const sel = linkedTableId === tb.id || linkedTableName === tb.name;
                   return (
                     <TouchableOpacity
-                      key={head.id}
-                      style={[styles.refChip, selected && styles.refChipActive]}
-                      onPress={() => setSelectedRefHeadId(head.id)}
+                      key={tb.id}
+                      style={[styles.tableChip, sel && styles.tableChipActive]}
+                      onPress={() => {
+                        setLinkedTableId(tb.id);
+                        setLinkedTableName(tb.name);
+                        setLinkedFloor(tb.floor || tb.zone || '');
+                      }}
                     >
-                      <Text style={[styles.refChipText, selected && { color: BRAND.goldLight }]}>
-                        {head.name}
-                      </Text>
+                      <Text style={[styles.tableChipText, sel && { color: '#FFFFFF' }]}>{tb.name}</Text>
                     </TouchableOpacity>
                   );
                 })}
               </View>
+            ) : (
+              <Text style={{ fontSize: 11, color: '#475569', marginBottom: 6 }}>
+                Type Table / Cabin name below (e.g. GF-04, Cabin 2).
+              </Text>
             )}
 
             <TextInput
-              style={[styles.cleanInput, { backgroundColor: '#FFFFFF', fontSize: 12 }]}
-              placeholder="Reference note (e.g. Owner family, VIP guest)..."
+              style={styles.cleanInput}
+              placeholder="Or type Table / Cabin # (e.g. GF-04)..."
               placeholderTextColor="#94A3B8"
-              value={referenceNote}
-              onChangeText={setReferenceNote}
+              value={linkedTableName}
+              onChangeText={(txt) => {
+                setLinkedTableName(txt);
+                setLinkedTableId('');
+              }}
             />
           </View>
         )}
 
-        {/* Sub Total & Round Off Control (always visible for quick counter access) */}
-        <View style={{ gap: 5, marginBottom: 8 }}>
-          {roundOffAmount !== 0 && cartSubTotal > 0 && (
+        {/* Compact Guest Info */}
+        <View style={{ gap: 7, marginTop: 10 }}>
+          <View style={{ flexDirection: 'row', gap: 7 }}>
+            <TextInput
+              style={[styles.cleanInput, { flex: 1 }]}
+              placeholder="Guest / Child Name (optional)"
+              placeholderTextColor="#94A3B8"
+              value={childName}
+              onChangeText={setChildName}
+            />
+            <TextInput
+              style={[styles.cleanInput, { flex: 1 }]}
+              placeholder="Phone (optional)"
+              placeholderTextColor="#94A3B8"
+              keyboardType="phone-pad"
+              value={parentPhone}
+              onChangeText={(val) => {
+                setParentPhone(val);
+                setShowPhoneSuggestions(true);
+              }}
+            />
+          </View>
+
+          {showPhoneSuggestions && phoneSuggestions.length > 0 && (
+            <View style={styles.suggestionBox}>
+              {phoneSuggestions.map((c) => (
+                <TouchableOpacity
+                  key={c.id}
+                  style={styles.suggestionItem}
+                  onPress={() => handleSelectCustomer(c)}
+                >
+                  <Text style={{ fontSize: 12, fontWeight: '800', color: BRAND.textPrimary }}>{c.childName}</Text>
+                  <Text style={{ fontSize: 11, color: BRAND.textMuted }}>{c.parentPhone}</Text>
+                </TouchableOpacity>
+              ))}
+            </View>
+          )}
+
+          <TextInput
+            style={styles.cleanInput}
+            placeholder="Quick note (e.g. 2 kids, relax mode)..."
+            placeholderTextColor="#94A3B8"
+            value={notes}
+            onChangeText={setNotes}
+          />
+        </View>
+      </View>
+
+      {/* 2. Ticket Cart & Settlement Card */}
+      <View style={styles.rightCard}>
+        <View style={styles.rightCardHead}>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+            <Ionicons name="ticket-outline" size={16} color={BRAND.burgundy} />
+            <Text style={styles.rightCardTitle}>Ticket Cart ({cart.reduce((s, i) => s + i.qty, 0)})</Text>
+          </View>
+          {cart.length > 0 && (
+            <TouchableOpacity
+              onPress={() => {
+                clearCart();
+                setRoundOffAmount(0);
+                setRoundOffExpanded(false);
+              }}
+            >
+              <Text style={{ fontSize: 12, fontWeight: '800', color: '#DC2626' }}>Clear</Text>
+            </TouchableOpacity>
+          )}
+        </View>
+
+        {cart.length === 0 ? (
+          <View style={styles.emptyCartBox}>
+            <Ionicons name="sparkles-outline" size={26} color="#CBD5E1" />
+            <Text style={styles.emptyCartTitle}>No Service Selected</Text>
+            <Text style={styles.emptyCartSub}>Tap 60 Mins or 120 Mins on Play Area or Massage Chair 1 / 2</Text>
+          </View>
+        ) : (
+          <View style={{ gap: 6, marginVertical: 4 }}>
+            {cart.map((item) => (
+              <View key={item.cartItemId} style={styles.cartItemRow}>
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.cartItemTitle}>{item.name}</Text>
+                  <Text style={styles.cartItemSub}>
+                    {item.variantName} • Rs. {Math.round(item.price || 0).toLocaleString()}
+                  </Text>
+                </View>
+
+                <View style={styles.stepper}>
+                  <TouchableOpacity style={styles.stepBtn} onPress={() => updateQty(item.cartItemId, -1)}>
+                    <Ionicons name="remove" size={13} color={BRAND.textPrimary} />
+                  </TouchableOpacity>
+                  <Text style={styles.stepVal}>{item.qty}</Text>
+                  <TouchableOpacity style={styles.stepBtn} onPress={() => updateQty(item.cartItemId, 1)}>
+                    <Ionicons name="add" size={13} color={BRAND.textPrimary} />
+                  </TouchableOpacity>
+                </View>
+
+                <Text style={styles.cartItemAmt}>
+                  Rs. {Math.round((item.price || 0) * (item.qty || 1)).toLocaleString()}
+                </Text>
+
+                <TouchableOpacity onPress={() => removeFromCart(item.cartItemId)}>
+                  <Ionicons name="close-circle" size={18} color="#DC2626" />
+                </TouchableOpacity>
+              </View>
+            ))}
+          </View>
+        )}
+
+        <View style={styles.checkoutDivider} />
+
+        {/* Bill Status Switch: Pay Now (Paid) vs Save Pending Bill */}
+        <Text style={styles.sectionMiniLbl}>Bill Settlement</Text>
+        <View style={styles.modeSwitcherRow}>
+          <TouchableOpacity
+            style={[styles.settleModeBtn, settlementChoice === 'paid' && styles.settleModePaidActive]}
+            onPress={() => setSettlementChoice('paid')}
+          >
+            <Ionicons
+              name="checkmark-circle"
+              size={14}
+              color={settlementChoice === 'paid' ? '#FFFFFF' : BRAND.emerald}
+            />
+            <Text style={[styles.settleModeText, settlementChoice === 'paid' && { color: '#FFFFFF' }]}>
+              Pay Now (Paid)
+            </Text>
+          </TouchableOpacity>
+
+          <TouchableOpacity
+            style={[styles.settleModeBtn, settlementChoice === 'pending' && styles.settleModePendingActive]}
+            onPress={() => setSettlementChoice('pending')}
+          >
+            <Ionicons
+              name="time"
+              size={14}
+              color={settlementChoice === 'pending' ? '#FFFFFF' : '#B45309'}
+            />
+            <Text style={[styles.settleModeText, settlementChoice === 'pending' && { color: '#FFFFFF' }]}>
+              Pending Bill
+            </Text>
+          </TouchableOpacity>
+        </View>
+
+        {settlementChoice === 'pending' ? (
+          <View style={styles.pendingInfoBox}>
+            <Ionicons name="information-circle" size={16} color="#B45309" />
+            <Text style={styles.pendingInfoText}>
+              Ticket will be saved in <Text style={{ fontWeight: '900' }}>Pending Bills (Unpaid)</Text>. You can collect Cash, Card, Online or Reference payment anytime later.
+            </Text>
+          </View>
+        ) : (
+          <View style={{ marginTop: 8 }}>
+            <Text style={styles.sectionMiniLbl}>Payment Method</Text>
+            <View style={styles.payRow}>
+              {(['cash', 'card', 'online', 'reference'] as const).map((mode) => {
+                const active = paymentMethod === mode;
+                const isRef = mode === 'reference';
+                return (
+                  <TouchableOpacity
+                    key={mode}
+                    style={[
+                      styles.payBtn,
+                      active && styles.payBtnActive,
+                      isRef && active && { backgroundColor: '#B45309', borderColor: '#B45309' },
+                    ]}
+                    onPress={() => handleSelectPayMode(mode)}
+                  >
+                    <Text
+                      style={[
+                        styles.payBtnText,
+                        isRef && !active && { color: '#B45309' },
+                        active && { color: '#FFFFFF' },
+                      ]}
+                    >
+                      {isRef ? 'REF' : mode.toUpperCase()}
+                    </Text>
+                  </TouchableOpacity>
+                );
+              })}
+            </View>
+
+            {paymentMethod === 'reference' && (
+              <View style={styles.referenceBox}>
+                <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
+                  <Text style={{ fontSize: 11.5, fontWeight: '900', color: '#78350F' }}>Select Reference Head</Text>
+                  <Text style={{ fontSize: 10, fontWeight: '800', color: '#92400E' }}>PENDING UNTIL PAID</Text>
+                </View>
+
+                {activeReferenceHeads.length === 0 ? (
+                  <Text style={{ fontSize: 11.5, color: '#9A3412', fontWeight: '700' }}>
+                    No active Reference Heads found. Add heads in Invoices → Reference Bills.
+                  </Text>
+                ) : (
+                  <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 5, marginBottom: 7 }}>
+                    {activeReferenceHeads.map((head) => {
+                      const sel = selectedRefHeadId === head.id;
+                      return (
+                        <TouchableOpacity
+                          key={head.id}
+                          style={[styles.refChip, sel && styles.refChipActive]}
+                          onPress={() => setSelectedRefHeadId(head.id)}
+                        >
+                          <Text style={[styles.refChipText, sel && { color: BRAND.goldLight }]}>{head.name}</Text>
+                        </TouchableOpacity>
+                      );
+                    })}
+                  </View>
+                )}
+
+                <TextInput
+                  style={[styles.cleanInput, { backgroundColor: '#FFFFFF', fontSize: 12 }]}
+                  placeholder="Reference note (e.g. Owner guest)..."
+                  placeholderTextColor="#94A3B8"
+                  value={referenceNote}
+                  onChangeText={setReferenceNote}
+                />
+              </View>
+            )}
+          </View>
+        )}
+
+        {/* Round Off Row (always visible!) */}
+        <View style={{ gap: 5, marginTop: 10 }}>
+          {effectiveRoundOff !== 0 && cartSubTotal > 0 && (
             <View style={styles.summaryLine}>
               <Text style={styles.summaryLbl}>Sub Total</Text>
               <Text style={styles.summaryVal}>Rs. {Math.round(cartSubTotal).toLocaleString()}</Text>
@@ -734,13 +880,13 @@ export default function PlaylandCounterView({ embeddedInAdmin = false }: Playlan
               <TouchableOpacity
                 style={[
                   styles.roundOffBtn,
-                  roundOffAmount !== 0 && styles.roundOffBtnActive,
+                  effectiveRoundOff !== 0 && styles.roundOffBtnActive,
                   cartSubTotal <= 0 && { opacity: 0.45 },
                 ]}
                 disabled={cartSubTotal <= 0}
                 onPress={() => {
                   if (cartSubTotal <= 0) return;
-                  if (roundOffAmount === 0) {
+                  if (effectiveRoundOff === 0) {
                     applyRoundOffMode('smart');
                     setRoundOffExpanded(true);
                   } else {
@@ -751,13 +897,13 @@ export default function PlaylandCounterView({ embeddedInAdmin = false }: Playlan
                 <Ionicons
                   name="swap-vertical-outline"
                   size={11}
-                  color={roundOffAmount !== 0 ? '#FFFFFF' : BRAND.burgundy}
+                  color={effectiveRoundOff !== 0 ? '#FFFFFF' : BRAND.burgundy}
                 />
-                <Text style={[styles.roundOffBtnText, roundOffAmount !== 0 && { color: '#FFFFFF' }]}>
-                  {roundOffAmount !== 0 ? 'Adjust' : 'Round Off'}
+                <Text style={[styles.roundOffBtnText, effectiveRoundOff !== 0 && { color: '#FFFFFF' }]}>
+                  {effectiveRoundOff !== 0 ? 'Adjust' : 'Round Off'}
                 </Text>
               </TouchableOpacity>
-              {roundOffAmount !== 0 && (
+              {effectiveRoundOff !== 0 && (
                 <TouchableOpacity
                   style={styles.roundOffClearMini}
                   onPress={() => {
@@ -772,13 +918,13 @@ export default function PlaylandCounterView({ embeddedInAdmin = false }: Playlan
             <Text
               style={[
                 styles.summaryVal,
-                roundOffAmount < 0 && { color: '#059669' },
-                roundOffAmount > 0 && { color: '#B45309' },
+                effectiveRoundOff < 0 && { color: BRAND.emerald },
+                effectiveRoundOff > 0 && { color: '#B45309' },
               ]}
             >
-              {roundOffAmount === 0
+              {effectiveRoundOff === 0
                 ? 'Rs. 0'
-                : `${roundOffAmount < 0 ? '- ' : '+ '}Rs. ${Math.abs(roundOffAmount).toLocaleString()}`}
+                : `${effectiveRoundOff < 0 ? '- ' : '+ '}Rs. ${Math.abs(effectiveRoundOff).toLocaleString()}`}
             </Text>
           </View>
 
@@ -798,7 +944,7 @@ export default function PlaylandCounterView({ embeddedInAdmin = false }: Playlan
                   <Text style={styles.roundOffChipText}>{opt.label}</Text>
                 </TouchableOpacity>
               ))}
-              {roundOffAmount !== 0 && (
+              {effectiveRoundOff !== 0 && (
                 <TouchableOpacity
                   style={[styles.roundOffChip, { backgroundColor: '#FEE2E2', borderColor: '#FCA5A5' }]}
                   onPress={() => {
@@ -815,25 +961,45 @@ export default function PlaylandCounterView({ embeddedInAdmin = false }: Playlan
 
         <View style={styles.grandTotalRow}>
           <Text style={styles.grandTotalLabel}>TOTAL PAYABLE</Text>
-          <Text style={styles.grandTotalAmount}>Rs. {Math.round(cartTotal).toLocaleString()}</Text>
+          <Text style={styles.grandTotalAmt}>Rs. {Math.round(cartTotal).toLocaleString()}</Text>
         </View>
 
         <TouchableOpacity
           style={[
-            styles.issueTicketBtn,
-            (cart.length === 0 || (paymentMethod === 'reference' && !selectedRefHeadId)) && styles.issueTicketBtnDisabled,
+            styles.issueBtn,
+            settlementChoice === 'pending' && styles.issueBtnPending,
+            (cart.length === 0 ||
+              (settlementChoice === 'paid' && paymentMethod === 'reference' && !selectedRefHeadId)) &&
+              styles.issueBtnDisabled,
           ]}
-          onPress={handleIssueTicket}
           disabled={cart.length === 0}
-          activeOpacity={0.88}
+          onPress={handleIssueTicket}
+          activeOpacity={0.86}
         >
-          <Ionicons name={paymentMethod === 'reference' ? 'ribbon' : 'print'} size={17} color="#24050A" />
-          <Text style={styles.issueTicketBtnText}>
+          <Ionicons
+            name={
+              settlementChoice === 'pending'
+                ? 'time'
+                : paymentMethod === 'reference'
+                  ? 'ribbon'
+                  : 'print'
+            }
+            size={17}
+            color={settlementChoice === 'pending' ? '#FFFFFF' : '#24050A'}
+          />
+          <Text
+            style={[
+              styles.issueBtnText,
+              settlementChoice === 'pending' && { color: '#FFFFFF' },
+            ]}
+          >
             {cart.length === 0
-              ? 'Select Rides to Issue Ticket'
-              : paymentMethod === 'reference'
-                ? `Save Reference Ticket (Rs. ${Math.round(cartTotal).toLocaleString()})`
-                : `Issue Ticket & Print (Rs. ${Math.round(cartTotal).toLocaleString()})`}
+              ? 'Select Play Area or Massage Chair'
+              : settlementChoice === 'pending'
+                ? `Save Pending Ticket & Print (Rs. ${Math.round(cartTotal).toLocaleString()})`
+                : paymentMethod === 'reference'
+                  ? `Save Reference Ticket (Rs. ${Math.round(cartTotal).toLocaleString()})`
+                  : `Issue Paid Ticket & Print (Rs. ${Math.round(cartTotal).toLocaleString()})`}
           </Text>
         </TouchableOpacity>
       </View>
@@ -843,12 +1009,12 @@ export default function PlaylandCounterView({ embeddedInAdmin = false }: Playlan
   if (systemSettings.enablePlayland === false) {
     return (
       <View style={[styles.container, { alignItems: 'center', justifyContent: 'center', padding: 24 }]}>
-        <Ionicons name="lock-closed-outline" size={52} color="#B45309" style={{ marginBottom: 12 }} />
-        <Text style={{ fontSize: 20, fontWeight: '900', color: BRAND.burgundy, textAlign: 'center', marginBottom: 6 }}>
-          Playland Hub Disabled
+        <Ionicons name="lock-closed-outline" size={48} color="#B45309" style={{ marginBottom: 10 }} />
+        <Text style={{ fontSize: 19, fontWeight: '900', color: BRAND.burgundy, textAlign: 'center', marginBottom: 5 }}>
+          Play Area &amp; Massage Module Disabled
         </Text>
-        <Text style={{ fontSize: 13.5, color: BRAND.textMuted, textAlign: 'center', maxWidth: 420 }}>
-          Enable &quot;Playland Hub Module&quot; in Admin Settings to activate Playland ticketing.
+        <Text style={{ fontSize: 13, color: BRAND.textMuted, textAlign: 'center', maxWidth: 420 }}>
+          Enable Playland Module in Admin Settings to activate Play Area &amp; Massage Chair ticketing.
         </Text>
       </View>
     );
@@ -856,10 +1022,10 @@ export default function PlaylandCounterView({ embeddedInAdmin = false }: Playlan
 
   return (
     <View style={[styles.container, embeddedInAdmin && styles.containerEmbedded]}>
-      {/* Standalone Counter Compact Sub-Bar (Hidden when embedded inside Admin Hub to avoid double header!) */}
+      {/* Full-Screen Standalone Executive Control Bar (Hidden when embedded in Admin Hub!) */}
       {!embeddedInAdmin && (
-        <View style={styles.standaloneSubBar}>
-          <View style={styles.bannerLeft}>
+        <View style={styles.standaloneBar}>
+          <View style={styles.standaloneLeft}>
             {canReturnToAdminHub && (
               <TouchableOpacity
                 style={styles.backHubBtn}
@@ -871,333 +1037,185 @@ export default function PlaylandCounterView({ embeddedInAdmin = false }: Playlan
               </TouchableOpacity>
             )}
             <View>
-              <Text style={styles.standaloneTitle}>Playland Ticketing Counter</Text>
-              <Text style={styles.standaloneSub}>Sultan Wonder Land • Rides, VR & Kids Zone POS</Text>
+              <Text style={styles.standaloneTitle}>Play Area &amp; Massage Counter</Text>
+              <Text style={styles.standaloneSub}>1 Play Area • 2 Massage Chairs • Separate &amp; Dine-In Bills</Text>
             </View>
           </View>
 
-          <View style={styles.bannerRight}>
-            <View style={styles.todayPillLight}>
-              <Ionicons name="sparkles" size={14} color="#B45309" />
-              <Text style={styles.todayPillLightText}>
-                Today: <Text style={{ color: BRAND.burgundy, fontWeight: '900' }}>Rs. {Math.round(todayMetrics.todaySales).toLocaleString()}</Text> ({todayMetrics.todayCount})
+          {/* Built-in Full-Screen Workspace Tabs */}
+          <View style={styles.fullScreenTabs}>
+            {(
+              [
+                { key: 'counter', label: 'Counter', icon: 'ticket-outline' as const, badge: 0 },
+                { key: 'pending', label: 'Pending Bills', icon: 'time-outline' as const, badge: pendingTickets.length },
+                { key: 'paid', label: 'Paid Bills', icon: 'checkmark-done-outline' as const, badge: paidTicketsToday.length },
+                { key: 'families', label: 'Families', icon: 'people-outline' as const, badge: customers.length },
+              ] as const
+            ).map((tab) => {
+              const active = activeView === tab.key;
+              return (
+                <TouchableOpacity
+                  key={tab.key}
+                  style={[styles.fsTabBtn, active && styles.fsTabBtnActive]}
+                  onPress={() => setActiveView(tab.key)}
+                >
+                  <Ionicons
+                    name={tab.icon}
+                    size={14}
+                    color={active ? BRAND.goldLight : BRAND.textSecondary}
+                  />
+                  <Text style={[styles.fsTabText, active && styles.fsTabTextActive]}>{tab.label}</Text>
+                  {tab.badge > 0 && (
+                    <View
+                      style={[
+                        styles.fsTabBadge,
+                        tab.key === 'pending' && { backgroundColor: '#F59E0B' },
+                        tab.key === 'paid' && { backgroundColor: '#10B981' },
+                      ]}
+                    >
+                      <Text style={styles.fsTabBadgeText}>{tab.badge}</Text>
+                    </View>
+                  )}
+                </TouchableOpacity>
+              );
+            })}
+          </View>
+
+          <View style={styles.standaloneRight}>
+            <View style={styles.todayPill}>
+              <Ionicons name="cash-outline" size={14} color="#047857" />
+              <Text style={styles.todayPillText}>
+                Paid Today: <Text style={{ fontWeight: '900', color: '#065F46' }}>Rs. {Math.round(todayPaidRevenue).toLocaleString()}</Text>
               </Text>
             </View>
 
-            <TouchableOpacity style={styles.actionBtnGold} onPress={() => setShowHistoryModal(true)} activeOpacity={0.85}>
-              <Ionicons name="receipt-outline" size={15} color="#24050A" />
-              <Text style={styles.actionBtnGoldText}>Tickets ({tickets.length})</Text>
-            </TouchableOpacity>
-
-            <TouchableOpacity style={styles.actionBtnLight} onPress={() => setShowCustomersModal(true)} activeOpacity={0.85}>
-              <Ionicons name="people-outline" size={15} color={BRAND.burgundy} />
-              <Text style={styles.actionBtnLightText}>Families ({customers.length})</Text>
+            <TouchableOpacity style={styles.syncMiniBtn} onPress={handleManualSync}>
+              <Ionicons name={isSyncing ? 'sync' : 'cloud-done-outline'} size={14} color="#92400E" />
+              <Text style={styles.syncMiniText}>{isSyncing ? 'Syncing' : 'Sync'}</Text>
             </TouchableOpacity>
           </View>
         </View>
       )}
 
-      {/* Main Responsive Split Layout */}
-      {isDesktop ? (
-        <View style={[styles.layoutDesktop, embeddedInAdmin && styles.layoutDesktopEmbedded]}>
-          <View style={styles.leftColumnWrap}>
-            {embeddedInAdmin ? (
-              <View style={styles.embeddedColumnInner}>{renderServicesSection()}</View>
-            ) : (
-              <ScrollView style={styles.leftColumn} contentContainerStyle={styles.leftColumnContent} showsVerticalScrollIndicator>
-                {renderServicesSection()}
-              </ScrollView>
-            )}
-          </View>
+      {/* Full-Screen Sub-Views (Pending / Paid / Families) */}
+      {!embeddedInAdmin && activeView === 'pending' && (
+        <ScrollView style={{ flex: 1 }} contentContainerStyle={styles.subViewContent}>
+          <PlaylandBillsPanel
+            mode="pending"
+            canMarkRefPaid={canReturnToAdminHub}
+            onSwitchToCounter={() => setActiveView('counter')}
+          />
+        </ScrollView>
+      )}
 
-          <View style={[styles.rightColumnWrap, embeddedInAdmin && { backgroundColor: 'transparent' }]}>
-            {embeddedInAdmin ? (
-              <View style={{ gap: 12 }}>
-                {renderCustomerPanel()}
-                {renderTicketBillPanel()}
-              </View>
+      {!embeddedInAdmin && activeView === 'paid' && (
+        <ScrollView style={{ flex: 1 }} contentContainerStyle={styles.subViewContent}>
+          <PlaylandBillsPanel
+            mode="paid"
+            canMarkRefPaid={canReturnToAdminHub}
+            onSwitchToCounter={() => setActiveView('counter')}
+          />
+        </ScrollView>
+      )}
+
+      {!embeddedInAdmin && activeView === 'families' && (
+        <ScrollView style={{ flex: 1 }} contentContainerStyle={styles.subViewContent}>
+          <View style={styles.familiesCard}>
+            <Text style={{ fontSize: 16, fontWeight: '900', color: BRAND.textPrimary, marginBottom: 10 }}>
+              Returning Guests &amp; Families ({customers.length})
+            </Text>
+            {customers.length === 0 ? (
+              <Text style={{ fontSize: 13, color: BRAND.textMuted }}>
+                Guests with a phone number are automatically saved here for quick repeat ticketing.
+              </Text>
             ) : (
-              <ScrollView style={styles.rightColumn} contentContainerStyle={styles.rightColumnContent} showsVerticalScrollIndicator>
-                {renderCustomerPanel()}
-                {renderTicketBillPanel()}
-              </ScrollView>
+              <View style={{ gap: 8 }}>
+                {customers.map((c) => (
+                  <TouchableOpacity
+                    key={c.id}
+                    style={styles.familyRow}
+                    onPress={() => {
+                      handleSelectCustomer(c);
+                      setActiveView('counter');
+                    }}
+                  >
+                    <View style={{ flex: 1 }}>
+                      <Text style={{ fontSize: 13.5, fontWeight: '800', color: BRAND.textPrimary }}>
+                        {c.childName}
+                      </Text>
+                      <Text style={{ fontSize: 12, color: BRAND.textMuted }}>
+                        {c.parentPhone} • Last visit: {new Date(c.lastVisited).toLocaleDateString('en-PK')}
+                      </Text>
+                    </View>
+                    <View style={styles.visitsPill}>
+                      <Text style={styles.visitsPillText}>{c.totalVisits} Visits • Select →</Text>
+                    </View>
+                  </TouchableOpacity>
+                ))}
+              </View>
             )}
           </View>
-        </View>
-      ) : (
-        <View style={embeddedInAdmin ? { gap: 12 } : undefined}>
-          {embeddedInAdmin ? (
-            <>
-              <View style={{ gap: 12 }}>{renderServicesSection()}</View>
-              <View style={{ gap: 12 }}>
-                {renderCustomerPanel()}
-                {renderTicketBillPanel()}
+        </ScrollView>
+      )}
+
+      {/* Main Counter View (always shown when embeddedInAdmin, or when activeView === 'counter') */}
+      {(embeddedInAdmin || activeView === 'counter') && (
+        <>
+          {isDesktop ? (
+            <View style={[styles.splitDesktop, embeddedInAdmin && styles.splitDesktopEmbedded]}>
+              <View style={styles.leftColWrap}>
+                {embeddedInAdmin ? (
+                  <View>{renderLeftWorkspace()}</View>
+                ) : (
+                  <ScrollView
+                    style={{ flex: 1 }}
+                    contentContainerStyle={styles.colScrollContent}
+                    showsVerticalScrollIndicator
+                  >
+                    {renderLeftWorkspace()}
+                  </ScrollView>
+                )}
               </View>
-            </>
+
+              <View style={styles.rightColWrap}>
+                {embeddedInAdmin ? (
+                  <View>{renderRightBillingPanel()}</View>
+                ) : (
+                  <ScrollView
+                    style={{ flex: 1 }}
+                    contentContainerStyle={styles.colScrollContent}
+                    showsVerticalScrollIndicator
+                  >
+                    {renderRightBillingPanel()}
+                  </ScrollView>
+                )}
+              </View>
+            </View>
+          ) : embeddedInAdmin ? (
+            <View style={{ gap: 14 }}>
+              {renderLeftWorkspace()}
+              {renderRightBillingPanel()}
+            </View>
           ) : (
-            <ScrollView style={styles.layoutMobileScroll} contentContainerStyle={styles.layoutMobileContent} showsVerticalScrollIndicator>
-              <View style={styles.leftColumnMobile}>{renderServicesSection()}</View>
-              <View style={styles.rightColumnMobile}>
-                {renderCustomerPanel()}
-                {renderTicketBillPanel()}
-              </View>
+            <ScrollView style={{ flex: 1 }} contentContainerStyle={styles.subViewContent}>
+              {renderLeftWorkspace()}
+              <View style={{ marginTop: 14 }}>{renderRightBillingPanel()}</View>
             </ScrollView>
           )}
-        </View>
+        </>
       )}
 
-      {/* Modal: Scrollable Thermal Ticket Receipt */}
-      {completedTicket && (
-        <Modal visible={!!completedTicket} transparent animationType="fade" onRequestClose={() => setCompletedTicket(null)}>
-          <View style={styles.modalBackdrop}>
-            <View style={styles.receiptCardModal}>
-              <View style={styles.modalHeaderBar}>
-                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-                  <Ionicons name="checkmark-circle" size={21} color="#6EE7B7" />
-                  <Text style={styles.modalHeaderTitle}>Ticket Issued Successfully!</Text>
-                </View>
-                <TouchableOpacity onPress={() => setCompletedTicket(null)}>
-                  <Ionicons name="close" size={22} color={BRAND.goldLight} />
-                </TouchableOpacity>
-              </View>
+      {/* Modals */}
+      <PlaylandReceiptModal
+        ticket={completedTicket}
+        onClose={() => setCompletedTicket(null)}
+      />
 
-              <ScrollView style={{ maxHeight: 440, padding: 16 }} showsVerticalScrollIndicator={false}>
-                <View style={styles.thermalPaper}>
-                  <Image
-                    source={{ uri: SULTAN_LOGO_BASE64 }}
-                    style={{ width: 96, height: 88, alignSelf: 'center', marginBottom: 4 }}
-                    resizeMode="contain"
-                  />
-                  <Text style={{ fontSize: 13, fontWeight: '700', color: '#000', textAlign: 'center', marginBottom: 2 }}>
-                    جہاں ہر مہمان ہے سلطان
-                  </Text>
-                  <Text style={styles.thermalBrandName}>SULTAN PLAYLAND HUB</Text>
-                  <Text style={styles.thermalBrandSub}>Official Kids & Rides Ticket</Text>
-                  <View style={styles.thermalDivider} />
-
-                  <View style={styles.thermalLine}>
-                    <Text style={styles.thermalLabelText}>TICKET #:</Text>
-                    <Text style={styles.thermalValueBold}>{completedTicket.ticketCode}</Text>
-                  </View>
-                  <View style={styles.thermalLine}>
-                    <Text style={styles.thermalLabelText}>DATE & TIME:</Text>
-                    <Text style={styles.thermalValueText}>
-                      {new Date(completedTicket.issuedAt).toLocaleString('en-PK')}
-                    </Text>
-                  </View>
-                  <View style={styles.thermalLine}>
-                    <Text style={styles.thermalLabelText}>CHILD / GUEST:</Text>
-                    <Text style={styles.thermalValueBold}>
-                      {completedTicket.childName} {completedTicket.childAge ? `(${completedTicket.childAge})` : ''}
-                    </Text>
-                  </View>
-                  {completedTicket.parentPhone && completedTicket.parentPhone !== 'N/A' && (
-                    <View style={styles.thermalLine}>
-                      <Text style={styles.thermalLabelText}>PHONE:</Text>
-                      <Text style={styles.thermalValueText}>{completedTicket.parentPhone}</Text>
-                    </View>
-                  )}
-                  <View style={styles.thermalLine}>
-                    <Text style={styles.thermalLabelText}>WRISTBAND:</Text>
-                    <Text style={styles.thermalValueText}>{completedTicket.wristbandColor || 'Gold'}</Text>
-                  </View>
-                  <View style={styles.thermalLine}>
-                    <Text style={styles.thermalLabelText}>CASHIER:</Text>
-                    <Text style={styles.thermalValueText}>{completedTicket.issuedBy}</Text>
-                  </View>
-
-                  <View style={styles.thermalDivider} />
-                  <Text style={styles.thermalSectionTitle}>PURCHASED RIDES & SERVICES:</Text>
-
-                  {(completedTicket.items || []).map((it, idx) => (
-                    <View key={idx} style={styles.thermalLine}>
-                      <Text style={styles.thermalValueText}>
-                        {it.name} {it.variantName ? `(${it.variantName})` : ''} x{it.qty}
-                      </Text>
-                      <Text style={styles.thermalValueBold}>
-                        Rs. {Math.round((it.price || 0) * (it.qty || 1)).toLocaleString()}
-                      </Text>
-                    </View>
-                  ))}
-
-                  <View style={styles.thermalDivider} />
-                  {Number(completedTicket.roundOff || 0) !== 0 && (
-                    <>
-                      <View style={styles.thermalLine}>
-                        <Text style={styles.thermalLabelText}>SUB TOTAL:</Text>
-                        <Text style={styles.thermalValueText}>
-                          Rs. {Math.round(completedTicket.subTotal || completedTicket.totalAmount || 0).toLocaleString()}
-                        </Text>
-                      </View>
-                      <View style={styles.thermalLine}>
-                        <Text style={styles.thermalLabelText}>ROUND OFF:</Text>
-                        <Text style={styles.thermalValueBold}>
-                          {Number(completedTicket.roundOff || 0) < 0 ? '- ' : '+ '}Rs. {Math.abs(Number(completedTicket.roundOff || 0)).toLocaleString()}
-                        </Text>
-                      </View>
-                    </>
-                  )}
-                  <View style={styles.thermalLine}>
-                    <Text style={styles.thermalTotalTitle}>TOTAL PAYABLE:</Text>
-                    <Text style={styles.thermalTotalTitle}>
-                      Rs. {Math.round(completedTicket.totalAmount || 0).toLocaleString()}
-                    </Text>
-                  </View>
-                  <View style={styles.thermalLine}>
-                    <Text style={styles.thermalLabelText}>PAYMENT METHOD:</Text>
-                    <Text style={styles.thermalValueBold}>
-                      {completedTicket.paymentMethod === 'reference'
-                        ? `REFERENCE (${completedTicket.referenceHeadName || 'Account'})`
-                        : (completedTicket.paymentMethod || 'cash').toUpperCase()}
-                    </Text>
-                  </View>
-
-                  {completedTicket.referenceHeadName && (
-                    <View style={styles.thermalRefBox}>
-                      <Text style={{ fontSize: 11.5, fontWeight: '900', color: '#78350F' }}>
-                        REFERENCE: {completedTicket.referenceHeadName}
-                      </Text>
-                      <Text style={{ fontSize: 10.5, fontWeight: '800', color: '#B45309', marginTop: 2 }}>
-                        STATUS: {completedTicket.referencePaymentStatus === 'paid' ? 'PAID' : 'REFERENCE PENDING (UNPAID)'}
-                      </Text>
-                    </View>
-                  )}
-
-                  <View style={styles.thermalDivider} />
-                  <Text style={styles.thermalFooterNote}>
-                    Please wear wristband at all times. Valid for today only at Sultan Playland.
-                  </Text>
-                </View>
-              </ScrollView>
-
-              <View style={styles.receiptModalActions}>
-                <TouchableOpacity style={styles.printReceiptBtn} onPress={() => printPlaylandTicketSlip(completedTicket)}>
-                  <Ionicons name="print" size={17} color="#24050A" />
-                  <Text style={styles.printReceiptBtnText}>Print Thermal Slip</Text>
-                </TouchableOpacity>
-                <TouchableOpacity style={styles.nextCustomerBtn} onPress={() => setCompletedTicket(null)}>
-                  <Text style={styles.nextCustomerBtnText}>Next Family</Text>
-                </TouchableOpacity>
-              </View>
-            </View>
-          </View>
-        </Modal>
-      )}
-
-      {/* Modal: Recent Tickets */}
-      {showHistoryModal && (
-        <Modal visible={showHistoryModal} transparent animationType="fade" onRequestClose={() => setShowHistoryModal(false)}>
-          <View style={styles.modalBackdrop}>
-            <View style={styles.whitePopupCard}>
-              <View style={styles.modalHeaderBar}>
-                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-                  <Ionicons name="receipt" size={18} color={BRAND.goldLight} />
-                  <Text style={styles.modalHeaderTitle}>Recent Playland Tickets ({tickets.length})</Text>
-                </View>
-                <TouchableOpacity onPress={() => setShowHistoryModal(false)}>
-                  <Ionicons name="close" size={22} color={BRAND.goldLight} />
-                </TouchableOpacity>
-              </View>
-
-              <ScrollView style={{ maxHeight: 450, padding: 14 }}>
-                {tickets.length === 0 ? (
-                  <Text style={{ textAlign: 'center', color: BRAND.textMuted, paddingVertical: 24 }}>
-                    No tickets issued yet.
-                  </Text>
-                ) : (
-                  tickets.map((t) => (
-                    <View key={t.id} style={styles.historyCardItem}>
-                      <View style={{ flex: 1 }}>
-                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                          <Text style={styles.hCode}>{t.ticketCode}</Text>
-                          <Text style={styles.hTime}>
-                            {new Date(t.issuedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
-                          </Text>
-                          {(t.paymentMethod === 'reference' || t.referenceHeadName) && (
-                            <View style={{ backgroundColor: '#FFFBEB', borderWidth: 1, borderColor: '#F59E0B', borderRadius: 5, paddingHorizontal: 6, paddingVertical: 1.5 }}>
-                              <Text style={{ fontSize: 10, fontWeight: '900', color: '#92400E' }}>
-                                REF: {t.referenceHeadName || 'Account'} ({t.referencePaymentStatus === 'paid' ? 'PAID' : 'PENDING'})
-                              </Text>
-                            </View>
-                          )}
-                        </View>
-                        <Text style={styles.hChild}>
-                          {t.childName} ({t.parentPhone || 'No Phone'})
-                        </Text>
-                        <Text style={styles.hItems}>
-                          {(t.items || []).map((it) => `${it.name} (${it.variantName || 'Std'}) x${it.qty}`).join(', ')}
-                        </Text>
-                      </View>
-                      <View style={{ alignItems: 'flex-end', gap: 5 }}>
-                        <Text style={styles.hAmount}>Rs. {Math.round(t.totalAmount || 0).toLocaleString()}</Text>
-                        <TouchableOpacity
-                          style={styles.reprintPill}
-                          onPress={() => {
-                            setShowHistoryModal(false);
-                            setCompletedTicket(t);
-                          }}
-                        >
-                          <Ionicons name="print-outline" size={13} color="#24050A" />
-                          <Text style={styles.reprintPillText}>Reprint</Text>
-                        </TouchableOpacity>
-                      </View>
-                    </View>
-                  ))
-                )}
-              </ScrollView>
-            </View>
-          </View>
-        </Modal>
-      )}
-
-      {/* Modal: Families CRM */}
-      {showCustomersModal && (
-        <Modal visible={showCustomersModal} transparent animationType="fade" onRequestClose={() => setShowCustomersModal(false)}>
-          <View style={styles.modalBackdrop}>
-            <View style={styles.whitePopupCard}>
-              <View style={styles.modalHeaderBar}>
-                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-                  <Ionicons name="people" size={18} color={BRAND.goldLight} />
-                  <Text style={styles.modalHeaderTitle}>Registered Families ({customers.length})</Text>
-                </View>
-                <TouchableOpacity onPress={() => setShowCustomersModal(false)}>
-                  <Ionicons name="close" size={22} color={BRAND.goldLight} />
-                </TouchableOpacity>
-              </View>
-
-              <ScrollView style={{ maxHeight: 450, padding: 14 }}>
-                {customers.length === 0 ? (
-                  <Text style={{ textAlign: 'center', color: BRAND.textMuted, paddingVertical: 24 }}>
-                    No registered families yet. Enter a parent phone when issuing a ticket to auto-save.
-                  </Text>
-                ) : (
-                  customers.map((c) => (
-                    <TouchableOpacity
-                      key={c.id}
-                      style={styles.customerRowItem}
-                      onPress={() => {
-                        handleSelectCustomer(c);
-                        setShowCustomersModal(false);
-                      }}
-                    >
-                      <View style={{ flex: 1 }}>
-                        <Text style={styles.cName}>{c.childName}</Text>
-                        <Text style={styles.cPhone}>
-                          Parent: {c.parentName ? `${c.parentName} • ` : ''}
-                          {c.parentPhone}
-                        </Text>
-                      </View>
-                      <View style={styles.cVisitsBadge}>
-                        <Text style={styles.cVisitsText}>{c.totalVisits} Visits</Text>
-                      </View>
-                    </TouchableOpacity>
-                  ))
-                )}
-              </ScrollView>
-            </View>
-          </View>
-        </Modal>
-      )}
+      <PlaylandCollectPaymentModal
+        ticket={quickCollectTicket}
+        onClose={() => setQuickCollectTicket(null)}
+        onCollected={(paidTk) => setCompletedTicket(paidTk)}
+      />
     </View>
   );
 }
@@ -1211,33 +1229,33 @@ const styles = StyleSheet.create({
     flex: undefined,
     backgroundColor: 'transparent',
   },
-  standaloneSubBar: {
+  standaloneBar: {
     backgroundColor: '#FFFFFF',
+    borderBottomWidth: 1,
+    borderBottomColor: BRAND.border,
     paddingHorizontal: 16,
     paddingVertical: 10,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    borderBottomWidth: 1,
-    borderColor: BRAND.border,
     flexWrap: 'wrap',
     gap: 10,
   },
-  bannerLeft: {
+  standaloneLeft: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 12,
+    gap: 10,
   },
   backHubBtn: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 5,
-    paddingHorizontal: 11,
-    paddingVertical: 7,
-    borderRadius: 8,
     backgroundColor: BRAND.burgundyLight,
     borderWidth: 1,
-    borderColor: '#FBCFE8',
+    borderColor: '#F3D1D8',
+    paddingHorizontal: 10,
+    paddingVertical: 6.5,
+    borderRadius: 9,
   },
   backHubBtnText: {
     fontSize: 12,
@@ -1245,537 +1263,664 @@ const styles = StyleSheet.create({
     color: BRAND.burgundy,
   },
   standaloneTitle: {
-    fontSize: 17,
+    fontSize: 16,
     fontWeight: '900',
     color: BRAND.textPrimary,
   },
   standaloneSub: {
     fontSize: 11.5,
-    color: BRAND.textSecondary,
+    color: BRAND.textMuted,
     fontWeight: '600',
   },
-  bannerRight: {
+  fullScreenTabs: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    flexWrap: 'wrap',
+  },
+  fsTabBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 11,
+    paddingVertical: 7,
+    borderRadius: 10,
+    backgroundColor: '#F8FAFC',
+    borderWidth: 1,
+    borderColor: BRAND.border,
+  },
+  fsTabBtnActive: {
+    backgroundColor: BRAND.burgundy,
+    borderColor: BRAND.burgundy,
+  },
+  fsTabText: {
+    fontSize: 12,
+    fontWeight: '800',
+    color: BRAND.textSecondary,
+  },
+  fsTabTextActive: {
+    color: BRAND.goldLight,
+  },
+  fsTabBadge: {
+    backgroundColor: BRAND.burgundy,
+    borderRadius: 10,
+    paddingHorizontal: 6,
+    paddingVertical: 1,
+    minWidth: 18,
+    alignItems: 'center',
+  },
+  fsTabBadgeText: {
+    fontSize: 10,
+    fontWeight: '900',
+    color: '#FFFFFF',
+  },
+  standaloneRight: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
-    flexWrap: 'wrap',
   },
-  todayPillLight: {
+  todayPill: {
     flexDirection: 'row',
     alignItems: 'center',
+    gap: 5,
+    backgroundColor: '#ECFDF5',
+    borderWidth: 1,
+    borderColor: '#A7F3D0',
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 9,
+  },
+  todayPillText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: '#047857',
+  },
+  syncMiniBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
     backgroundColor: '#FFFBEB',
     borderWidth: 1,
     borderColor: '#FDE68A',
-    paddingHorizontal: 11,
+    paddingHorizontal: 10,
     paddingVertical: 6,
-    borderRadius: 999,
-    gap: 5,
+    borderRadius: 9,
   },
-  todayPillLightText: {
-    color: '#92400E',
-    fontSize: 12,
-    fontWeight: '700',
-  },
-  actionBtnGold: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 5,
-    backgroundColor: BRAND.gold,
-    paddingHorizontal: 12,
-    paddingVertical: 7,
-    borderRadius: 8,
-  },
-  actionBtnGoldText: {
-    color: '#24050A',
-    fontSize: 12,
-    fontWeight: '900',
-  },
-  actionBtnLight: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 5,
-    backgroundColor: '#F8FAFC',
-    borderWidth: 1,
-    borderColor: '#CBD5E1',
-    paddingHorizontal: 12,
-    paddingVertical: 7,
-    borderRadius: 8,
-  },
-  actionBtnLightText: {
-    color: BRAND.burgundy,
+  syncMiniText: {
     fontSize: 12,
     fontWeight: '800',
+    color: '#92400E',
   },
-  layoutDesktop: {
+  subViewContent: {
+    padding: 16,
+    paddingBottom: 32,
+  },
+  splitDesktop: {
     flex: 1,
     flexDirection: 'row',
-    overflow: 'hidden',
   },
-  layoutDesktopEmbedded: {
+  splitDesktopEmbedded: {
     flex: undefined,
-    overflow: 'visible',
     gap: 14,
     alignItems: 'flex-start',
   },
-  leftColumnWrap: {
-    flex: 1.5,
+  leftColWrap: {
+    flex: 1.45,
   },
-  rightColumnWrap: {
+  rightColWrap: {
     flex: 1,
-    maxWidth: 440,
-    minWidth: 320,
-    backgroundColor: '#F1F5F9',
+    maxWidth: 460,
+    minWidth: 340,
   },
-  embeddedColumnInner: {
-    gap: 12,
-  },
-  leftColumn: {
-    flex: 1,
-    borderRightWidth: 1,
-    borderRightColor: BRAND.border,
-    backgroundColor: BRAND.bg,
-  },
-  leftColumnContent: {
+  colScrollContent: {
     padding: 16,
-    paddingBottom: 40,
-    gap: 12,
+    paddingBottom: 28,
   },
-  rightColumn: {
-    flex: 1,
+  // Station Status Bar
+  statusSummaryRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
   },
-  rightColumnContent: {
-    padding: 14,
-    paddingBottom: 40,
-    gap: 12,
-  },
-  layoutMobileScroll: {
-    flex: 1,
-    backgroundColor: BRAND.bg,
-  },
-  layoutMobileContent: {
-    paddingBottom: 36,
-  },
-  leftColumnMobile: {
-    padding: 12,
-    gap: 12,
-  },
-  rightColumnMobile: {
-    padding: 12,
-    gap: 12,
-  },
-  catalogFilterCard: {
-    backgroundColor: BRAND.cardBg,
-    borderRadius: 12,
-    padding: 10,
-    borderWidth: 1,
-    borderColor: BRAND.border,
-    gap: 9,
-  },
-  searchBar: {
+  statusSummaryChip: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
-    backgroundColor: '#F8FAFC',
+    gap: 6,
+    backgroundColor: '#FFFFFF',
     borderWidth: 1,
-    borderColor: '#CBD5E1',
-    borderRadius: 9,
+    borderColor: BRAND.border,
+    borderRadius: 10,
     paddingHorizontal: 11,
     paddingVertical: 7,
   },
-  searchInput: {
-    flex: 1,
-    fontSize: 13,
-    color: BRAND.textPrimary,
-    padding: 0,
-  },
-  catTabPill: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 5,
-    paddingHorizontal: 11,
-    paddingVertical: 6,
-    borderRadius: 999,
-    backgroundColor: '#F1F5F9',
-    borderWidth: 1,
-    borderColor: '#CBD5E1',
-  },
-  catTabPillActive: {
-    backgroundColor: BRAND.burgundy,
-    borderColor: BRAND.gold,
-  },
-  catTabText: {
+  statusSummaryLbl: {
     fontSize: 12,
-    fontWeight: '700',
-    color: BRAND.burgundy,
-  },
-  catTabTextActive: {
-    color: BRAND.goldLight,
-    fontWeight: '800',
-  },
-  emptyCatalogCard: {
-    backgroundColor: BRAND.cardBg,
-    borderRadius: 12,
-    padding: 32,
-    borderWidth: 1,
-    borderColor: BRAND.border,
-    alignItems: 'center',
-  },
-  servicesGrid: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 12,
-  },
-  serviceCard: {
-    width: '100%',
-    backgroundColor: BRAND.cardBg,
-    borderWidth: 1,
-    borderColor: BRAND.border,
-    borderRadius: 13,
-    padding: 13,
-    shadowColor: '#0F172A',
-    shadowOffset: { width: 0, height: 1 },
-    shadowOpacity: 0.04,
-    shadowRadius: 4,
-    elevation: 2,
-  },
-  serviceCardTwoCol: {
-    width: '48.6%',
-    flexGrow: 1,
-    minWidth: 260,
-  },
-  cardTopRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    marginBottom: 10,
-  },
-  serviceIconCircle: {
-    width: 40,
-    height: 40,
-    borderRadius: 10,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  serviceCardTitle: {
-    fontSize: 15,
-    fontWeight: '900',
-    color: BRAND.textPrimary,
-  },
-  serviceMetaRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 7,
-    marginTop: 3,
-  },
-  categoryBadge: {
-    backgroundColor: BRAND.burgundyLight,
-    paddingHorizontal: 7,
-    paddingVertical: 1.5,
-    borderRadius: 5,
-  },
-  categoryBadgeText: {
-    fontSize: 9.5,
-    fontWeight: '900',
-    color: BRAND.burgundy,
-  },
-  ageText: {
-    fontSize: 11.5,
-    color: BRAND.textMuted,
-    fontWeight: '600',
-  },
-  variantsRow: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 7,
-  },
-  variantButton: {
-    flex: 1,
-    minWidth: 115,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    backgroundColor: '#F8FAFC',
-    borderWidth: 1.5,
-    borderColor: '#CBD5E1',
-    paddingHorizontal: 10,
-    paddingVertical: 8,
-    borderRadius: 9,
-  },
-  variantButtonSelected: {
-    backgroundColor: '#FFFBEB',
-    borderColor: BRAND.gold,
-  },
-  vName: {
-    fontSize: 11.5,
     fontWeight: '700',
     color: BRAND.textSecondary,
   },
-  vNameSelected: {
-    color: BRAND.burgundy,
-    fontWeight: '800',
-  },
-  vPrice: {
-    fontSize: 13.5,
-    fontWeight: '900',
-    color: BRAND.burgundy,
-    marginTop: 1,
-  },
-  vPriceSelected: {
-    color: '#B45309',
-  },
-  vAddCircle: {
-    width: 24,
-    height: 24,
-    borderRadius: 12,
-    backgroundColor: BRAND.gold,
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginLeft: 6,
-  },
-  vBadgeCount: {
-    backgroundColor: BRAND.burgundy,
-    paddingHorizontal: 7,
-    paddingVertical: 3,
-    borderRadius: 8,
-    marginLeft: 6,
-  },
-  vBadgeCountText: {
-    color: BRAND.goldLight,
-    fontSize: 11.5,
-    fontWeight: '900',
-  },
-  whitePanel: {
-    backgroundColor: BRAND.cardBg,
-    borderWidth: 1,
-    borderColor: BRAND.border,
-    borderRadius: 13,
-    padding: 13,
-    shadowColor: '#0F172A',
-    shadowOffset: { width: 0, height: 1 },
-    shadowOpacity: 0.04,
-    shadowRadius: 4,
-    elevation: 2,
-  },
-  panelHeaderRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    marginBottom: 9,
-  },
-  panelTitle: {
-    fontSize: 14.5,
+  statusSummaryVal: {
+    fontSize: 12,
     fontWeight: '900',
     color: BRAND.textPrimary,
   },
-  panelOptional: {
+  // Station Cards
+  chairsRow: {
+    flexDirection: 'row',
+    gap: 12,
+  },
+  stationCard: {
+    backgroundColor: '#FFFFFF',
+    borderRadius: 16,
+    borderWidth: 1,
+    borderColor: BRAND.border,
+    padding: 15,
+    overflow: 'hidden',
+    gap: 12,
+  },
+  stationCardOccupied: {
+    borderColor: '#F59E0B',
+  },
+  stationTopAccent: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    height: 4,
+  },
+  stationCardHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 11,
+    marginTop: 2,
+  },
+  stationIconBox: {
+    width: 44,
+    height: 44,
+    borderRadius: 12,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  stationTitle: {
+    fontSize: 16.5,
+    fontWeight: '900',
+    color: BRAND.textPrimary,
+  },
+  stationSub: {
+    fontSize: 12,
+    color: BRAND.textMuted,
+    fontWeight: '600',
+  },
+  liveStatusPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 9,
+    paddingVertical: 4.5,
+    borderRadius: 999,
+    borderWidth: 1,
+  },
+  livePillFree: {
+    backgroundColor: '#ECFDF5',
+    borderColor: '#6EE7B7',
+  },
+  livePillBusy: {
+    backgroundColor: '#FEF3C7',
+    borderColor: '#F59E0B',
+  },
+  livePillGold: {
+    backgroundColor: '#FFFBEB',
+    borderColor: '#FCD34D',
+  },
+  liveDot: {
+    width: 7,
+    height: 7,
+    borderRadius: 4,
+  },
+  liveStatusText: {
+    fontSize: 10.5,
+    fontWeight: '900',
+  },
+  occupantBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+    backgroundColor: '#FFFBEB',
+    borderWidth: 1,
+    borderColor: '#FDE68A',
+    borderRadius: 10,
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+  },
+  occupantText: {
+    fontSize: 12,
+    fontWeight: '800',
+    color: '#92400E',
+  },
+  freeChairBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: '#D1FAE5',
+    borderWidth: 1,
+    borderColor: '#34D399',
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: 7,
+  },
+  freeChairBtnText: {
+    fontSize: 11,
+    fontWeight: '900',
+    color: '#065F46',
+  },
+  variantsGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 9,
+  },
+  variantTapBtn: {
+    flex: 1,
+    minWidth: 155,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+    backgroundColor: '#F8FAFC',
+    borderWidth: 1,
+    borderColor: '#CBD5E1',
+    borderRadius: 12,
+    paddingHorizontal: 13,
+    paddingVertical: 11,
+  },
+  variantTapName: {
+    fontSize: 12.5,
+    fontWeight: '800',
+    color: BRAND.textSecondary,
+  },
+  variantTapPrice: {
+    fontSize: 16,
+    fontWeight: '900',
+    color: BRAND.burgundy,
+    marginTop: 2,
+  },
+  variantPlusCircle: {
+    width: 30,
+    height: 30,
+    borderRadius: 15,
+    backgroundColor: BRAND.gold,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  // Quick Pending Dock
+  pendingDock: {
+    backgroundColor: '#FFFBEB',
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: '#FCD34D',
+    padding: 13,
+    gap: 9,
+  },
+  pendingDockHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    flexWrap: 'wrap',
+    gap: 6,
+  },
+  pendingDockTitle: {
+    fontSize: 13,
+    fontWeight: '900',
+    color: '#92400E',
+  },
+  pendingDockLink: {
+    fontSize: 12,
+    fontWeight: '900',
+    color: BRAND.burgundy,
+  },
+  pendingMiniRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1,
+    borderColor: '#FDE68A',
+    borderRadius: 10,
+    paddingHorizontal: 11,
+    paddingVertical: 8,
+  },
+  pendingMiniCode: {
+    fontSize: 11.5,
+    fontWeight: '900',
+    color: '#92400E',
+  },
+  pendingMiniGuest: {
+    fontSize: 12,
+    fontWeight: '800',
+    color: BRAND.textPrimary,
+  },
+  pendingMiniItems: {
     fontSize: 11,
     color: BRAND.textMuted,
-    fontWeight: '700',
+    marginTop: 2,
   },
-  inputRow: {
+  pendingMiniAmt: {
+    fontSize: 13.5,
+    fontWeight: '900',
+    color: BRAND.burgundy,
+  },
+  miniDineInTag: {
+    backgroundColor: '#EFF6FF',
+    borderRadius: 5,
+    paddingHorizontal: 6,
+    paddingVertical: 1.5,
+  },
+  miniDineInTagText: {
+    fontSize: 10,
+    fontWeight: '900',
+    color: '#1D4ED8',
+  },
+  miniSeparateTag: {
+    backgroundColor: '#F1F5F9',
+    borderRadius: 5,
+    paddingHorizontal: 6,
+    paddingVertical: 1.5,
+  },
+  miniSeparateTagText: {
+    fontSize: 10,
+    fontWeight: '800',
+    color: '#475569',
+  },
+  miniCollectBtn: {
     flexDirection: 'row',
-    gap: 8,
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: BRAND.emerald,
+    paddingHorizontal: 9,
+    paddingVertical: 6,
+    borderRadius: 8,
+  },
+  miniCollectBtnText: {
+    fontSize: 11.5,
+    fontWeight: '900',
+    color: '#FFFFFF',
+  },
+  // Right Panel Cards
+  rightCard: {
+    backgroundColor: '#FFFFFF',
+    borderRadius: 15,
+    borderWidth: 1,
+    borderColor: BRAND.border,
+    padding: 14,
+  },
+  rightCardHead: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 10,
+  },
+  rightCardTitle: {
+    fontSize: 14,
+    fontWeight: '900',
+    color: BRAND.textPrimary,
+  },
+  rightCardHint: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: BRAND.textMuted,
+  },
+  modeSwitcherRow: {
+    flexDirection: 'row',
+    gap: 7,
+  },
+  modeBtn: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    paddingVertical: 9,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: '#CBD5E1',
+    backgroundColor: '#F8FAFC',
+  },
+  modeBtnActive: {
+    backgroundColor: BRAND.burgundy,
+    borderColor: BRAND.burgundy,
+  },
+  modeBtnActiveBlue: {
+    backgroundColor: BRAND.blue,
+    borderColor: BRAND.blue,
+  },
+  modeBtnText: {
+    fontSize: 12,
+    fontWeight: '900',
+    color: BRAND.textSecondary,
+  },
+  modeBtnTextActive: {
+    color: BRAND.goldLight,
+  },
+  dineInPickerBox: {
+    marginTop: 9,
+    backgroundColor: '#EFF6FF',
+    borderWidth: 1,
+    borderColor: '#BFDBFE',
+    borderRadius: 10,
+    padding: 10,
+  },
+  tableChip: {
+    paddingHorizontal: 9,
+    paddingVertical: 5,
+    borderRadius: 8,
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1,
+    borderColor: '#93C5FD',
+  },
+  tableChipActive: {
+    backgroundColor: BRAND.blue,
+    borderColor: BRAND.blue,
+  },
+  tableChipText: {
+    fontSize: 11.5,
+    fontWeight: '900',
+    color: '#1E40AF',
   },
   cleanInput: {
     backgroundColor: '#F8FAFC',
     borderWidth: 1,
     borderColor: '#CBD5E1',
-    borderRadius: 8,
+    borderRadius: 9,
+    paddingHorizontal: 10,
+    paddingVertical: 7.5,
+    fontSize: 12.5,
+    color: BRAND.textPrimary,
+  },
+  suggestionBox: {
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1,
+    borderColor: '#CBD5E1',
+    borderRadius: 9,
+    overflow: 'hidden',
+  },
+  suggestionItem: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
     paddingHorizontal: 10,
     paddingVertical: 7,
-    fontSize: 12.5,
-    color: BRAND.textPrimary,
+    borderBottomWidth: 1,
+    borderBottomColor: '#F1F5F9',
   },
-  suggestionsCard: {
-    backgroundColor: '#FFFBEB',
-    borderWidth: 1,
-    borderColor: BRAND.gold,
-    borderRadius: 8,
-    padding: 8,
-    marginTop: 6,
-  },
-  suggestionsHeading: {
-    fontSize: 11,
-    fontWeight: '800',
-    color: '#92400E',
-    marginBottom: 4,
-  },
-  suggestionRow: {
-    flexDirection: 'row',
+  emptyCartBox: {
     alignItems: 'center',
-    paddingVertical: 4,
-    gap: 6,
+    paddingVertical: 18,
+    gap: 4,
   },
-  suggestionMainText: {
-    fontSize: 12.5,
-    color: BRAND.textPrimary,
-    fontWeight: '700',
-    flex: 1,
-  },
-  suggestionVisitsText: {
-    fontSize: 11,
-    fontWeight: '800',
-    color: BRAND.burgundy,
-  },
-  wristbandSelectorRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    marginTop: 9,
-    paddingTop: 9,
-    borderTopWidth: 1,
-    borderTopColor: '#F1F5F9',
-    flexWrap: 'wrap',
-    gap: 6,
-  },
-  wristbandLabel: {
-    fontSize: 12,
-    color: BRAND.textSecondary,
-    fontWeight: '700',
-  },
-  colorDotsWrap: {
-    flexDirection: 'row',
-    gap: 8,
-  },
-  colorCircle: {
-    width: 22,
-    height: 22,
-    borderRadius: 11,
-  },
-  colorCircleActive: {
-    borderWidth: 3,
-    borderColor: BRAND.textPrimary,
-  },
-  clearBtnText: {
-    color: '#DC2626',
-    fontSize: 12,
-    fontWeight: '800',
-  },
-  emptyBillBox: {
-    alignItems: 'center',
-    justifyContent: 'center',
-    paddingVertical: 20,
-  },
-  emptyBillHeader: {
+  emptyCartTitle: {
     fontSize: 13.5,
     fontWeight: '800',
     color: BRAND.textSecondary,
-    marginTop: 6,
   },
-  emptyBillText: {
+  emptyCartSub: {
     fontSize: 11.5,
     color: BRAND.textMuted,
     textAlign: 'center',
-    marginTop: 2,
-    maxWidth: 240,
   },
-  billItemCard: {
+  cartItemRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: '#F8FAFC',
-    borderWidth: 1,
-    borderColor: BRAND.border,
-    borderRadius: 8,
-    padding: 8,
     gap: 8,
+    backgroundColor: '#F8FAFC',
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    paddingHorizontal: 10,
+    paddingVertical: 8,
   },
-  billItemTitle: {
-    fontSize: 13,
+  cartItemTitle: {
+    fontSize: 12.5,
     fontWeight: '800',
     color: BRAND.textPrimary,
   },
-  billItemSub: {
+  cartItemSub: {
     fontSize: 11,
     color: BRAND.textMuted,
-    marginTop: 1,
   },
-  stepperWrap: {
+  stepper: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: '#E2E8F0',
-    borderRadius: 6,
+    gap: 5,
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1,
+    borderColor: '#CBD5E1',
+    borderRadius: 8,
+    paddingHorizontal: 4,
+    paddingVertical: 2,
   },
-  stepperBtn: {
-    paddingHorizontal: 7,
-    paddingVertical: 4,
+  stepBtn: {
+    width: 22,
+    height: 22,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
-  stepperValue: {
-    fontSize: 12.5,
+  stepVal: {
+    fontSize: 12,
     fontWeight: '900',
     color: BRAND.textPrimary,
-    paddingHorizontal: 4,
+    minWidth: 16,
+    textAlign: 'center',
   },
-  billItemTotal: {
-    fontSize: 13.5,
+  cartItemAmt: {
+    fontSize: 12.5,
     fontWeight: '900',
     color: BRAND.burgundy,
+    minWidth: 58,
+    textAlign: 'right',
   },
-  checkoutFooter: {
+  checkoutDivider: {
     borderTopWidth: 1,
-    borderTopColor: BRAND.border,
-    paddingTop: 10,
-    marginTop: 6,
+    borderTopColor: '#E2E8F0',
+    marginVertical: 10,
   },
-  payOptionLabel: {
+  sectionMiniLbl: {
     fontSize: 11.5,
     fontWeight: '800',
     color: BRAND.textSecondary,
     marginBottom: 6,
   },
-  paymentButtonGroup: {
-    flexDirection: 'row',
-    gap: 6,
-    marginBottom: 10,
-  },
-  payMethodBtn: {
+  settleModeBtn: {
     flex: 1,
+    flexDirection: 'row',
     alignItems: 'center',
-    paddingVertical: 8,
-    borderRadius: 8,
-    backgroundColor: '#F1F5F9',
+    justifyContent: 'center',
+    gap: 5,
+    paddingVertical: 8.5,
+    borderRadius: 9,
     borderWidth: 1,
     borderColor: '#CBD5E1',
+    backgroundColor: '#F8FAFC',
   },
-  payMethodBtnActive: {
-    backgroundColor: BRAND.burgundy,
-    borderColor: BRAND.gold,
+  settleModePaidActive: {
+    backgroundColor: BRAND.emerald,
+    borderColor: BRAND.emerald,
   },
-  payMethodText: {
-    fontSize: 11.5,
-    fontWeight: '800',
-    color: BRAND.textSecondary,
+  settleModePendingActive: {
+    backgroundColor: '#D97706',
+    borderColor: '#D97706',
   },
-  payMethodTextActive: {
-    color: BRAND.goldLight,
+  settleModeText: {
+    fontSize: 12,
+    fontWeight: '900',
+    color: BRAND.textPrimary,
   },
-  referenceBox: {
+  pendingInfoBox: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 7,
     backgroundColor: '#FFFBEB',
+    borderWidth: 1,
+    borderColor: '#FDE68A',
     borderRadius: 10,
     padding: 9,
-    borderWidth: 1.5,
-    borderColor: '#F59E0B',
-    marginBottom: 10,
+    marginTop: 8,
+  },
+  pendingInfoText: {
+    flex: 1,
+    fontSize: 11.5,
+    color: '#92400E',
+    lineHeight: 16,
+  },
+  payRow: {
+    flexDirection: 'row',
+    gap: 6,
+  },
+  payBtn: {
+    flex: 1,
+    paddingVertical: 8.5,
+    borderRadius: 9,
+    borderWidth: 1,
+    borderColor: '#CBD5E1',
+    backgroundColor: '#F8FAFC',
+    alignItems: 'center',
+  },
+  payBtnActive: {
+    backgroundColor: BRAND.burgundy,
+    borderColor: BRAND.burgundy,
+  },
+  payBtnText: {
+    fontSize: 11.5,
+    fontWeight: '900',
+    color: BRAND.textPrimary,
+  },
+  referenceBox: {
+    marginTop: 8,
+    backgroundColor: '#FFFBEB',
+    borderWidth: 1,
+    borderColor: '#FDE68A',
+    borderRadius: 10,
+    padding: 9,
   },
   refChip: {
     paddingHorizontal: 9,
     paddingVertical: 5,
-    borderRadius: 7,
+    borderRadius: 8,
     backgroundColor: '#FFFFFF',
     borderWidth: 1,
-    borderColor: '#FDE68A',
+    borderColor: '#F59E0B',
   },
   refChipActive: {
     backgroundColor: BRAND.burgundy,
-    borderColor: BRAND.gold,
+    borderColor: BRAND.burgundy,
   },
   refChipText: {
     fontSize: 11.5,
     fontWeight: '800',
-    color: BRAND.textPrimary,
+    color: '#92400E',
   },
   summaryLine: {
     flexDirection: 'row',
-    justifyContent: 'space-between',
     alignItems: 'center',
+    justifyContent: 'space-between',
   },
   summaryLbl: {
     fontSize: 12,
@@ -1792,25 +1937,25 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 4,
     paddingHorizontal: 8,
-    paddingVertical: 3,
-    borderRadius: 6,
-    backgroundColor: '#FEF3C7',
+    paddingVertical: 3.5,
+    borderRadius: 7,
+    backgroundColor: BRAND.burgundyLight,
     borderWidth: 1,
-    borderColor: '#F59E0B',
+    borderColor: '#E9C5CC',
   },
   roundOffBtnActive: {
     backgroundColor: BRAND.burgundy,
     borderColor: BRAND.burgundy,
   },
   roundOffBtnText: {
-    fontSize: 10.5,
+    fontSize: 11,
     fontWeight: '800',
     color: BRAND.burgundy,
   },
   roundOffClearMini: {
-    width: 18,
-    height: 18,
-    borderRadius: 9,
+    width: 20,
+    height: 20,
+    borderRadius: 10,
     backgroundColor: '#FEE2E2',
     alignItems: 'center',
     justifyContent: 'center',
@@ -1818,281 +1963,85 @@ const styles = StyleSheet.create({
   roundOffChip: {
     paddingHorizontal: 8,
     paddingVertical: 4,
-    borderRadius: 6,
-    backgroundColor: '#F8FAFC',
+    borderRadius: 7,
+    backgroundColor: '#F1F5F9',
     borderWidth: 1,
     borderColor: '#CBD5E1',
   },
   roundOffChipText: {
-    fontSize: 10.5,
+    fontSize: 11,
     fontWeight: '800',
-    color: '#334155',
+    color: BRAND.textPrimary,
   },
   grandTotalRow: {
     flexDirection: 'row',
-    justifyContent: 'space-between',
     alignItems: 'center',
-    marginBottom: 10,
+    justifyContent: 'space-between',
+    marginTop: 10,
+    paddingTop: 10,
+    borderTopWidth: 1,
+    borderTopColor: '#E2E8F0',
   },
   grandTotalLabel: {
-    fontSize: 13.5,
+    fontSize: 13,
     fontWeight: '900',
     color: BRAND.textPrimary,
   },
-  grandTotalAmount: {
+  grandTotalAmt: {
     fontSize: 21,
     fontWeight: '900',
     color: BRAND.burgundy,
   },
-  issueTicketBtn: {
+  issueBtn: {
+    marginTop: 12,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
     gap: 7,
     backgroundColor: BRAND.gold,
-    paddingVertical: 13,
-    borderRadius: 10,
-    shadowColor: BRAND.gold,
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.25,
-    shadowRadius: 4,
-    elevation: 3,
+    paddingVertical: 12,
+    paddingHorizontal: 14,
+    borderRadius: 11,
   },
-  issueTicketBtnDisabled: {
+  issueBtnPending: {
+    backgroundColor: '#D97706',
+  },
+  issueBtnDisabled: {
     opacity: 0.45,
   },
-  issueTicketBtnText: {
-    fontSize: 14,
-    fontWeight: '900',
-    color: '#24050A',
-  },
-  modalBackdrop: {
-    flex: 1,
-    backgroundColor: 'rgba(15, 23, 42, 0.6)',
-    justifyContent: 'center',
-    alignItems: 'center',
-    padding: 16,
-  },
-  receiptCardModal: {
-    width: '100%',
-    maxWidth: 430,
-    maxHeight: '90%',
-    backgroundColor: '#FFFFFF',
-    borderRadius: 16,
-    borderWidth: 1.5,
-    borderColor: BRAND.gold,
-    overflow: 'hidden',
-  },
-  whitePopupCard: {
-    width: '100%',
-    maxWidth: 540,
-    maxHeight: '88%',
-    backgroundColor: '#FFFFFF',
-    borderRadius: 16,
-    borderWidth: 1.5,
-    borderColor: BRAND.gold,
-    overflow: 'hidden',
-  },
-  modalHeaderBar: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    paddingHorizontal: 16,
-    paddingVertical: 13,
-    backgroundColor: BRAND.burgundy,
-  },
-  modalHeaderTitle: {
-    fontSize: 15.5,
-    fontWeight: '900',
-    color: '#FFFFFF',
-  },
-  thermalPaper: {
-    backgroundColor: '#FFFFFF',
-    borderWidth: 1,
-    borderColor: '#CBD5E1',
-    borderRadius: 10,
-    padding: 16,
-  },
-  thermalBrandName: {
-    fontSize: 16,
-    fontWeight: '900',
-    textAlign: 'center',
-    color: BRAND.burgundy,
-  },
-  thermalBrandSub: {
-    fontSize: 11.5,
-    color: BRAND.textMuted,
-    textAlign: 'center',
-    marginTop: 2,
-    fontWeight: '600',
-  },
-  thermalDivider: {
-    height: 1,
-    backgroundColor: '#CBD5E1',
-    marginVertical: 9,
-  },
-  thermalLine: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    marginBottom: 4,
-    gap: 8,
-  },
-  thermalLabelText: {
-    fontSize: 11.5,
-    color: BRAND.textMuted,
-    fontWeight: '700',
-  },
-  thermalValueText: {
-    fontSize: 12,
-    color: BRAND.textPrimary,
-  },
-  thermalValueBold: {
-    fontSize: 12,
-    fontWeight: '900',
-    color: BRAND.burgundy,
-  },
-  thermalSectionTitle: {
-    fontSize: 11.5,
-    fontWeight: '900',
-    color: BRAND.burgundy,
-    marginBottom: 6,
-  },
-  thermalTotalTitle: {
-    fontSize: 16.5,
-    fontWeight: '900',
-    color: BRAND.burgundy,
-  },
-  thermalRefBox: {
-    marginTop: 6,
-    padding: 7,
-    borderRadius: 7,
-    backgroundColor: '#FFFBEB',
-    borderWidth: 1,
-    borderColor: '#F59E0B',
-    alignItems: 'center',
-  },
-  thermalFooterNote: {
-    fontSize: 11,
-    color: BRAND.textMuted,
-    textAlign: 'center',
-    marginTop: 4,
-  },
-  receiptModalActions: {
-    flexDirection: 'row',
-    gap: 10,
-    padding: 14,
-    borderTopWidth: 1,
-    borderTopColor: BRAND.border,
-    backgroundColor: '#F8FAFC',
-  },
-  printReceiptBtn: {
-    flex: 1.2,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 6,
-    backgroundColor: BRAND.gold,
-    paddingVertical: 12,
-    borderRadius: 9,
-  },
-  printReceiptBtnText: {
+  issueBtnText: {
     fontSize: 13.5,
     fontWeight: '900',
     color: '#24050A',
   },
-  nextCustomerBtn: {
-    flex: 1,
-    alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: '#E2E8F0',
-    paddingVertical: 12,
-    borderRadius: 9,
-  },
-  nextCustomerBtnText: {
-    fontSize: 13.5,
-    fontWeight: '800',
-    color: BRAND.textPrimary,
-  },
-  historyCardItem: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    backgroundColor: '#F8FAFC',
+  // Families view
+  familiesCard: {
+    backgroundColor: '#FFFFFF',
+    borderRadius: 15,
     borderWidth: 1,
     borderColor: BRAND.border,
-    borderRadius: 10,
-    padding: 11,
-    marginBottom: 9,
-    gap: 10,
+    padding: 16,
   },
-  hCode: {
-    fontSize: 14,
-    fontWeight: '900',
-    color: BRAND.burgundy,
-  },
-  hTime: {
-    fontSize: 12,
-    color: BRAND.textMuted,
-  },
-  hChild: {
-    fontSize: 13.5,
-    fontWeight: '800',
-    color: BRAND.textPrimary,
-    marginTop: 2,
-  },
-  hItems: {
-    fontSize: 12,
-    color: BRAND.textSecondary,
-    marginTop: 2,
-  },
-  hAmount: {
-    fontSize: 15,
-    fontWeight: '900',
-    color: BRAND.burgundy,
-  },
-  reprintPill: {
+  familyRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: BRAND.gold,
+    justifyContent: 'space-between',
+    gap: 10,
+    padding: 11,
+    borderRadius: 10,
+    backgroundColor: '#F8FAFC',
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+  },
+  visitsPill: {
+    backgroundColor: BRAND.burgundyLight,
+    borderRadius: 8,
     paddingHorizontal: 10,
     paddingVertical: 5,
-    borderRadius: 7,
-    gap: 4,
   },
-  reprintPillText: {
-    fontSize: 12,
-    fontWeight: '900',
-    color: '#24050A',
-  },
-  customerRowItem: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: '#F8FAFC',
-    borderWidth: 1,
-    borderColor: BRAND.border,
-    borderRadius: 10,
-    padding: 12,
-    marginBottom: 9,
-  },
-  cName: {
-    fontSize: 14.5,
+  visitsPillText: {
+    fontSize: 11.5,
     fontWeight: '800',
-    color: BRAND.textPrimary,
-  },
-  cPhone: {
-    fontSize: 12,
-    color: BRAND.textSecondary,
-    marginTop: 2,
-  },
-  cVisitsBadge: {
-    backgroundColor: '#FEF3C7',
-    paddingHorizontal: 10,
-    paddingVertical: 4,
-    borderRadius: 7,
-  },
-  cVisitsText: {
-    fontSize: 12,
-    fontWeight: '800',
-    color: '#92400E',
+    color: BRAND.burgundy,
   },
 });

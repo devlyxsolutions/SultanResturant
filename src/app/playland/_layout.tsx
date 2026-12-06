@@ -11,7 +11,7 @@ export default function PlaylandLayout() {
 
       {/* Universal Top Navigation Bar */}
       <UniversalPortalNav
-        portalName="Sultan Playland"
+        portalName="Sultan Play Area & Massage"
         portalRole="playland"
         showTabs={false}
       />

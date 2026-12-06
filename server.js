@@ -389,155 +389,60 @@ const PRESET_VISUALS = {
   }
 };
 
-// Default Playland attractions & rides catalog
+// Legacy dummy Playland rides (purged automatically — Sultan has 1 Play Area + 2 Massage Chairs)
+const LEGACY_DUMMY_PLAYLAND_RIDE_IDS = ['PL-R1', 'PL-R2', 'PL-R3', 'PL-R4', 'PL-R5', 'PL-R6', 'PL-R7', 'PL-R8', 'PL-R9', 'PL-R10'];
+const LEGACY_DUMMY_PLAYLAND_RIDE_SET = new Set(LEGACY_DUMMY_PLAYLAND_RIDE_IDS);
+
+// Default Sultan Play Area & 2 Massage Chairs catalog (editable anytime from Admin)
 const DEFAULT_PLAYLAND_RIDES = [
   {
-    id: 'PL-R1',
-    name: 'Sultan Royal Carousel',
-    category: 'jhoola',
-    price: 200,
-    variants: [
-      { id: 'v1-1', name: '5 Mins', durationMinutes: 5, price: 200 },
-      { id: 'v1-2', name: '10 Mins', durationMinutes: 10, price: 350 },
-      { id: 'v1-3', name: '15 Mins', durationMinutes: 15, price: 480 },
-    ],
-    icon: 'color-palette-outline',
-    minAge: '2+ yrs',
-    duration: '5 Mins',
-    capacity: 16,
-    isActive: true,
-    color: '#D5A943',
-  },
-  {
-    id: 'PL-R2',
-    name: 'Mini Roller Coaster',
-    category: 'jhoola',
+    id: 'PL-PLAY-AREA',
+    name: 'Kids Play Area',
+    category: 'playarea',
     price: 300,
     variants: [
-      { id: 'v2-1', name: '3 Mins (1 Round)', durationMinutes: 3, price: 300 },
-      { id: 'v2-2', name: '6 Mins (2 Rounds)', durationMinutes: 6, price: 500 },
-    ],
-    icon: 'rocket-outline',
-    minAge: '5+ yrs',
-    duration: '3 Mins',
-    capacity: 12,
-    isActive: true,
-    color: '#FF6B6B',
-  },
-  {
-    id: 'PL-R3',
-    name: 'Sultan Bumper Cars',
-    category: 'jhoola',
-    price: 250,
-    variants: [
-      { id: 'v3-1', name: '6 Mins', durationMinutes: 6, price: 250 },
-      { id: 'v3-2', name: '12 Mins', durationMinutes: 12, price: 450 },
-    ],
-    icon: 'car-sport-outline',
-    minAge: '4+ yrs',
-    duration: '6 Mins',
-    capacity: 10,
-    isActive: true,
-    color: '#4D96FF',
-  },
-  {
-    id: 'PL-R4',
-    name: 'Sultan Jungle Safari Train',
-    category: 'jhoola',
-    price: 180,
-    variants: [
-      { id: 'v4-1', name: '8 Mins', durationMinutes: 8, price: 180 },
-      { id: 'v4-2', name: '15 Mins', durationMinutes: 15, price: 300 },
-    ],
-    icon: 'train-outline',
-    minAge: 'All Ages',
-    duration: '8 Mins',
-    capacity: 20,
-    isActive: true,
-    color: '#6BCB77',
-  },
-  {
-    id: 'PL-R5',
-    name: 'Flying Chair Swings',
-    category: 'jhoola',
-    price: 220,
-    variants: [
-      { id: 'v5-1', name: '5 Mins', durationMinutes: 5, price: 220 },
-      { id: 'v5-2', name: '10 Mins', durationMinutes: 10, price: 380 },
-    ],
-    icon: 'planet-outline',
-    minAge: '6+ yrs',
-    duration: '5 Mins',
-    capacity: 14,
-    isActive: true,
-    color: '#FFD93D',
-  },
-  {
-    id: 'PL-R6',
-    name: 'Toddler Soft Play Kingdom',
-    category: 'softplay',
-    price: 350,
-    variants: [
-      { id: 'v6-1', name: '30 Mins', durationMinutes: 30, price: 350 },
-      { id: 'v6-2', name: '60 Mins (1 Hour)', durationMinutes: 60, price: 600 },
-      { id: 'v6-3', name: 'Unlimited Day', durationMinutes: 300, price: 1000 },
+      { id: 'pa-60', name: '60 Mins (1 Hour)', durationMinutes: 60, price: 300 },
+      { id: 'pa-120', name: '120 Mins (2 Hours)', durationMinutes: 120, price: 500 },
     ],
     icon: 'happy-outline',
-    minAge: '1-6 yrs',
-    duration: '30 Mins',
-    capacity: 25,
+    minAge: 'Kids & Families',
+    duration: '60 / 120 Mins',
+    capacity: 40,
     isActive: true,
-    color: '#FF9F45',
+    color: '#D4AF37',
   },
   {
-    id: 'PL-R7',
-    name: '9D Virtual Reality Cinema',
-    category: 'vr',
-    price: 350,
+    id: 'PL-CHAIR-1',
+    name: 'Massage Chair 1',
+    category: 'massage',
+    price: 300,
     variants: [
-      { id: 'v7-1', name: '1 Ride (10 Mins)', durationMinutes: 10, price: 350 },
-      { id: 'v7-2', name: '2 Rides (20 Mins)', durationMinutes: 20, price: 600 },
+      { id: 'mc1-60', name: '60 Mins (1 Hour)', durationMinutes: 60, price: 300 },
+      { id: 'mc1-120', name: '120 Mins (2 Hours)', durationMinutes: 120, price: 500 },
     ],
-    icon: 'glasses-outline',
-    minAge: '7+ yrs',
-    duration: '10 Mins',
-    capacity: 6,
+    icon: 'sparkles-outline',
+    minAge: 'Chair #1 • Luxury Massage',
+    duration: '60 / 120 Mins',
+    capacity: 1,
     isActive: true,
-    color: '#9C27B0',
+    color: '#52141C',
   },
   {
-    id: 'PL-R8',
-    name: 'Arcade Master Card',
-    category: 'arcade',
-    price: 500,
+    id: 'PL-CHAIR-2',
+    name: 'Massage Chair 2',
+    category: 'massage',
+    price: 300,
     variants: [
-      { id: 'v8-1', name: '500 Balance', durationMinutes: 0, price: 500 },
-      { id: 'v8-2', name: '1000 Balance (+200 Bonus)', durationMinutes: 0, price: 1000 },
-      { id: 'v8-3', name: '2000 Balance (+500 Bonus)', durationMinutes: 0, price: 2000 },
+      { id: 'mc2-60', name: '60 Mins (1 Hour)', durationMinutes: 60, price: 300 },
+      { id: 'mc2-120', name: '120 Mins (2 Hours)', durationMinutes: 120, price: 500 },
     ],
-    icon: 'game-controller-outline',
-    minAge: 'All Ages',
-    duration: 'Tokens',
-    capacity: 50,
+    icon: 'sparkles-outline',
+    minAge: 'Chair #2 • Luxury Massage',
+    duration: '60 / 120 Mins',
+    capacity: 1,
     isActive: true,
-    color: '#00BCD4',
+    color: '#0D9488',
   },
-  {
-    id: 'PL-R9',
-    name: 'Sultan VIP Unlimited Mega Pass',
-    category: 'pass',
-    price: 1500,
-    variants: [
-      { id: 'v9-1', name: 'Single Child Full Pass (3 Hours)', durationMinutes: 180, price: 1500 },
-      { id: 'v9-2', name: 'Family Pass (2 Kids, 3 Hours)', durationMinutes: 180, price: 2700 },
-    ],
-    icon: 'star-outline',
-    minAge: 'All Ages',
-    duration: '3 Hours',
-    capacity: 100,
-    isActive: true,
-    color: '#D5A943',
-  }
 ];
 
 // Initial state template (Canonical 4 Floors & 63 Real Sultan Restaurant Seating Units)
@@ -3107,8 +3012,18 @@ try {
     if (!Array.isArray(serverState.activeStaffSessions)) serverState.activeStaffSessions = [];
     if (!serverState.revokedSessions || typeof serverState.revokedSessions !== 'object') serverState.revokedSessions = {};
     if (!serverState.revokedDeviceIds || typeof serverState.revokedDeviceIds !== 'object') serverState.revokedDeviceIds = {};
+    if (!Array.isArray(serverState.deletedPlaylandRideIds)) serverState.deletedPlaylandRideIds = [];
+    serverState.deletedPlaylandRideIds = Array.from(new Set([...serverState.deletedPlaylandRideIds, ...LEGACY_DUMMY_PLAYLAND_RIDE_IDS])).slice(-200);
+    const bootDelPlaylandSet = new Set(serverState.deletedPlaylandRideIds);
     if (!Array.isArray(serverState.playlandRides) || serverState.playlandRides.length === 0) {
-      serverState.playlandRides = DEFAULT_PLAYLAND_RIDES;
+      serverState.playlandRides = DEFAULT_PLAYLAND_RIDES.filter(r => !bootDelPlaylandSet.has(r.id));
+    } else {
+      const cleanedRides = serverState.playlandRides.filter(r => r && r.id && !bootDelPlaylandSet.has(r.id) && !LEGACY_DUMMY_PLAYLAND_RIDE_SET.has(r.id));
+      const existingIds = new Set(cleanedRides.map(r => r.id));
+      for (const defR of DEFAULT_PLAYLAND_RIDES) {
+        if (!existingIds.has(defR.id) && !bootDelPlaylandSet.has(defR.id)) cleanedRides.push(defR);
+      }
+      serverState.playlandRides = cleanedRides;
     }
     if (!Array.isArray(serverState.deletedTableIds)) serverState.deletedTableIds = [];
     if (!Array.isArray(serverState.deletedFloorIds)) serverState.deletedFloorIds = [];
@@ -9111,10 +9026,25 @@ async function handleRequest(req, res) {
         for (const inc of payload.playlandTickets) {
           if (!inc || !inc.id) continue;
           const prev = tkMap.get(inc.id);
-          const prevTs = Number(prev?.updatedAt || prev?.issuedAt || 0);
+          if (!prev) {
+            tkMap.set(inc.id, inc);
+            continue;
+          }
+          const prevTs = Number(prev.updatedAt || prev.issuedAt || 0);
           const incTs = Number(inc.updatedAt || inc.issuedAt || 0);
-          if (!prev || incTs >= prevTs) {
-            tkMap.set(inc.id, { ...(prev || {}), ...inc });
+          const prevRefunded = prev.status === 'refunded' || prev.billStatus === 'refunded';
+          const incRefunded = inc.status === 'refunded' || inc.billStatus === 'refunded';
+          if (prevRefunded && !incRefunded) continue;
+          if (incRefunded && !prevRefunded) {
+            tkMap.set(inc.id, { ...prev, ...inc });
+            continue;
+          }
+          const prevPaid = prev.billStatus !== 'pending' && !prevRefunded;
+          const incPending = inc.billStatus === 'pending';
+          if (prevPaid && incPending && incTs <= prevTs) continue;
+          if (prev.referencePaymentStatus === 'paid' && inc.referencePaymentStatus === 'pending' && incTs <= prevTs) continue;
+          if (incTs >= prevTs) {
+            tkMap.set(inc.id, { ...prev, ...inc });
           }
         }
         serverState.playlandTickets = Array.from(tkMap.values())
