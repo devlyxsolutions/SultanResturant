@@ -5345,7 +5345,7 @@ function readRequestBody(req) {
 // =========================================================================
 // READ-ONLY SERVER HEALTH TELEMETRY (Zero state mutation, ~0.1ms snapshot)
 // =========================================================================
-const SERVER_WEB_VERSION = 96;
+const SERVER_WEB_VERSION = 97;
 const MAX_HEALTH_HISTORY = 180; // 6 minutes @ 2s intervals (~15 KB RAM)
 const serverHealthMetrics = {
   startedAt: Date.now(),
@@ -13267,8 +13267,8 @@ function applyStateUpdate(partialState, senderId, originWs = null, options = {})
                 if (!item || (!item.cashierId && !item.cashierName)) continue;
                 const dKey = normDrawerKey(item);
                 const prevD = dMap.get(dKey);
-                const itemTs = Math.max(Number(item.updatedAt || 0), Number(item.openedAt || 0));
-                const prevTs = prevD ? Math.max(Number(prevD.updatedAt || 0), Number(prevD.openedAt || 0)) : -1;
+                const itemTs = Math.max(Number(item.updatedAt || 0), Number(item.closedAt || 0), Number(item.openedAt || 0));
+                const prevTs = prevD ? Math.max(Number(prevD.updatedAt || 0), Number(prevD.closedAt || 0), Number(prevD.openedAt || 0)) : -1;
                 if (!prevD || itemTs >= prevTs) {
                   dMap.set(dKey, item);
                 }

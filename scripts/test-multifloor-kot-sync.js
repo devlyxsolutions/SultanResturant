@@ -2639,7 +2639,7 @@ async function runTests() {
     assert.strictEqual(h47Res.status, 200, '/api/server/health returns 200');
     const h47 = await h47Res.json();
     assert.ok(['HEALTHY', 'WARNING', 'CRITICAL'].includes(h47.status), 'Health status is valid enum');
-    assert.strictEqual(h47.server?.webVersion, 96, 'Health reports live webVersion 96');
+    assert.strictEqual(h47.server?.webVersion, 97, 'Health reports live webVersion 97');
     assert.strictEqual(typeof h47.performance?.cpuPercent, 'number', 'Health reports numeric cpuPercent');
     assert.strictEqual(typeof h47.performance?.ramRssMb, 'number', 'Health reports numeric ramRssMb');
     assert.strictEqual(typeof h47.performance?.broadcastsPerMin, 'number', 'Health reports broadcastsPerMin');
@@ -3385,7 +3385,197 @@ async function runTests() {
       'Occupied-table rush trigger clears cleanly once tables are settled'
     );
 
-    console.log('ALL 61 MULTI-FLOOR SYNC, DUAL-CASHIER SIMULTANEOUS KOT, SESSION PERSISTENCE, ANTI-LOOP, PAID-GUARD, ANTI-GHOST, SINGLE-PRINT, MENU-MERGE, DUPLICATE-REPRINT, MULTI-CASHIER-SHIFT, INVOICE-EDIT, OUTBOX-HEAL, ANTI-PINGPONG, FOREIGN-MENU-BLOCK, STRICT-SHIFT-PENDING-BILL, ANTI-BROADCAST-STORM, STALE-BILLED-GUARD, KDS-NOTIF-TOGGLE, PRINT-NOTES, SERVER-HEALTH, ADDON-DELTA-KOT, NO-UNPAID-ON-KOT, CASHIER-PRINTED-ACK, FIREBASE-INVOICE-SORT, STALE-CLOUD-HEAL, ORDER-INVARIANT-FINGERPRINT, CROSS-DAY-KOT-COLLISION, MIDNIGHT-SHIFT-CONTINUITY, ROLE-CASHIER-ISOLATION, UNIQUE-ID, MASTER-CANCELLATION-PASSWORD, PEAK-HOUR-LEAN-BROADCAST & RUSH-HOUR-ADAPTIVE-CLOUD-SYNC TESTS PASSED!');
+    // =========================================================================
+    // TEST 62 (v97 Independent Per-Cashier Opening & Closing Sync):
+    // Sharjeel & Tanveer open independent counters inside the same active shift.
+    // Tanveer closes ONLY his own counter -> server MUST keep shift OPEN, keep
+    // Sharjeel's counter OPEN, preserve Tanveer's closed count & variance even
+    // against stale packets from Ground PC!
+    // =========================================================================
+    const sh62Id = 'SH-20261206-62';
+    const t62Open = Date.now() + 10000;
+    await fetch(`${baseUrl}/api/sync`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        senderId: 'GROUND_SHARJEEL_62',
+        packetId: 'pkt_62_open_sharjeel',
+        timestamp: t62Open,
+        state: {
+          shifts: [{
+            id: sh62Id,
+            shiftType: 'Evening',
+            registerId: 'Counter #1',
+            cashierId: 'st-emp-f16',
+            cashierName: 'Sharjeel',
+            openedAt: t62Open,
+            openedBy: 'Sharjeel (Cashier)',
+            openingFloat: 20000,
+            status: 'open',
+            updatedAt: t62Open,
+            cashierDrawers: [{
+              cashierId: 'st-emp-f16',
+              cashierName: 'Sharjeel',
+              username: 'sharjeel',
+              assignedFloors: ['Ground Floor'],
+              openingFloat: 20000,
+              openedAt: t62Open,
+              updatedAt: t62Open,
+              status: 'open',
+            }],
+          }],
+          activeShiftId: sh62Id,
+        },
+      }),
+    });
+
+    // Tanveer opens his independent Rooftop counter
+    const t62TanveerOpen = t62Open + 2000;
+    await fetch(`${baseUrl}/api/sync`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        senderId: 'ROOFTOP_TANVEER_62',
+        packetId: 'pkt_62_open_tanveer',
+        timestamp: t62TanveerOpen,
+        state: {
+          shifts: [{
+            id: sh62Id,
+            shiftType: 'Evening',
+            registerId: 'Counter #1',
+            cashierId: 'st-emp-f16',
+            cashierName: 'Sharjeel',
+            openedAt: t62Open,
+            openedBy: 'Sharjeel (Cashier)',
+            openingFloat: 20000,
+            status: 'open',
+            updatedAt: t62TanveerOpen,
+            cashierDrawers: [{
+              cashierId: 'st-emp-tanveer',
+              cashierName: 'Tanveer',
+              username: 'tanveer',
+              assignedFloors: ['Rooftop'],
+              openingFloat: 5000,
+              openedAt: t62TanveerOpen,
+              updatedAt: t62TanveerOpen,
+              status: 'open',
+            }],
+          }],
+        },
+      }),
+    });
+
+    // Tanveer independently closes ONLY his Rooftop counter (counted cash Rs. 79,830)
+    const t62TanveerClose = t62TanveerOpen + 5000;
+    await fetch(`${baseUrl}/api/sync`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        senderId: 'ROOFTOP_TANVEER_62',
+        packetId: 'pkt_62_close_tanveer',
+        timestamp: t62TanveerClose,
+        state: {
+          shifts: [{
+            id: sh62Id,
+            shiftType: 'Evening',
+            registerId: 'Counter #1',
+            cashierId: 'st-emp-f16',
+            cashierName: 'Sharjeel',
+            openedAt: t62Open,
+            openedBy: 'Sharjeel (Cashier)',
+            openingFloat: 20000,
+            status: 'open',
+            updatedAt: t62TanveerClose,
+            cashierDrawers: [{
+              cashierId: 'st-emp-tanveer',
+              cashierName: 'Tanveer',
+              username: 'tanveer',
+              assignedFloors: ['Rooftop'],
+              openingFloat: 5000,
+              openedAt: t62TanveerOpen,
+              updatedAt: t62TanveerClose,
+              status: 'closed',
+              closedAt: t62TanveerClose,
+              closedBy: 'Tanveer (Cashier)',
+              actualCountedCash: 79830,
+              expectedCashInDrawer: 79830,
+              cashVariance: 0,
+              varianceType: 'balanced',
+            }],
+          }],
+        },
+      }),
+    });
+
+    // Stale Ground PC pushes old open state for Tanveer -> server MUST preserve Tanveer's closed counter!
+    await fetch(`${baseUrl}/api/sync`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        senderId: 'GROUND_SHARJEEL_62',
+        packetId: 'pkt_62_stale_ground',
+        timestamp: t62TanveerClose + 1000,
+        state: {
+          shifts: [{
+            id: sh62Id,
+            shiftType: 'Evening',
+            registerId: 'Counter #1',
+            cashierId: 'st-emp-f16',
+            cashierName: 'Sharjeel',
+            openedAt: t62Open,
+            openedBy: 'Sharjeel (Cashier)',
+            openingFloat: 20000,
+            status: 'open',
+            updatedAt: t62TanveerClose + 1000,
+            cashierDrawers: [
+              {
+                cashierId: 'st-emp-f16',
+                cashierName: 'Sharjeel',
+                username: 'sharjeel',
+                assignedFloors: ['Ground Floor'],
+                openingFloat: 20000,
+                openedAt: t62Open,
+                updatedAt: t62TanveerClose + 1000,
+                status: 'open',
+              },
+              {
+                cashierId: 'st-emp-tanveer',
+                cashierName: 'Tanveer',
+                username: 'tanveer',
+                assignedFloors: ['Rooftop'],
+                openingFloat: 5000,
+                openedAt: t62TanveerOpen,
+                updatedAt: t62TanveerOpen, // Stale older timestamp!
+                status: 'open',
+              },
+            ],
+          }],
+        },
+      }),
+    });
+
+    const sync62 = await (await fetch(`${baseUrl}/api/sync`)).json();
+    const sh62 = (sync62.shifts || []).find((s) => s && s.id === sh62Id);
+    assert.ok(sh62, 'Multi-cashier shift SH-20261206-62 exists on server');
+    assert.strictEqual(sh62.status, 'open', 'Business shift MUST stay OPEN when only 1 of 2 cashiers closed their counter');
+    assert.strictEqual(sync62.activeShiftId, sh62Id, 'activeShiftId MUST remain active while Sharjeel is still open');
+    const drSharjeel = (sh62.cashierDrawers || []).find((d) => d.cashierId === 'st-emp-f16');
+    const drTanveer = (sh62.cashierDrawers || []).find((d) => d.cashierId === 'st-emp-tanveer');
+    assert.strictEqual(drSharjeel?.status, 'open', 'Sharjeel counter MUST remain OPEN');
+    assert.strictEqual(drTanveer?.status, 'closed', 'Tanveer counter MUST stay CLOSED (protected against stale packet)');
+    assert.strictEqual(drTanveer?.actualCountedCash, 79830, 'Tanveer counted cash Rs. 79,830 preserved');
+
+    // =========================================================================
+    // TEST 63 (v97 Per-Cashier Store, Report & Master Shifts UI Contracts):
+    // =========================================================================
+    const shStore63 = fs.readFileSync(path.join(__dirname, '..', 'src', 'store', 'shiftStore.ts'), 'utf8');
+    const shHelp63 = fs.readFileSync(path.join(__dirname, '..', 'src', 'utils', 'shiftReportHelpers.ts'), 'utf8');
+    const shUi63 = fs.readFileSync(path.join(__dirname, '..', 'src', 'screens', 'ShiftManagementScreen.tsx'), 'utf8');
+    assert.ok(shStore63.includes('closeCashierDrawerBlind') && shStore63.includes('reopenCashierDrawer'), 'shiftStore supports independent per-cashier close & reopen');
+    assert.ok(shHelp63.includes('getCashierDrawerInShift') && shHelp63.includes('openDrawersCount') && shHelp63.includes('totalCountedCash'), 'shiftReportHelpers computes per-cashier status, counted cash, variance & totals');
+    assert.ok(shUi63.includes('Close My Cash Counter (Blind Handover)') && shUi63.includes('+ Open Cashier Counter') && shUi63.includes('Cashier-Wise Accounts ('), 'ShiftManagementScreen provides independent cashier close, Master counter open/close/reopen & history cashier-wise accounts');
+
+    console.log('ALL 63 MULTI-FLOOR SYNC, DUAL-CASHIER SIMULTANEOUS KOT, SESSION PERSISTENCE, ANTI-LOOP, PAID-GUARD, ANTI-GHOST, SINGLE-PRINT, MENU-MERGE, DUPLICATE-REPRINT, MULTI-CASHIER-SHIFT, INVOICE-EDIT, OUTBOX-HEAL, ANTI-PINGPONG, FOREIGN-MENU-BLOCK, STRICT-SHIFT-PENDING-BILL, ANTI-BROADCAST-STORM, STALE-BILLED-GUARD, KDS-NOTIF-TOGGLE, PRINT-NOTES, SERVER-HEALTH, ADDON-DELTA-KOT, NO-UNPAID-ON-KOT, CASHIER-PRINTED-ACK, FIREBASE-INVOICE-SORT, STALE-CLOUD-HEAL, ORDER-INVARIANT-FINGERPRINT, CROSS-DAY-KOT-COLLISION, MIDNIGHT-SHIFT-CONTINUITY, ROLE-CASHIER-ISOLATION, UNIQUE-ID, MASTER-CANCELLATION-PASSWORD, PEAK-HOUR-LEAN-BROADCAST, RUSH-HOUR-ADAPTIVE-CLOUD-SYNC & INDEPENDENT-PER-CASHIER-SHIFT TESTS PASSED!');
   } finally {
     try { if (wsKds) wsKds.close(); } catch (_) { }
     try { srvProc.kill('SIGKILL'); } catch (_) { }

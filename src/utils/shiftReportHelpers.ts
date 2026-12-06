@@ -16,6 +16,13 @@ export interface CashierShiftSummaryRow {
   openingFloat: number;
   hasExplicitDrawer: boolean;
   openedAt?: number;
+  drawerStatus: 'open' | 'closed';
+  closedAt?: number;
+  closedBy?: string;
+  actualCountedCash?: number;
+  cashVariance?: number;
+  varianceType?: 'balanced' | 'shortage' | 'overage';
+  closingNotes?: string;
   ordersCount: number;
   cashSales: number;
   cardSales: number;
@@ -277,24 +284,35 @@ export function getTotalShiftOpeningFloat(shift: ShiftRecord | null | undefined)
   return drawers.reduce((sum, d) => sum + Number(d.openingFloat || 0), 0);
 }
 
+export function getCashierDrawerInShift(
+  shift: ShiftRecord | null | undefined,
+  cashierId?: string | null,
+  cashierName?: string | null,
+  username?: string | null
+): CashierDrawerEntry | null {
+  if (!shift) return null;
+  const cleanId = (cashierId || '').trim();
+  const cleanName = normalizeCashierPersonKey(cashierName);
+  const cleanUser = (username || '').trim().toLowerCase();
+  const drawers = getEffectiveShiftDrawers(shift);
+
+  return (
+    drawers.find((d) => {
+      if (cleanId && d.cashierId && d.cashierId === cleanId) return true;
+      if (cleanUser && d.username && d.username.trim().toLowerCase() === cleanUser) return true;
+      if (cleanName && normalizeCashierPersonKey(d.cashierName) === cleanName) return true;
+      return false;
+    }) || null
+  );
+}
+
 export function hasCashierOpenedDrawerInShift(
   shift: ShiftRecord | null | undefined,
   cashierId?: string | null,
   cashierName?: string | null,
   username?: string | null
 ): boolean {
-  if (!shift) return false;
-  const cleanId = (cashierId || '').trim();
-  const cleanName = normalizeCashierPersonKey(cashierName);
-  const cleanUser = (username || '').trim().toLowerCase();
-  const drawers = getEffectiveShiftDrawers(shift);
-
-  return drawers.some((d) => {
-    if (cleanId && d.cashierId && d.cashierId === cleanId) return true;
-    if (cleanUser && d.username && d.username.trim().toLowerCase() === cleanUser) return true;
-    if (cleanName && normalizeCashierPersonKey(d.cashierName) === cleanName) return true;
-    return false;
-  });
+  return Boolean(getCashierDrawerInShift(shift, cashierId, cashierName, username));
 }
 
 export function getStaffAssignedFloors(member?: StaffMember | null): string[] {
@@ -324,6 +342,10 @@ export function computeCashierWiseShiftReport(
   totalSales: number;
   totalOrders: number;
   totalDiscounts: number;
+  totalCountedCash: number;
+  hasAnyClosedDrawerCount: boolean;
+  openDrawersCount: number;
+  closedDrawersCount: number;
 } {
   if (!shift) {
     return {
@@ -335,6 +357,10 @@ export function computeCashierWiseShiftReport(
       totalSales: 0,
       totalOrders: 0,
       totalDiscounts: 0,
+      totalCountedCash: 0,
+      hasAnyClosedDrawerCount: false,
+      openDrawersCount: 0,
+      closedDrawersCount: 0,
     };
   }
 
@@ -380,6 +406,7 @@ export function computeCashierWiseShiftReport(
       Array.isArray(d.assignedFloors) && d.assignedFloors.length > 0
         ? d.assignedFloors
         : getStaffAssignedFloors(matched);
+    const isDrawerClosed = d.status === 'closed' || shift.status !== 'open';
     byKey.set(key, {
       cashierKey: key,
       cashierId: d.cashierId || matched?.id || key,
@@ -389,6 +416,11 @@ export function computeCashierWiseShiftReport(
       openingFloat: Number(d.openingFloat || 0),
       hasExplicitDrawer: true,
       openedAt: d.openedAt,
+      drawerStatus: isDrawerClosed ? 'closed' : 'open',
+      closedAt: d.closedAt,
+      closedBy: d.closedBy,
+      actualCountedCash: typeof d.actualCountedCash === 'number' ? d.actualCountedCash : undefined,
+      closingNotes: d.closingNotes,
       ordersCount: 0,
       cashSales: 0,
       cardSales: 0,
@@ -416,6 +448,7 @@ export function computeCashierWiseShiftReport(
         assignedFloors: getStaffAssignedFloors(matched),
         openingFloat: 0,
         hasExplicitDrawer: false,
+        drawerStatus: shift.status !== 'open' ? 'closed' : 'open',
         ordersCount: 0,
         cashSales: 0,
         cardSales: 0,
@@ -430,23 +463,47 @@ export function computeCashierWiseShiftReport(
     row.ordersCount += 1;
     row.discounts += Number(inv.discount || 0);
 
+    const invNet = Number(inv.total || 0);
     if (Array.isArray(inv.payments) && inv.payments.length > 0) {
+      let pSum = 0;
+      let invCash = 0;
+      let invCard = 0;
+      let invOnline = 0;
       for (const p of inv.payments) {
         const amt = Number(p?.amount || 0);
-        if (p.type === 'cash') row.cashSales += amt;
-        else if (p.type === 'card') row.cardSales += amt;
-        else if (p.type === 'online') row.onlineSales += amt;
-        else row.cashSales += amt;
+        pSum += amt;
+        if (p.type === 'card') invCard += amt;
+        else if (p.type === 'online') invOnline += amt;
+        else invCash += amt;
+      }
+      if (Math.abs(pSum - invNet) > 0.5 && inv.payments.length === 1) {
+        const singleType = inv.payments[0]?.type;
+        if (singleType === 'card') row.cardSales += invNet;
+        else if (singleType === 'online') row.onlineSales += invNet;
+        else row.cashSales += invNet;
+      } else {
+        row.cashSales += invCash;
+        row.cardSales += invCard;
+        row.onlineSales += invOnline;
       }
     } else {
-      row.cashSales += Number(inv.total || 0);
+      row.cashSales += invNet;
     }
 
     row.totalSales = row.cashSales + row.cardSales + row.onlineSales;
     row.expectedCash = row.openingFloat + row.cashSales;
   }
 
+  for (const row of byKey.values()) {
+    if (typeof row.actualCountedCash === 'number') {
+      const v = row.actualCountedCash - row.expectedCash;
+      row.cashVariance = v;
+      row.varianceType = v === 0 ? 'balanced' : v > 0 ? 'overage' : 'shortage';
+    }
+  }
+
   const rows = Array.from(byKey.values()).sort((a, b) => b.totalSales - a.totalSales || b.openingFloat - a.openingFloat);
+  const countedRows = rows.filter((r) => typeof r.actualCountedCash === 'number');
   return {
     rows,
     totalOpeningFloat: rows.reduce((s, r) => s + r.openingFloat, 0),
@@ -456,6 +513,10 @@ export function computeCashierWiseShiftReport(
     totalSales: rows.reduce((s, r) => s + r.totalSales, 0),
     totalOrders: rows.reduce((s, r) => s + r.ordersCount, 0),
     totalDiscounts: rows.reduce((s, r) => s + r.discounts, 0),
+    totalCountedCash: countedRows.reduce((s, r) => s + Number(r.actualCountedCash || 0), 0),
+    hasAnyClosedDrawerCount: countedRows.length > 0,
+    openDrawersCount: rows.filter((r) => r.drawerStatus === 'open').length,
+    closedDrawersCount: rows.filter((r) => r.drawerStatus === 'closed').length,
   };
 }
 
@@ -826,16 +887,31 @@ export function buildFullShiftReportPrintHtml(report: FullShiftDetailedReport): 
 
   const cashierRows = cashierReport.rows
     .map(
-      (r) => `<tr>
-        <td><b>${escapeHtml(r.cashierName)}</b></td>
+      (r) => {
+        const countedCell = typeof r.actualCountedCash === 'number' ? fmtRs(r.actualCountedCash) : '-';
+        const varCell =
+          typeof r.cashVariance === 'number'
+            ? r.cashVariance === 0
+              ? '<span style="color:#047857;font-weight:800;">OK (0)</span>'
+              : r.cashVariance < 0
+                ? `<span style="color:#DC2626;font-weight:800;">-${fmtRs(Math.abs(r.cashVariance))}</span>`
+                : `<span style="color:#1D4ED8;font-weight:800;">+${fmtRs(r.cashVariance)}</span>`
+            : '-';
+        const statusCell = r.drawerStatus === 'closed'
+          ? `CLOSED${r.closedAt ? ` (${escapeHtml(fmtTime(r.closedAt))})` : ''}`
+          : 'OPEN';
+        return `<tr>
+        <td><b>${escapeHtml(r.cashierName)}</b><div style="font-size:9px;color:#64748B;">${statusCell}</div></td>
         <td>${escapeHtml(r.assignedFloors.length > 0 ? r.assignedFloors.join(', ') : 'All Floors')}</td>
         <td class="num">${fmtRs(r.openingFloat)}</td>
         <td class="num">${r.ordersCount}</td>
         <td class="num">${fmtRs(r.cashSales)}</td>
         <td class="num">${fmtRs(r.cardSales + r.onlineSales)}</td>
-        <td class="num"><b>${fmtRs(r.totalSales)}</b></td>
         <td class="num"><b>${fmtRs(r.expectedCash)}</b></td>
-      </tr>`
+        <td class="num"><b>${countedCell}</b></td>
+        <td class="num">${varCell}</td>
+      </tr>`;
+      }
     )
     .join('');
 
@@ -952,8 +1028,8 @@ export function buildFullShiftReportPrintHtml(report: FullShiftDetailedReport): 
       <div class="kpi"><div class="kpi-lbl">Counted / Variance</div><div class="kpi-val">${report.countedCash !== undefined ? `${fmtRs(report.countedCash)} (${(report.variance || 0) >= 0 ? '+' : ''}${fmtRs(report.variance || 0)})` : 'Live Shift'}</div></div>
     </div>
 
-    <h2>1. Cashier-Wise Breakdown (${cashierReport.rows.length})</h2>
-    <table><thead><tr><th>Cashier</th><th>Assigned Floor</th><th class="num">Opening Float</th><th class="num">Orders</th><th class="num">Cash Sales</th><th class="num">Card / Online</th><th class="num">Total Sales</th><th class="num">Expected Cash</th></tr></thead><tbody>${cashierRows || '<tr><td colspan="8">No cashier records</td></tr>'}</tbody></table>
+    <h2>1. Cashier-Wise Opening, Sales &amp; Closing Breakdown (${cashierReport.rows.length})</h2>
+    <table><thead><tr><th>Cashier / Status</th><th>Assigned Floor</th><th class="num">Opening</th><th class="num">Bills</th><th class="num">Cash Sales</th><th class="num">Card / Online</th><th class="num">Expected Cash</th><th class="num">Counted Cash</th><th class="num">Variance</th></tr></thead><tbody>${cashierRows || '<tr><td colspan="9">No cashier records</td></tr>'}</tbody></table>
 
     <h2>2. Floor & Channel Sales Summary</h2>
     <table><thead><tr><th>Floor / Channel</th><th class="num">Invoices</th><th class="num">Revenue</th></tr></thead><tbody>${floorRows || '<tr><td colspan="3">No sales</td></tr>'}</tbody></table>
