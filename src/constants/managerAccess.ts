@@ -31,6 +31,7 @@ export const MANAGER_ROUTE_RULES: Record<string, ManagerRouteRule> = {
   '/manager/reports': { requires: ['canAccessReports', 'canViewRevenue'], moduleName: 'Financial Reports', urduModuleName: 'مالیاتی رپورٹس' },
   '/manager/damages': { requires: ['canAccessDamages'], moduleName: 'Damage Control', urduModuleName: 'ڈیمیج کنٹرول' },
   '/manager/assets': { requires: ['canAccessAssets'], moduleName: 'Assets & Capex', urduModuleName: 'اثاثہ جات' },
+  '/manager/playland': { requires: ['canAccessPlayland'], moduleName: 'Playland & Massage Counter', urduModuleName: 'پلے لینڈ اور مساج کاؤنٹر' },
   '/manager/kitchen-handover': { requires: ['canAccessKitchenHandover'], moduleName: 'Kitchen Handover', urduModuleName: 'کچن ہینڈ اوور' },
   '/manager/kitchen-returns': { requires: ['canAccessKitchenHandover'], moduleName: 'Kitchen Returns', urduModuleName: 'کچن ریٹرنز' },
   '/manager/recipes': { requires: ['canAccessRecipes'], moduleName: 'Recipe BOM', urduModuleName: 'ریسپی' },

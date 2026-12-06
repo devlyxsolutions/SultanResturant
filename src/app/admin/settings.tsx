@@ -116,6 +116,7 @@ const MODULE_PERMS: PermItemMeta[] = [
   { key: 'canAccessExpenses', label: 'Live Expenses', desc: 'Petty cash & daily expense entry', icon: 'wallet-outline' },
   { key: 'canAccessDamages', label: 'Damage Control', desc: 'Breakage, spoilage & waste logs', icon: 'shield-outline' },
   { key: 'canAccessAssets', label: 'Assets & Capex', desc: 'Equipment & fixed asset register', icon: 'diamond-outline' },
+  { key: 'canAccessPlayland', label: 'Playland & Massage Counter', desc: 'Play Area & Massage Chairs separate ticketing & bills', icon: 'happy-outline' },
   { key: 'canAccessStaff', label: 'Staff & Roles', desc: 'Employee accounts & role settings', icon: 'people-outline' },
 ];
 
@@ -449,6 +450,7 @@ const EMPTY_PERMISSIONS: RolePermissions = {
   canAccessFloorPlan: false,
   canAccessDamages: false,
   canAccessAssets: false,
+  canAccessPlayland: false,
   canApplyCustomDiscount: false,
   canVoidInvoice: false,
   canProcessReturns: false,

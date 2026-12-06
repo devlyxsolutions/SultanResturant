@@ -58,11 +58,13 @@ const BRAND = {
 
 interface PlaylandCounterViewProps {
   embeddedInAdmin?: boolean;
+  portalMode?: 'admin' | 'manager' | 'standalone';
   onJumpToPendingTab?: () => void;
 }
 
 export default function PlaylandCounterView({
   embeddedInAdmin = false,
+  portalMode = 'standalone',
   onJumpToPendingTab,
 }: PlaylandCounterViewProps) {
   const router = useRouter();
@@ -71,7 +73,8 @@ export default function PlaylandCounterView({
   const isWideChairs = width >= (embeddedInAdmin ? 1160 : 960);
 
   const user = useAuthStore((s) => s.user);
-  const canReturnToAdminHub = !embeddedInAdmin && (user?.role === 'admin' || user?.role === 'manager');
+  const canReturnToAdminHub = !embeddedInAdmin && user?.role === 'admin' && portalMode !== 'manager';
+  const canReturnToManagerPos = !embeddedInAdmin && (portalMode === 'manager' || user?.role === 'manager');
   const systemSettings = useSettingsStore((s) => s.settings);
 
   // Read-only lookups from restaurantStore (ZERO mutation to restaurant POS/KOTs/Tables!)
@@ -1163,7 +1166,7 @@ export default function PlaylandCounterView({
       {!embeddedInAdmin && (
         <View style={styles.standaloneBar}>
           <View style={styles.standaloneLeft}>
-            {canReturnToAdminHub && (
+            {canReturnToAdminHub ? (
               <TouchableOpacity
                 style={styles.backHubBtn}
                 onPress={() => router.push('/admin/playland')}
@@ -1172,7 +1175,16 @@ export default function PlaylandCounterView({
                 <Ionicons name="arrow-back" size={14} color={BRAND.burgundy} />
                 <Text style={styles.backHubBtnText}>Admin Hub</Text>
               </TouchableOpacity>
-            )}
+            ) : canReturnToManagerPos ? (
+              <TouchableOpacity
+                style={styles.backHubBtn}
+                onPress={() => router.push('/manager/pos')}
+                activeOpacity={0.8}
+              >
+                <Ionicons name="calculator-outline" size={14} color={BRAND.burgundy} />
+                <Text style={styles.backHubBtnText}>POS Terminal</Text>
+              </TouchableOpacity>
+            ) : null}
             <View>
               <Text style={styles.standaloneTitle}>Play Area &amp; Massage Counter</Text>
               <Text style={styles.standaloneSub}>1 Play Area • 2 Massage Chairs • Separate &amp; Dine-In Bills</Text>

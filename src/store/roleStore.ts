@@ -54,6 +54,7 @@ export interface RolePermissions {
   canAccessFloorPlan: boolean; // Floor Plan & Floor Command (table layout)
   canAccessDamages: boolean; // Damage Control log
   canAccessAssets: boolean; // Assets & Capex register
+  canAccessPlayland: boolean; // Play Area & Massage Chairs ticketing counter
 
   // 3. Operational & Transactional Authority
   canApplyCustomDiscount: boolean; // Punch manual discounts in POS
@@ -325,6 +326,7 @@ export const ADMIN_PERMISSIONS: RolePermissions = {
   canAccessFloorPlan: true,
   canAccessDamages: true,
   canAccessAssets: true,
+  canAccessPlayland: true,
   canApplyCustomDiscount: true,
   canVoidInvoice: true,
   canProcessReturns: true,
@@ -384,6 +386,7 @@ export const DEFAULT_ROLES: CustomRole[] = [
       canAccessFloorPlan: true,
       canAccessDamages: true,
       canAccessAssets: true,
+      canAccessPlayland: false,
       canApplyCustomDiscount: true,
       canVoidInvoice: true,
       canProcessReturns: true,
@@ -461,6 +464,7 @@ export const DEFAULT_ROLES: CustomRole[] = [
       canAccessFloorPlan: true,
       canAccessDamages: false,
       canAccessAssets: false,
+      canAccessPlayland: false,
       canApplyCustomDiscount: false,
       canVoidInvoice: false,
       canProcessReturns: false,
@@ -514,6 +518,7 @@ export const DEFAULT_ROLES: CustomRole[] = [
       canAccessFloorPlan: true,
       canAccessDamages: false,
       canAccessAssets: false,
+      canAccessPlayland: false,
       canApplyCustomDiscount: true,
       canVoidInvoice: false,
       canProcessReturns: false,
@@ -565,6 +570,7 @@ export const DEFAULT_ROLES: CustomRole[] = [
       canAccessFloorPlan: false,
       canAccessDamages: false,
       canAccessAssets: false,
+      canAccessPlayland: false,
       canApplyCustomDiscount: false,
       canVoidInvoice: false,
       canProcessReturns: false,
@@ -612,6 +618,7 @@ export const DEFAULT_ROLES: CustomRole[] = [
       canAccessFloorPlan: false,
       canAccessDamages: false,
       canAccessAssets: false,
+      canAccessPlayland: false,
       canApplyCustomDiscount: false,
       canVoidInvoice: false,
       canProcessReturns: false,
@@ -659,6 +666,7 @@ export const DEFAULT_ROLES: CustomRole[] = [
       canAccessFloorPlan: false,
       canAccessDamages: false,
       canAccessAssets: false,
+      canAccessPlayland: false,
       canApplyCustomDiscount: false,
       canVoidInvoice: false,
       canProcessReturns: false,
@@ -706,6 +714,7 @@ export const DEFAULT_ROLES: CustomRole[] = [
       canAccessFloorPlan: false,
       canAccessDamages: false,
       canAccessAssets: false,
+      canAccessPlayland: true,
       canApplyCustomDiscount: false,
       canVoidInvoice: false,
       canProcessReturns: false,
@@ -781,6 +790,7 @@ export function normalizeRole(r: CustomRole): CustomRole {
         canAccessFloorPlan: false,
         canAccessDamages: false,
         canAccessAssets: false,
+        canAccessPlayland: false,
         canApplyCustomDiscount: false,
         canVoidInvoice: false,
         canProcessReturns: false,
@@ -1231,6 +1241,7 @@ export function useRolePermissions(targetRoleOverride?: string) {
         canAccessFloorPlan: false,
         canAccessDamages: false,
         canAccessAssets: false,
+        canAccessPlayland: false,
         canApplyCustomDiscount: false,
         canVoidInvoice: false,
         canProcessReturns: false,
@@ -1316,6 +1327,7 @@ export function useRolePermissions(targetRoleOverride?: string) {
     canAccessFloorPlan: can('canAccessFloorPlan'),
     canAccessDamages: can('canAccessDamages'),
     canAccessAssets: can('canAccessAssets'),
+    canAccessPlayland: can('canAccessPlayland'),
     canApplyCustomDiscount: can('canApplyCustomDiscount'),
     canVoidInvoice: can('canVoidInvoice'),
     canProcessReturns: can('canProcessReturns'),

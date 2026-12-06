@@ -154,6 +154,7 @@ export default function StaffManagementScreen({
   const [formPin, setFormPin] = useState('');
   const [formMaxDevices, setFormMaxDevices] = useState<number>(0); // 0 = follow Global Settings default
   const [formAssignedZones, setFormAssignedZones] = useState<string[]>(['Ground Floor']);
+  const [formAllowPlayland, setFormAllowPlayland] = useState<boolean>(false);
   const [formCnic, setFormCnic] = useState('');
   const [formDesignation, setFormDesignation] = useState('');
   const [formJoinedDate, setFormJoinedDate] = useState('');
@@ -283,6 +284,7 @@ export default function StaffManagementScreen({
     setFormPin(Math.floor(1000 + Math.random() * 9000).toString());
     setFormMaxDevices(0);
     setFormAssignedZones(['Ground Floor']);
+    setFormAllowPlayland(false);
     setFormCnic('');
     setFormDesignation('');
     setFormJoinedDate(new Date().toISOString().split('T')[0]);
@@ -330,6 +332,12 @@ export default function StaffManagementScreen({
           ? [member.assignedZone]
           : ['All Floors'];
     setFormAssignedZones(initialZones);
+    const matchedBaseRolePerms = matchedR?.permissions;
+    const effectivePlayland =
+      member.permissionOverrides?.canAccessPlayland !== undefined
+        ? Boolean(member.permissionOverrides.canAccessPlayland)
+        : Boolean(matchedBaseRolePerms?.canAccessPlayland);
+    setFormAllowPlayland(effectivePlayland);
     setFormCnic(member.cnic || '');
     setFormDesignation(member.designation || '');
     setFormJoinedDate(member.joinedDate || '');
@@ -424,6 +432,19 @@ export default function StaffManagementScreen({
       formRole === 'Cashier' ||
       formRole === 'Manager';
 
+    const selectedRoleObj =
+      roles.find((r) => r.id === formCustomRoleId) ||
+      roles.find((r) => r.name.toLowerCase() === formRole.toLowerCase());
+    const roleDefaultPlayland = Boolean(selectedRoleObj?.permissions?.canAccessPlayland);
+    const nextOverrides: Partial<NonNullable<StaffMember['permissionOverrides']>> = {
+      ...(editingStaff?.permissionOverrides || {}),
+    };
+    if (formAllowPlayland === roleDefaultPlayland) {
+      delete nextOverrides.canAccessPlayland;
+    } else {
+      nextOverrides.canAccessPlayland = formAllowPlayland;
+    }
+
     const staffPayload = {
       hasSystemAccess: formHasSystemAccess,
       username: formHasSystemAccess ? (cleanUsername || undefined) : undefined,
@@ -436,6 +457,7 @@ export default function StaffManagementScreen({
       pin: formHasSystemAccess ? formPin.trim() : '',
       assignedZone: isFloorRole ? primaryZone : undefined,
       assignedZones: isFloorRole ? formAssignedZones : undefined,
+      permissionOverrides: Object.keys(nextOverrides).length > 0 ? nextOverrides : undefined,
       cnic: formCnic.trim() || undefined,
       designation: formDesignation.trim() || undefined,
       joinedDate: formJoinedDate.trim() || new Date().toISOString().split('T')[0],
@@ -804,6 +826,11 @@ export default function StaffManagementScreen({
                             {formatRoleName(member.role)}
                           </Text>
                         </View>
+                        {member.permissionOverrides?.canAccessPlayland === true && (
+                          <View style={{ alignSelf: 'flex-start', marginTop: 3, backgroundColor: '#FFFBEB', borderWidth: 1, borderColor: '#F59E0B', paddingHorizontal: 6, paddingVertical: 1.5, borderRadius: 6 }}>
+                            <Text style={{ fontSize: 9.5, fontWeight: '800', color: '#92400E' }}>+Playland</Text>
+                          </View>
+                        )}
                       </View>
 
                       <View style={styles.mobileCardDetails}>
@@ -823,11 +850,18 @@ export default function StaffManagementScreen({
                         </View>
                         <View style={styles.detailRow}>
                           <Text style={styles.detailLabel}>Assigned Floor:</Text>
-                          <Text style={styles.detailValue}>
-                            {member.assignedZones && member.assignedZones.length > 0
-                              ? member.assignedZones.join(', ')
-                              : member.assignedZone || 'All Floors'}
-                          </Text>
+                          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap', justifyContent: 'flex-end', flex: 1 }}>
+                            <Text style={styles.detailValue}>
+                              {member.assignedZones && member.assignedZones.length > 0
+                                ? member.assignedZones.join(', ')
+                                : member.assignedZone || 'All Floors'}
+                            </Text>
+                            {member.permissionOverrides?.canAccessPlayland === true && (
+                              <View style={{ backgroundColor: '#FDF2F4', borderWidth: 1, borderColor: '#F59E0B', paddingHorizontal: 6, paddingVertical: 2, borderRadius: 6 }}>
+                                <Text style={{ fontSize: 10, fontWeight: '800', color: '#92400E' }}>+Playland</Text>
+                              </View>
+                            )}
+                          </View>
                         </View>
                         <View style={styles.detailRow}>
                           <Text style={styles.detailLabel}>Shift:</Text>
@@ -952,6 +986,11 @@ export default function StaffManagementScreen({
                             {formatRoleName(member.role)}
                           </Text>
                         </View>
+                        {member.permissionOverrides?.canAccessPlayland === true && (
+                          <View style={{ alignSelf: 'flex-start', marginTop: 3, backgroundColor: '#FFFBEB', borderWidth: 1, borderColor: '#F59E0B', paddingHorizontal: 6, paddingVertical: 1.5, borderRadius: 6 }}>
+                            <Text style={{ fontSize: 9.5, fontWeight: '800', color: '#92400E' }}>+Playland</Text>
+                          </View>
+                        )}
                       </View>
 
                       <View style={[styles.tableCell, { flex: 1.8 }]}>
@@ -1490,6 +1529,9 @@ export default function StaffManagementScreen({
                         onPress={() => {
                           setFormRole(r.name);
                           setFormCustomRoleId(r.id);
+                          if (!editingStaff) {
+                            setFormAllowPlayland(Boolean(r.permissions?.canAccessPlayland));
+                          }
                         }}
                       >
                         <Text style={[styles.formPillText, isSelected && styles.formPillTextActive]}>
@@ -1537,6 +1579,48 @@ export default function StaffManagementScreen({
                         </TouchableOpacity>
                       );
                     })}
+                  </View>
+                </View>
+              )}
+
+              {/* Extra Playland & Massage Counter Access Toggle (Per Cashier / Manager) */}
+              {formHasSystemAccess &&
+                Boolean(
+                  formRole === 'Cashier' ||
+                  formRole === 'Manager' ||
+                  formRole === 'Floor Manager' ||
+                  formCustomRoleId === 'role-cashier' ||
+                  formCustomRoleId === 'role-manager'
+                ) && (
+                <View style={[styles.formGroup, { backgroundColor: '#FFFBEB', borderWidth: 1, borderColor: '#FCD34D', borderRadius: 12, padding: 12 }]}>
+                  <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+                    <View style={{ flex: 1 }}>
+                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                        <Ionicons name="happy-outline" size={16} color="#B45309" />
+                        <Text style={{ fontSize: 13, fontWeight: '900', color: '#92400E' }}>
+                          Play Area &amp; Massage Chair Access
+                        </Text>
+                      </View>
+                      <Text style={{ fontSize: 11, color: '#78350F', marginTop: 3 }}>
+                        Is cashier / manager ko apnay POS ke saath Playland &amp; Massage ticketing counter chalane ki ijazat dein (separate bill ledger).
+                      </Text>
+                    </View>
+                    <TouchableOpacity
+                      onPress={() => setFormAllowPlayland((v) => !v)}
+                      activeOpacity={0.85}
+                      style={{
+                        paddingHorizontal: 14,
+                        paddingVertical: 8,
+                        borderRadius: 20,
+                        backgroundColor: formAllowPlayland ? '#059669' : '#E2E8F0',
+                        borderWidth: 1,
+                        borderColor: formAllowPlayland ? '#047857' : '#CBD5E1',
+                      }}
+                    >
+                      <Text style={{ fontSize: 12, fontWeight: '900', color: formAllowPlayland ? '#FFFFFF' : '#475569' }}>
+                        {formAllowPlayland ? 'ALLOWED ✓' : 'OFF'}
+                      </Text>
+                    </TouchableOpacity>
                   </View>
                 </View>
               )}

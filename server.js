@@ -3479,6 +3479,7 @@ function getServerRoleDefaultPermissions(role) {
       canAccessPOS: true, canAccessInvoices: true, canAccessReports: true, canAccessInventory: true,
       canAccessKitchenHandover: true, canAccessRecipes: true, canAccessDiscounts: true, canAccessStaff: true,
       canAccessExpenses: true, canAccessFloorPlan: true, canAccessDamages: true, canAccessAssets: true,
+      canAccessPlayland: true,
       canApplyCustomDiscount: true, canVoidInvoice: true, canProcessReturns: true, canStartCloseShift: true,
       canModifyMenuPrices: true,
       ...SERVER_FULL_POS_PERMS,
@@ -3487,6 +3488,7 @@ function getServerRoleDefaultPermissions(role) {
   }
   if (id === 'role-manager') {
     return {
+      canAccessPlayland: false,
       ...SERVER_FULL_POS_PERMS,
       ...SERVER_EMPTY_CRUD_PERMS,
       canAddRecords: true, canEditRecords: true, canDeleteRecords: true,
@@ -3514,6 +3516,7 @@ function getServerRoleDefaultPermissions(role) {
   }
   if (id === 'role-cashier' || String(role?.name || '').toLowerCase() === 'cashier') {
     return {
+      canAccessPlayland: false,
       ...SERVER_FULL_POS_PERMS,
       posCanDismissTicket: false,
       ...SERVER_EMPTY_CRUD_PERMS,
@@ -3521,14 +3524,23 @@ function getServerRoleDefaultPermissions(role) {
       canAddCustomers: true, canEditCustomers: true,
     };
   }
+  if (id === 'role-playland' || base === 'playland') {
+    return {
+      canAccessPlayland: true,
+      ...SERVER_EMPTY_POS_PERMS,
+      ...SERVER_EMPTY_CRUD_PERMS,
+    };
+  }
   if (id === 'role-waiter' || base === 'waiter') {
     return {
+      canAccessPlayland: false,
       ...SERVER_EMPTY_POS_PERMS,
       posCanDineIn: true, posCanSendKot: true,
       ...SERVER_EMPTY_CRUD_PERMS,
     };
   }
   return {
+    canAccessPlayland: false,
     ...SERVER_EMPTY_POS_PERMS,
     ...SERVER_EMPTY_CRUD_PERMS,
   };
@@ -5485,7 +5497,7 @@ function readRequestBody(req) {
 // =========================================================================
 // READ-ONLY SERVER HEALTH TELEMETRY (Zero state mutation, ~0.1ms snapshot)
 // =========================================================================
-const SERVER_WEB_VERSION = 103;
+const SERVER_WEB_VERSION = 104;
 const MAX_HEALTH_HISTORY = 180; // 6 minutes @ 2s intervals (~15 KB RAM)
 const serverHealthMetrics = {
   startedAt: Date.now(),

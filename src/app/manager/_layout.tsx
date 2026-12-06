@@ -20,6 +20,7 @@ import SyncStatusBadge from '../../components/SyncStatusBadge';
 import { getManagerRouteRule, isManagerRouteAllowed } from '../../constants/managerAccess';
 import { useRoleGuard } from '../../hooks/useRoleGuard';
 import { useRolePermissions } from '../../store/roleStore';
+import { useSettingsStore } from '../../store/settingsStore';
 import { useSidebarStore } from '../../store/sidebarStore';
 
 const MANAGER_MENU_ITEMS: NavItem[] = [
@@ -27,6 +28,7 @@ const MANAGER_MENU_ITEMS: NavItem[] = [
   { label: 'Customer Digital Menu', route: '/menu', icon: 'qr-code-outline', badge: 'QR Menu' },
   { label: 'App Orders Command', route: '/manager/app-orders', icon: 'phone-portrait-outline', badge: 'Live App' },
   { label: 'POS Terminal', route: '/manager/pos', icon: 'calculator-outline', badge: 'POS' },
+  { label: 'Playland & Massage', route: '/manager/playland', icon: 'happy-outline', badge: 'Tickets' },
   { label: 'Floor Plan', route: '/manager/floor-plan', icon: 'business-outline' },
   { label: 'Live Shift & Cash', route: '/manager/shift', icon: 'time-outline' },
   { label: 'Start New Day • نیا دن', route: '/manager/shift?action=newday', icon: 'sunny-outline', badge: 'Reset' },
@@ -58,6 +60,7 @@ export default function ManagerLayout() {
   const pathname = usePathname();
 
   const isMobile = width < 768;
+  const enablePlaylandModule = useSettingsStore((s) => s.settings.enablePlayland !== false);
   const isTablet = width >= 768 && width < 1024;
   const [isDrawerOpen, setIsDrawerOpen] = useState(false);
   const { isCollapsed, setIsCollapsed, toggleCollapsed } = useSidebarStore();
@@ -156,9 +159,11 @@ export default function ManagerLayout() {
 
   // If user is Admin, they see all menu items. If actual manager, filter based on their allowed permissions.
   const filteredMenuItems = useMemo(() => {
-    if (!isActualManager) return MANAGER_MENU_ITEMS;
-    return MANAGER_MENU_ITEMS.filter((item) => isManagerRouteAllowed(item.route, can));
-  }, [isActualManager, can]);
+    const baseList = !isActualManager
+      ? MANAGER_MENU_ITEMS
+      : MANAGER_MENU_ITEMS.filter((item) => isManagerRouteAllowed(item.route, can));
+    return baseList.filter((item) => item.route !== '/manager/playland' || enablePlaylandModule);
+  }, [isActualManager, can, enablePlaylandModule]);
 
   // Route guard: Only actual Manager is blocked from screens the Admin has not allowed. Admin has full access.
   const blockedRule = isActualManager && !isManagerRouteAllowed(pathname, can)

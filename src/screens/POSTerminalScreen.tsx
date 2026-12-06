@@ -4427,6 +4427,23 @@ export default function POSTerminalScreen({
             {!isMobile && !isTablet && <Text style={styles.topActionText}>Recents</Text>}
           </TouchableOpacity>
 
+          {/* Cashier / Admin Playland Quick Switch (Only visible when Playland module & permission granted!) */}
+          {systemSettings.enablePlayland !== false && !isOrderTakerRole && (role === 'admin' || can('canAccessPlayland')) && (
+            <TouchableOpacity
+              style={[
+                styles.topActionBtn,
+                {
+                  backgroundColor: 'rgba(236, 72, 153, 0.22)',
+                  borderColor: 'rgba(244, 114, 182, 0.55)',
+                },
+              ]}
+              onPress={() => router.push((role === 'admin' ? '/admin/playland' : '/manager/playland') as any)}
+            >
+              <Ionicons name="happy-outline" size={15} color="#FBCFE8" />
+              {!isMobile && !isTablet && <Text style={[styles.topActionText, { color: '#FDF2F8' }]}>Playland</Text>}
+            </TouchableOpacity>
+          )}
+
           {/* Customer Display (Desktop/Tablet) */}
           {!isMobile && (
             <TouchableOpacity style={styles.topActionBtn} onPress={handleOpenCustomerDisplay}>

@@ -14,6 +14,7 @@ import { useRestaurantStore } from '../../store/restaurantStore';
 import { useShiftStore } from '../../store/shiftStore';
 import { useAuthStore } from '../../store/authStore';
 import { useRoleStore, useRolePermissions } from '../../store/roleStore';
+import { useSettingsStore } from '../../store/settingsStore';
 import { computeCashierWiseShiftReport, doesInvoiceBelongToShift, getEffectiveBusinessDayStart } from '../../utils/shiftReportHelpers';
 import { broadcastImmediately } from '../../services/syncService';
 import SultanLogo from '../../components/SultanLogo';
@@ -55,6 +56,7 @@ export default function ManagerDashboard() {
 
   // Evaluate role permissions based on logged-in user or manager preview
   const { can, canViewRevenue } = useRolePermissions();
+  const enablePlaylandModule = useSettingsStore(state => state.settings.enablePlayland !== false);
   
   const invoices = useRestaurantStore(state => state.invoices);
   const tickets = useRestaurantStore(state => state.tickets);
@@ -416,6 +418,16 @@ export default function ManagerDashboard() {
                 <Text style={styles.actionPosBtnText}>POS</Text>
               </TouchableOpacity>
             )}
+            {enablePlaylandModule && can('canAccessPlayland') && (
+              <TouchableOpacity
+                style={[styles.actionPosBtn, { backgroundColor: '#FDF2F4', borderWidth: 1, borderColor: '#F59E0B' }]}
+                onPress={() => router.push('/manager/playland' as any)}
+                activeOpacity={0.8}
+              >
+                <Ionicons name="happy-outline" size={16} color="#92400E" />
+                <Text style={[styles.actionPosBtnText, { color: '#92400E' }]}>Playland</Text>
+              </TouchableOpacity>
+            )}
           </ScrollView>
         ) : (
           <View style={styles.headerRight}>
@@ -444,6 +456,16 @@ export default function ManagerDashboard() {
               >
                 <Ionicons name="calculator" size={16} color="#24050A" />
                 <Text style={styles.actionPosBtnText}>Launch POS</Text>
+              </TouchableOpacity>
+            )}
+            {enablePlaylandModule && can('canAccessPlayland') && (
+              <TouchableOpacity
+                style={[styles.actionPosBtn, { backgroundColor: '#FDF2F4', borderWidth: 1, borderColor: '#F59E0B' }]}
+                onPress={() => router.push('/manager/playland' as any)}
+                activeOpacity={0.8}
+              >
+                <Ionicons name="happy-outline" size={16} color="#92400E" />
+                <Text style={[styles.actionPosBtnText, { color: '#92400E' }]}>Playland Counter</Text>
               </TouchableOpacity>
             )}
           </View>
