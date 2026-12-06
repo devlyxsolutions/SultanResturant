@@ -123,8 +123,8 @@ export default function AdminDashboard() {
     return invoices.filter(inv => {
       if (!inv || inv.status === 'voided' || inv.isUnpaidBill || inv.status === 'unpaid') return false;
       const t = inv.timeSettled || inv.timePlaced;
-      if (filterScope === 'active' && activeShift) {
-        return doesInvoiceBelongToShift(inv, activeShift);
+      if (filterScope === 'active') {
+        return activeShift ? doesInvoiceBelongToShift(inv, activeShift) : false;
       }
       if (filterScope === 'today') {
         return activeShift ? doesInvoiceBelongToShift(inv, activeShift) : t >= effectiveTodayStart;
@@ -134,8 +134,10 @@ export default function AdminDashboard() {
   }, [invoices, filterScope, activeShift, effectiveTodayStart]);
 
   const scopeTitle = useMemo(() => {
-    if (filterScope === 'active' && activeShift) {
-      return `Active Shift #${activeShift.id.slice(-2)} (${activeShift.cashierName})`;
+    if (filterScope === 'active') {
+      return activeShift
+        ? `Active Shift #${activeShift.id.slice(-2)} (${activeShift.cashierName})`
+        : 'No Active Shift Open';
     }
     if (filterScope === 'today') {
       return "Today's Full Day (All Shifts)";

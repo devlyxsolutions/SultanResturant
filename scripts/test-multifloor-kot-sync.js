@@ -2639,7 +2639,7 @@ async function runTests() {
     assert.strictEqual(h47Res.status, 200, '/api/server/health returns 200');
     const h47 = await h47Res.json();
     assert.ok(['HEALTHY', 'WARNING', 'CRITICAL'].includes(h47.status), 'Health status is valid enum');
-    assert.strictEqual(h47.server?.webVersion, 93, 'Health reports live webVersion 93');
+    assert.strictEqual(h47.server?.webVersion, 94, 'Health reports live webVersion 94');
     assert.strictEqual(typeof h47.performance?.cpuPercent, 'number', 'Health reports numeric cpuPercent');
     assert.strictEqual(typeof h47.performance?.ramRssMb, 'number', 'Health reports numeric ramRssMb');
     assert.strictEqual(typeof h47.performance?.broadcastsPerMin, 'number', 'Health reports broadcastsPerMin');
@@ -3209,6 +3209,8 @@ async function runTests() {
     assert.ok(posScrSrc56.includes('getKotSentQtyForItem') && posScrSrc56.includes('hasAnySentKotOrPrintedBill') && posScrSrc56.includes('if (isCancellingSentKotItem)') && posScrSrc56.includes('Authorize KOT Item Cancellation') && posScrSrc56.includes('Authorize KOT Item Removal') && posScrSrc56.includes('Authorize Clear Sent Order') && posScrSrc56.includes('Authorize KOT Cancellation') && posScrSrc56.includes('Authorize Takeaway Cancellation') && posScrSrc56.includes('Authorize Table Release / Cancel'), 'POSTerminalScreen allows free pre-KOT draft +/- edits and strictly gates ALL post-KOT item, order, takeaway & table cancellations');
     assert.ok(invScrSrc59.includes('verifyCancellationPassword(voidPinInput') && invScrSrc59.includes('Authorize Invoice Item Cancellation / Reduction'), 'InvoicesScreen gates both Invoice Voids and Invoice Item Reduction edits');
     assert.ok(retScrSrc59.includes('Authorize Sales Return / Refund'), 'SalesReturnsScreen gates Sales Returns / Refunds');
+    const dashSrc59 = fs.readFileSync(path.join(__dirname, '..', 'src', 'app', 'admin', 'dashboard.tsx'), 'utf8');
+    assert.ok(dashSrc59.includes("if (filterScope === 'active') {") && dashSrc59.includes("return activeShift ? doesInvoiceBelongToShift(inv, activeShift) : false;"), 'Admin Dashboard Active Shift scope returns Rs. 0 (never lifetime total) when no shift is open');
     assert.ok(tblScrSrc59.includes('Authorize Clear & Release Table') && flrScrSrc59.includes('Authorize Clear Billed Table'), 'Table Blueprint & Floor Manager gate unbilled table release');
 
     console.log('ALL 59 MULTI-FLOOR SYNC, DUAL-CASHIER SIMULTANEOUS KOT, SESSION PERSISTENCE, ANTI-LOOP, PAID-GUARD, ANTI-GHOST, SINGLE-PRINT, MENU-MERGE, DUPLICATE-REPRINT, MULTI-CASHIER-SHIFT, INVOICE-EDIT, OUTBOX-HEAL, ANTI-PINGPONG, FOREIGN-MENU-BLOCK, STRICT-SHIFT-PENDING-BILL, ANTI-BROADCAST-STORM, STALE-BILLED-GUARD, KDS-NOTIF-TOGGLE, PRINT-NOTES, SERVER-HEALTH, ADDON-DELTA-KOT, NO-UNPAID-ON-KOT, CASHIER-PRINTED-ACK, FIREBASE-INVOICE-SORT, STALE-CLOUD-HEAL, ORDER-INVARIANT-FINGERPRINT, CROSS-DAY-KOT-COLLISION, MIDNIGHT-SHIFT-CONTINUITY, ROLE-CASHIER-ISOLATION, UNIQUE-ID & MASTER-CANCELLATION-PASSWORD TESTS PASSED!');

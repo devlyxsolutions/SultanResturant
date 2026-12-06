@@ -324,14 +324,14 @@ export default function ReportsScreen() {
           };
         }
         return {
-          start: todayStart,
-          end: todayEnd,
+          start: now + 1,
+          end: now + 1,
           prevStart: todayStart - dayMs,
           prevEnd: todayStart,
-          prevLabel: 'vs yesterday',
-          daysCount: 1,
-          label: "Today's Financial Audit",
-          shortRange: formatDay(todayStart),
+          prevLabel: 'no open shift',
+          daysCount: 0,
+          label: 'No Active Shift Open',
+          shortRange: formatDay(effectiveBusinessTodayStart),
         };
       }
       case 'active_shift': {
@@ -351,14 +351,14 @@ export default function ReportsScreen() {
           };
         }
         return {
-          start: todayStart,
-          end: todayEnd,
+          start: now + 1,
+          end: now + 1,
           prevStart: todayStart - dayMs,
           prevEnd: todayStart,
-          prevLabel: 'vs yesterday',
-          daysCount: 1,
-          label: "Today's Financial Audit",
-          shortRange: formatDay(todayStart),
+          prevLabel: 'no open shift',
+          daysCount: 0,
+          label: 'No Active Shift Open',
+          shortRange: formatDay(effectiveBusinessTodayStart),
         };
       }
       case 'today':
@@ -426,7 +426,7 @@ export default function ReportsScreen() {
     const matched = (shifts || []).filter((sh) => {
       if (!sh) return false;
       if (timeFilter === 'shift' && selectedShiftId) return sh.id === selectedShiftId;
-      if (timeFilter === 'active_shift' && activeShift) return sh.id === activeShift.id;
+      if (timeFilter === 'active_shift') return activeShift ? sh.id === activeShift.id : false;
       const sStart = Number(sh.openedAt || 0);
       const sEnd = Number(sh.closedAt || nowTs);
       return sEnd >= start && sStart <= end;

@@ -4564,7 +4564,7 @@ function allocateServerUnifiedOrderSeq(opts = {}) {
   for (const tk of (Array.isArray(serverState.tickets) ? serverState.tickets : [])) {
     if (!tk) continue;
     const tkTs = Number(tk.timePlaced || 0);
-    if (tkTs >= dayStartAt) {
+    if (tkTs >= dayStartAt || !tk.isSettled) {
       const uSeq = Number(tk.unifiedOrderSeq || 0);
       if (uSeq > 0 && uSeq < 10000 && uSeq > maxTicketUnifiedSeq) {
         maxTicketUnifiedSeq = uSeq;
@@ -5341,7 +5341,7 @@ function readRequestBody(req) {
 // =========================================================================
 // READ-ONLY SERVER HEALTH TELEMETRY (Zero state mutation, ~0.1ms snapshot)
 // =========================================================================
-const SERVER_WEB_VERSION = 93;
+const SERVER_WEB_VERSION = 94;
 const MAX_HEALTH_HISTORY = 180; // 6 minutes @ 2s intervals (~15 KB RAM)
 const serverHealthMetrics = {
   startedAt: Date.now(),
