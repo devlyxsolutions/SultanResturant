@@ -23,6 +23,9 @@ export interface SystemSettings {
   deliveryFeeDefault: number;
   allowCustomDiscount: boolean;
   requirePinForVoid: boolean;
+  cancellationPasswordEnabled: boolean;
+  cancellationPassword: string;
+  cancellationPasswordUpdatedAt: number;
   autoPrintReceiptOnPay: boolean;
   autoSendKdsOnOrder: boolean;
   roundTotals: boolean;
@@ -141,6 +144,9 @@ export const DEFAULT_SYSTEM_SETTINGS: SystemSettings = {
   deliveryFeeDefault: 150,
   allowCustomDiscount: true,
   requirePinForVoid: false,
+  cancellationPasswordEnabled: false,
+  cancellationPassword: '',
+  cancellationPasswordUpdatedAt: 0,
   autoPrintReceiptOnPay: true,
   autoSendKdsOnOrder: true,
   roundTotals: true,
@@ -271,11 +277,21 @@ export const useSettingsStore = create<SettingsState>()(
           if (currentUpdated > 0 && incomingUpdated < currentUpdated) {
             return state;
           }
+          const curCancelTs = Number(state.settings.cancellationPasswordUpdatedAt || 0);
+          const incCancelTs = Number(incoming.cancellationPasswordUpdatedAt || 0);
+          const preserveLocalCancel = curCancelTs > 0 && incCancelTs < curCancelTs;
           return {
             settings: {
               ...DEFAULT_SYSTEM_SETTINGS,
               ...state.settings,
               ...incoming,
+              ...(preserveLocalCancel
+                ? {
+                    cancellationPasswordEnabled: state.settings.cancellationPasswordEnabled,
+                    cancellationPassword: state.settings.cancellationPassword,
+                    cancellationPasswordUpdatedAt: state.settings.cancellationPasswordUpdatedAt,
+                  }
+                : {}),
             },
           };
         });

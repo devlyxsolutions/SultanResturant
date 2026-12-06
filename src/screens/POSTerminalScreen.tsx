@@ -26,6 +26,8 @@ import RoyalDropdown from '../components/RoyalDropdown';
 import SeatingTypeIcon from '../components/SeatingTypeIcon';
 import SultanLogo from '../components/SultanLogo';
 import { TouchNumericKeypad } from '../components/TouchNumericKeypad';
+import { CancellationPasswordModal, useCancellationGate } from '../components/CancellationPasswordModal';
+import { isCancellationPasswordRequired } from '../utils/cancellationGuard';
 import {
   FLOOR_ORDER,
   getTableFloor,
@@ -456,6 +458,13 @@ export default function POSTerminalScreen({
     unsentCount: number;
     isAddOn: boolean;
   } | null>(null);
+  const {
+    promptConfig: cancelPromptConfig,
+    isPromptOpen: isCancelAuthOpen,
+    requestAuthorization: requestCancellationAuth,
+    closePrompt: closeCancelPrompt,
+    handleVerified: handleCancelAuthVerified,
+  } = useCancellationGate();
 
   const ITEM_NOTE_PRESETS = [
     'Less Spicy',
@@ -1094,18 +1103,38 @@ export default function POSTerminalScreen({
     if (!selectedTableId) return;
     if (!requirePosPerm('posCanReleaseTable', 'release occupied tables without billing')) return;
     const targetTable = tables.find((t) => t.id === selectedTableId);
-    const confirmMsg = `Release ${targetTable ? targetTable.name : 'this table'} and reset running bill?`;
+    const tblName = targetTable ? targetTable.name : 'this table';
+    const confirmMsg = `Release ${tblName} and reset running bill?`;
+    const executeRelease = () => {
+      clearTableTickets(selectedTableId);
+      settleBill(selectedTableId);
+      setCart([]);
+      setLoadedCart([]);
+      setOrderNotes('');
+      setSelectedTableId('');
+      setExtraChargeAmount('0');
+      setExtraChargeReason('');
+      setExtraChargeExpanded(false);
+      setActiveTakeawayPendingId(null);
+      setActiveDeliverySessionId(null);
+      setTakeawayCustomerName('');
+      setTakeawayNameError(false);
+      setSelectedServer('');
+    };
+    if (isCancellationPasswordRequired(systemSettings)) {
+      requestCancellationAuth(
+        {
+          title: 'Authorize Table Release / Cancel',
+          actionSummary: `${confirmMsg} (Running bill: Rs. ${Math.round(targetTable?.billTotal || total || 0).toLocaleString()})`,
+          confirmLabel: 'Verify & Release Table',
+        },
+        executeRelease
+      );
+      return;
+    }
     if (Platform.OS === 'web') {
       if (window.confirm(confirmMsg)) {
-        clearTableTickets(selectedTableId);
-        settleBill(selectedTableId);
-        setCart([]);
-        setLoadedCart([]);
-        setOrderNotes('');
-        setSelectedTableId('');
-        setExtraChargeAmount('0');
-        setExtraChargeReason('');
-        setExtraChargeExpanded(false);
+        executeRelease();
       }
     } else {
       Alert.alert('Release Table', confirmMsg, [
@@ -1113,17 +1142,7 @@ export default function POSTerminalScreen({
         {
           text: 'Release',
           style: 'destructive',
-          onPress: () => {
-            clearTableTickets(selectedTableId);
-            settleBill(selectedTableId);
-            setCart([]);
-            setLoadedCart([]);
-            setOrderNotes('');
-            setSelectedTableId('');
-            setExtraChargeAmount('0');
-            setExtraChargeReason('');
-            setExtraChargeExpanded(false);
-          },
+          onPress: executeRelease,
         },
       ]);
     }
@@ -1336,10 +1355,24 @@ export default function POSTerminalScreen({
   const handleCancelRunningOrder = (ticketId: string) => {
     if (!requirePosPerm('posCanDismissTicket', 'cancel or dismiss running kitchen orders')) return;
     const confirmMsg = `Cancel and remove Ticket #${ticketId}?`;
+    const executeCancel = () => {
+      dismissTicket(ticketId);
+      if (loadedTicketId === ticketId) setLoadedTicketId(null);
+    };
+    if (isCancellationPasswordRequired(systemSettings)) {
+      requestCancellationAuth(
+        {
+          title: 'Authorize KOT Cancellation',
+          actionSummary: confirmMsg,
+          confirmLabel: 'Verify & Cancel KOT',
+        },
+        executeCancel
+      );
+      return;
+    }
     if (Platform.OS === 'web') {
       if (window.confirm(confirmMsg)) {
-        dismissTicket(ticketId);
-        if (loadedTicketId === ticketId) setLoadedTicketId(null);
+        executeCancel();
       }
     } else {
       Alert.alert('Cancel Order', confirmMsg, [
@@ -1347,10 +1380,7 @@ export default function POSTerminalScreen({
         {
           text: 'Yes, Cancel',
           style: 'destructive',
-          onPress: () => {
-            dismissTicket(ticketId);
-            if (loadedTicketId === ticketId) setLoadedTicketId(null);
-          },
+          onPress: executeCancel,
         },
       ]);
     }
@@ -1359,10 +1389,24 @@ export default function POSTerminalScreen({
   const handleClearAllOrphanTickets = () => {
     if (!requirePosPerm('posCanDismissTicket', 'cancel or purge all running kitchen orders')) return;
     const confirmMsg = 'Clear all running tickets and release all occupied tables?';
+    const executePurge = () => {
+      clearAllOldTickets();
+      setLoadedTicketId(null);
+    };
+    if (isCancellationPasswordRequired(systemSettings)) {
+      requestCancellationAuth(
+        {
+          title: 'Authorize Purge All Running Orders',
+          actionSummary: confirmMsg,
+          confirmLabel: 'Verify & Clear All',
+        },
+        executePurge
+      );
+      return;
+    }
     if (Platform.OS === 'web') {
       if (window.confirm(confirmMsg)) {
-        clearAllOldTickets();
-        setLoadedTicketId(null);
+        executePurge();
       }
     } else {
       Alert.alert('Purge Running Orders', confirmMsg, [
@@ -1370,10 +1414,7 @@ export default function POSTerminalScreen({
         {
           text: 'Clear All',
           style: 'destructive',
-          onPress: () => {
-            clearAllOldTickets();
-            setLoadedTicketId(null);
-          },
+          onPress: executePurge,
         },
       ]);
     }
@@ -1459,6 +1500,10 @@ export default function POSTerminalScreen({
   useEffect(() => {
     if (Platform.OS !== 'web' || typeof window === 'undefined') return;
     const handleKeyDown = (e: KeyboardEvent) => {
+      if (isCancelAuthOpen) {
+        if (e.key === 'Escape') closeCancelPrompt();
+        return;
+      }
       const target = e.target as HTMLElement | null;
       const isInput = target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA');
 
@@ -1654,15 +1699,17 @@ export default function POSTerminalScreen({
   const updateQty = (id: string, delta: number) => {
     if (delta < 0) {
       const target = cart.find((i) => i.id === id);
-      if (target) {
-        const cancelQty = Math.min(target.qty, Math.abs(delta));
-        const isFromLoaded = loadedCart.some((lc) => lc.id === id);
-        const actorName = user?.name || 'Cashier';
-        const tblObj = tables.find((t) => t.id === selectedTableId);
+      if (!target) return;
+      const cancelQty = Math.min(target.qty, Math.abs(delta));
+      const isFromLoaded = loadedCart.some((lc) => lc.id === id);
+      const actorName = user?.name || 'Cashier';
+      const tblObj = tables.find((t) => t.id === selectedTableId);
+      const tblLabel = tblObj?.name || (orderType === 'delivery' ? 'POS Delivery' : 'POS Counter');
+      const applyDecrement = () => {
         logCancelledPunchedItems({
           ticketId: loadedTicketId || (selectedTableId ? `TBL-${selectedTableId}` : 'POS-CART'),
           tableId: selectedTableId || orderType,
-          tableName: tblObj?.name || (orderType === 'delivery' ? 'POS Delivery' : 'POS Counter'),
+          tableName: tblLabel,
           floor: tblObj?.floor || tblObj?.zone,
           orderType,
           server: selectedServer || actorName,
@@ -1692,7 +1739,21 @@ export default function POSTerminalScreen({
           totalAmount: (target.price || 0) * cancelQty,
           timePlaced: Date.now(),
         });
-      }
+        setCart((prev) =>
+          prev
+            .map((i) => (i.id === id ? { ...i, qty: i.qty + delta } : i))
+            .filter((i) => i.qty > 0)
+        );
+      };
+      requestCancellationAuth(
+        {
+          title: 'Authorize Item Cancellation',
+          actionSummary: `${target.qty + delta <= 0 ? 'Cancel' : 'Reduce'} ${cancelQty}x ${target.name} (Rs. ${Math.round((target.price || 0) * cancelQty).toLocaleString()}) — ${tblLabel}`,
+          confirmLabel: 'Verify & Update Item',
+        },
+        applyDecrement
+      );
+      return;
     }
     setCart((prev) =>
       prev
@@ -1703,14 +1764,19 @@ export default function POSTerminalScreen({
 
   const removeFromCart = (id: string) => {
     const target = cart.find((i) => i.id === id);
-    if (target) {
-      const isFromLoaded = loadedCart.some((lc) => lc.id === id);
-      const actorName = user?.name || 'Cashier';
-      const tblObj = tables.find((t) => t.id === selectedTableId);
+    if (!target) {
+      setCart((prev) => prev.filter((i) => i.id !== id));
+      return;
+    }
+    const isFromLoaded = loadedCart.some((lc) => lc.id === id);
+    const actorName = user?.name || 'Cashier';
+    const tblObj = tables.find((t) => t.id === selectedTableId);
+    const tblLabel = tblObj?.name || (orderType === 'delivery' ? 'POS Delivery' : 'POS Counter');
+    const executeRemove = () => {
       logCancelledPunchedItems({
         ticketId: loadedTicketId || (selectedTableId ? `TBL-${selectedTableId}` : 'POS-CART'),
         tableId: selectedTableId || orderType,
-        tableName: tblObj?.name || (orderType === 'delivery' ? 'POS Delivery' : 'POS Counter'),
+        tableName: tblLabel,
         floor: tblObj?.floor || tblObj?.zone,
         orderType,
         server: selectedServer || actorName,
@@ -1733,28 +1799,60 @@ export default function POSTerminalScreen({
         totalAmount: (target.price || 0) * target.qty,
         timePlaced: Date.now(),
       });
-    }
-    setCart((prev) => prev.filter((i) => i.id !== id));
+      setCart((prev) => prev.filter((i) => i.id !== id));
+    };
+    requestCancellationAuth(
+      {
+        title: 'Authorize Item Removal',
+        actionSummary: `Remove ${target.qty}x ${target.name} (Rs. ${Math.round((target.price || 0) * target.qty).toLocaleString()}) from ${tblLabel}`,
+        confirmLabel: 'Verify & Remove Item',
+      },
+      executeRemove
+    );
   };
 
   const clearCart = () => {
-    if (cart.length > 0) {
-      const isFromLoaded = loadedCart.length > 0;
-      const actorName = user?.name || 'Cashier';
-      const tblObj = tables.find((t) => t.id === selectedTableId);
-      const items = cart.map((c) => ({
-        id: c.id,
-        name: c.name,
-        qty: c.qty,
-        price: c.price || 0,
-        lineTotal: (c.price || 0) * c.qty,
-        notes: c.notes,
-        station: c.station,
-      }));
+    const resetCartUi = () => {
+      setCart([]);
+      setLoadedCart([]);
+      setOrderNotes('');
+      setSelectedCustomerId('');
+      setSelectedTableId('');
+      setSelectedEventCampaign(null);
+      setDiscountAmount('0');
+      setExtraChargeAmount('0');
+      setExtraChargeReason('');
+      setExtraChargeExpanded(false);
+      setActiveTakeawayPendingId(null);
+      setActiveDeliverySessionId(null);
+      setTakeawayCustomerName('');
+      setTakeawayNameError(false);
+      setSelectedServer('');
+    };
+    if (cart.length === 0) {
+      resetCartUi();
+      return;
+    }
+    const isFromLoaded = loadedCart.length > 0;
+    const actorName = user?.name || 'Cashier';
+    const tblObj = tables.find((t) => t.id === selectedTableId);
+    const tblLabel = tblObj?.name || (orderType === 'delivery' ? 'POS Delivery' : 'POS Counter');
+    const items = cart.map((c) => ({
+      id: c.id,
+      name: c.name,
+      qty: c.qty,
+      price: c.price || 0,
+      lineTotal: (c.price || 0) * c.qty,
+      notes: c.notes,
+      station: c.station,
+    }));
+    const totalQty = items.reduce((s, i) => s + i.qty, 0);
+    const totalAmt = items.reduce((s, i) => s + i.lineTotal, 0);
+    const executeClear = () => {
       logCancelledPunchedItems({
         ticketId: loadedTicketId || (selectedTableId ? `TBL-${selectedTableId}` : 'POS-CLEAR'),
         tableId: selectedTableId || orderType,
-        tableName: tblObj?.name || (orderType === 'delivery' ? 'POS Delivery' : 'POS Counter'),
+        tableName: tblLabel,
         floor: tblObj?.floor || tblObj?.zone,
         orderType,
         server: selectedServer || actorName,
@@ -1763,26 +1861,20 @@ export default function POSTerminalScreen({
         reason: isFromLoaded ? 'Cleared loaded punched order from POS cart' : 'Cleared all items from POS cart',
         source: isFromLoaded ? 'removed_at_billing' : 'pos_cart_remove',
         items,
-        totalQty: items.reduce((s, i) => s + i.qty, 0),
-        totalAmount: items.reduce((s, i) => s + i.lineTotal, 0),
+        totalQty,
+        totalAmount: totalAmt,
         timePlaced: Date.now(),
       });
-    }
-    setCart([]);
-    setLoadedCart([]);
-    setOrderNotes('');
-    setSelectedCustomerId('');
-    setSelectedTableId('');
-    setSelectedEventCampaign(null);
-    setDiscountAmount('0');
-    setExtraChargeAmount('0');
-    setExtraChargeReason('');
-    setExtraChargeExpanded(false);
-    setActiveTakeawayPendingId(null);
-    setActiveDeliverySessionId(null);
-    setTakeawayCustomerName('');
-    setTakeawayNameError(false);
-    setSelectedServer('');
+      resetCartUi();
+    };
+    requestCancellationAuth(
+      {
+        title: 'Authorize Clear All Cart Items',
+        actionSummary: `Clear ${totalQty} item(s) worth Rs. ${Math.round(totalAmt).toLocaleString()} from ${tblLabel}`,
+        confirmLabel: 'Verify & Clear Cart',
+      },
+      executeClear
+    );
   };
 
   const handleSaveNewCustomer = () => {
@@ -2595,6 +2687,17 @@ export default function POSTerminalScreen({
       }
       showKdsToast(`Cancelled Takeaway Pending for ${tw.customerName}`);
     };
+    if (isCancellationPasswordRequired(systemSettings)) {
+      requestCancellationAuth(
+        {
+          title: 'Authorize Takeaway Cancellation',
+          actionSummary: confirmMsg,
+          confirmLabel: 'Verify & Cancel Takeaway',
+        },
+        executeCancel
+      );
+      return;
+    }
     if (Platform.OS === 'web') {
       if (window.confirm(confirmMsg)) executeCancel();
     } else {
@@ -3293,6 +3396,17 @@ export default function POSTerminalScreen({
       updateHeldBills((prev) => prev.filter((b) => b.id !== held.id));
       showKdsToast(`Removed held bill: ${held.label}`);
     };
+    if (isCancellationPasswordRequired(systemSettings)) {
+      requestCancellationAuth(
+        {
+          title: 'Authorize Held Bill Removal',
+          actionSummary: confirmMsg,
+          confirmLabel: 'Verify & Remove Bill',
+        },
+        doRemove
+      );
+      return;
+    }
     if (Platform.OS === 'web') {
       if (window.confirm(confirmMsg)) doRemove();
     } else {
@@ -7866,6 +7980,14 @@ export default function POSTerminalScreen({
           </View>
         </View>
       </Modal>
+      <CancellationPasswordModal
+        visible={isCancelAuthOpen}
+        title={cancelPromptConfig?.title || 'Authorize Cancellation'}
+        actionSummary={cancelPromptConfig?.actionSummary}
+        confirmLabel={cancelPromptConfig?.confirmLabel}
+        onCancel={closeCancelPrompt}
+        onVerified={handleCancelAuthVerified}
+      />
     </SafeAreaView>
   );
 }

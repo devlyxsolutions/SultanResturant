@@ -17,6 +17,8 @@ import {
 } from 'react-native';
 import RoyalDropdown from '../components/RoyalDropdown';
 import SeatingTypeIcon from '../components/SeatingTypeIcon';
+import { CancellationPasswordModal, useCancellationGate } from '../components/CancellationPasswordModal';
+import { isCancellationPasswordRequired } from '../utils/cancellationGuard';
 import {
   FLOOR_ORDER,
   FLOOR_TEMPLATE,
@@ -235,6 +237,13 @@ export default function TablesBlueprintScreen({
   } = useRolePermissions(role === 'manager' ? 'manager' : undefined);
 
   const systemSettings = useSettingsStore((s) => s.settings);
+  const {
+    promptConfig: cancelPromptConfig,
+    isPromptOpen: isCancelAuthOpen,
+    requestAuthorization: requestCancellationAuth,
+    closePrompt: closeCancelPrompt,
+    handleVerified: handleCancelAuthVerified,
+  } = useCancellationGate();
   const rawTables = useRestaurantStore((s) => s.tables) || [];
   const tables = useMemo(() => {
     const seen = new Set<string>();
@@ -996,15 +1005,27 @@ export default function TablesBlueprintScreen({
   const handleClearTable = (table: Table) => {
     const linkedCount = tables.filter((t) => t.mergedInto === table.id).length;
     const extra = linkedCount ? ` ${linkedCount} joined table(s) will also be released.` : '';
+    const executeClear = () => {
+      settleBill(table.id);
+      broadcastImmediately();
+      setActionTableId(null);
+    };
+    if (isCancellationPasswordRequired(systemSettings)) {
+      requestCancellationAuth(
+        {
+          title: 'Authorize Clear & Release Table',
+          actionSummary: `Release ${table.name}? Running bill (Rs. ${Math.round(table.billTotal || 0).toLocaleString()}) and kitchen tickets will be reset.${extra}`,
+          confirmLabel: 'Verify & Clear Table',
+        },
+        executeClear
+      );
+      return;
+    }
     confirmAction(
       'Clear & Release Table',
       `Release ${table.name}? Running bill and kitchen tickets will be reset.${extra}`,
       'Clear & Release',
-      () => {
-        settleBill(table.id);
-        broadcastImmediately();
-        setActionTableId(null);
-      }
+      executeClear
     );
   };
 
@@ -4926,6 +4947,14 @@ export default function TablesBlueprintScreen({
           </View>
         </View>
       </Modal>
+      <CancellationPasswordModal
+        visible={isCancelAuthOpen}
+        title={cancelPromptConfig?.title || 'Authorize Table Release'}
+        actionSummary={cancelPromptConfig?.actionSummary}
+        confirmLabel={cancelPromptConfig?.confirmLabel}
+        onCancel={closeCancelPrompt}
+        onVerified={handleCancelAuthVerified}
+      />
     </View>
   );
 }

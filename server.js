@@ -5341,7 +5341,7 @@ function readRequestBody(req) {
 // =========================================================================
 // READ-ONLY SERVER HEALTH TELEMETRY (Zero state mutation, ~0.1ms snapshot)
 // =========================================================================
-const SERVER_WEB_VERSION = 91;
+const SERVER_WEB_VERSION = 92;
 const MAX_HEALTH_HISTORY = 180; // 6 minutes @ 2s intervals (~15 KB RAM)
 const serverHealthMetrics = {
   startedAt: Date.now(),
@@ -13041,10 +13041,20 @@ function applyStateUpdate(partialState, senderId, originWs = null, options = {})
                 preservedPrinterConfig[pk] = prevSys[pk];
               }
             }
+            // Preserve Master-managed Cancellation Password against stale/older clients that lack the field or carry an older timestamp
+            const preservedCancelSecurity = {};
+            const prevCancelTs = Number(prevSys.cancellationPasswordUpdatedAt || 0);
+            const incCancelTs = Number(incSettings.cancellationPasswordUpdatedAt || 0);
+            if (prevCancelTs > 0 && incCancelTs < prevCancelTs) {
+              preservedCancelSecurity.cancellationPasswordEnabled = prevSys.cancellationPasswordEnabled;
+              preservedCancelSecurity.cancellationPassword = prevSys.cancellationPassword;
+              preservedCancelSecurity.cancellationPasswordUpdatedAt = prevSys.cancellationPasswordUpdatedAt;
+            }
             const nextSys = {
               ...prevSys,
               ...incSettings,
               ...preservedPrinterConfig,
+              ...preservedCancelSecurity,
             };
             const settingsChanged = incUpdated > currUpdated || JSON.stringify(nextSys) !== JSON.stringify(prevSys);
             if (settingsChanged) {

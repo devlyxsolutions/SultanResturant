@@ -23,6 +23,7 @@ import SultanLogo from '../components/SultanLogo';
 import { SULTAN_LOGO_BASE64 } from '../constants/logoBase64';
 import RoyalDropdown from '../components/RoyalDropdown';
 import PaginationControl from '../components/PaginationControl';
+import { CancellationPasswordModal, useCancellationGate } from '../components/CancellationPasswordModal';
 import { usePagination } from '../hooks/usePagination';
 import {
   SalesReturn,
@@ -94,6 +95,13 @@ export default function SalesReturnsScreen({ userRole, backRoute = '/admin/dashb
   // Credit Note Slip Modal state
   const [slipModalOpen, setSlipModalOpen] = useState(false);
   const [selectedReturn, setSelectedReturn] = useState<SalesReturn | null>(null);
+  const {
+    promptConfig: cancelPromptConfig,
+    isPromptOpen: isCancelAuthOpen,
+    requestAuthorization: requestCancellationAuth,
+    closePrompt: closeCancelPrompt,
+    handleVerified: handleCancelAuthVerified,
+  } = useCancellationGate();
 
   // Date Boundaries
   const dateRanges = useMemo(() => {
@@ -320,72 +328,83 @@ export default function SalesReturnsScreen({ userRole, backRoute = '/admin/dashb
       return;
     }
 
-    const res = processSalesReturn({
-      invoiceId: activeInvoice.id,
-      orderType: activeInvoice.orderType,
-      tableName: activeInvoice.tableName,
-      tableId: activeInvoice.tableId,
-      customer: activeInvoice.customer,
-      processedBy: currentUserName,
-      returnType,
-      items: returnedItemsList,
-      reasonCategory: selectedReason,
-      reasonNotes: customReasonNotes.trim() || undefined,
-      refundAmount: calculatedRefund,
-      refundMethod,
-    });
-
-    if (!res.ok) {
-      Alert.alert('Error', res.error || 'Failed to process sales return.');
-      return;
-    }
-
-    // If culinary waste, record in kitchenManualUsage so kitchen stock accounting reflects the discard
-    if (activeKitchenSession) {
-      returnedItemsList.forEach((it) => {
-        if (it.condition === 'waste') {
-          recordManualUsage({
-            sessionId: activeKitchenSession.id,
-            itemId: it.itemId,
-            qty: it.quantityReturned,
-            reason: 'spoilage',
-            dish: it.name,
-            note: `[Sales Return #${res.id}] Reason: ${selectedReason}. ${customReasonNotes.trim()}`,
-            by: currentUserName,
-          });
-        }
+    const executeReturn = () => {
+      const res = processSalesReturn({
+        invoiceId: activeInvoice.id,
+        orderType: activeInvoice.orderType,
+        tableName: activeInvoice.tableName,
+        tableId: activeInvoice.tableId,
+        customer: activeInvoice.customer,
+        processedBy: currentUserName,
+        returnType,
+        items: returnedItemsList,
+        reasonCategory: selectedReason,
+        reasonNotes: customReasonNotes.trim() || undefined,
+        refundAmount: calculatedRefund,
+        refundMethod,
       });
-    }
 
-    broadcastImmediately();
+      if (!res.ok) {
+        Alert.alert('Error', res.error || 'Failed to process sales return.');
+        return;
+      }
 
-    // Find the newly created return and open thermal receipt
-    const createdReturn: SalesReturn = {
-      id: res.id,
-      invoiceId: activeInvoice.id,
-      orderType: activeInvoice.orderType,
-      tableName: activeInvoice.tableName,
-      tableId: activeInvoice.tableId,
-      customer: activeInvoice.customer,
-      returnedAt: Date.now(),
-      processedBy: currentUserName,
-      returnType,
-      items: returnedItemsList,
-      reasonCategory: selectedReason,
-      reasonNotes: customReasonNotes.trim() || undefined,
-      refundAmount: calculatedRefund,
-      refundMethod,
-      status: 'completed',
+      // If culinary waste, record in kitchenManualUsage so kitchen stock accounting reflects the discard
+      if (activeKitchenSession) {
+        returnedItemsList.forEach((it) => {
+          if (it.condition === 'waste') {
+            recordManualUsage({
+              sessionId: activeKitchenSession.id,
+              itemId: it.itemId,
+              qty: it.quantityReturned,
+              reason: 'spoilage',
+              dish: it.name,
+              note: `[Sales Return #${res.id}] Reason: ${selectedReason}. ${customReasonNotes.trim()}`,
+              by: currentUserName,
+            });
+          }
+        });
+      }
+
+      broadcastImmediately();
+
+      // Find the newly created return and open thermal receipt
+      const createdReturn: SalesReturn = {
+        id: res.id,
+        invoiceId: activeInvoice.id,
+        orderType: activeInvoice.orderType,
+        tableName: activeInvoice.tableName,
+        tableId: activeInvoice.tableId,
+        customer: activeInvoice.customer,
+        returnedAt: Date.now(),
+        processedBy: currentUserName,
+        returnType,
+        items: returnedItemsList,
+        reasonCategory: selectedReason,
+        reasonNotes: customReasonNotes.trim() || undefined,
+        refundAmount: calculatedRefund,
+        refundMethod,
+        status: 'completed',
+      };
+
+      setCreateModalOpen(false);
+      setSelectedReturn(createdReturn);
+      setSlipModalOpen(true);
+
+      // Reset wizard
+      setSelectedInvoiceId('');
+      setItemSelections({});
+      setCustomReasonNotes('');
     };
 
-    setCreateModalOpen(false);
-    setSelectedReturn(createdReturn);
-    setSlipModalOpen(true);
-
-    // Reset wizard
-    setSelectedInvoiceId('');
-    setItemSelections({});
-    setCustomReasonNotes('');
+    requestCancellationAuth(
+      {
+        title: 'Authorize Sales Return / Refund',
+        actionSummary: `${returnType === 'full' ? 'Full' : 'Partial'} return on Invoice ${activeInvoice.dailyInvoiceNumber || activeInvoice.id} — Refund Rs. ${Math.round(calculatedRefund).toLocaleString()} (${returnedItemsList.length} item line(s))`,
+        confirmLabel: 'Verify & Process Return',
+      },
+      executeReturn
+    );
   };
 
   // Generate plain thermal slip text
@@ -1142,6 +1161,14 @@ export default function SalesReturnsScreen({ userRole, backRoute = '/admin/dashb
           </View>
         </View>
       </Modal>
+      <CancellationPasswordModal
+        visible={isCancelAuthOpen}
+        title={cancelPromptConfig?.title || 'Authorize Sales Return'}
+        actionSummary={cancelPromptConfig?.actionSummary}
+        confirmLabel={cancelPromptConfig?.confirmLabel}
+        onCancel={closeCancelPrompt}
+        onVerified={handleCancelAuthVerified}
+      />
     </View>
   );
 }

@@ -2639,7 +2639,7 @@ async function runTests() {
     assert.strictEqual(h47Res.status, 200, '/api/server/health returns 200');
     const h47 = await h47Res.json();
     assert.ok(['HEALTHY', 'WARNING', 'CRITICAL'].includes(h47.status), 'Health status is valid enum');
-    assert.strictEqual(h47.server?.webVersion, 91, 'Health reports live webVersion 91');
+    assert.strictEqual(h47.server?.webVersion, 92, 'Health reports live webVersion 92');
     assert.strictEqual(typeof h47.performance?.cpuPercent, 'number', 'Health reports numeric cpuPercent');
     assert.strictEqual(typeof h47.performance?.ramRssMb, 'number', 'Health reports numeric ramRssMb');
     assert.strictEqual(typeof h47.performance?.broadcastsPerMin, 'number', 'Health reports broadcastsPerMin');
@@ -3141,7 +3141,77 @@ async function runTests() {
     const h57 = await (await fetch(`${baseUrl}/api/server/health`)).json();
     assert.ok(h57.cloudSync && Number(h57.cloudSync.dailyLimit) === 360, 'Health API exposes Firestore daily write safety cap (360/day)');
 
-    console.log('ALL 57 MULTI-FLOOR SYNC, DUAL-CASHIER SIMULTANEOUS KOT, SESSION PERSISTENCE, ANTI-LOOP, PAID-GUARD, ANTI-GHOST, SINGLE-PRINT, MENU-MERGE, DUPLICATE-REPRINT, MULTI-CASHIER-SHIFT, INVOICE-EDIT, OUTBOX-HEAL, ANTI-PINGPONG, FOREIGN-MENU-BLOCK, STRICT-SHIFT-PENDING-BILL, ANTI-BROADCAST-STORM, STALE-BILLED-GUARD, KDS-NOTIF-TOGGLE, PRINT-NOTES, SERVER-HEALTH, ADDON-DELTA-KOT, NO-UNPAID-ON-KOT, CASHIER-PRINTED-ACK, FIREBASE-INVOICE-SORT, STALE-CLOUD-HEAL, ORDER-INVARIANT-FINGERPRINT, CROSS-DAY-KOT-COLLISION, MIDNIGHT-SHIFT-CONTINUITY, ROLE-CASHIER-ISOLATION & UNIQUE-ID TESTS PASSED!');
+    // =========================================================================
+    // TEST 58 (v92 Master Cancellation Password Server Sync & Anti-Stale-Wipe Guard):
+    // Master sets dedicated Cancellation Password -> stale/older client sends systemSettings
+    // with newer updatedAt but missing/older cancellationPasswordUpdatedAt -> server MUST preserve!
+    // =========================================================================
+    const cancelPwdSetTs58 = Date.now() + 50000;
+    await fetch(`${baseUrl}/api/sync`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        senderId: 'MASTER_ADMIN_58',
+        packetId: 'pkt_58_set_cancel_pwd',
+        timestamp: cancelPwdSetTs58,
+        state: {
+          systemSettings: {
+            cancellationPasswordEnabled: true,
+            cancellationPassword: 'Cancel#786',
+            cancellationPasswordUpdatedAt: cancelPwdSetTs58,
+            requirePinForVoid: true,
+            updatedAt: cancelPwdSetTs58,
+          },
+        },
+      }),
+    });
+    const sync58AfterSet = await (await fetch(`${baseUrl}/api/sync`)).json();
+    assert.strictEqual(sync58AfterSet.systemSettings?.cancellationPasswordEnabled, true, 'Server stores cancellationPasswordEnabled=true');
+    assert.strictEqual(sync58AfterSet.systemSettings?.cancellationPassword, 'Cancel#786', 'Server stores Master Cancellation Password');
+
+    // Now an older/non-Master client pushes unrelated setting change with newer updatedAt & missing/older cancel timestamp
+    await fetch(`${baseUrl}/api/sync`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        senderId: 'LEGACY_CLIENT_58',
+        packetId: 'pkt_58_stale_wipe_attempt',
+        timestamp: cancelPwdSetTs58 + 5000,
+        state: {
+          systemSettings: {
+            taxEnabled: false,
+            cancellationPasswordEnabled: false,
+            cancellationPassword: '',
+            cancellationPasswordUpdatedAt: 0,
+            updatedAt: cancelPwdSetTs58 + 5000,
+          },
+        },
+      }),
+    });
+    const sync58AfterStale = await (await fetch(`${baseUrl}/api/sync`)).json();
+    assert.strictEqual(sync58AfterStale.systemSettings?.cancellationPasswordEnabled, true, 'Stale client MUST NOT disable Master Cancellation Password');
+    assert.strictEqual(sync58AfterStale.systemSettings?.cancellationPassword, 'Cancel#786', 'Stale client MUST NOT wipe Master Cancellation Password');
+
+    // =========================================================================
+    // TEST 59 (v92 Complete Cancellation Password Coverage Across POS, Invoices, Returns & Tables):
+    // Verify dedicated cancellationGuard validation & wiring in all cancellation touchpoints.
+    // =========================================================================
+    const guardSrc59 = fs.readFileSync(path.join(__dirname, '..', 'src', 'utils', 'cancellationGuard.ts'), 'utf8');
+    const modalSrc59 = fs.readFileSync(path.join(__dirname, '..', 'src', 'components', 'CancellationPasswordModal.tsx'), 'utf8');
+    const settingsSrc59 = fs.readFileSync(path.join(__dirname, '..', 'src', 'app', 'admin', 'settings.tsx'), 'utf8');
+    const invScrSrc59 = fs.readFileSync(path.join(__dirname, '..', 'src', 'screens', 'InvoicesScreen.tsx'), 'utf8');
+    const retScrSrc59 = fs.readFileSync(path.join(__dirname, '..', 'src', 'screens', 'SalesReturnsScreen.tsx'), 'utf8');
+    const tblScrSrc59 = fs.readFileSync(path.join(__dirname, '..', 'src', 'screens', 'TablesBlueprintScreen.tsx'), 'utf8');
+    const flrScrSrc59 = fs.readFileSync(path.join(__dirname, '..', 'src', 'app', 'floor-manager', 'index.tsx'), 'utf8');
+    assert.ok(guardSrc59.includes('validateNewCancellationPassword') && guardSrc59.includes('verifyCancellationPassword') && guardSrc59.includes("Master Admin's login PIN"), 'cancellationGuard strictly forbids using Master Admin login PIN');
+    assert.ok(modalSrc59.includes('export function useCancellationGate(') && modalSrc59.includes('CancellationPasswordModal'), 'Reusable CancellationPasswordModal and hook exist');
+    assert.ok(settingsSrc59.includes('handleSaveCancellationPassword') && settingsSrc59.includes('isMasterAdmin') && settingsSrc59.includes('Cancellation Security Password (Items & Invoices)'), 'Master Settings exposes Master-only Cancellation Password management');
+    assert.ok(posScrSrc56.includes('Authorize Item Cancellation') && posScrSrc56.includes('Authorize Item Removal') && posScrSrc56.includes('Authorize Clear All Cart Items') && posScrSrc56.includes('Authorize KOT Cancellation') && posScrSrc56.includes('Authorize Takeaway Cancellation') && posScrSrc56.includes('Authorize Table Release / Cancel'), 'POSTerminalScreen gates ALL item, cart, KOT, takeaway, held-bill, and table cancellations');
+    assert.ok(invScrSrc59.includes('verifyCancellationPassword(voidPinInput') && invScrSrc59.includes('Authorize Invoice Item Cancellation / Reduction'), 'InvoicesScreen gates both Invoice Voids and Invoice Item Reduction edits');
+    assert.ok(retScrSrc59.includes('Authorize Sales Return / Refund'), 'SalesReturnsScreen gates Sales Returns / Refunds');
+    assert.ok(tblScrSrc59.includes('Authorize Clear & Release Table') && flrScrSrc59.includes('Authorize Clear Billed Table'), 'Table Blueprint & Floor Manager gate unbilled table release');
+
+    console.log('ALL 59 MULTI-FLOOR SYNC, DUAL-CASHIER SIMULTANEOUS KOT, SESSION PERSISTENCE, ANTI-LOOP, PAID-GUARD, ANTI-GHOST, SINGLE-PRINT, MENU-MERGE, DUPLICATE-REPRINT, MULTI-CASHIER-SHIFT, INVOICE-EDIT, OUTBOX-HEAL, ANTI-PINGPONG, FOREIGN-MENU-BLOCK, STRICT-SHIFT-PENDING-BILL, ANTI-BROADCAST-STORM, STALE-BILLED-GUARD, KDS-NOTIF-TOGGLE, PRINT-NOTES, SERVER-HEALTH, ADDON-DELTA-KOT, NO-UNPAID-ON-KOT, CASHIER-PRINTED-ACK, FIREBASE-INVOICE-SORT, STALE-CLOUD-HEAL, ORDER-INVARIANT-FINGERPRINT, CROSS-DAY-KOT-COLLISION, MIDNIGHT-SHIFT-CONTINUITY, ROLE-CASHIER-ISOLATION, UNIQUE-ID & MASTER-CANCELLATION-PASSWORD TESTS PASSED!');
   } finally {
     try { if (wsKds) wsKds.close(); } catch (_) { }
     try { srvProc.kill('SIGKILL'); } catch (_) { }

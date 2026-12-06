@@ -15,6 +15,7 @@ import {
 } from 'react-native';
 import { extractKotNumbersFromTickets, printInvoiceReceipt } from '../../components/Invoice';
 import SyncStatusBadge from '../../components/SyncStatusBadge';
+import { CancellationPasswordModal, useCancellationGate } from '../../components/CancellationPasswordModal';
 import { broadcastImmediately } from '../../services/syncService';
 import { useAuthStore } from '../../store/authStore';
 import { InventoryItem, useOpsStore } from '../../store/opsStore';
@@ -146,6 +147,13 @@ export default function FloorManagerScreen() {
 
   // Quick Chiller Adjust Modal State
   const [chillerAdjustItem, setChillerAdjustItem] = useState<InventoryItem | null>(null);
+  const {
+    promptConfig: cancelPromptConfig,
+    isPromptOpen: isCancelAuthOpen,
+    requestAuthorization: requestCancellationAuth,
+    closePrompt: closeCancelPrompt,
+    handleVerified: handleCancelAuthVerified,
+  } = useCancellationGate();
   const [chillerAdjustStockVal, setChillerAdjustStockVal] = useState('');
   const [chillerAdjustReason, setChillerAdjustReason] = useState('Stock Count Verification');
 
@@ -1450,8 +1458,17 @@ export default function FloorManagerScreen() {
                             <TouchableOpacity
                               style={[styles.actionBtn, styles.actionBtnHalf, styles.btnSettle]}
                               onPress={() => {
-                                settleBill(table.id);
-                                broadcastImmediately();
+                                requestCancellationAuth(
+                                  {
+                                    title: 'Authorize Clear Billed Table',
+                                    actionSummary: `Clear ${table.name} without POS settlement (Provisional bill: Rs. ${Math.round(table.billTotal || 0).toLocaleString()})?`,
+                                    confirmLabel: 'Verify & Clear Table',
+                                  },
+                                  () => {
+                                    settleBill(table.id);
+                                    broadcastImmediately();
+                                  }
+                                );
                               }}
                             >
                               <MaterialCommunityIcons name="cash-check" size={14} color="#FFF" />
@@ -2257,6 +2274,14 @@ export default function FloorManagerScreen() {
           </View>
         </Modal>
       )}
+      <CancellationPasswordModal
+        visible={isCancelAuthOpen}
+        title={cancelPromptConfig?.title || 'Authorize Table Cancellation'}
+        actionSummary={cancelPromptConfig?.actionSummary}
+        confirmLabel={cancelPromptConfig?.confirmLabel}
+        onCancel={closeCancelPrompt}
+        onVerified={handleCancelAuthVerified}
+      />
     </View>
   );
 }

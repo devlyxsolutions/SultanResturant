@@ -50,6 +50,11 @@ import {
   resetAllOperationalData,
 } from '../../utils/systemDataControl';
 import { publishWebsiteInfoToCloud } from '../../services/cloudMenuBridge';
+import {
+  validateNewCancellationPassword,
+  hasConfiguredCancellationPassword,
+} from '../../utils/cancellationGuard';
+import { recordSystemLog } from '../../services/auditLogService';
 
 type SettingsTab = 'general' | 'website' | 'billing' | 'modules' | 'crud' | 'roles' | 'users' | 'sync' | 'data';
 
@@ -959,8 +964,23 @@ export default function AdminSettingsScreen() {
   const handleSaveSettings = async () => {
     setIsSaving(true);
     try {
-      const { updatedAt: _omit, ...cleanDraft } = draft;
-      updateSettings(cleanDraft);
+      const {
+        updatedAt: _omit,
+        cancellationPassword: _cp,
+        cancellationPasswordEnabled: _cpe,
+        cancellationPasswordUpdatedAt: _cput,
+        ...cleanDraft
+      } = draft;
+      updateSettings(
+        isMasterAdmin
+          ? {
+              ...cleanDraft,
+              cancellationPassword: draft.cancellationPassword,
+              cancellationPasswordEnabled: draft.cancellationPasswordEnabled,
+              cancellationPasswordUpdatedAt: draft.cancellationPasswordUpdatedAt,
+            }
+          : cleanDraft
+      );
       const saved = useSettingsStore.getState().settings;
       prevSettingsRef.current = saved;
       setDraft({ ...saved });
@@ -983,6 +1003,69 @@ export default function AdminSettingsScreen() {
     (currentUser?.username || '').toLowerCase() === 'master';
   const visibleTabs = TABS.filter((t) => t.id !== 'website' || isMasterAdmin);
   const [isPublishingWebsite, setIsPublishingWebsite] = useState(false);
+
+  // Master Admin only: separate Cancellation Password for Item & Invoice cancellations
+  const [cancelPwdInput, setCancelPwdInput] = useState('');
+  const [cancelPwdConfirm, setCancelPwdConfirm] = useState('');
+  const [showCancelPwd, setShowCancelPwd] = useState(false);
+  const [cancelPwdError, setCancelPwdError] = useState('');
+
+  const handleToggleCancellationPassword = (nextEnabled: boolean) => {
+    if (!isMasterAdmin) return;
+    if (nextEnabled && !hasConfiguredCancellationPassword(draft)) {
+      setCancelPwdError('Please set and save a Cancellation Password below first (different from Master Admin PIN).');
+      return;
+    }
+    setCancelPwdError('');
+    applySettingPatchImmediate({
+      cancellationPasswordEnabled: nextEnabled,
+      ...(nextEnabled ? { requirePinForVoid: true } : {}),
+      cancellationPasswordUpdatedAt: Date.now(),
+    });
+    try {
+      recordSystemLog({
+        module: 'ROLES_SECURITY',
+        action: nextEnabled ? 'Cancellation Password Enabled' : 'Cancellation Password Disabled',
+        actionType: 'SECURITY',
+        severity: 'warning',
+        summary: `Master Admin ${nextEnabled ? 'enabled' : 'disabled'} Cancellation Password protection for item & invoice cancellations`,
+      });
+    } catch {}
+    showToast(
+      nextEnabled
+        ? 'Cancellation Password protection ENABLED across all terminals!'
+        : 'Cancellation Password protection paused.'
+    );
+  };
+
+  const handleSaveCancellationPassword = () => {
+    if (!isMasterAdmin) return;
+    const validation = validateNewCancellationPassword(cancelPwdInput, cancelPwdConfirm, staff);
+    if (!validation.ok || !validation.normalizedPassword) {
+      setCancelPwdError(validation.error || 'Invalid Cancellation Password.');
+      return;
+    }
+    setCancelPwdError('');
+    applySettingPatchImmediate({
+      cancellationPassword: validation.normalizedPassword,
+      cancellationPasswordEnabled: true,
+      requirePinForVoid: true,
+      cancellationPasswordUpdatedAt: Date.now(),
+    });
+    setCancelPwdInput('');
+    setCancelPwdConfirm('');
+    setShowCancelPwd(false);
+    try {
+      recordSystemLog({
+        module: 'ROLES_SECURITY',
+        action: 'Cancellation Password Updated',
+        actionType: 'SECURITY',
+        severity: 'warning',
+        summary: 'Master Admin updated the separate Cancellation Password (synced to all devices)',
+      });
+    } catch {}
+    showToast('Cancellation Password saved & synced across all POS terminals!');
+  };
 
   const handlePublishWebsite = async () => {
     if (!isMasterAdmin) return;
@@ -2851,8 +2934,8 @@ export default function AdminSettingsScreen() {
               (v) => applySettingPatchImmediate({ allowCustomDiscount: v })
             )}
             {renderToggleRow(
-              'Require Admin/Manager PIN to Void Invoices',
-              'Prompt for PIN verification before voiding any settled invoice',
+              'Require Admin/Manager PIN to Void Invoices (Legacy Fallback)',
+              'Legacy void PIN check when separate Cancellation Password is not enabled',
               draft.requirePinForVoid,
               (v) => applySettingPatchImmediate({ requirePinForVoid: v })
             )}
@@ -2868,6 +2951,218 @@ export default function AdminSettingsScreen() {
               draft.autoSendKdsOnOrder,
               (v) => applySettingPatchImmediate({ autoSendKdsOnOrder: v })
             )}
+
+            <View style={styles.divider} />
+
+            {/* MASTER-ONLY SEPARATE CANCELLATION PASSWORD SECURITY CARD */}
+            <View
+              style={{
+                backgroundColor: '#FEF2F2',
+                borderWidth: 1.5,
+                borderColor: draft.cancellationPasswordEnabled && hasConfiguredCancellationPassword(draft) ? '#16A34A' : '#FCA5A5',
+                borderRadius: 14,
+                padding: 16,
+                marginTop: 4,
+                marginBottom: 12,
+                gap: 12,
+              }}
+            >
+              <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' }}>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, flex: 1 }}>
+                  <View
+                    style={{
+                      width: 38,
+                      height: 38,
+                      borderRadius: 19,
+                      backgroundColor: draft.cancellationPasswordEnabled && hasConfiguredCancellationPassword(draft) ? '#DCFCE7' : '#FEE2E2',
+                      justifyContent: 'center',
+                      alignItems: 'center',
+                    }}
+                  >
+                    <Ionicons
+                      name="lock-closed"
+                      size={18}
+                      color={draft.cancellationPasswordEnabled && hasConfiguredCancellationPassword(draft) ? '#15803D' : '#DC2626'}
+                    />
+                  </View>
+                  <View style={{ flex: 1 }}>
+                    <Text style={{ fontSize: 15, fontWeight: '800', color: '#4A121A' }}>
+                      Cancellation Security Password (Items & Invoices)
+                    </Text>
+                    <Text style={{ fontSize: 12, color: '#64748B', marginTop: 2 }}>
+                      Dedicated password (different from Master Admin login PIN) required for EVERY item removal, KOT/takeaway/table cancel, invoice void, invoice item reduction, and sales return.
+                    </Text>
+                  </View>
+                </View>
+
+                <View
+                  style={{
+                    paddingHorizontal: 10,
+                    paddingVertical: 4,
+                    borderRadius: 999,
+                    backgroundColor:
+                      draft.cancellationPasswordEnabled && hasConfiguredCancellationPassword(draft)
+                        ? '#DCFCE7'
+                        : hasConfiguredCancellationPassword(draft)
+                          ? '#FEF3C7'
+                          : '#FEE2E2',
+                  }}
+                >
+                  <Text
+                    style={{
+                      fontSize: 11,
+                      fontWeight: '800',
+                      color:
+                        draft.cancellationPasswordEnabled && hasConfiguredCancellationPassword(draft)
+                          ? '#15803D'
+                          : hasConfiguredCancellationPassword(draft)
+                            ? '#92400E'
+                            : '#B91C1C',
+                    }}
+                  >
+                    {draft.cancellationPasswordEnabled && hasConfiguredCancellationPassword(draft)
+                      ? 'ACTIVE • PROTECTED'
+                      : hasConfiguredCancellationPassword(draft)
+                        ? 'CONFIGURED (PAUSED)'
+                        : 'NOT SET YET'}
+                  </Text>
+                </View>
+              </View>
+
+              {isMasterAdmin ? (
+                <>
+                  <View
+                    style={{
+                      flexDirection: 'row',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      backgroundColor: '#FFFFFF',
+                      borderRadius: 10,
+                      paddingHorizontal: 12,
+                      paddingVertical: 10,
+                      borderWidth: 1,
+                      borderColor: '#E2E8F0',
+                    }}
+                  >
+                    <View style={{ flex: 1, paddingRight: 10 }}>
+                      <Text style={{ fontSize: 13.5, fontWeight: '700', color: '#1E293B' }}>
+                        Require Cancellation Password on All Item & Invoice Cancellations
+                      </Text>
+                      <Text style={{ fontSize: 11.5, color: '#64748B', marginTop: 2 }}>
+                        {hasConfiguredCancellationPassword(draft)
+                          ? `Current Password: ••••••••${
+                              draft.cancellationPasswordUpdatedAt
+                                ? ` • Updated ${new Date(draft.cancellationPasswordUpdatedAt).toLocaleString()}`
+                                : ''
+                            }`
+                          : 'Set a separate password below first to activate protection'}
+                      </Text>
+                    </View>
+                    <Switch
+                      value={Boolean(draft.cancellationPasswordEnabled)}
+                      onValueChange={handleToggleCancellationPassword}
+                      trackColor={{ false: '#CBD5E1', true: '#16A34A' }}
+                      thumbColor="#FFFFFF"
+                    />
+                  </View>
+
+                  <View style={[styles.grid, isCompact && styles.gridCol]}>
+                    <View style={[styles.fieldBox, isCompact && styles.fieldBoxFull]}>
+                      <Text style={styles.label}>
+                        {hasConfiguredCancellationPassword(draft) ? 'Change Cancellation Password' : 'Set Cancellation Password *'}
+                      </Text>
+                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                        <TextInput
+                          style={[styles.input, { flex: 1, backgroundColor: '#FFFFFF' }]}
+                          secureTextEntry={!showCancelPwd}
+                          autoCapitalize="none"
+                          autoCorrect={false}
+                          value={cancelPwdInput}
+                          onChangeText={(t) => {
+                            setCancelPwdInput(t);
+                            if (cancelPwdError) setCancelPwdError('');
+                          }}
+                          placeholder="Min 4 chars (different from Master PIN)"
+                          placeholderTextColor="#94A3B8"
+                        />
+                        <TouchableOpacity
+                          style={{
+                            height: 44,
+                            width: 44,
+                            borderRadius: 10,
+                            borderWidth: 1,
+                            borderColor: '#CBD5E1',
+                            backgroundColor: '#FFFFFF',
+                            justifyContent: 'center',
+                            alignItems: 'center',
+                          }}
+                          onPress={() => setShowCancelPwd((p) => !p)}
+                        >
+                          <Ionicons name={showCancelPwd ? 'eye-off-outline' : 'eye-outline'} size={18} color="#475569" />
+                        </TouchableOpacity>
+                      </View>
+                    </View>
+
+                    <View style={[styles.fieldBox, isCompact && styles.fieldBoxFull]}>
+                      <Text style={styles.label}>Confirm Cancellation Password *</Text>
+                      <TextInput
+                        style={[styles.input, { backgroundColor: '#FFFFFF' }]}
+                        secureTextEntry={!showCancelPwd}
+                        autoCapitalize="none"
+                        autoCorrect={false}
+                        value={cancelPwdConfirm}
+                        onChangeText={(t) => {
+                          setCancelPwdConfirm(t);
+                          if (cancelPwdError) setCancelPwdError('');
+                        }}
+                        placeholder="Re-enter Cancellation Password"
+                        placeholderTextColor="#94A3B8"
+                      />
+                    </View>
+                  </View>
+
+                  {Boolean(cancelPwdError) && (
+                    <Text style={{ fontSize: 12.5, fontWeight: '700', color: '#DC2626' }}>
+                      {cancelPwdError}
+                    </Text>
+                  )}
+
+                  <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10 }}>
+                    <Text style={{ fontSize: 11.5, color: '#7F1D1D', flex: 1 }}>
+                      Note: Master Admin login PIN/ID is strictly blocked from being used here. Syncs immediately to all POS PCs, Tablets & APKs.
+                    </Text>
+                    <TouchableOpacity
+                      style={[styles.primaryBtn, { backgroundColor: '#52171B' }]}
+                      onPress={handleSaveCancellationPassword}
+                    >
+                      <Ionicons name="shield-checkmark-outline" size={16} color="#FDE68A" />
+                      <Text style={[styles.primaryBtnText, { color: '#FDE68A' }]}>
+                        {hasConfiguredCancellationPassword(draft) ? 'Update Cancellation Password' : 'Save & Activate Password'}
+                      </Text>
+                    </TouchableOpacity>
+                  </View>
+                </>
+              ) : (
+                <View
+                  style={{
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    gap: 8,
+                    backgroundColor: '#FFFFFF',
+                    borderRadius: 10,
+                    padding: 12,
+                    borderWidth: 1,
+                    borderColor: '#E2E8F0',
+                  }}
+                >
+                  <Ionicons name="shield-outline" size={16} color="#64748B" />
+                  <Text style={{ fontSize: 12.5, color: '#475569', fontWeight: '600', flex: 1 }}>
+                    Only Master Admin can view, set, update, or disable the Cancellation Password.
+                  </Text>
+                </View>
+              )}
+            </View>
+
             {renderSaveFooter()}
           </View>
         )}

@@ -23,6 +23,9 @@ import PaginationControl from '../components/PaginationControl';
 import PermissionDeniedScreen from '../components/PermissionDeniedScreen';
 import RoyalDropdown from '../components/RoyalDropdown';
 import SultanLogo from '../components/SultanLogo';
+import { CancellationPasswordModal, useCancellationGate } from '../components/CancellationPasswordModal';
+import { recordSystemLog } from '../services/auditLogService';
+import { isCancellationPasswordRequired, verifyCancellationPassword } from '../utils/cancellationGuard';
 import { usePagination } from '../hooks/usePagination';
 import { broadcastImmediately } from '../services/syncService';
 import { useAuthStore } from '../store/authStore';
@@ -210,6 +213,13 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
   const [customVoidReason, setCustomVoidReason] = useState('');
   const [voidPinInput, setVoidPinInput] = useState('');
   const [voidPinError, setVoidPinError] = useState('');
+  const {
+    promptConfig: cancelPromptConfig,
+    isPromptOpen: isCancelAuthOpen,
+    requestAuthorization: requestCancellationAuth,
+    closePrompt: closeCancelPrompt,
+    handleVerified: handleCancelAuthVerified,
+  } = useCancellationGate();
 
   // Date Boundaries (Midnight Cross-Over Safe: stays inside open shift after 12 AM, resets to Rs. 0 once shift closes!)
   const activeOpenShift = useMemo(
@@ -557,7 +567,31 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
 
   const handleConfirmVoid = () => {
     if (!invoiceToVoid) return;
-    if (systemSettings.requirePinForVoid) {
+    if (isCancellationPasswordRequired(systemSettings)) {
+      const check = verifyCancellationPassword(voidPinInput, systemSettings, staff);
+      if (!check.ok) {
+        setVoidPinError(check.error || 'Incorrect Cancellation Password.');
+        try {
+          recordSystemLog({
+            module: 'ROLES_SECURITY',
+            action: 'Invoice Void Password Rejected',
+            actionType: 'SECURITY',
+            severity: 'warning',
+            summary: `Failed Cancellation Password while attempting to void invoice ${invoiceToVoid.dailyInvoiceNumber || invoiceToVoid.id}`,
+          });
+        } catch {}
+        return;
+      }
+      try {
+        recordSystemLog({
+          module: 'ROLES_SECURITY',
+          action: 'Invoice Void Authorized',
+          actionType: 'SECURITY',
+          severity: 'info',
+          summary: `Verified Cancellation Password to void invoice ${invoiceToVoid.dailyInvoiceNumber || invoiceToVoid.id} (Rs. ${Math.round(invoiceToVoid.total || 0).toLocaleString()})`,
+        });
+      } catch {}
+    } else if (systemSettings.requirePinForVoid) {
       const enteredPin = voidPinInput.trim();
       if (!enteredPin) {
         setVoidPinError('Admin / Manager PIN is required to void an invoice.');
@@ -832,48 +866,82 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
       return;
     }
 
-    const nextPayments: Payment[] = [{ type: editPayMode, amount: editComputedTotal }];
-    const nextCustomer =
-      editCustomerName.trim() || editCustomerPhone.trim()
-        ? {
-            ...(editingInvoice.customer || { id: `cust_${Date.now()}`, totalOrders: 1, totalSpent: editComputedTotal }),
-            name: editCustomerName.trim() || editingInvoice.customer?.name || 'Guest',
-            phone: editCustomerPhone.trim() || editingInvoice.customer?.phone || '',
-          }
-        : editingInvoice.customer;
+    const executeSaveEdit = () => {
+      const nextPayments: Payment[] = [{ type: editPayMode, amount: editComputedTotal }];
+      const nextCustomer =
+        editCustomerName.trim() || editCustomerPhone.trim()
+          ? {
+              ...(editingInvoice.customer || { id: `cust_${Date.now()}`, totalOrders: 1, totalSpent: editComputedTotal }),
+              name: editCustomerName.trim() || editingInvoice.customer?.name || 'Guest',
+              phone: editCustomerPhone.trim() || editingInvoice.customer?.phone || '',
+            }
+          : editingInvoice.customer;
 
-    const updated = updateInvoice(
-      editingInvoice.id,
-      {
-        items: editItems,
-        discount: Math.max(0, Number(editDiscount) || 0),
-        tax: Math.max(0, Number(editTax) || 0),
-        serviceCharge: Math.max(0, Number(editServiceCharge) || 0),
-        extraCharge: Math.max(0, Number(editExtraCharge) || 0),
-        extraChargeReason: editExtraReason.trim(),
-        payments: nextPayments,
-        orderType: editOrderType,
-        tableName: editOrderType === 'dine-in' ? editTableName.trim() || editingInvoice.tableName : undefined,
-        cashier: editCashier.trim() || editingInvoice.cashier,
-        server: editServer.trim() || editingInvoice.server,
-        orderTakenBy: editServer.trim() || editingInvoice.orderTakenBy,
-        notes: editNotes.trim(),
-        customer: nextCustomer,
-        editReason: editReason.trim() || 'Edited by Admin',
-      },
-      user?.name ? `${user.name} (Admin)` : 'Master Admin'
-    );
-
-    if (updated) {
-      broadcastImmediately();
-      if (selectedInvoice && selectedInvoice.id === updated.id) {
-        setSelectedInvoice(updated);
-      }
-      setEditingInvoice(null);
-      showToast(
-        `Invoice #${updated.dailyInvoiceNumber || updated.id} updated (Rs. ${updated.total.toLocaleString()}) & synced!`
+      const updated = updateInvoice(
+        editingInvoice.id,
+        {
+          items: editItems,
+          discount: Math.max(0, Number(editDiscount) || 0),
+          tax: Math.max(0, Number(editTax) || 0),
+          serviceCharge: Math.max(0, Number(editServiceCharge) || 0),
+          extraCharge: Math.max(0, Number(editExtraCharge) || 0),
+          extraChargeReason: editExtraReason.trim(),
+          payments: nextPayments,
+          orderType: editOrderType,
+          tableName: editOrderType === 'dine-in' ? editTableName.trim() || editingInvoice.tableName : undefined,
+          cashier: editCashier.trim() || editingInvoice.cashier,
+          server: editServer.trim() || editingInvoice.server,
+          orderTakenBy: editServer.trim() || editingInvoice.orderTakenBy,
+          notes: editNotes.trim(),
+          customer: nextCustomer,
+          editReason: editReason.trim() || 'Edited by Admin',
+        },
+        user?.name ? `${user.name} (Admin)` : 'Master Admin'
       );
+
+      if (updated) {
+        broadcastImmediately();
+        if (selectedInvoice && selectedInvoice.id === updated.id) {
+          setSelectedInvoice(updated);
+        }
+        setEditingInvoice(null);
+        showToast(
+          `Invoice #${updated.dailyInvoiceNumber || updated.id} updated (Rs. ${updated.total.toLocaleString()}) & synced!`
+        );
+      }
+    };
+
+    const origQtyByKey = new Map<string, number>();
+    (editingInvoice.items || []).forEach((it) => {
+      if (!it) return;
+      const k = `${String(it.id || it.name).toLowerCase()}::${Number(it.price || 0)}`;
+      origQtyByKey.set(k, (origQtyByKey.get(k) || 0) + Number(it.qty || 0));
+    });
+    const nextQtyByKey = new Map<string, number>();
+    (editItems || []).forEach((it) => {
+      if (!it) return;
+      const k = `${String(it.id || it.name).toLowerCase()}::${Number(it.price || 0)}`;
+      nextQtyByKey.set(k, (nextQtyByKey.get(k) || 0) + Number(it.qty || 0));
+    });
+    let removedOrReducedItem = false;
+    origQtyByKey.forEach((origQty, k) => {
+      if ((nextQtyByKey.get(k) || 0) < origQty) removedOrReducedItem = true;
+    });
+    const reducedTotal = editComputedTotal < Number(editingInvoice.total || 0);
+
+    if ((removedOrReducedItem || reducedTotal) && isCancellationPasswordRequired(systemSettings)) {
+      requestCancellationAuth(
+        {
+          title: 'Authorize Invoice Item Cancellation / Reduction',
+          actionSummary: `Invoice ${editingInvoice.dailyInvoiceNumber || editingInvoice.id}: Rs. ${Math.round(editingInvoice.total || 0).toLocaleString()} -> Rs. ${Math.round(editComputedTotal).toLocaleString()}`,
+          confirmLabel: 'Verify & Save Invoice',
+        },
+        executeSaveEdit
+      );
+      return;
     }
+
+    executeSaveEdit();
   };
 
   // Export Filtered Invoices to CSV
@@ -3042,17 +3110,25 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
               />
             )}
 
-            {systemSettings.requirePinForVoid && (
+            {(isCancellationPasswordRequired(systemSettings) || systemSettings.requirePinForVoid) && (
               <View style={{ marginTop: 10 }}>
                 <Text style={{ fontSize: 12, fontWeight: '700', color: '#4a121a', marginBottom: 4 }}>
-                  Admin / Manager PIN Required *
+                  {isCancellationPasswordRequired(systemSettings)
+                    ? 'Cancellation Password Required *'
+                    : 'Admin / Manager PIN Required *'}
                 </Text>
                 <TextInput
                   style={[styles.customReasonInput, { marginTop: 0 }]}
-                  placeholder="Enter Admin or Manager PIN"
+                  placeholder={
+                    isCancellationPasswordRequired(systemSettings)
+                      ? 'Enter Master Cancellation Password (not login PIN)'
+                      : 'Enter Admin or Manager PIN'
+                  }
                   placeholderTextColor="#8E8E93"
                   secureTextEntry
-                  keyboardType="numeric"
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                  keyboardType={isCancellationPasswordRequired(systemSettings) ? 'default' : 'numeric'}
                   value={voidPinInput}
                   onChangeText={(t) => {
                     setVoidPinInput(t);
@@ -3723,6 +3799,14 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
           )}
         </View>
       </Modal>
+      <CancellationPasswordModal
+        visible={isCancelAuthOpen}
+        title={cancelPromptConfig?.title || 'Authorize Invoice Cancellation'}
+        actionSummary={cancelPromptConfig?.actionSummary}
+        confirmLabel={cancelPromptConfig?.confirmLabel}
+        onCancel={closeCancelPrompt}
+        onVerified={handleCancelAuthVerified}
+      />
     </View>
   );
 }
