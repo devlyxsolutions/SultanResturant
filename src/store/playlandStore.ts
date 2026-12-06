@@ -56,8 +56,18 @@ export interface PlaylandTicket {
   wristbandColor?: string;
   notes?: string;
   items: PlaylandCartItem[];
+  subTotal?: number;
+  roundOff?: number;
   totalAmount: number;
-  paymentMethod: 'cash' | 'card' | 'online';
+  paymentMethod: 'cash' | 'card' | 'online' | 'reference';
+  referenceHeadId?: string;
+  referenceHeadName?: string;
+  referencePaymentStatus?: 'pending' | 'paid';
+  referenceNote?: string;
+  referencePaidAt?: number;
+  referencePaidBy?: string;
+  referencePaidMethod?: 'cash' | 'card' | 'online' | 'adjustment';
+  referencePaidNote?: string;
   issuedAt: number;
   issuedBy: string;
   status: 'active' | 'used' | 'expired' | 'refunded';
@@ -94,11 +104,24 @@ interface PlaylandState {
     childAge?: string;
     wristbandColor?: string;
     notes?: string;
-    paymentMethod: 'cash' | 'card' | 'online';
+    roundOff?: number;
+    paymentMethod: 'cash' | 'card' | 'online' | 'reference';
+    referenceHeadId?: string;
+    referenceHeadName?: string;
+    referenceNote?: string;
     issuedBy: string;
   }) => PlaylandTicket;
   refundTicket: (ticketId: string) => void;
   redeemTicket: (ticketIdOrCode: string) => { success: boolean; message: string };
+  markPlaylandReferencePaid: (
+    ticketId: string,
+    opts?: {
+      paidMethod?: 'cash' | 'card' | 'online' | 'adjustment';
+      paidNote?: string;
+      paidBy?: string;
+    }
+  ) => PlaylandTicket | null;
+  markPlaylandReferencePending: (ticketId: string) => PlaylandTicket | null;
 
   // Customer Management
   addOrUpdateCustomer: (data: { childName: string; parentName?: string; parentPhone: string }) => void;
@@ -410,13 +433,29 @@ export const usePlaylandStore = create<PlaylandState>()(
         });
       },
 
-      issueTicket: ({ childName, parentName, parentPhone, childAge, wristbandColor = 'Gold', notes, paymentMethod, issuedBy }) => {
+      issueTicket: ({
+        childName,
+        parentName,
+        parentPhone,
+        childAge,
+        wristbandColor = 'Gold',
+        notes,
+        roundOff = 0,
+        paymentMethod,
+        referenceHeadId,
+        referenceHeadName,
+        referenceNote,
+        issuedBy,
+      }) => {
         const state = get();
         const now = Date.now();
-        const total = state.cart.reduce((sum, item) => sum + item.price * item.qty, 0);
+        const subTotal = state.cart.reduce((sum, item) => sum + item.price * item.qty, 0);
+        const safeRoundOff = Number.isFinite(Number(roundOff)) ? Math.round(Number(roundOff)) : 0;
+        const total = Math.max(0, subTotal + safeRoundOff);
         const ticketNum = Math.floor(100000 + Math.random() * 900000);
         const ticketId = buildUniquePlaylandId('PL');
         const ticketCode = `SLT-PL-${ticketNum}`;
+        const isRef = paymentMethod === 'reference' && Boolean(referenceHeadId || referenceHeadName);
 
         const newTicket: PlaylandTicket = {
           id: ticketId,
@@ -428,8 +467,18 @@ export const usePlaylandStore = create<PlaylandState>()(
           wristbandColor,
           notes: notes?.trim() || undefined,
           items: [...state.cart],
+          subTotal,
+          roundOff: safeRoundOff !== 0 ? safeRoundOff : undefined,
           totalAmount: total,
           paymentMethod,
+          ...(isRef
+            ? {
+                referenceHeadId,
+                referenceHeadName: referenceHeadName || 'Reference Account',
+                referencePaymentStatus: 'pending' as const,
+                referenceNote: referenceNote?.trim() || undefined,
+              }
+            : {}),
           issuedAt: now,
           updatedAt: now,
           issuedBy: issuedBy || 'Playland Cashier',
@@ -463,6 +512,55 @@ export const usePlaylandStore = create<PlaylandState>()(
           ),
         }));
         get().pushToServer().catch(() => { });
+      },
+
+      markPlaylandReferencePaid: (ticketId, opts) => {
+        let updated: PlaylandTicket | null = null;
+        const now = Date.now();
+        set((state) => {
+          const next = state.tickets.map((t) => {
+            if (t.id !== ticketId) return t;
+            updated = {
+              ...t,
+              referencePaymentStatus: 'paid',
+              referencePaidAt: now,
+              referencePaidBy: (opts?.paidBy || 'Master Admin').trim(),
+              referencePaidMethod: opts?.paidMethod || 'cash',
+              referencePaidNote: opts?.paidNote ? String(opts.paidNote).trim() : t.referencePaidNote,
+              updatedAt: now,
+            };
+            return updated;
+          });
+          return { tickets: next };
+        });
+        if (updated) {
+          get().pushToServer().catch(() => { });
+        }
+        return updated;
+      },
+
+      markPlaylandReferencePending: (ticketId) => {
+        let updated: PlaylandTicket | null = null;
+        const now = Date.now();
+        set((state) => {
+          const next = state.tickets.map((t) => {
+            if (t.id !== ticketId) return t;
+            updated = {
+              ...t,
+              referencePaymentStatus: 'pending',
+              referencePaidAt: undefined,
+              referencePaidBy: undefined,
+              referencePaidMethod: undefined,
+              updatedAt: now,
+            };
+            return updated;
+          });
+          return { tickets: next };
+        });
+        if (updated) {
+          get().pushToServer().catch(() => { });
+        }
+        return updated;
       },
 
       redeemTicket: (ticketIdOrCode) => {

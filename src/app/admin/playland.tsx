@@ -16,7 +16,9 @@ import {
   View,
 } from 'react-native';
 import SultanLogo from '../../components/SultanLogo';
+import PlaylandCounterView, { printPlaylandTicketSlip } from '../../components/PlaylandCounterView';
 import { SULTAN_LOGO_BASE64 } from '../../constants/logoBase64';
+import { useAuthStore } from '../../store/authStore';
 import {
   PlaylandRide,
   PlaylandRideVariant,
@@ -75,95 +77,12 @@ const AVAILABLE_ICONS: (keyof typeof Ionicons.glyphMap)[] = [
 
 const THEME_COLORS = ['#D4AF37', '#E11D48', '#2563EB', '#059669', '#D97706', '#EA580C', '#7C3AED', '#0D9488'];
 
-function escapeHtml(val: string): string {
-  return String(val || '')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
-}
-
-function printPlaylandThermalSlip(ticket: PlaylandTicket) {
-  if (Platform.OS !== 'web' || typeof window === 'undefined' || typeof document === 'undefined') {
-    Alert.alert('Thermal Print', `Ticket ${ticket.ticketCode} — Rs. ${Math.round(ticket.totalAmount || 0).toLocaleString()}`);
-    return;
-  }
-
-  const itemsRows = (ticket.items || [])
-    .map(
-      (it) =>
-        `<div class="row"><span>${escapeHtml(it.name)}${it.variantName ? ` (${escapeHtml(it.variantName)})` : ''} x${it.qty}</span><span class="bold">Rs. ${Math.round((it.price || 0) * (it.qty || 1)).toLocaleString()}</span></div>`
-    )
-    .join('');
-
-  const html = `<!DOCTYPE html><html><head><meta charset="utf-8"><title>Playland Ticket ${escapeHtml(ticket.ticketCode)}</title><style>
-    @page { size: 72mm auto; margin: 0mm !important; }
-    * { box-sizing: border-box; margin: 0; padding: 0; color: #000 !important; }
-    html, body { margin: 0 !important; padding: 1.5mm 1.5mm 4mm 1mm !important; width: 66mm !important; max-width: 66mm !important; background: #fff !important; font-family: Arial, sans-serif; font-size: 11px; }
-    .center { text-align: center; }
-    .title { font-size: 15px; font-weight: 900; letter-spacing: 0.4px; }
-    .sub { font-size: 10px; font-weight: 700; margin-bottom: 4px; }
-    .line { border-top: 1.5px dashed #000; margin: 5px 0; }
-    .row { display: flex; justify-content: space-between; margin: 2px 0; font-size: 11px; gap: 6px; }
-    .bold { font-weight: 800; }
-    .total { font-size: 14px; font-weight: 900; margin: 4px 0; }
-    .logo-img { width: 120px; height: 110px; object-fit: contain; display: block; margin: 0 auto 4px auto; }
-  </style></head><body>
-    <div class="center">
-      <img src="${SULTAN_LOGO_BASE64}" alt="Sultan Logo" class="logo-img" />
-      <div style="font-size:13px;font-weight:700;margin:2px 0;">جہاں ہر مہمان ہے سلطان</div>
-      <div class="title">SULTAN PLAYLAND HUB</div>
-      <div class="sub">Official Rides & Kids Zone Ticket</div>
-    </div>
-    <div class="line"></div>
-    <div class="row"><span>TICKET #:</span><span class="bold">${escapeHtml(ticket.ticketCode)}</span></div>
-    <div class="row"><span>DATE:</span><span>${escapeHtml(new Date(ticket.issuedAt).toLocaleString('en-PK', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' }))}</span></div>
-    <div class="row"><span>CHILD:</span><span class="bold">${escapeHtml(ticket.childName || 'Guest')}</span></div>
-    ${ticket.parentPhone && ticket.parentPhone !== 'N/A' ? `<div class="row"><span>PHONE:</span><span>${escapeHtml(ticket.parentPhone)}</span></div>` : ''}
-    <div class="row"><span>WRISTBAND:</span><span>${escapeHtml(ticket.wristbandColor || 'Gold')}</span></div>
-    <div class="row"><span>CASHIER:</span><span>${escapeHtml(ticket.issuedBy || 'Staff')}</span></div>
-    <div class="line"></div>
-    <div class="bold" style="margin-bottom:3px;">PURCHASED RIDES:</div>
-    ${itemsRows}
-    <div class="line"></div>
-    <div class="row total"><span>TOTAL PAID:</span><span>Rs. ${Math.round(ticket.totalAmount || 0).toLocaleString()}</span></div>
-    <div class="row"><span>PAYMENT:</span><span class="bold">${escapeHtml((ticket.paymentMethod || 'CASH').toUpperCase())}</span></div>
-    ${ticket.status === 'refunded' ? `<div class="center bold" style="margin-top:4px;border:1.5px solid #000;padding:3px;">STATUS: REFUNDED</div>` : ''}
-    <div class="line"></div>
-    <div class="center" style="font-size:9.5px;margin-top:4px;">Please wear wristband at all times. Valid on date of issue only.</div>
-    <div class="center" style="font-size:9px;font-weight:700;margin-top:3px;">Powered & Designed by Nizaam Digital Solution</div>
-  </body></html>`;
-
-  const old = document.getElementById('admin-playland-print-frame');
-  if (old) old.remove();
-  const iframe = document.createElement('iframe');
-  iframe.id = 'admin-playland-print-frame';
-  iframe.style.position = 'fixed';
-  iframe.style.top = '-9999px';
-  iframe.style.left = '-9999px';
-  iframe.style.width = '66mm';
-  iframe.style.height = '600px';
-  iframe.style.border = 'none';
-  document.body.appendChild(iframe);
-  const doc = iframe.contentWindow?.document;
-  if (doc) {
-    doc.open();
-    doc.write(html);
-    doc.close();
-    setTimeout(() => {
-      try {
-        iframe.contentWindow?.focus();
-        iframe.contentWindow?.print();
-      } catch { }
-    }, 180);
-  }
-}
-
 export default function AdminPlaylandManagement() {
   const router = useRouter();
   const { width } = useWindowDimensions();
   const isMobile = width < 768;
 
+  const user = useAuthStore((state) => state.user);
   const systemSettings = useSettingsStore((state) => state.settings);
   const defaultSessionMins = systemSettings.playlandDefaultSessionMins || 60;
   const rides = usePlaylandStore((state) => state.rides) || [];
@@ -174,13 +93,17 @@ export default function AdminPlaylandManagement() {
   const deleteRide = usePlaylandStore((state) => state.deleteRide);
   const refundTicket = usePlaylandStore((state) => state.refundTicket);
   const redeemTicket = usePlaylandStore((state) => state.redeemTicket);
+  const markPlaylandReferencePaid = usePlaylandStore((state) => state.markPlaylandReferencePaid);
   const syncFromServer = usePlaylandStore((state) => state.syncFromServer);
 
-  const [activeTab, setActiveTab] = useState<'invoices' | 'rides' | 'verify'>('invoices');
+  const [activeTab, setActiveTab] = useState<'counter' | 'invoices' | 'rides' | 'verify'>('counter');
   const [isSyncing, setIsSyncing] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [dateFilter, setDateFilter] = useState<'today' | 'week' | 'all'>('today');
   const [categoryFilter, setCategoryFilter] = useState<RideCategory | 'all'>('all');
+  const [markPaidTicket, setMarkPaidTicket] = useState<PlaylandTicket | null>(null);
+  const [markPaidMethod, setMarkPaidMethod] = useState<'cash' | 'card' | 'online' | 'adjustment'>('cash');
+  const [markPaidNote, setMarkPaidNote] = useState('');
 
   // Verify / Punch Ticket Tab State
   const [verifyCodeInput, setVerifyCodeInput] = useState('');
@@ -230,6 +153,7 @@ export default function AdminPlaylandManagement() {
     const todayCash = validToday.filter((t) => t.paymentMethod === 'cash').reduce((s, t) => s + Number(t.totalAmount || 0), 0);
     const todayCard = validToday.filter((t) => t.paymentMethod === 'card').reduce((s, t) => s + Number(t.totalAmount || 0), 0);
     const todayOnline = validToday.filter((t) => t.paymentMethod === 'online').reduce((s, t) => s + Number(t.totalAmount || 0), 0);
+    const todayReference = validToday.filter((t) => t.paymentMethod === 'reference').reduce((s, t) => s + Number(t.totalAmount || 0), 0);
     const totalSales = tickets.reduce((sum, t) => sum + (t && t.status !== 'refunded' ? Number(t.totalAmount || 0) : 0), 0);
     const activeRidesCount = rides.filter((r) => r && r.isActive).length;
     const activeTodayCount = todayInvoices.filter((t) => t.status === 'active').length;
@@ -240,6 +164,7 @@ export default function AdminPlaylandManagement() {
       todayCash,
       todayCard,
       todayOnline,
+      todayReference,
       totalSales,
       todayTicketsCount: todayInvoices.length,
       activeTodayCount,
@@ -452,11 +377,19 @@ export default function AdminPlaylandManagement() {
 
           <TouchableOpacity
             style={styles.openPosBtn}
-            onPress={() => router.push('/playland')}
+            onPress={() => setActiveTab('counter')}
             activeOpacity={0.85}
           >
             <Ionicons name="ticket-outline" size={16} color="#24050A" />
-            <Text style={styles.openPosBtnText}>Open Ticketing Counter</Text>
+            <Text style={styles.openPosBtnText}>Ticketing Counter</Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            style={styles.syncPillBtn}
+            onPress={() => router.push('/playland')}
+            activeOpacity={0.8}
+          >
+            <Ionicons name="open-outline" size={15} color="#92400E" />
+            <Text style={styles.syncPillText}>Full-Screen Counter</Text>
           </TouchableOpacity>
         </View>
       </View>
@@ -492,6 +425,12 @@ export default function AdminPlaylandManagement() {
               <View style={styles.frostedChip}>
                 <Ionicons name="phone-portrait-outline" size={11} color="#6EE7B7" />
                 <Text style={styles.frostedText}>Online: Rs. {Math.round(metrics.todayOnline).toLocaleString()}</Text>
+              </View>
+            )}
+            {metrics.todayReference > 0 && (
+              <View style={styles.frostedChip}>
+                <Ionicons name="ribbon-outline" size={11} color="#FDE68A" />
+                <Text style={styles.frostedText}>Ref: Rs. {Math.round(metrics.todayReference).toLocaleString()}</Text>
               </View>
             )}
           </View>
@@ -566,6 +505,7 @@ export default function AdminPlaylandManagement() {
       <View style={styles.tabPillsRow}>
         {(
           [
+            { key: 'counter', label: 'Ticketing Counter (POS)', icon: 'ticket-outline' as const },
             { key: 'invoices', label: `Ticket Invoices (${tickets.length})`, icon: 'receipt-outline' as const },
             { key: 'rides', label: `Rides & Pricing (${rides.length})`, icon: 'color-palette-outline' as const },
             { key: 'verify', label: 'Verify / Punch Ticket', icon: 'qr-code-outline' as const },
@@ -591,6 +531,11 @@ export default function AdminPlaylandManagement() {
           );
         })}
       </View>
+
+      {/* ================= TAB 0: EMBEDDED TICKETING COUNTER (KEEPS ADMIN SIDEBAR!) ================= */}
+      {activeTab === 'counter' && (
+        <PlaylandCounterView embeddedInAdmin={true} />
+      )}
 
       {/* ================= TAB 1: TICKET INVOICES & SALES HISTORY ================= */}
       {activeTab === 'invoices' && (
@@ -649,7 +594,7 @@ export default function AdminPlaylandManagement() {
               </Text>
               <TouchableOpacity
                 style={[styles.openPosBtn, { marginTop: 14 }]}
-                onPress={() => router.push('/playland')}
+                onPress={() => setActiveTab('counter')}
               >
                 <Ionicons name="ticket-outline" size={15} color="#24050A" />
                 <Text style={styles.openPosBtnText}>Issue First Ticket</Text>
@@ -665,6 +610,8 @@ export default function AdminPlaylandManagement() {
                   minute: '2-digit',
                 });
                 const isRefunded = ticket.status === 'refunded';
+                const isRefTicket = ticket.paymentMethod === 'reference' || Boolean(ticket.referenceHeadId || ticket.referenceHeadName);
+                const isRefPending = isRefTicket && ticket.referencePaymentStatus !== 'paid' && !isRefunded;
                 const totalRidesQty = (ticket.items || []).reduce((s, it) => s + Number(it.qty || 1), 0);
 
                 return (
@@ -676,6 +623,14 @@ export default function AdminPlaylandManagement() {
                           <Text style={styles.ticketBadgeCode}>{ticket.ticketCode}</Text>
                         </View>
                         <Text style={styles.invoiceTime}>{dateStr}</Text>
+                        {isRefTicket && (
+                          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4, backgroundColor: '#FFFBEB', borderWidth: 1, borderColor: '#F59E0B', paddingHorizontal: 8, paddingVertical: 2.5, borderRadius: 6 }}>
+                            <Ionicons name="ribbon" size={11} color="#B45309" />
+                            <Text style={{ fontSize: 10.5, fontWeight: '900', color: '#92400E' }}>
+                              REF: {ticket.referenceHeadName || 'Account'} ({ticket.referencePaymentStatus === 'paid' ? 'PAID' : 'PENDING'})
+                            </Text>
+                          </View>
+                        )}
                         {ticket.wristbandColor ? (
                           <View style={styles.wristbandPill}>
                             <Text style={styles.wristbandPillText}>Band: {ticket.wristbandColor}</Text>
@@ -754,14 +709,32 @@ export default function AdminPlaylandManagement() {
                     </View>
 
                     <View style={styles.invoiceFooter}>
-                      <View style={{ flexDirection: 'row', alignItems: 'baseline', gap: 6 }}>
+                      <View style={{ flexDirection: 'row', alignItems: 'baseline', gap: 6, flexWrap: 'wrap' }}>
                         <Text style={styles.totalLabel}>Total Bill:</Text>
                         <Text style={[styles.totalValue, isRefunded && { textDecorationLine: 'line-through', color: BRAND.rose }]}>
                           Rs. {Math.round(ticket.totalAmount || 0).toLocaleString()}
                         </Text>
+                        {Number(ticket.roundOff || 0) !== 0 && (
+                          <Text style={{ fontSize: 11, fontWeight: '700', color: Number(ticket.roundOff) < 0 ? '#059669' : '#B45309' }}>
+                            (Round Off: {Number(ticket.roundOff) < 0 ? '-' : '+'}Rs. {Math.abs(Number(ticket.roundOff)).toLocaleString()})
+                          </Text>
+                        )}
                       </View>
 
                       <View style={{ flexDirection: 'row', gap: 8, flexWrap: 'wrap' }}>
+                        {isRefPending && (
+                          <TouchableOpacity
+                            style={styles.actionBtnPunch}
+                            onPress={() => {
+                              setMarkPaidTicket(ticket);
+                              setMarkPaidMethod('cash');
+                              setMarkPaidNote('');
+                            }}
+                          >
+                            <Ionicons name="checkmark-circle" size={14} color="#FFFFFF" />
+                            <Text style={styles.actionBtnPunchText}>Mark Ref Paid</Text>
+                          </TouchableOpacity>
+                        )}
                         {!isRefunded && ticket.status === 'active' && (
                           <TouchableOpacity
                             style={styles.actionBtnPunch}
@@ -1210,6 +1183,22 @@ export default function AdminPlaylandManagement() {
                   ))}
 
                   <View style={styles.slipDivider} />
+                  {Number(selectedTicketForModal.roundOff || 0) !== 0 && (
+                    <>
+                      <View style={styles.slipRow}>
+                        <Text style={styles.slipLabel}>SUB TOTAL:</Text>
+                        <Text style={styles.slipValue}>
+                          Rs. {Math.round(selectedTicketForModal.subTotal || selectedTicketForModal.totalAmount || 0).toLocaleString()}
+                        </Text>
+                      </View>
+                      <View style={styles.slipRow}>
+                        <Text style={styles.slipLabel}>ROUND OFF:</Text>
+                        <Text style={styles.slipValueBold}>
+                          {Number(selectedTicketForModal.roundOff || 0) < 0 ? '- ' : '+ '}Rs. {Math.abs(Number(selectedTicketForModal.roundOff || 0)).toLocaleString()}
+                        </Text>
+                      </View>
+                    </>
+                  )}
                   <View style={styles.slipTotalRow}>
                     <Text style={styles.slipTotalText}>TOTAL AMOUNT:</Text>
                     <Text style={styles.slipTotalAmount}>
@@ -1219,9 +1208,21 @@ export default function AdminPlaylandManagement() {
                   <View style={styles.slipRow}>
                     <Text style={styles.slipLabel}>PAYMENT METHOD:</Text>
                     <Text style={styles.slipValueBold}>
-                      {(selectedTicketForModal.paymentMethod || 'cash').toUpperCase()}
+                      {selectedTicketForModal.paymentMethod === 'reference'
+                        ? `REFERENCE (${selectedTicketForModal.referenceHeadName || 'Account'})`
+                        : (selectedTicketForModal.paymentMethod || 'cash').toUpperCase()}
                     </Text>
                   </View>
+                  {selectedTicketForModal.referenceHeadName && (
+                    <View style={{ borderWidth: 1, borderColor: '#F59E0B', backgroundColor: '#FFFBEB', borderRadius: 6, padding: 6, marginTop: 4, alignItems: 'center' }}>
+                      <Text style={{ fontSize: 11, fontWeight: '900', color: '#78350F' }}>
+                        REFERENCE: {selectedTicketForModal.referenceHeadName}
+                      </Text>
+                      <Text style={{ fontSize: 10, fontWeight: '800', color: '#B45309', marginTop: 1 }}>
+                        STATUS: {selectedTicketForModal.referencePaymentStatus === 'paid' ? 'PAID' : 'REFERENCE PENDING (UNPAID)'}
+                      </Text>
+                    </View>
+                  )}
 
                   <View style={styles.slipDivider} />
                   <Text style={styles.slipFooterNotice}>
@@ -1239,7 +1240,7 @@ export default function AdminPlaylandManagement() {
                 </TouchableOpacity>
                 <TouchableOpacity
                   style={styles.openPosBtn}
-                  onPress={() => printPlaylandThermalSlip(selectedTicketForModal)}
+                  onPress={() => printPlaylandTicketSlip(selectedTicketForModal)}
                 >
                   <Ionicons name="print" size={16} color="#24050A" />
                   <Text style={styles.openPosBtnText}>Print Thermal Slip</Text>
@@ -1249,6 +1250,103 @@ export default function AdminPlaylandManagement() {
           </View>
         </Modal>
       )}
+
+      {/* ================= MODAL: MARK PLAYLAND REFERENCE TICKET PAID ================= */}
+      <Modal
+        visible={Boolean(markPaidTicket)}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setMarkPaidTicket(null)}
+      >
+        <View style={styles.modalOverlay}>
+          {markPaidTicket && (
+            <View style={styles.receiptModalCard}>
+              <View style={styles.modalHeader}>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                  <Ionicons name="checkmark-done-circle" size={20} color="#6EE7B7" />
+                  <Text style={styles.modalTitle}>Mark Reference Ticket Paid</Text>
+                </View>
+                <TouchableOpacity onPress={() => setMarkPaidTicket(null)}>
+                  <Ionicons name="close" size={22} color={BRAND.goldLight} />
+                </TouchableOpacity>
+              </View>
+
+              <View style={{ padding: 16, gap: 12 }}>
+                <View style={{ backgroundColor: '#FFFBEB', borderRadius: 10, padding: 11, borderWidth: 1, borderColor: '#FDE68A' }}>
+                  <Text style={{ fontSize: 12, fontWeight: '800', color: '#92400E' }}>
+                    Ticket {markPaidTicket.ticketCode} • {markPaidTicket.referenceHeadName || 'Reference'}
+                  </Text>
+                  <Text style={{ fontSize: 20, fontWeight: '900', color: BRAND.textPrimary, marginTop: 2 }}>
+                    Rs. {Math.round(markPaidTicket.totalAmount || 0).toLocaleString()}
+                  </Text>
+                </View>
+
+                <View style={{ gap: 6 }}>
+                  <Text style={styles.formLabel}>Payment Received Mode</Text>
+                  <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+                    {(
+                      [
+                        { key: 'cash', label: 'Cash' },
+                        { key: 'online', label: 'Bank / Online' },
+                        { key: 'card', label: 'Card' },
+                        { key: 'adjustment', label: 'Owner Adjustment' },
+                      ] as const
+                    ).map((m) => {
+                      const active = markPaidMethod === m.key;
+                      return (
+                        <TouchableOpacity
+                          key={m.key}
+                          onPress={() => setMarkPaidMethod(m.key)}
+                          style={{
+                            paddingHorizontal: 11,
+                            paddingVertical: 7,
+                            borderRadius: 8,
+                            backgroundColor: active ? '#059669' : '#F1F5F9',
+                            borderWidth: 1,
+                            borderColor: active ? '#059669' : '#CBD5E1',
+                          }}
+                        >
+                          <Text style={{ fontSize: 12, fontWeight: '800', color: active ? '#FFFFFF' : BRAND.textPrimary }}>
+                            {m.label}
+                          </Text>
+                        </TouchableOpacity>
+                      );
+                    })}
+                  </View>
+                </View>
+
+                <TextInput
+                  style={styles.formInput}
+                  placeholder="Settlement note (optional)..."
+                  placeholderTextColor="#94A3B8"
+                  value={markPaidNote}
+                  onChangeText={setMarkPaidNote}
+                />
+              </View>
+
+              <View style={styles.modalFooter}>
+                <TouchableOpacity style={styles.modalCancelBtn} onPress={() => setMarkPaidTicket(null)}>
+                  <Text style={styles.modalCancelBtnText}>Cancel</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={styles.actionBtnPunch}
+                  onPress={() => {
+                    markPlaylandReferencePaid(markPaidTicket.id, {
+                      paidMethod: markPaidMethod,
+                      paidNote: markPaidNote.trim() || undefined,
+                      paidBy: user?.name || 'Master Admin',
+                    });
+                    setMarkPaidTicket(null);
+                  }}
+                >
+                  <Ionicons name="checkmark-circle" size={16} color="#FFFFFF" />
+                  <Text style={[styles.actionBtnPunchText, { fontSize: 13 }]}>Confirm Paid</Text>
+                </TouchableOpacity>
+              </View>
+            </View>
+          )}
+        </View>
+      </Modal>
     </ScrollView>
   );
 }
