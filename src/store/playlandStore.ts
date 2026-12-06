@@ -23,6 +23,7 @@ export interface PlaylandRide {
   capacity?: number;
   isActive: boolean;
   color?: string;
+  updatedAt?: number;
 }
 
 export interface PlaylandCartItem {
@@ -61,16 +62,19 @@ export interface PlaylandTicket {
   issuedBy: string;
   status: 'active' | 'used' | 'expired' | 'refunded';
   redeemedRidesCount?: number;
+  updatedAt?: number;
 }
 
 interface PlaylandState {
   rides: PlaylandRide[];
+  deletedRideIds: string[];
   cart: PlaylandCartItem[];
   tickets: PlaylandTicket[];
   customers: PlaylandCustomer[];
   activeFilter: RideCategory | 'all';
   searchQuery: string;
   dummyPurgeVersion?: number;
+  lastSyncedAt?: number;
 
   // Filter & Search
   setFilter: (category: RideCategory | 'all') => void;
@@ -104,6 +108,10 @@ interface PlaylandState {
   addNewRide: (ride: Omit<PlaylandRide, 'id'>) => PlaylandRide;
   updateRide: (rideId: string, updates: Partial<PlaylandRide>) => void;
   deleteRide: (rideId: string) => void;
+
+  // Isolated Server Sync (dedicated /api/playland/state — zero impact on restaurant POS/KOTs)
+  syncFromServer: () => Promise<boolean>;
+  pushToServer: () => Promise<boolean>;
 }
 
 export const INITIAL_RIDES: PlaylandRide[] = [
@@ -277,16 +285,36 @@ export const INITIAL_CUSTOMERS: PlaylandCustomer[] = [];
 const LEGACY_PLAYLAND_DUMMY_CUST_IDS = new Set(['cust-1', 'cust-2']);
 const LEGACY_PLAYLAND_DUMMY_TICKET_IDS = new Set(['pltk-1792239314139-572']);
 
+function getPlaylandApiBase(): string {
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const { getActiveServerHttpUrl } = require('../services/syncService');
+    if (typeof getActiveServerHttpUrl === 'function') {
+      return String(getActiveServerHttpUrl() || '').replace(/\/+$/, '');
+    }
+  } catch { }
+  return '';
+}
+
+function buildUniquePlaylandId(prefix: string): string {
+  const now = new Date();
+  const ymd = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}${String(now.getDate()).padStart(2, '0')}`;
+  const rand = Math.random().toString(36).slice(2, 6).toUpperCase();
+  return `${prefix}-${ymd}-${Date.now().toString(36).toUpperCase()}-${rand}`;
+}
+
 export const usePlaylandStore = create<PlaylandState>()(
   persist(
     (set, get) => ({
       rides: INITIAL_RIDES,
+      deletedRideIds: [],
       cart: [],
       tickets: [],
       customers: INITIAL_CUSTOMERS,
       activeFilter: 'all',
       searchQuery: '',
       dummyPurgeVersion: 1,
+      lastSyncedAt: 0,
 
       setFilter: (category) => set({ activeFilter: category }),
       setSearchQuery: (query) => set({ searchQuery: query }),
@@ -384,9 +412,10 @@ export const usePlaylandStore = create<PlaylandState>()(
 
       issueTicket: ({ childName, parentName, parentPhone, childAge, wristbandColor = 'Gold', notes, paymentMethod, issuedBy }) => {
         const state = get();
+        const now = Date.now();
         const total = state.cart.reduce((sum, item) => sum + item.price * item.qty, 0);
-        const ticketNum = Math.floor(1000 + Math.random() * 9000);
-        const ticketId = `PL-${Date.now().toString().slice(-4)}`;
+        const ticketNum = Math.floor(100000 + Math.random() * 900000);
+        const ticketId = buildUniquePlaylandId('PL');
         const ticketCode = `SLT-PL-${ticketNum}`;
 
         const newTicket: PlaylandTicket = {
@@ -401,7 +430,8 @@ export const usePlaylandStore = create<PlaylandState>()(
           items: [...state.cart],
           totalAmount: total,
           paymentMethod,
-          issuedAt: Date.now(),
+          issuedAt: now,
+          updatedAt: now,
           issuedBy: issuedBy || 'Playland Cashier',
           status: 'active',
           redeemedRidesCount: 0,
@@ -421,15 +451,18 @@ export const usePlaylandStore = create<PlaylandState>()(
           cart: [],
         });
 
+        get().pushToServer().catch(() => { });
         return newTicket;
       },
 
       refundTicket: (ticketId) => {
+        const now = Date.now();
         set((state) => ({
           tickets: state.tickets.map((t) =>
-            t.id === ticketId ? { ...t, status: 'refunded' } : t
+            t.id === ticketId ? { ...t, status: 'refunded', updatedAt: now } : t
           ),
         }));
+        get().pushToServer().catch(() => { });
       },
 
       redeemTicket: (ticketIdOrCode) => {
@@ -451,6 +484,7 @@ export const usePlaylandStore = create<PlaylandState>()(
           return { success: false, message: `Ticket ${ticket.ticketCode} is ${ticket.status}.` };
         }
 
+        const now = Date.now();
         const newRedeemed = (ticket.redeemedRidesCount || 0) + 1;
         const totalRidesCount = ticket.items.reduce((s, i) => s + i.qty, 0);
         const isFullyUsed = newRedeemed >= totalRidesCount;
@@ -462,11 +496,13 @@ export const usePlaylandStore = create<PlaylandState>()(
                   ...t,
                   redeemedRidesCount: newRedeemed,
                   status: isFullyUsed ? 'used' : 'active',
+                  updatedAt: now,
                 }
               : t
           ),
         });
 
+        get().pushToServer().catch(() => { });
         return {
           success: true,
           message: `Punched! Valid for ${ticket.childName} (${newRedeemed}/${totalRidesCount} rides used).`,
@@ -474,40 +510,160 @@ export const usePlaylandStore = create<PlaylandState>()(
       },
 
       toggleRideStatus: (rideId) => {
+        const now = Date.now();
         set((state) => ({
           rides: state.rides.map((r) =>
-            r.id === rideId ? { ...r, isActive: !r.isActive } : r
+            r.id === rideId ? { ...r, isActive: !r.isActive, updatedAt: now } : r
           ),
         }));
+        get().pushToServer().catch(() => { });
       },
 
       addNewRide: (rideData) => {
-        const newId = `PL-R${Date.now().toString().slice(-4)}`;
+        const now = Date.now();
+        const newId = buildUniquePlaylandId('PLR');
         const newRide: PlaylandRide = {
           ...rideData,
           id: newId,
+          updatedAt: now,
           variants: rideData.variants && rideData.variants.length > 0
             ? rideData.variants
             : [{ id: `v-${newId}-1`, name: rideData.duration || 'Standard', price: rideData.price }],
         };
         set((state) => ({
           rides: [newRide, ...state.rides],
+          deletedRideIds: (state.deletedRideIds || []).filter((id) => id !== newId),
         }));
+        get().pushToServer().catch(() => { });
         return newRide;
       },
 
       updateRide: (rideId, updates) => {
+        const now = Date.now();
         set((state) => ({
           rides: state.rides.map((r) =>
-            r.id === rideId ? { ...r, ...updates } : r
+            r.id === rideId ? { ...r, ...updates, updatedAt: now } : r
           ),
         }));
+        get().pushToServer().catch(() => { });
       },
 
       deleteRide: (rideId) => {
         set((state) => ({
           rides: state.rides.filter((r) => r.id !== rideId),
+          deletedRideIds: Array.from(new Set([...(state.deletedRideIds || []), rideId])).slice(-200),
         }));
+        get().pushToServer().catch(() => { });
+      },
+
+      syncFromServer: async () => {
+        const base = getPlaylandApiBase();
+        if (!base) return false;
+        try {
+          const res = await fetch(`${base}/api/playland/state?t=${Date.now()}`, {
+            headers: { 'Cache-Control': 'no-cache' },
+          });
+          if (!res.ok) return false;
+          const data = await res.json();
+          if (!data || !data.success) return false;
+
+          set((state) => {
+            const delRideSet = new Set<string>([
+              ...(state.deletedRideIds || []),
+              ...(Array.isArray(data.deletedPlaylandRideIds) ? data.deletedPlaylandRideIds : []),
+            ]);
+
+            // Merge rides by id + updatedAt (preserving variants safely)
+            const rideMap = new Map<string, PlaylandRide>();
+            for (const r of state.rides || []) {
+              if (r && r.id && !delRideSet.has(r.id)) rideMap.set(r.id, r);
+            }
+            if (Array.isArray(data.playlandRides)) {
+              for (const rem of data.playlandRides) {
+                if (!rem || !rem.id || delRideSet.has(rem.id)) continue;
+                const prev = rideMap.get(rem.id);
+                const remNorm: PlaylandRide = {
+                  ...rem,
+                  variants:
+                    Array.isArray(rem.variants) && rem.variants.length > 0
+                      ? rem.variants
+                      : prev?.variants && prev.variants.length > 0
+                        ? prev.variants
+                        : [{ id: `v-${rem.id}-1`, name: rem.duration || 'Standard', price: Number(rem.price || 200) }],
+                };
+                if (!prev || Number(remNorm.updatedAt || 0) >= Number(prev.updatedAt || 0)) {
+                  rideMap.set(rem.id, remNorm);
+                }
+              }
+            }
+
+            // Merge tickets by id + updatedAt (never lose local tickets or newer refund/redeem status)
+            const ticketMap = new Map<string, PlaylandTicket>();
+            for (const t of state.tickets || []) {
+              if (t && t.id) ticketMap.set(t.id, t);
+            }
+            if (Array.isArray(data.playlandTickets)) {
+              for (const rem of data.playlandTickets) {
+                if (!rem || !rem.id) continue;
+                const prev = ticketMap.get(rem.id);
+                const prevTs = Number(prev?.updatedAt || prev?.issuedAt || 0);
+                const remTs = Number(rem.updatedAt || rem.issuedAt || 0);
+                if (!prev || remTs >= prevTs) {
+                  ticketMap.set(rem.id, rem);
+                }
+              }
+            }
+
+            // Merge customers by phone / id
+            const custMap = new Map<string, PlaylandCustomer>();
+            for (const c of state.customers || []) {
+              if (c && c.id) custMap.set(c.id, c);
+            }
+            if (Array.isArray(data.playlandCustomers)) {
+              for (const rem of data.playlandCustomers) {
+                if (!rem || !rem.id) continue;
+                const prev = custMap.get(rem.id);
+                if (!prev || Number(rem.lastVisited || 0) >= Number(prev.lastVisited || 0)) {
+                  custMap.set(rem.id, rem);
+                }
+              }
+            }
+
+            return {
+              rides: Array.from(rideMap.values()),
+              deletedRideIds: Array.from(delRideSet).slice(-200),
+              tickets: Array.from(ticketMap.values()).sort((a, b) => Number(b.issuedAt || 0) - Number(a.issuedAt || 0)),
+              customers: Array.from(custMap.values()).sort((a, b) => Number(b.lastVisited || 0) - Number(a.lastVisited || 0)),
+              lastSyncedAt: Date.now(),
+            };
+          });
+          return true;
+        } catch {
+          return false;
+        }
+      },
+
+      pushToServer: async () => {
+        const base = getPlaylandApiBase();
+        if (!base) return false;
+        try {
+          const st = get();
+          const res = await fetch(`${base}/api/playland/state`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              playlandRides: st.rides || [],
+              deletedPlaylandRideIds: st.deletedRideIds || [],
+              playlandTickets: (st.tickets || []).slice(0, 500),
+              playlandCustomers: (st.customers || []).slice(0, 500),
+            }),
+          });
+          if (!res.ok) return false;
+          set({ lastSyncedAt: Date.now() });
+          return true;
+        } catch {
+          return false;
+        }
       },
     }),
     {

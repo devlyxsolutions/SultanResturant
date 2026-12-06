@@ -2639,7 +2639,7 @@ async function runTests() {
     assert.strictEqual(h47Res.status, 200, '/api/server/health returns 200');
     const h47 = await h47Res.json();
     assert.ok(['HEALTHY', 'WARNING', 'CRITICAL'].includes(h47.status), 'Health status is valid enum');
-    assert.strictEqual(h47.server?.webVersion, 99, 'Health reports live webVersion 99');
+    assert.strictEqual(h47.server?.webVersion, 100, 'Health reports live webVersion 100');
     assert.strictEqual(typeof h47.performance?.cpuPercent, 'number', 'Health reports numeric cpuPercent');
     assert.strictEqual(typeof h47.performance?.ramRssMb, 'number', 'Health reports numeric ramRssMb');
     assert.strictEqual(typeof h47.performance?.broadcastsPerMin, 'number', 'Health reports broadcastsPerMin');
@@ -3737,7 +3737,78 @@ async function runTests() {
     assert.ok(adminDash65.includes('computeCashierWiseShiftReport') && adminDash65.includes('shiftCashiersGrid') && adminDash65.includes('shiftCashierMiniCard'), 'Admin Dashboard Active Register Shift banner renders live cashier-wise cards');
     assert.ok(mgrDash65.includes('computeCashierWiseShiftReport') && mgrDash65.includes('shiftCashiersGrid') && mgrDash65.includes('shiftCashierMiniCard'), 'Manager Dashboard Active Register Shift banner renders live cashier-wise cards');
 
-    console.log('ALL 66 MULTI-FLOOR SYNC, DUAL-CASHIER SIMULTANEOUS KOT, SESSION PERSISTENCE, ANTI-LOOP, PAID-GUARD, ANTI-GHOST, SINGLE-PRINT, MENU-MERGE, DUPLICATE-REPRINT, MULTI-CASHIER-SHIFT, INVOICE-EDIT, OUTBOX-HEAL, ANTI-PINGPONG, FOREIGN-MENU-BLOCK, STRICT-SHIFT-PENDING-BILL, ANTI-BROADCAST-STORM, STALE-BILLED-GUARD, KDS-NOTIF-TOGGLE, PRINT-NOTES, SERVER-HEALTH, ADDON-DELTA-KOT, NO-UNPAID-ON-KOT, CASHIER-PRINTED-ACK, FIREBASE-INVOICE-SORT, STALE-CLOUD-HEAL, ORDER-INVARIANT-FINGERPRINT, CROSS-DAY-KOT-COLLISION, MIDNIGHT-SHIFT-CONTINUITY, ROLE-CASHIER-ISOLATION, UNIQUE-ID, MASTER-CANCELLATION-PASSWORD, PEAK-HOUR-LEAN-BROADCAST, RUSH-HOUR-ADAPTIVE-CLOUD-SYNC, INDEPENDENT-PER-CASHIER-SHIFT, REFERENCE-HEADS-ROUNDOFF-CENTERED-BAR & DASHBOARD-CASHIER-WISE-SHIFT TESTS PASSED!');
+    // =========================================================================
+    // TEST 67 (v100 Isolated Playland Hub & Counter Sync, Ride Tombstone, Refund Guard & Royal UI):
+    // =========================================================================
+    const pre67Sync = await (await fetch(`${baseUrl}/api/sync`)).json();
+    const pre67InvCount = (pre67Sync.invoices || []).length;
+    const pre67TkCount = (pre67Sync.tickets || []).length;
+    const t67 = Date.now() + 10000;
+
+    // 1. Add custom ride + temp ride + issue ticket via isolated /api/playland/state
+    const plPost1 = await (await fetch(`${baseUrl}/api/playland/state`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        playlandRides: [
+          { id: 'PLR-20261206-KEEP', name: 'Wonder Land Trampoline', category: 'softplay', price: 400, variants: [{ id: 'v1', name: '30 Mins', price: 400 }], icon: 'happy-outline', isActive: true, updatedAt: t67 },
+          { id: 'PLR-20261206-DEL', name: 'Temp Ride', category: 'jhoola', price: 200, variants: [{ id: 'v1', name: '5 Mins', price: 200 }], icon: 'rocket-outline', isActive: true, updatedAt: t67 },
+        ],
+        playlandTickets: [
+          { id: 'PL-20261206-T67', ticketCode: 'SLT-PL-670001', childName: 'Zain', parentPhone: '03001234567', items: [{ cartItemId: 'PLR-20261206-KEEP_v1', rideId: 'PLR-20261206-KEEP', name: 'Wonder Land Trampoline', variantId: 'v1', variantName: '30 Mins', price: 400, qty: 1, category: 'softplay' }], totalAmount: 400, paymentMethod: 'cash', issuedAt: t67, updatedAt: t67, issuedBy: 'Playland Counter', status: 'active', redeemedRidesCount: 0 },
+        ],
+        playlandCustomers: [
+          { id: 'cust-67', childName: 'Zain', parentPhone: '03001234567', totalVisits: 1, lastVisited: t67 },
+        ],
+      }),
+    })).json();
+    assert.strictEqual(plPost1.success, true, 'Isolated /api/playland/state POST accepted');
+
+    // 2. Delete Temp Ride with tombstone & refund ticket; stale peer tries to undo both
+    await fetch(`${baseUrl}/api/playland/state`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        deletedPlaylandRideIds: ['PLR-20261206-DEL'],
+        playlandTickets: [
+          { id: 'PL-20261206-T67', ticketCode: 'SLT-PL-670001', childName: 'Zain', items: [], totalAmount: 400, paymentMethod: 'cash', issuedAt: t67, updatedAt: t67 + 2000, issuedBy: 'Playland Counter', status: 'refunded' },
+        ],
+      }),
+    });
+    await fetch(`${baseUrl}/api/playland/state`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        playlandRides: [
+          { id: 'PLR-20261206-DEL', name: 'Temp Ride', category: 'jhoola', price: 200, variants: [{ id: 'v1', name: '5 Mins', price: 200 }], icon: 'rocket-outline', isActive: true, updatedAt: t67 },
+        ],
+        playlandTickets: [
+          { id: 'PL-20261206-T67', ticketCode: 'SLT-PL-670001', childName: 'Zain', items: [], totalAmount: 400, paymentMethod: 'cash', issuedAt: t67, updatedAt: t67, issuedBy: 'Playland Counter', status: 'active' },
+        ],
+      }),
+    });
+
+    const plState67 = await (await fetch(`${baseUrl}/api/playland/state`)).json();
+    assert.strictEqual(plState67.success, true, 'GET /api/playland/state succeeds');
+    assert.ok((plState67.playlandRides || []).some((r) => r && r.id === 'PLR-20261206-KEEP'), 'Active Playland ride persisted');
+    assert.ok(!(plState67.playlandRides || []).some((r) => r && r.id === 'PLR-20261206-DEL'), 'Deleted Playland ride MUST NOT be resurrected');
+    const tk67 = (plState67.playlandTickets || []).find((t) => t && t.id === 'PL-20261206-T67');
+    assert.strictEqual(tk67?.status, 'refunded', 'Playland refunded ticket status protected against stale active packet');
+
+    // 3. Verify zero interference with restaurant invoices & KOT tickets
+    const post67Sync = await (await fetch(`${baseUrl}/api/sync`)).json();
+    assert.strictEqual((post67Sync.invoices || []).length, pre67InvCount, 'Playland sync MUST NOT alter restaurant invoices');
+    assert.strictEqual((post67Sync.tickets || []).length, pre67TkCount, 'Playland sync MUST NOT alter restaurant KOT tickets');
+
+    // 4. Verify Playland Royal UI & Store Contracts
+    const plStore67 = fs.readFileSync(path.join(__dirname, '..', 'src', 'store', 'playlandStore.ts'), 'utf8');
+    const plAdmin67 = fs.readFileSync(path.join(__dirname, '..', 'src', 'app', 'admin', 'playland.tsx'), 'utf8');
+    const plCounter67 = fs.readFileSync(path.join(__dirname, '..', 'src', 'app', 'playland', 'index.tsx'), 'utf8');
+    assert.ok(plStore67.includes('buildUniquePlaylandId') && plStore67.includes('/api/playland/state'), 'playlandStore uses globally unique IDs and isolated /api/playland/state sync');
+    assert.ok(plAdmin67.includes('Playland & Wonder Land Hub') && plAdmin67.includes('printPlaylandThermalSlip') && plAdmin67.includes('handleRefundConfirm') && plAdmin67.includes('jewelCard'), 'Admin Playland Hub matches Sultan Royal Executive UI with safe refund & thermal iframe print');
+    assert.ok(plCounter67.includes('Playland Ticketing Counter') && plCounter67.includes('RIDE_CATEGORIES') && plCounter67.includes('Admin Hub') && plCounter67.includes('syncFromServer'), 'Playland Counter matches Sultan POS theme with category tabs, search & Admin Hub return');
+
+    console.log('ALL 67 MULTI-FLOOR SYNC, DUAL-CASHIER SIMULTANEOUS KOT, SESSION PERSISTENCE, ANTI-LOOP, PAID-GUARD, ANTI-GHOST, SINGLE-PRINT, MENU-MERGE, DUPLICATE-REPRINT, MULTI-CASHIER-SHIFT, INVOICE-EDIT, OUTBOX-HEAL, ANTI-PINGPONG, FOREIGN-MENU-BLOCK, STRICT-SHIFT-PENDING-BILL, ANTI-BROADCAST-STORM, STALE-BILLED-GUARD, KDS-NOTIF-TOGGLE, PRINT-NOTES, SERVER-HEALTH, ADDON-DELTA-KOT, NO-UNPAID-ON-KOT, CASHIER-PRINTED-ACK, FIREBASE-INVOICE-SORT, STALE-CLOUD-HEAL, ORDER-INVARIANT-FINGERPRINT, CROSS-DAY-KOT-COLLISION, MIDNIGHT-SHIFT-CONTINUITY, ROLE-CASHIER-ISOLATION, UNIQUE-ID, MASTER-CANCELLATION-PASSWORD, PEAK-HOUR-LEAN-BROADCAST, RUSH-HOUR-ADAPTIVE-CLOUD-SYNC, INDEPENDENT-PER-CASHIER-SHIFT, REFERENCE-HEADS-ROUNDOFF-CENTERED-BAR, DASHBOARD-CASHIER-WISE-SHIFT & PLAYLAND-ROYAL-UI-ISOLATED-SYNC TESTS PASSED!');
   } finally {
     try { if (wsKds) wsKds.close(); } catch (_) { }
     try { srvProc.kill('SIGKILL'); } catch (_) { }

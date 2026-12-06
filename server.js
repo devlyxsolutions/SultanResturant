@@ -5346,7 +5346,7 @@ function readRequestBody(req) {
 // =========================================================================
 // READ-ONLY SERVER HEALTH TELEMETRY (Zero state mutation, ~0.1ms snapshot)
 // =========================================================================
-const SERVER_WEB_VERSION = 99;
+const SERVER_WEB_VERSION = 100;
 const MAX_HEALTH_HISTORY = 180; // 6 minutes @ 2s intervals (~15 KB RAM)
 const serverHealthMetrics = {
   startedAt: Date.now(),
@@ -6256,6 +6256,7 @@ async function handleRequest(req, res) {
     url.pathname.startsWith('/api/system-logs') ||
     url.pathname.startsWith('/api/sync') ||
     url.pathname.startsWith('/api/pos/') ||
+    url.pathname.startsWith('/api/playland/') ||
     url.pathname.startsWith('/api/server/health') ||
     url.pathname.startsWith('/api/app-update');
   if (!isInternalPosPath && !checkRateLimit(clientIp)) {
@@ -9047,6 +9048,107 @@ async function handleRequest(req, res) {
 
       res.writeHead(201, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ success: true, data: newTicket, message: 'Playland digital ticket issued' }));
+    } catch (e) {
+      res.writeHead(400, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ success: false, error: e.message }));
+    }
+    return;
+  }
+
+  // 7f. Isolated Playland Hub & Counter Sync: GET & POST /api/playland/state
+  // Strictly isolated from Restaurant POS/KOT/Shift WebSocket traffic so Playland never adds peak-hour load!
+  if (url.pathname === '/api/playland/state' && req.method === 'GET') {
+    const delSet = new Set(Array.isArray(serverState.deletedPlaylandRideIds) ? serverState.deletedPlaylandRideIds : []);
+    const rides = (Array.isArray(serverState.playlandRides) && serverState.playlandRides.length > 0
+      ? serverState.playlandRides
+      : DEFAULT_PLAYLAND_RIDES
+    ).filter((r) => r && r.id && !delSet.has(r.id));
+    res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+    res.end(JSON.stringify({
+      success: true,
+      playlandRides: rides,
+      deletedPlaylandRideIds: Array.from(delSet),
+      playlandTickets: Array.isArray(serverState.playlandTickets) ? serverState.playlandTickets : [],
+      playlandCustomers: Array.isArray(serverState.playlandCustomers) ? serverState.playlandCustomers : [],
+      serverTime: Date.now(),
+    }));
+    return;
+  }
+
+  if (url.pathname === '/api/playland/state' && req.method === 'POST') {
+    try {
+      const payload = await readRequestBody(req);
+      if (!Array.isArray(serverState.deletedPlaylandRideIds)) serverState.deletedPlaylandRideIds = [];
+      if (Array.isArray(payload.deletedPlaylandRideIds) && payload.deletedPlaylandRideIds.length > 0) {
+        serverState.deletedPlaylandRideIds = Array.from(
+          new Set([...serverState.deletedPlaylandRideIds, ...payload.deletedPlaylandRideIds.filter(Boolean)])
+        ).slice(-200);
+      }
+      const delSet = new Set(serverState.deletedPlaylandRideIds);
+
+      if (Array.isArray(payload.playlandRides) && payload.playlandRides.length > 0) {
+        const rideMap = new Map();
+        for (const c of (Array.isArray(serverState.playlandRides) ? serverState.playlandRides : [])) {
+          if (c && c.id && !delSet.has(c.id)) rideMap.set(c.id, c);
+        }
+        for (const inc of payload.playlandRides) {
+          if (!inc || !inc.id || delSet.has(inc.id)) continue;
+          const prev = rideMap.get(inc.id);
+          if (!prev || Number(inc.updatedAt || 0) >= Number(prev.updatedAt || 0)) {
+            rideMap.set(inc.id, { ...(prev || {}), ...inc });
+          }
+        }
+        serverState.playlandRides = Array.from(rideMap.values());
+      } else if (Array.isArray(serverState.playlandRides) && delSet.size > 0) {
+        serverState.playlandRides = serverState.playlandRides.filter((r) => r && r.id && !delSet.has(r.id));
+      }
+
+      if (Array.isArray(payload.playlandTickets)) {
+        const tkMap = new Map();
+        for (const c of (Array.isArray(serverState.playlandTickets) ? serverState.playlandTickets : [])) {
+          if (c && c.id) tkMap.set(c.id, c);
+        }
+        for (const inc of payload.playlandTickets) {
+          if (!inc || !inc.id) continue;
+          const prev = tkMap.get(inc.id);
+          const prevTs = Number(prev?.updatedAt || prev?.issuedAt || 0);
+          const incTs = Number(inc.updatedAt || inc.issuedAt || 0);
+          if (!prev || incTs >= prevTs) {
+            tkMap.set(inc.id, { ...(prev || {}), ...inc });
+          }
+        }
+        serverState.playlandTickets = Array.from(tkMap.values())
+          .sort((a, b) => Number(b.issuedAt || 0) - Number(a.issuedAt || 0))
+          .slice(0, 1000);
+      }
+
+      if (Array.isArray(payload.playlandCustomers)) {
+        const cMap = new Map();
+        for (const c of (Array.isArray(serverState.playlandCustomers) ? serverState.playlandCustomers : [])) {
+          if (c && c.id) cMap.set(c.id, c);
+        }
+        for (const inc of payload.playlandCustomers) {
+          if (!inc || !inc.id) continue;
+          const prev = cMap.get(inc.id);
+          if (!prev || Number(inc.lastVisited || 0) >= Number(prev.lastVisited || 0)) {
+            cMap.set(inc.id, { ...(prev || {}), ...inc });
+          }
+        }
+        serverState.playlandCustomers = Array.from(cMap.values())
+          .sort((a, b) => Number(b.lastVisited || 0) - Number(a.lastVisited || 0))
+          .slice(0, 1000);
+      }
+
+      persistState();
+      res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+      res.end(JSON.stringify({
+        success: true,
+        playlandRides: serverState.playlandRides || [],
+        deletedPlaylandRideIds: serverState.deletedPlaylandRideIds || [],
+        playlandTickets: serverState.playlandTickets || [],
+        playlandCustomers: serverState.playlandCustomers || [],
+        serverTime: Date.now(),
+      }));
     } catch (e) {
       res.writeHead(400, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ success: false, error: e.message }));
