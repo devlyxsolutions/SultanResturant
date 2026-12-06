@@ -1,6 +1,6 @@
 import { Ionicons } from '@expo/vector-icons';
 import { useLocalSearchParams, useRouter } from 'expo-router';
-import React, { memo, useCallback, useMemo, useState } from 'react';
+import React, { memo, useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -35,6 +35,112 @@ interface CartEntry {
   item: MenuItem;
   qty: number;
   notes?: string;
+}
+
+const WAITER_KOT_OUTBOX_KEY = 'sultan_waiter_kot_outbox_v1';
+const WAITER_KOT_OUTBOX_TTL_MS = 15 * 60 * 1000;
+
+interface WaiterKotOutboxJob {
+  clientRequestId: string;
+  explicitTicketId: string;
+  ownerKey: string;
+  tableId?: string;
+  prevTableSettledAt: number;
+  cartOrders: any[];
+  subTotal: number;
+  ticket: any;
+  createdAt: number;
+}
+
+function readWaiterKotOutbox(): WaiterKotOutboxJob[] {
+  if (Platform.OS !== 'web' || typeof window === 'undefined' || !window.localStorage) return [];
+  try {
+    const raw = window.localStorage.getItem(WAITER_KOT_OUTBOX_KEY);
+    if (!raw) return [];
+    const arr = JSON.parse(raw);
+    if (!Array.isArray(arr)) return [];
+    const now = Date.now();
+    return arr.filter(
+      (j) => j && j.clientRequestId && j.ticket && now - Number(j.createdAt || 0) < WAITER_KOT_OUTBOX_TTL_MS
+    );
+  } catch {
+    return [];
+  }
+}
+
+function writeWaiterKotOutbox(jobs: WaiterKotOutboxJob[]) {
+  if (Platform.OS !== 'web' || typeof window === 'undefined' || !window.localStorage) return;
+  try {
+    window.localStorage.setItem(WAITER_KOT_OUTBOX_KEY, JSON.stringify(jobs.slice(-30)));
+  } catch { }
+}
+
+let isFlushingWaiterOutbox = false;
+
+async function flushWaiterKotOutbox(): Promise<void> {
+  if (isFlushingWaiterOutbox) return;
+  const jobs = readWaiterKotOutbox();
+  if (jobs.length === 0) return;
+  isFlushingWaiterOutbox = true;
+  try {
+    const base = getActiveServerHttpUrl().replace(/\/+$/, '');
+    const candidates = Array.from(new Set([base, 'http://192.168.1.10:5050'].filter(Boolean)));
+    const completedIds = new Set<string>();
+
+    for (const job of jobs) {
+      const now = Date.now();
+      if (now - Number(job.createdAt || 0) >= WAITER_KOT_OUTBOX_TTL_MS) {
+        completedIds.add(job.clientRequestId);
+        continue;
+      }
+      const payload = JSON.stringify({
+        clientRequestId: job.clientRequestId,
+        ownerKey: job.ownerKey,
+        tableId: job.tableId,
+        prevTableSettledAt: job.prevTableSettledAt,
+        cartOrders: job.cartOrders,
+        subTotal: job.subTotal,
+        ticket: job.ticket,
+        createdAt: job.createdAt,
+        clientNow: now,
+        retryAgeMs: Math.max(0, now - Number(job.createdAt || now)),
+      });
+      for (const targetBase of candidates) {
+        try {
+          const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+          const tmr = ctrl ? setTimeout(() => ctrl.abort(), 7000) : null;
+          const res = await fetch(`${targetBase}/api/pos/send-kot`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: payload,
+            ...(ctrl ? { signal: ctrl.signal } : {}),
+          });
+          if (tmr) clearTimeout(tmr);
+          if (res.ok) {
+            const resp = await res.json().catch(() => null);
+            if (resp && resp.success) {
+              completedIds.add(job.clientRequestId);
+              if (resp.ticket?.id) {
+                useRestaurantStore.setState((s) => ({
+                  tickets: (s.tickets || []).map((tk) =>
+                    tk && tk.id === job.explicitTicketId ? { ...tk, ...resp.ticket, id: resp.ticket.id } : tk
+                  ),
+                }));
+              }
+              break;
+            }
+          }
+        } catch { }
+      }
+    }
+
+    if (completedIds.size > 0) {
+      const latest = readWaiterKotOutbox();
+      writeWaiterKotOutbox(latest.filter((j) => !completedIds.has(j.clientRequestId)));
+    }
+  } finally {
+    isFlushingWaiterOutbox = false;
+  }
 }
 
 const QUICK_ITEM_NOTES = [
@@ -462,6 +568,26 @@ export default function TableOrderScreen() {
     setNoteDraft('');
   };
 
+  // Auto-flush any pending Waiter KOT outbox jobs on mount, reconnect, and every 6s (weak Rooftop Wi-Fi resilience!)
+  useEffect(() => {
+    flushWaiterKotOutbox().catch(() => { });
+    const interval = setInterval(() => {
+      flushWaiterKotOutbox().catch(() => { });
+    }, 6000);
+    const onOnline = () => {
+      flushWaiterKotOutbox().catch(() => { });
+    };
+    if (Platform.OS === 'web' && typeof window !== 'undefined') {
+      window.addEventListener('online', onOnline);
+    }
+    return () => {
+      clearInterval(interval);
+      if (Platform.OS === 'web' && typeof window !== 'undefined') {
+        window.removeEventListener('online', onOnline);
+      }
+    };
+  }, []);
+
   // STEP #5 -> #6: Confirmed KOT Dispatch via Fast Atomic Master Server /api/pos/send-kot!
   const handleConfirmAndSendKot = async () => {
     if (cart.length === 0 || isSendingKot) return;
@@ -486,10 +612,14 @@ export default function TableOrderScreen() {
           ? table.serverId
           : currentStaff?.id || user?.staffId || user?.id;
 
-      const explicitTicketId = `KOT-T${Date.now().toString().slice(-6)}-${Math.random().toString(36).slice(2, 5).toUpperCase()}`;
+      // Globally unique date-scoped Waiter KOT ID (zero cross-day collision!)
+      const nowDt = new Date();
+      const kotYmd = `${nowDt.getFullYear()}${String(nowDt.getMonth() + 1).padStart(2, '0')}${String(nowDt.getDate()).padStart(2, '0')}`;
+      const explicitTicketId = `KOT-${kotYmd}-W${Date.now().toString(36).slice(-5).toUpperCase()}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
       const newBillTotal = (table?.billTotal || runningSubTotal) + cartTotal;
 
-      // 1. Update local store immediately (skipSync=true while we try fast 2KB atomic /api/pos/send-kot first!)
+      // 1. Update local store immediately with skipSync=true on BOTH placeOrder & updateTable
+      // so weak Wi-Fi NEVER fires a competing full /api/sync burst alongside lightweight 2KB /api/pos/send-kot!
       placeOrder(
         tableIdStr,
         orderServerName,
@@ -503,15 +633,19 @@ export default function TableOrderScreen() {
 
       const safeNow = Math.max(Date.now(), table?.lastSettledAt ? Number(table.lastSettledAt) + 1000 : 0);
       if (table) {
-        updateTable(table.id, {
-          ...(table.status !== 'occupied' && table.status !== 'billed'
-            ? { status: 'occupied', occupiedSince: Math.max(Number(table.occupiedSince || 0), safeNow) }
-            : {}),
-          ordersUpdatedAt: safeNow,
-          server: orderServerName,
-          serverId: orderServerId,
-          billTotal: newBillTotal,
-        });
+        updateTable(
+          table.id,
+          {
+            ...(table.status !== 'occupied' && table.status !== 'billed'
+              ? { status: 'occupied', occupiedSince: Math.max(Number(table.occupiedSince || 0), safeNow) }
+              : {}),
+            ordersUpdatedAt: safeNow,
+            server: orderServerName,
+            serverId: orderServerId,
+            billTotal: newBillTotal,
+          },
+          { skipSync: true }
+        );
       }
 
       // Grab the exact created ticket & table orders from store for atomic dispatch
@@ -519,23 +653,38 @@ export default function TableOrderScreen() {
       const createdTicket = (latestState.tickets || []).find((tk) => tk && tk.id === explicitTicketId) || null;
       const latestTable = (latestState.tables || []).find((t) => t && t.id === tableIdStr) || table;
 
-      // 2. Fast 2KB Atomic POST /api/pos/send-kot directly to Master LAN Server (auto-allocates sequential KOT # & prints instantly!)
+      // 2. Fast 2KB Atomic POST /api/pos/send-kot with durable idempotent Waiter outbox fallback
       let displayKotNo = `Round #${roundNum}`;
       let atomicAcked = false;
       const base = getActiveServerHttpUrl().replace(/\/+$/, '');
       const candidates = Array.from(new Set([base, 'http://192.168.1.10:5050'].filter(Boolean)));
-      const clientRequestId = `otkot_${explicitTicketId}_${Date.now()}`;
+      const createdAtMs = Date.now();
+      const clientRequestId = `otkot_${explicitTicketId}_${createdAtMs}`;
 
       if (createdTicket) {
-        const atomicBody = JSON.stringify({
+        const outboxJob: WaiterKotOutboxJob = {
           clientRequestId,
+          explicitTicketId,
           ownerKey: tableIdStr,
           tableId: isTakeaway ? undefined : tableIdStr,
           prevTableSettledAt: Number(table?.lastSettledAt || 0),
           cartOrders: Array.isArray(latestTable?.orders) ? latestTable.orders : [],
           subTotal: newBillTotal,
           ticket: createdTicket,
-          createdAt: Date.now(),
+          createdAt: createdAtMs,
+        };
+        // Persist in durable outbox BEFORE network call so app reload/Wi-Fi drop never loses the KOT
+        writeWaiterKotOutbox([...readWaiterKotOutbox(), outboxJob]);
+
+        const atomicBody = JSON.stringify({
+          clientRequestId: outboxJob.clientRequestId,
+          ownerKey: outboxJob.ownerKey,
+          tableId: outboxJob.tableId,
+          prevTableSettledAt: outboxJob.prevTableSettledAt,
+          cartOrders: outboxJob.cartOrders,
+          subTotal: outboxJob.subTotal,
+          ticket: outboxJob.ticket,
+          createdAt: createdAtMs,
           clientNow: Date.now(),
           retryAgeMs: 0,
         });
@@ -555,6 +704,8 @@ export default function TableOrderScreen() {
               const resp = await res.json().catch(() => null);
               if (resp && resp.success) {
                 atomicAcked = true;
+                // Remove from durable outbox immediately on ACK
+                writeWaiterKotOutbox(readWaiterKotOutbox().filter((j) => j.clientRequestId !== clientRequestId));
                 const authSeq = Number(resp.orderSeq || resp.ticket?.unifiedOrderSeq || 0);
                 if (authSeq > 0) displayKotNo = `KOT #${authSeq}`;
                 else if (resp.ticket?.id) displayKotNo = String(resp.ticket.id);
@@ -576,8 +727,9 @@ export default function TableOrderScreen() {
         }
       }
 
-      // Fallback sync if atomic endpoint was unreachable
-      if (!atomicAcked) {
+      // On native (no localStorage outbox), fall back to broadcastImmediately if atomic didn't ACK;
+      // on web, the durable outbox retries safely with the SAME clientRequestId every 6s (zero duplicate!)
+      if (!atomicAcked && Platform.OS !== 'web') {
         broadcastImmediately();
       }
 

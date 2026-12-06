@@ -1557,54 +1557,85 @@ try {
                             $target    = Resolve-TargetPrinter -RequestedName $jobPrn -ConfiguredName $script:App.ConfiguredPrinter -PrinterObjects $script:App.PrinterObjects
                             $isManualReprint = ($jobId -like "reprint_*") -or ($ticketId -like "TEST-*")
                             $dedupKey  = "$($script:App.Station):$ticketId"
+                            $jobDedupKey = "job:$jobId"
 
-                            if (-not $isManualReprint -and $script:App.PrintedTicketKeys.Contains($dedupKey)) {
+                            $alreadyPrintedJob = $script:App.PrintedTicketKeys.Contains($jobDedupKey) -or (-not $isManualReprint -and $script:App.PrintedTicketKeys.Contains($dedupKey))
+                            if ($alreadyPrintedJob) {
                                 Append-UiLog "Skipped duplicate delivery #$ticketId ($tableName) — already printed on this station (re-sending ACK)."
                                 $printRes = [PSCustomObject]@{ Success = $true; Engine = "DEDUP_ACK"; Error = "" }
                             } else {
-                                Append-UiLog "Printing $stationTitle KOT #$ticketId ($tableName) -> $(if ($target) { $target } else { 'NO PRINTER' })..."
+                                # Paper-Out / Offline Pre-Check (prevents Windows Spooler from buffering duplicate slips during paper-out!)
+                                $printerBlockedReason = ""
+                                try {
+                                    if ($target) {
+                                        $gpChk = Get-Printer -Name $target -ErrorAction SilentlyContinue
+                                        if ($gpChk) {
+                                            $pStatStr = [string]$gpChk.PrinterStatus
+                                            if ($pStatStr -match 'PaperOut|Offline|DoorOpen|PaperJam') {
+                                                $printerBlockedReason = "Printer '$target' is $pStatStr (prevented duplicate spool buffer)"
+                                            }
+                                        }
+                                    }
+                                } catch {}
 
-                                $rawBytes = $null
-                                if ($json.rawBase64) {
-                                    try { $rawBytes = [Convert]::FromBase64String([string]$json.rawBase64) } catch {}
-                                }
-                                $plainText = if ($json.plainText) { [string]$json.plainText } else { "" }
+                                if ($printerBlockedReason) {
+                                    Append-UiLog "PRINT PAUSED #${ticketId}: $printerBlockedReason"
+                                    $printRes = [PSCustomObject]@{ Success = $false; Engine = "PRECHECK"; Error = $printerBlockedReason }
+                                } else {
+                                    Append-UiLog "Printing $stationTitle KOT #$ticketId ($tableName) -> $(if ($target) { $target } else { 'NO PRINTER' })..."
 
-                                $printRes = Invoke-StationPrint -PrinterName $target -RawBytes $rawBytes -PlainText $plainText -PrintMode $script:App.PrintMode
-                                if ($printRes.Success) {
-                                    if (-not $isManualReprint) {
-                                        [void]$script:App.PrintedTicketKeys.Add($dedupKey)
+                                    $rawBytes = $null
+                                    if ($json.rawBase64) {
+                                        try { $rawBytes = [Convert]::FromBase64String([string]$json.rawBase64) } catch {}
+                                    }
+                                    $plainText = if ($json.plainText) { [string]$json.plainText } else { "" }
+
+                                    $printRes = Invoke-StationPrint -PrinterName $target -RawBytes $rawBytes -PlainText $plainText -PrintMode $script:App.PrintMode
+                                    if ($printRes.Success) {
+                                        [void]$script:App.PrintedTicketKeys.Add($jobDedupKey)
+                                        if (-not $isManualReprint) {
+                                            [void]$script:App.PrintedTicketKeys.Add($dedupKey)
+                                        }
                                         try {
                                             $nowEpoch = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
-                                            Add-Content -Path $script:App.PrintedKeysLogPath -Value "$nowEpoch|$dedupKey" -Encoding ASCII -ErrorAction SilentlyContinue
+                                            Add-Content -Path $script:App.PrintedKeysLogPath -Value "$nowEpoch|$jobDedupKey" -Encoding ASCII -ErrorAction SilentlyContinue
+                                            if (-not $isManualReprint) {
+                                                Add-Content -Path $script:App.PrintedKeysLogPath -Value "$nowEpoch|$dedupKey" -Encoding ASCII -ErrorAction SilentlyContinue
+                                            }
                                         } catch {}
+                                        $script:App.PrintedCount++
+                                        Append-UiLog "PRINTED OK #$ticketId on '$target' via $($printRes.Engine) (Total: $($script:App.PrintedCount))"
+                                        Set-StatusBanner -State "ok" `
+                                            -TitleText "ONLINE - $stationTitle PRINTER READY" `
+                                            -SubText "Hub: $activeHubUrl  |  Printer: $target  |  Printed: $($script:App.PrintedCount)"
+                                    } else {
+                                        Append-UiLog "PRINT FAILED #${ticketId}: $($printRes.Error)"
                                     }
-                                    $script:App.PrintedCount++
-                                    Append-UiLog "PRINTED OK #$ticketId on '$target' via $($printRes.Engine) (Total: $($script:App.PrintedCount))"
-                                    Set-StatusBanner -State "ok" `
-                                        -TitleText "ONLINE - $stationTitle PRINTER READY" `
-                                        -SubText "Hub: $activeHubUrl  |  Printer: $target  |  Printed: $($script:App.PrintedCount)"
-                                } else {
-                                    Append-UiLog "PRINT FAILED #${ticketId}: $($printRes.Error)"
                                 }
                             }
 
-                            # Send print ACK back to Central Hub
-                            try {
-                                $ackObj = @{
-                                    jobId       = $jobId
-                                    ticketId    = $ticketId
-                                    station     = $script:App.Station
-                                    success     = [bool]$printRes.Success
-                                    printerName = $target
-                                    pcName      = $script:App.PcName
-                                    engine      = $printRes.Engine
-                                    error       = $printRes.Error
+                            # Send print ACK back to Central Hub (up to 2 attempts so momentary Wi-Fi blips never trigger lease timeout!)
+                            $ackObj = @{
+                                jobId       = $jobId
+                                ticketId    = $ticketId
+                                station     = $script:App.Station
+                                success     = [bool]$printRes.Success
+                                printerName = $target
+                                pcName      = $script:App.PcName
+                                engine      = $printRes.Engine
+                                error       = $printRes.Error
+                            }
+                            $ackJson = $ackObj | ConvertTo-Json -Compress
+                            $ackSent = $false
+                            for ($ackTry = 1; $ackTry -le 2; $ackTry++) {
+                                try {
+                                    Send-HttpPostJson -Url "$activeHubUrl/api/print-agent/ack" -JsonBody $ackJson -TimeoutMs 8000
+                                    $ackSent = $true
+                                    break
+                                } catch {
+                                    if ($ackTry -eq 1) { Start-Sleep -Milliseconds 600 }
+                                    else { Append-UiLog "ACK warning: $($_.Exception.Message)" }
                                 }
-                                $ackJson = $ackObj | ConvertTo-Json -Compress
-                                Send-HttpPostJson -Url "$activeHubUrl/api/print-agent/ack" -JsonBody $ackJson -TimeoutMs 8000
-                            } catch {
-                                Append-UiLog "ACK warning: $($_.Exception.Message)"
                             }
                         }
                     }
@@ -1678,6 +1709,7 @@ try {
                     "&printer=" + [Uri]::EscapeDataString($activePrinter) +
                     "&printers=" + [Uri]::EscapeDataString($printersCsv) +
                     "&engine=" + [Uri]::EscapeDataString($engineTag) +
+                    "&agentVer=3.1" +
                     $helloFlag
 
                 $req = [System.Net.HttpWebRequest]::Create($pollUrl)
@@ -1686,7 +1718,7 @@ try {
                 $req.ReadWriteTimeout = 20000
                 $req.KeepAlive = $false
                 $req.Proxy = $null
-                $req.UserAgent = "SultanPrintAgent/3.0"
+                $req.UserAgent = "SultanPrintAgent/3.1"
 
                 $script:App.PollReq = $req
                 $script:App.PollStartedAt = [DateTime]::UtcNow

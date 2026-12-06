@@ -389,9 +389,13 @@ export function startCloudOrdersListener(onOrderIngested?: () => void): void {
                 time: now,
               };
             } else {
-              // Delivery / Takeaway: create KOT ticket immediately
+              // Delivery / Takeaway: create date-scoped unique KOT ticket immediately (zero cross-day collision)
+              const nowDt = new Date(now);
+              const onlYmd = `${nowDt.getFullYear()}${String(nowDt.getMonth() + 1).padStart(2, '0')}${String(nowDt.getDate()).padStart(2, '0')}`;
+              const onlNum = cleanOrder.orderNumber.replace(/\D/g, '') || now.toString().slice(-4);
+              const onlUid = Math.random().toString(36).slice(2, 6).toUpperCase();
               const newTicket: Ticket = {
-                id: `KOT-${cleanOrder.orderNumber.replace(/\D/g, '') || now.toString().slice(-4)}`,
+                id: `KOT-${onlYmd}-ONL-${onlNum}-${onlUid}`,
                 orderId: cleanOrder.id,
                 orderNumber: cleanOrder.orderNumber,
                 tableId: cleanOrder.orderType === 'delivery' ? 'delivery' : 'takeaway',

@@ -2639,7 +2639,7 @@ async function runTests() {
     assert.strictEqual(h47Res.status, 200, '/api/server/health returns 200');
     const h47 = await h47Res.json();
     assert.ok(['HEALTHY', 'WARNING', 'CRITICAL'].includes(h47.status), 'Health status is valid enum');
-    assert.strictEqual(h47.server?.webVersion, 100, 'Health reports live webVersion 100');
+    assert.strictEqual(h47.server?.webVersion, 101, 'Health reports live webVersion 101');
     assert.strictEqual(typeof h47.performance?.cpuPercent, 'number', 'Health reports numeric cpuPercent');
     assert.strictEqual(typeof h47.performance?.ramRssMb, 'number', 'Health reports numeric ramRssMb');
     assert.strictEqual(typeof h47.performance?.broadcastsPerMin, 'number', 'Health reports broadcastsPerMin');
@@ -3834,7 +3834,174 @@ async function runTests() {
     assert.ok(plBills67.includes('Collect &amp; Mark Paid') && plBills67.includes('Mark Ref Paid') && plBills67.includes('printPlaylandTicketSlip') && plBills67.includes('STATUS: PENDING BILL (UNPAID)'), 'PlaylandBillsPanel handles Pending->Paid collection, Reference Mark Paid, Table Tag switching & thermal receipts');
     assert.ok(plCounter67.includes('PlaylandCounterView') && plCounter67.includes('embeddedInAdmin={false}'), 'Standalone /playland route renders unified Full-Screen PlaylandCounterView');
 
-    console.log('ALL 67 MULTI-FLOOR SYNC, DUAL-CASHIER SIMULTANEOUS KOT, SESSION PERSISTENCE, ANTI-LOOP, PAID-GUARD, ANTI-GHOST, SINGLE-PRINT, MENU-MERGE, DUPLICATE-REPRINT, MULTI-CASHIER-SHIFT, INVOICE-EDIT, OUTBOX-HEAL, ANTI-PINGPONG, FOREIGN-MENU-BLOCK, STRICT-SHIFT-PENDING-BILL, ANTI-BROADCAST-STORM, STALE-BILLED-GUARD, KDS-NOTIF-TOGGLE, PRINT-NOTES, SERVER-HEALTH, ADDON-DELTA-KOT, NO-UNPAID-ON-KOT, CASHIER-PRINTED-ACK, FIREBASE-INVOICE-SORT, STALE-CLOUD-HEAL, ORDER-INVARIANT-FINGERPRINT, CROSS-DAY-KOT-COLLISION, MIDNIGHT-SHIFT-CONTINUITY, ROLE-CASHIER-ISOLATION, UNIQUE-ID, MASTER-CANCELLATION-PASSWORD, PEAK-HOUR-LEAN-BROADCAST, RUSH-HOUR-ADAPTIVE-CLOUD-SYNC, INDEPENDENT-PER-CASHIER-SHIFT, REFERENCE-HEADS-ROUNDOFF-CENTERED-BAR, DASHBOARD-CASHIER-WISE-SHIFT & PLAYLAND-ROYAL-UI-ISOLATED-SYNC TESTS PASSED!');
+    // =========================================================================
+    // TEST 68 (v101 KOT Bulletproofing Pack: Distinct <30s Add-On Preservation, Legacy APK settledTicketIds Re-Mint & Auto-Print, Safety-Net Original-ID Dedup, KDS Agent Single-Source Guard, Offline MOVE_TABLE Redirect & Agent v3.1 Telemetry):
+    // =========================================================================
+    const t68 = Date.now() + 20000;
+
+    // 68A: Two devices send DIFFERENT items for the SAME table & SAME roundNumber=2 within 5 seconds -> BOTH must survive (no silent drop!), while identical duplicate within 30s IS deduped!
+    const tbl68 = 'T-68-RACE';
+    await fetch(`${baseUrl}/api/sync`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        senderId: 'T68_SETUP',
+        packetId: 'pkt_68_setup',
+        timestamp: t68,
+        state: {
+          tables: [
+            { id: tbl68, name: 'G-68', floor: 'Ground Floor', zone: 'Ground Floor', seats: 4, status: 'occupied', occupiedSince: t68 - 60000 },
+            { id: 'T-68-SRC', name: 'R-68-OLD', floor: 'Rooftop', zone: 'Rooftop', seats: 4, status: 'available' },
+            { id: 'T-68-DST', name: 'R-68-NEW', floor: 'Rooftop', zone: 'Rooftop', seats: 6, status: 'occupied', occupiedSince: t68 - 30000, billTotal: 600, orders: [{ id: 'dst1', name: 'Corn Soup', qty: 1, price: 600, completed: false }] },
+          ],
+          tableMoveLogs: [
+            { id: 'mv-68-1', fromTableId: 'T-68-SRC', fromTableName: 'R-68-OLD', toTableId: 'T-68-DST', toTableName: 'R-68-NEW', timestamp: t68 - 10000, ticketIds: [] },
+          ],
+          settledTicketIds: ['KOT-889'],
+          tickets: [
+            { id: 'KOT-888', tableId: 'SETTLED-HISTORY', settledTableId: 'T-OLD', tableName: 'P-99', status: 'served', isSettled: true, timePlaced: t68 - 2 * 86400000, settledAt: t68 - 2 * 86400000 + 3600000, items: [{ id: 'old1', name: 'Old Dish', qty: 1, price: 500, station: 'main' }] },
+          ],
+        },
+      }),
+    });
+
+    // Send Round 1 initial order on G-68
+    const r68_1 = await (await fetch(`${baseUrl}/api/pos/send-kot`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        clientRequestId: `req_68_r1_${t68}`,
+        ownerKey: tbl68,
+        tableId: tbl68,
+        createdAt: t68,
+        ticket: { id: `KOT-20261206-68R1-${t68}`, tableId: tbl68, tableName: 'G-68', roundNumber: 1, status: 'pending', timePlaced: t68, items: [{ id: 'i68-1', name: 'Mutton Karahi', qty: 1, price: 3200, station: 'main' }] },
+      }),
+    })).json();
+    assert.strictEqual(r68_1.success, true, 'T68 Round 1 sent');
+
+    // Device A sends Round 2 (2x Caramel Shake)
+    const r68_2a = await (await fetch(`${baseUrl}/api/pos/send-kot`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        clientRequestId: `req_68_r2a_${t68}`,
+        ownerKey: tbl68,
+        tableId: tbl68,
+        createdAt: t68 + 2000,
+        ticket: { id: `KOT-20261206-68R2A-${t68}`, tableId: tbl68, tableName: 'G-68 (Add-on #2)', roundNumber: 2, isAddOn: true, kotType: 'ADD', status: 'pending', timePlaced: t68 + 2000, items: [{ id: 'i68-2', name: 'Caramel Shake', qty: 2, price: 450, station: 'juice' }] },
+      }),
+    })).json();
+    assert.strictEqual(r68_2a.success, true, 'T68 Round 2A sent');
+
+    // Device B (stale screen!) ALSO sends Round 2 ONLY 4 seconds later with DIFFERENT item (1x Finger Fish) -> MUST NOT BE DROPPED!
+    const r68_2b = await (await fetch(`${baseUrl}/api/pos/send-kot`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        clientRequestId: `req_68_r2b_${t68}`,
+        ownerKey: tbl68,
+        tableId: tbl68,
+        createdAt: t68 + 6000,
+        ticket: { id: `KOT-20261206-68R2B-${t68}`, tableId: tbl68, tableName: 'G-68 (Add-on #2)', roundNumber: 2, isAddOn: true, kotType: 'ADD', status: 'pending', timePlaced: t68 + 6000, items: [{ id: 'i68-3', name: 'Finger Fish', qty: 1, price: 1450, station: 'main' }] },
+      }),
+    })).json();
+    assert.strictEqual(r68_2b.success, true, 'T68 Round 2B distinct item accepted');
+    assert.strictEqual(r68_2b.ticket?.roundNumber, 3, 'Distinct concurrent Add-on auto-bumped to Round 3 instead of being silently dropped');
+
+    // Device C retries IDENTICAL (1x Finger Fish) on Round 3 within 30s (different reqId) -> MUST dedup cleanly!
+    const r68_2b_dup = await (await fetch(`${baseUrl}/api/pos/send-kot`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        clientRequestId: `req_68_r2b_dup_${t68}`,
+        ownerKey: tbl68,
+        tableId: tbl68,
+        createdAt: t68 + 8000,
+        ticket: { id: `KOT-20261206-68R2B-DUP-${t68}`, tableId: tbl68, tableName: 'G-68 (Add-on #3)', roundNumber: 3, isAddOn: true, kotType: 'ADD', status: 'pending', timePlaced: t68 + 8000, items: [{ id: 'i68-3', name: 'Finger Fish', qty: 1, price: 1450, station: 'main' }] },
+      }),
+    })).json();
+    assert.strictEqual(r68_2b_dup.ticket?.id, r68_2b.ticket?.id, 'Identical duplicate Finger Fish within 30s cleanly deduped to existing Round 3 ticket');
+
+    // 68B + 68C: Legacy APK sends bare KOT-888 (colliding with 2-day-old settled history) via /api/sync
+    const nowFresh68 = Date.now();
+    await fetch(`${baseUrl}/api/sync`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        senderId: 'OLD_APK_68',
+        packetId: 'pkt_68_old_apk_1',
+        timestamp: nowFresh68,
+        state: {
+          tickets: [
+            { id: 'KOT-888', tableId: tbl68, tableName: 'G-68', roundNumber: 4, status: 'pending', timePlaced: nowFresh68, items: [{ id: 'i68-888', name: 'Beef Seekh Kabab', qty: 1, price: 1300, station: 'main' }] },
+          ],
+        },
+      }),
+    });
+    const sync68AfterApk = await (await fetch(`${baseUrl}/api/sync`)).json();
+    const reminted888 = (sync68AfterApk.tickets || []).filter((t) => t && !t.isSettled && t.originalClientTicketId === 'KOT-888');
+    assert.strictEqual(reminted888.length, 1, 'Legacy APK KOT-888 re-minted into unique dated live ticket (not swallowed by 2-day-old settled history)');
+    assert.ok(/^KOT-\d{8}-/.test(reminted888[0].id), 'Re-minted APK ticket has date-scoped unique ID');
+    assert.ok(reminted888[0].kotDelivery?.main?.status, 'Re-minted APK ticket was auto-queued for Kitchen thermal printing');
+
+    // 68C: Stale client re-broadcasts original ID KOT-888 via /api/sync 35s later -> MUST NOT create a 2nd ticket!
+    await fetch(`${baseUrl}/api/sync`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        senderId: 'OLD_APK_68_RETRY',
+        packetId: 'pkt_68_old_apk_2',
+        timestamp: nowFresh68 + 35000,
+        state: {
+          tickets: [
+            { id: 'KOT-888', tableId: tbl68, tableName: 'G-68', roundNumber: 4, status: 'pending', timePlaced: nowFresh68, items: [{ id: 'i68-888', name: 'Beef Seekh Kabab', qty: 1, price: 1300, station: 'main' }] },
+          ],
+        },
+      }),
+    });
+    const sync68AfterRetry = await (await fetch(`${baseUrl}/api/sync`)).json();
+    const reminted888After = (sync68AfterRetry.tickets || []).filter((t) => t && !t.isSettled && t.originalClientTicketId === 'KOT-888');
+    assert.strictEqual(reminted888After.length, 1, 'Re-broadcasting originalClientTicketId KOT-888 via /api/sync MUST NOT duplicate ticket');
+
+    // Also verify server.js has legacy APK settledTicketIds fresh-order guard + originalClientTicketId dedup
+    const srvSrc68 = fs.readFileSync(path.join(__dirname, '..', 'server.js'), 'utf8');
+    assert.ok(srvSrc68.includes('KOT LEGACY-APK GUARD') && srvSrc68.includes('existingOriginalIdSet.has(tId)') && srvSrc68.includes('buildTicketItemsFingerprint'), 'server.js enforces legacy APK settledTicketIds guard, originalClientTicketId dedup & item-aware <30s dedup');
+
+    // 68D: KDS browser autoPrint=true in 'agent' mode MUST skip already-known server ticket (Server Hub is single source of truth!)
+    const kdsAuto68 = await (await fetch(`${baseUrl}/api/print/kot`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ticket: r68_2b.ticket, station: 'main', autoPrint: true, forceReprint: false }),
+    })).json();
+    assert.strictEqual(kdsAuto68.skipped, true, 'KDS browser autoPrint skipped in agent mode to eliminate dual-print races');
+
+    // 68E: Offline waiter sends Add-on for vacant moved table T-68-SRC -> auto-redirected to active destination T-68-DST!
+    const r68Move = await (await fetch(`${baseUrl}/api/pos/send-kot`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        clientRequestId: `req_68_move_${t68}`,
+        ownerKey: 'T-68-SRC',
+        tableId: 'T-68-SRC',
+        createdAt: t68,
+        ticket: { id: `KOT-20261206-68MV-${t68}`, tableId: 'T-68-SRC', tableName: 'R-68-OLD', isAddOn: true, roundNumber: 2, status: 'pending', timePlaced: t68, items: [{ id: 'i68-mv', name: 'Garlic Naan', qty: 2, price: 140, station: 'main' }] },
+      }),
+    })).json();
+    assert.strictEqual(r68Move.success, true, 'Moved-table offline Add-on accepted');
+    assert.strictEqual(r68Move.ticket?.tableId, 'T-68-DST', 'Offline Add-on for vacant moved table auto-redirected to active destination table');
+
+    // 68F: Print Agent v3.1 heartbeat telemetry + client outbox/online ID contracts
+    await fetch(`${baseUrl}/api/print-agent/poll?station=main&pc=TEST-KITCHEN&printer=POS-80&engine=RAW%2BGDI&agentVer=3.1&hello=1`);
+    const h68 = await (await fetch(`${baseUrl}/api/server/health`)).json();
+    assert.strictEqual(h68.printers?.kitchen?.agentVersion, '3.1', 'Server Health reports Print Agent v3.1 version heartbeat');
+    const waiterSrc68 = fs.readFileSync(path.join(__dirname, '..', 'src', 'app', 'waiter', 'order', '[tableId].tsx'), 'utf8');
+    const cloudSrc68 = fs.readFileSync(path.join(__dirname, '..', 'src', 'services', 'cloudMenuBridge.ts'), 'utf8');
+    const agentSrc68 = fs.readFileSync(path.join(__dirname, '..', 'JuiceBar-Printer-Agent', 'SultanPrintAgent.ps1'), 'utf8');
+    assert.ok(waiterSrc68.includes('sultan_waiter_kot_outbox_v1') && waiterSrc68.includes('{ skipSync: true }') && waiterSrc68.includes('KOT-${kotYmd}-W'), 'Waiter screen uses durable outbox, skipSync on updateTable & date-scoped KOT IDs');
+    assert.ok(cloudSrc68.includes('-ONL-'), 'Online digital menu orders use date-scoped KOT IDs');
+    assert.ok(agentSrc68.includes('jobDedupKey') && agentSrc68.includes('PaperOut') && agentSrc68.includes('agentVer=3.1'), 'Print Agent v3.1 includes jobId dedup, paper-out pre-check, ACK retry & version heartbeat');
+
+    console.log('ALL 68 MULTI-FLOOR SYNC, DUAL-CASHIER SIMULTANEOUS KOT, SESSION PERSISTENCE, ANTI-LOOP, PAID-GUARD, ANTI-GHOST, SINGLE-PRINT, MENU-MERGE, DUPLICATE-REPRINT, MULTI-CASHIER-SHIFT, INVOICE-EDIT, OUTBOX-HEAL, ANTI-PINGPONG, FOREIGN-MENU-BLOCK, STRICT-SHIFT-PENDING-BILL, ANTI-BROADCAST-STORM, STALE-BILLED-GUARD, KDS-NOTIF-TOGGLE, PRINT-NOTES, SERVER-HEALTH, ADDON-DELTA-KOT, NO-UNPAID-ON-KOT, CASHIER-PRINTED-ACK, FIREBASE-INVOICE-SORT, STALE-CLOUD-HEAL, ORDER-INVARIANT-FINGERPRINT, CROSS-DAY-KOT-COLLISION, MIDNIGHT-SHIFT-CONTINUITY, ROLE-CASHIER-ISOLATION, UNIQUE-ID, MASTER-CANCELLATION-PASSWORD, PEAK-HOUR-LEAN-BROADCAST, RUSH-HOUR-ADAPTIVE-CLOUD-SYNC, INDEPENDENT-PER-CASHIER-SHIFT, REFERENCE-HEADS-ROUNDOFF-CENTERED-BAR, DASHBOARD-CASHIER-WISE-SHIFT, PLAYLAND-3STATION-PENDING-PAID & KOT-BULLETPROOFING-V101 TESTS PASSED!');
   } finally {
     try { if (wsKds) wsKds.close(); } catch (_) { }
     try { srvProc.kill('SIGKILL'); } catch (_) { }

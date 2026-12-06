@@ -771,7 +771,7 @@ type RestaurantState = {
   restoreDefaultRestaurantMenu: () => void;
   addTable: (table: Omit<Table, 'id' | 'status'> & { status?: Table['status'] }) => void;
   addTablesBulk: (tables: (Omit<Table, 'id' | 'status'> & { status?: Table['status'] })[]) => void;
-  updateTable: (id: string, table: Partial<Omit<Table, 'id'>>) => void;
+  updateTable: (id: string, table: Partial<Omit<Table, 'id'>>, options?: { skipSync?: boolean }) => void;
   deleteTable: (id: string) => void;
   addFloor: (floor: Omit<Floor, 'id'>) => void;
   updateFloor: (id: string, updates: Partial<Omit<Floor, 'id'>>) => void;
@@ -1617,8 +1617,12 @@ export const useRestaurantStore = create<RestaurantState>()(
               }));
               const onlineHasMain = resolvedOnlineItems.some(i => i.station === 'main');
               const onlineHasJuice = resolvedOnlineItems.some(i => i.station === 'juice');
+              const onlDt = new Date();
+              const onlYmd = `${onlDt.getFullYear()}${String(onlDt.getMonth() + 1).padStart(2, '0')}${String(onlDt.getDate()).padStart(2, '0')}`;
+              const onlNum = (order.orderNumber || order.id).replace(/\D/g, '') || Date.now().toString().slice(-4);
+              const onlUid = Math.random().toString(36).slice(2, 6).toUpperCase();
               const kotTicket: Ticket = serverTicket || {
-                id: `KOT-${(order.orderNumber || order.id).replace(/\D/g, '') || Date.now().toString().slice(-4)}`,
+                id: `KOT-${onlYmd}-ONL-${onlNum}-${onlUid}`,
                 orderId: order.id,
                 orderNumber: order.orderNumber,
                 tableId: order.tableId || 'DINE-IN-APP',
@@ -4973,7 +4977,7 @@ export const useRestaurantStore = create<RestaurantState>()(
         notifySync();
       },
 
-      updateTable: (id, updatedTable) => {
+      updateTable: (id, updatedTable, options) => {
         markLocalTableMutated(id);
         const now = Date.now();
         set((state) => {
@@ -5016,7 +5020,7 @@ export const useRestaurantStore = create<RestaurantState>()(
             lastBillPaidAlert: alert
           };
         });
-        notifySync();
+        if (!options?.skipSync) notifySync();
       },
 
       deleteTable: (id) => {

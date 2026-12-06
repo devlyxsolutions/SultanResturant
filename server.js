@@ -3686,12 +3686,41 @@ const AGENT_ONLINE_TIMEOUT_MS = 180 * 1000; // 3 minutes tolerance for long-poll
 const remotePrintQueues = { main: [], juice: [] };
 if (serverState.pendingPrintJobs && typeof serverState.pendingPrintJobs === 'object') {
   const bootNow = Date.now();
+  const persistedDedupSet = new Set(Array.isArray(serverState.printedKotDedupKeys) ? serverState.printedKotDedupKeys : []);
+  const bootTicketMap = new Map(
+    (Array.isArray(serverState.tickets) ? serverState.tickets : []).filter((t) => t && t.id).map((t) => [String(t.id), t])
+  );
   for (const st of ['main', 'juice']) {
     const saved = Array.isArray(serverState.pendingPrintJobs[st]) ? serverState.pendingPrintJobs[st] : [];
     remotePrintQueues[st] = saved
-      .filter((j) => j && j.jobId && bootNow - Number(j.createdAt || 0) < REMOTE_JOB_TTL_MS)
-      .map((j) => ({ ...j, status: 'queued', inFlightAt: 0 }));
+      .filter((j) => {
+        if (!j || !j.jobId) return false;
+        if (bootNow - Number(j.createdAt || 0) >= 15 * 60 * 1000) return false; // Never replay stale >15m slips after restart
+        if (!j.isReprint) {
+          const dk = j.dedupKey || `${st}:${String(j.ticketId || '')}`;
+          if (persistedDedupSet.has(dk)) return false;
+          const tk = j.ticketId ? bootTicketMap.get(String(j.ticketId)) : null;
+          if (tk && tk.kotDelivery && tk.kotDelivery[st] && tk.kotDelivery[st].status === 'printed') return false;
+        }
+        return true;
+      })
+      .map((j) => ({
+        ...j,
+        status: 'queued',
+        inFlightAt: 0,
+        // If job was already in-flight right before restart, wait 15s for late ACK before any re-dispatch
+        nextRetryAt: j.status === 'in_flight' ? bootNow + 15000 : Number(j.nextRetryAt || 0),
+      }));
   }
+}
+
+function buildTicketItemsFingerprint(items) {
+  if (!Array.isArray(items) || items.length === 0) return '';
+  return items
+    .filter((it) => it && Number(it.qty || 0) > 0)
+    .map((it) => `${String(it.name || it.id || '').replace(/\s+/g, ' ').trim().toLowerCase()}:${Number(it.qty || 1)}`)
+    .sort()
+    .join('|');
 }
 const longPollWaiters = { main: [], juice: [] };
 const pendingAgentAcks = new Map(); // jobId -> { resolve, timer }
@@ -4344,11 +4373,11 @@ const processedKotClientRequestIds = new Set(
 function recordProcessedKotClientRequestId(reqId) {
   if (!reqId) return;
   processedKotClientRequestIds.add(String(reqId));
-  if (processedKotClientRequestIds.size > 1000) {
+  if (processedKotClientRequestIds.size > 3000) {
     const first = processedKotClientRequestIds.values().next().value;
     processedKotClientRequestIds.delete(first);
   }
-  serverState.processedKotClientRequestIds = Array.from(processedKotClientRequestIds).slice(-500);
+  serverState.processedKotClientRequestIds = Array.from(processedKotClientRequestIds).slice(-2000);
 }
 
 function getEffectiveOperationalDayStartAt() {
@@ -5261,7 +5290,7 @@ function readRequestBody(req) {
 // =========================================================================
 // READ-ONLY SERVER HEALTH TELEMETRY (Zero state mutation, ~0.1ms snapshot)
 // =========================================================================
-const SERVER_WEB_VERSION = 100;
+const SERVER_WEB_VERSION = 101;
 const MAX_HEALTH_HISTORY = 180; // 6 minutes @ 2s intervals (~15 KB RAM)
 const serverHealthMetrics = {
   startedAt: Date.now(),
@@ -5439,6 +5468,7 @@ function buildServerHealthSnapshot() {
       ip: ag.ip ? String(ag.ip).replace(/^::ffff:/, '') : null,
       activePrinter: ag.activePrinter || cfg.printerName || 'AUTO',
       printEngine: ag.printEngine || cfg.mode,
+      agentVersion: ag.agentVersion || null,
       pendingJobs,
       lastSeenAgoSec,
     };
@@ -9548,11 +9578,46 @@ async function handleRequest(req, res) {
         return;
       }
 
-      // 1b. Permanent Ghost-KOT & Stale-Outbox Protection (survives flaky Wi-Fi, WS-delivered orders, settlements, clock skew & restarts!)
-      if (rawTicket && !rawMinusTicket) {
-        const rawTblId = String(rawTicket.tableId || body?.ownerKey || '').trim();
-        const isRealTable = Boolean(rawTblId && rawTblId !== 'takeaway' && rawTblId !== 'delivery' && !rawTblId.startsWith('TW-') && !rawTblId.startsWith('ORD-'));
+      // 1b. Permanent Ghost-KOT, Stale-Outbox & Table-Move Redirect Protection
+      // Runs ALWAYS when rawTicket is present (even if rawMinusTicket also accompanies it!)
+      let skipRawTicketAsDuplicateOrSettled = false;
+      let duplicateReturnTicket = null;
+      if (rawTicket) {
+        let rawTblId = String(rawTicket.tableId || body?.ownerKey || '').trim();
+        let isRealTable = Boolean(rawTblId && rawTblId !== 'takeaway' && rawTblId !== 'delivery' && !rawTblId.startsWith('TW-') && !rawTblId.startsWith('ORD-'));
         const rawPlacedTs = Number(rawTicket.timePlaced || 0);
+
+        // (0) Recent MOVE_TABLE Redirect Guard: if an offline waiter sends an Add-on to a table that was just moved
+        // to another active table (within last 15 mins), redirect it to the active destination table!
+        if (isRealTable && Array.isArray(serverState.tableMoveLogs) && serverState.tableMoveLogs.length > 0) {
+          const srcTblRec = (Array.isArray(serverState.tables) ? serverState.tables : []).find((t) => t && t.id === rawTblId);
+          if (srcTblRec && srcTblRec.status === 'available') {
+            // serverState.tableMoveLogs is sorted newest-first — find the most recent move from this vacant table!
+            const recentMove = serverState.tableMoveLogs.find(
+                (m) =>
+                  m &&
+                  m.fromTableId === rawTblId &&
+                  m.toTableId &&
+                  m.timestamp &&
+                  now - Number(m.timestamp) <= 15 * 60 * 1000 &&
+                  (!rawPlacedTs || Number(m.timestamp) >= rawPlacedTs - 120000)
+              );
+            if (recentMove) {
+              const dstTblRec = (Array.isArray(serverState.tables) ? serverState.tables : []).find((t) => t && t.id === recentMove.toTableId);
+              if (dstTblRec && (dstTblRec.status === 'occupied' || dstTblRec.status === 'billed')) {
+                rawTicket.tableId = dstTblRec.id;
+                const cleanDstName = dstTblRec.name || recentMove.toTableName || dstTblRec.id;
+                rawTicket.tableName = rawTicket.isAddOn ? `${cleanDstName} (Add-on)` : `${cleanDstName} (from ${recentMove.fromTableName || srcTblRec.name})`;
+                rawTicket.movedFromTableId = rawTblId;
+                rawTicket.lastMovedAt = Number(recentMove.timestamp);
+                if (body && body.tableId === rawTblId) body.tableId = dstTblRec.id;
+                if (body && body.ownerKey === rawTblId) body.ownerKey = dstTblRec.id;
+                rawTblId = dstTblRec.id;
+                console.log(`🔀 [KOT MOVE-REDIRECT] Redirected offline Add-on KOT from vacant ${recentMove.fromTableName || srcTblRec.name} -> active ${cleanDstName}`);
+              }
+            }
+          }
+        }
         const rawCreatedTs = Number(body?.createdAt || rawPlacedTs || 0);
         const hasClientAge = body?.retryAgeMs !== undefined && Number.isFinite(Number(body.retryAgeMs)) && Number(body.retryAgeMs) >= 0;
         const hasClientClock = Number(body?.clientNow || 0) > 0 && rawCreatedTs > 0;
@@ -9566,19 +9631,17 @@ async function handleRequest(req, res) {
           : (rawPlacedTs > 0 ? rawPlacedTs : now);
 
         // (a) Check ALL tickets (BOTH active AND already-settled/history!) for exact same sitting/order already processed
-        const rawFirstItemKey = Array.isArray(rawTicket.items) && rawTicket.items[0]
-          ? String(rawTicket.items[0].id || rawTicket.items[0].name || '')
-          : '';
-        const rawItemCount = Array.isArray(rawTicket.items) ? rawTicket.items.length : 0;
+        const rawItemsFp = buildTicketItemsFingerprint(rawTicket.items);
         const alreadyExistingTicket = serverState.tickets.find((t) => {
           if (!t) return false;
           const tOwner = String(t.settledTableId || t.tableId || '');
           const tPlaced = Number(t.timePlaced || 0);
           const sameExactPlaced = rawPlacedTs > 0 && tPlaced > 0 && Math.abs(tPlaced - rawPlacedTs) <= 250;
-          const tFirstItemKey = Array.isArray(t.items) && t.items[0]
-            ? String(t.items[0].id || t.items[0].name || '')
-            : '';
-          const sameItemsSig = rawItemCount > 0 && Array.isArray(t.items) && t.items.length === rawItemCount && tFirstItemKey === rawFirstItemKey;
+          const tItemsFp = buildTicketItemsFingerprint(t.items);
+          const sameItemsSig = Boolean(rawItemsFp && tItemsFp && rawItemsFp === tItemsFp);
+          if (rawTicket.id && t.originalClientTicketId && t.originalClientTicketId === rawTicket.id && tOwner === rawTblId) {
+            return true;
+          }
           if (isRealTable) {
             if (
               rawTicket.id &&
@@ -9609,29 +9672,31 @@ async function handleRequest(req, res) {
           return false;
         });
         if (alreadyExistingTicket) {
-          if (clientRequestId) recordProcessedKotClientRequestId(clientRequestId);
-          res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
-          res.end(JSON.stringify({
-            success: true,
-            serverReceived: true,
-            duplicateIgnored: true,
-            orderSeq: alreadyExistingTicket.unifiedOrderSeq || rawTicket.unifiedOrderSeq || 0,
-            ticket: alreadyExistingTicket,
-            kotDelivery: alreadyExistingTicket.kotDelivery,
-            invoiceSequenceState: serverState.invoiceSequenceState,
-            timestamp: now,
-          }));
-          return;
+          if (!rawMinusTicket) {
+            if (clientRequestId) recordProcessedKotClientRequestId(clientRequestId);
+            res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+            res.end(JSON.stringify({
+              success: true,
+              serverReceived: true,
+              duplicateIgnored: true,
+              orderSeq: alreadyExistingTicket.unifiedOrderSeq || rawTicket.unifiedOrderSeq || 0,
+              ticket: alreadyExistingTicket,
+              kotDelivery: alreadyExistingTicket.kotDelivery,
+              invoiceSequenceState: serverState.invoiceSequenceState,
+              timestamp: now,
+            }));
+            return;
+          }
+          skipRawTicketAsDuplicateOrSettled = true;
+          duplicateReturnTicket = alreadyExistingTicket;
         }
 
         // (b) Never resurrect or re-print a KOT for a table sitting that was ALREADY settled/paid (clock-skew proof!)
-        if (isRealTable && (rawPlacedTs > 0 || body?.prevTableSettledAt !== undefined)) {
+        if (!skipRawTicketAsDuplicateOrSettled && isRealTable && (rawPlacedTs > 0 || body?.prevTableSettledAt !== undefined)) {
           const tblRec = (Array.isArray(serverState.tables) ? serverState.tables : []).find((t) => t && t.id === rawTblId);
           const tblSettledAt = Number(tblRec?.lastSettledAt || 0);
           const prevBaseline = body?.prevTableSettledAt !== undefined ? Number(body.prevTableSettledAt || 0) : -1;
           const settledSinceEnqueue = prevBaseline > 0 && tblSettledAt > prevBaseline;
-          // When client had a valid >0 prevTableSettledAt baseline, tblSettledAt > prevBaseline is exact and clock-skew proof.
-          // Otherwise (legacy client or first-ever sitting with prevBaseline === 0), require >5s gap so fast tests or 1s future settleBeforeMs never false-trigger.
           const alreadySettledFallback =
             prevBaseline <= 0 &&
             (
@@ -9646,13 +9711,36 @@ async function handleRequest(req, res) {
               ))
             );
           if (settledSinceEnqueue || alreadySettledFallback) {
-            if (clientRequestId) recordProcessedKotClientRequestId(clientRequestId);
+            if (!rawMinusTicket) {
+              if (clientRequestId) recordProcessedKotClientRequestId(clientRequestId);
+              res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+              res.end(JSON.stringify({
+                success: true,
+                serverReceived: true,
+                duplicateIgnored: true,
+                alreadySettled: true,
+                orderSeq: rawTicket.unifiedOrderSeq || 0,
+                ticket: rawTicket,
+                invoiceSequenceState: serverState.invoiceSequenceState,
+                timestamp: now,
+              }));
+              return;
+            }
+            skipRawTicketAsDuplicateOrSettled = true;
+            duplicateReturnTicket = rawTicket;
+          }
+        }
+
+        // (c) Expire stale outbox retries older than 15 minutes so an old browser tab cache can never ambush the kitchen!
+        if (!skipRawTicketAsDuplicateOrSettled && clientRequestId && trueAgeMs > 15 * 60 * 1000) {
+          if (!rawMinusTicket) {
+            recordProcessedKotClientRequestId(clientRequestId);
             res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
             res.end(JSON.stringify({
               success: true,
               serverReceived: true,
               duplicateIgnored: true,
-              alreadySettled: true,
+              expired: true,
               orderSeq: rawTicket.unifiedOrderSeq || 0,
               ticket: rawTicket,
               invoiceSequenceState: serverState.invoiceSequenceState,
@@ -9660,23 +9748,8 @@ async function handleRequest(req, res) {
             }));
             return;
           }
-        }
-
-        // (c) Expire stale outbox retries older than 15 minutes so an old browser tab cache can never ambush the kitchen!
-        if (clientRequestId && trueAgeMs > 15 * 60 * 1000) {
-          recordProcessedKotClientRequestId(clientRequestId);
-          res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
-          res.end(JSON.stringify({
-            success: true,
-            serverReceived: true,
-            duplicateIgnored: true,
-            expired: true,
-            orderSeq: rawTicket.unifiedOrderSeq || 0,
-            ticket: rawTicket,
-            invoiceSequenceState: serverState.invoiceSequenceState,
-            timestamp: now,
-          }));
-          return;
+          skipRawTicketAsDuplicateOrSettled = true;
+          duplicateReturnTicket = rawTicket;
         }
       }
 
@@ -9688,9 +9761,9 @@ async function handleRequest(req, res) {
       });
       const orderSeq = allocated.seq;
 
-      let finalTicket = null;
+      let finalTicket = duplicateReturnTicket;
       const originalRawTicketId = rawTicket?.id ? String(rawTicket.id) : '';
-      if (rawTicket && rawTicket.id) {
+      if (rawTicket && rawTicket.id && !skipRawTicketAsDuplicateOrSettled) {
         let roundNum = Number(rawTicket.roundNumber || 1);
         const tblId = String(rawTicket.tableId || '');
         const isRealTableKot = Boolean(tblId && tblId !== 'takeaway' && tblId !== 'delivery' && !tblId.startsWith('TW-') && !tblId.startsWith('ORD-'));
@@ -9764,12 +9837,15 @@ async function handleRequest(req, res) {
           }
         }
 
+        const effectiveFp = buildTicketItemsFingerprint(effectiveRawTicket.items);
         const existingIdx = strippedAllAlreadySent
           ? serverState.tickets.findIndex((t) => t && !t.isSettled && !isCancelOrMinusTicket(t) && String(t.tableId || '') === tblId)
           : serverState.tickets.findIndex((t) => {
           if (!t || t.isSettled) return false;
           // Match same ticket ID ONLY if it belongs to the SAME table/takeaway owner (prevents dual-cashier simultaneous KOT-XX collision!)
           if (t.id === effectiveRawTicket.id && String(t.tableId || '') === tblId) return true;
+          if (t.originalClientTicketId && t.originalClientTicketId === effectiveRawTicket.id && String(t.tableId || '') === tblId) return true;
+          // Item-aware <30s same-round dedup: ONLY swallow if items are identical! Distinct items within 30s get their own bumped Add-On round!
           if (
             tblId &&
             tblId !== 'takeaway' &&
@@ -9779,10 +9855,43 @@ async function handleRequest(req, res) {
             Number(t.roundNumber || 1) === roundNum &&
             Math.abs(now - Number(t.timePlaced || 0)) < 30000
           ) {
-            return true;
+            const tFp = buildTicketItemsFingerprint(t.items);
+            if (!effectiveFp || !tFp || tFp === effectiveFp) {
+              return true;
+            }
           }
           return false;
         });
+
+        // If another device already claimed this (tableId, roundNum) with DIFFERENT items, auto-bump to next Add-On round so ZERO items drop!
+        if (existingIdx < 0 && isRealTableKot && !isCancelOrMinusTicket(effectiveRawTicket)) {
+          const sameRoundOtherItems = serverState.tickets.some(
+            (t) =>
+              t &&
+              !t.isSettled &&
+              !isCancelOrMinusTicket(t) &&
+              String(t.tableId || '') === tblId &&
+              Number(t.roundNumber || 1) === roundNum
+          );
+          if (sameRoundOtherItems) {
+            const maxRound = serverState.tickets.reduce(
+              (mx, t) =>
+                t && !t.isSettled && !isCancelOrMinusTicket(t) && String(t.tableId || '') === tblId
+                  ? Math.max(mx, Number(t.roundNumber || 1))
+                  : mx,
+              roundNum
+            );
+            roundNum = maxRound + 1;
+            const cleanBaseTbl = String(effectiveRawTicket.tableName || '').replace(/\s*\(Add-on\s*#\d+\)\s*/i, '').trim() || tblId;
+            effectiveRawTicket = {
+              ...effectiveRawTicket,
+              isAddOn: true,
+              kotType: 'ADD',
+              roundNumber: roundNum,
+              tableName: `${cleanBaseTbl} (Add-on #${roundNum})`,
+            };
+          }
+        }
         if (existingIdx >= 0) {
           finalTicket = serverState.tickets[existingIdx];
           if (!strippedAllAlreadySent) {
@@ -10521,11 +10630,10 @@ async function handleRequest(req, res) {
           !isForceReprint &&
           data.autoPrint &&
           stCfg.mode === 'agent' &&
-          alreadyKnownOnServer &&
-          hasStationKotAlreadyQueuedOrPrinted(st, data.ticket)
+          (alreadyKnownOnServer || hasStationKotAlreadyQueuedOrPrinted(st, data.ticket))
         ) {
-          console.log(`[Sultan Hub] KDS autoPrint skipped for ${st.toUpperCase()} #${tId} (already queued/printed by Central Hub).`);
-          results.push({ success: true, skipped: true, reason: 'Already auto-queued by Central Hub', station: st, ticketId: tId });
+          console.log(`[Sultan Hub] KDS autoPrint skipped for ${st.toUpperCase()} #${tId} (Server Hub Agent is single source of truth).`);
+          results.push({ success: true, skipped: true, reason: 'Already handled by Central Hub Print Agent', station: st, ticketId: tId });
           continue;
         }
         if (!isForceReprint && tId && hasStationKotAlreadyQueuedOrPrinted(st, data.ticket)) {
@@ -10807,6 +10915,7 @@ async function handleRequest(req, res) {
     const activePrinter = url.searchParams.get('printer') || '';
     const printersRaw = url.searchParams.get('printers') || '';
     const printEngine = url.searchParams.get('engine') || '';
+    const agentVersion = url.searchParams.get('agentVer') || '';
     const availablePrinters = printersRaw ? printersRaw.split('||').map((s) => s.trim()).filter(Boolean) : [];
     const prevAgent = connectedPrintAgents[station];
     const wasOnline = isPrintAgentOnline(station);
@@ -10815,7 +10924,8 @@ async function handleRequest(req, res) {
       || !prevAgent
       || prevAgent.activePrinter !== activePrinter
       || prevPrintersKey !== availablePrinters.join('||')
-      || prevAgent.pcName !== pcName;
+      || prevAgent.pcName !== pcName
+      || (agentVersion && prevAgent.agentVersion !== agentVersion);
 
     // Ensure this workstation IP/PC is NOT simultaneously registered under the other station
     const otherStation = station === 'main' ? 'juice' : 'main';
@@ -10833,6 +10943,7 @@ async function handleRequest(req, res) {
       activePrinter,
       availablePrinters,
       printEngine: printEngine || undefined,
+      agentVersion: agentVersion || prevAgent?.agentVersion || undefined,
       ip: clientIp,
       lastSeen: Date.now(),
     };
@@ -12243,8 +12354,12 @@ function applyStateUpdate(partialState, senderId, originWs = null, options = {})
         const STATUS_RANK = { pending: 0, cooking: 1, ready: 2, served: 3 };
 
         const existingMap = new Map(existingTickets.filter(t => t && t.id).map(t => [t.id, t]));
+        const existingOriginalIdSet = new Set(
+          existingTickets.filter(t => t && t.originalClientTicketId).map(t => String(t.originalClientTicketId))
+        );
         const incomingMap = new Map(incomingTickets.filter(t => t && t.id).map(t => [t.id, t]));
         const settledIdSet = new Set(Array.isArray(serverState.settledTicketIds) ? serverState.settledTicketIds : []);
+        const newlyRemintedTickets = [];
         const currentTablesById = new Map(
           (Array.isArray(serverState.tables) ? serverState.tables : [])
             .filter(t => t && t.id)
@@ -12267,8 +12382,31 @@ function applyStateUpdate(partialState, senderId, originWs = null, options = {})
           const ext = existingMap.get(tId);
 
           if (!ext && inc) {
-            // Never let an out-of-sync Rooftop PC or reconnecting tablet resurrect a ticket already retired by settlement
-            if (settledIdSet.has(tId) && !inc.isSettled) continue;
+            // If server already re-minted this exact client ticket ID (e.g. from /api/pos/send-kot), ignore the stale original ID!
+            if (existingOriginalIdSet.has(tId)) continue;
+
+            // Cross-Day Legacy APK Protection: if a legacy non-dated ID (e.g. "KOT-45") is in settledIdSet from an earlier day
+            // (already aged out of serverState.tickets), DO NOT silently drop a brand-new order placed in the last 15 mins!
+            if (settledIdSet.has(tId) && !inc.isSettled) {
+              const isLegacyNonDatedId = !/^KOT-\d{8}-/i.test(tId);
+              const incPlacedTs = Number(inc.timePlaced || 0);
+              const currTbl = inc.tableId ? currentTablesById.get(inc.tableId) : null;
+              const isFreshOrder =
+                isLegacyNonDatedId &&
+                incPlacedTs > 0 &&
+                Math.abs(serverNow - incPlacedTs) <= 15 * 60 * 1000 &&
+                (!currTbl?.lastSettledAt || incPlacedTs > Number(currTbl.lastSettledAt) + 2000);
+              if (!isFreshOrder) continue;
+
+              const dCol = new Date(incPlacedTs);
+              const ymdCol = `${dCol.getFullYear()}${String(dCol.getMonth() + 1).padStart(2, '0')}${String(dCol.getDate()).padStart(2, '0')}`;
+              const reMintedId = `KOT-${ymdCol}-${Number(inc.unifiedOrderSeq || 0) || tId.replace(/^KOT-/i, '')}-R${Number(inc.roundNumber || 1)}-${Math.random().toString(36).slice(2, 6)}`;
+              const reMintedTk = { ...inc, id: reMintedId, originalClientTicketId: tId };
+              console.warn(`🛡️ [KOT LEGACY-APK GUARD] Re-minted fresh ${tId} -> ${reMintedId} (bypassing stale cross-day settledTicketIds collision)`);
+              mergedList.push(reMintedTk);
+              newlyRemintedTickets.push(reMintedTk);
+              continue;
+            }
             if (!inc.isSettled && inc.tableId && !autoSettledTicketIds.has(tId)) {
               const currTbl = currentTablesById.get(inc.tableId);
               const incTbl = incomingTableByIdForTickets.get(inc.tableId);
@@ -12323,8 +12461,10 @@ function applyStateUpdate(partialState, senderId, originWs = null, options = {})
                 const dCol = new Date(incPlacedTs);
                 const ymdCol = `${dCol.getFullYear()}${String(dCol.getMonth() + 1).padStart(2, '0')}${String(dCol.getDate()).padStart(2, '0')}`;
                 const reMintedId = `KOT-${ymdCol}-${Number(inc.unifiedOrderSeq || 0) || tId.replace(/^KOT-/i, '')}-R${Number(inc.roundNumber || 1)}-${Math.random().toString(36).slice(2, 6)}`;
+                const reMintedTk = { ...inc, id: reMintedId, originalClientTicketId: tId };
                 console.warn(`🛡️ [KOT COLLISION GUARD] Re-minted live ${tId} -> ${reMintedId} so old settled history (${new Date(extSettledTs).toISOString()}) cannot swallow active table order!`);
-                mergedList.push({ ...inc, id: reMintedId, originalClientTicketId: tId });
+                mergedList.push(reMintedTk);
+                newlyRemintedTickets.push(reMintedTk);
               }
               continue;
             }
@@ -12479,7 +12619,8 @@ function applyStateUpdate(partialState, senderId, originWs = null, options = {})
             t.tableId !== 'SETTLED-HISTORY' &&
             t.tableId !== 'SETTLED-ORDER'
           ) {
-            const roundKey = `${t.tableId}::r${Number(t.roundNumber || 1)}`;
+            const itemsFpSync = buildTicketItemsFingerprint(t.items);
+            const roundKey = `${t.tableId}::r${Number(t.roundNumber || 1)}::${itemsFpSync}`;
             const prevTime = seenActiveTableRounds.get(roundKey);
             const curTime = Number(t.timePlaced || 0);
             if (prevTime !== undefined && Math.abs(curTime - prevTime) < 30000) {
@@ -12553,13 +12694,17 @@ function applyStateUpdate(partialState, senderId, originWs = null, options = {})
           }
         }
 
-        // Auto-print & broadcast instant WebSocket alert ONLY for brand-new pending tickets (4h window covers offline router recovery)
+        // Auto-print & broadcast instant WebSocket alert ONLY for brand-new pending tickets (including cross-day re-minted legacy APK tickets!)
         const nowAutoPrint = Date.now();
-        for (const inc of incomingTickets) {
-          if (!inc || !inc.id) continue;
-          if (deletedSet.has(inc.id) || settledIdSet.has(inc.id)) continue;
-          if (existingMap.has(inc.id)) continue;
-          const mergedTicket = deduplicatedMerged.find((t) => t && t.id === inc.id);
+        const autoPrintCandidates = [
+          ...incomingTickets.filter((inc) => inc && inc.id && !deletedSet.has(inc.id) && !settledIdSet.has(inc.id) && !existingMap.has(inc.id) && !existingOriginalIdSet.has(inc.id)),
+          ...newlyRemintedTickets,
+        ];
+        const autoPrintSeen = new Set();
+        for (const cand of autoPrintCandidates) {
+          if (!cand || !cand.id || autoPrintSeen.has(cand.id)) continue;
+          autoPrintSeen.add(cand.id);
+          const mergedTicket = deduplicatedMerged.find((t) => t && t.id === cand.id);
           if (!mergedTicket) continue;
           const ticketAgeMs = nowAutoPrint - Number(mergedTicket.timePlaced || 0);
           if (
