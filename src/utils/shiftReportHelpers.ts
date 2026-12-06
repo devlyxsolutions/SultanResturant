@@ -27,6 +27,7 @@ export interface CashierShiftSummaryRow {
   cashSales: number;
   cardSales: number;
   onlineSales: number;
+  referenceSales: number;
   totalSales: number;
   discounts: number;
   expectedCash: number;
@@ -102,6 +103,7 @@ export interface FullShiftDetailedReport {
   cashSales: number;
   cardSales: number;
   onlineSales: number;
+  referenceSales: number;
   returnsCount: number;
   returnsTotal: number;
   cashExpenses: Expense[];
@@ -339,6 +341,7 @@ export function computeCashierWiseShiftReport(
   totalCashSales: number;
   totalCardSales: number;
   totalOnlineSales: number;
+  totalReferenceSales: number;
   totalSales: number;
   totalOrders: number;
   totalDiscounts: number;
@@ -354,6 +357,7 @@ export function computeCashierWiseShiftReport(
       totalCashSales: 0,
       totalCardSales: 0,
       totalOnlineSales: 0,
+      totalReferenceSales: 0,
       totalSales: 0,
       totalOrders: 0,
       totalDiscounts: 0,
@@ -425,6 +429,7 @@ export function computeCashierWiseShiftReport(
       cashSales: 0,
       cardSales: 0,
       onlineSales: 0,
+      referenceSales: 0,
       totalSales: 0,
       discounts: 0,
       expectedCash: Number(d.openingFloat || 0),
@@ -453,6 +458,7 @@ export function computeCashierWiseShiftReport(
         cashSales: 0,
         cardSales: 0,
         onlineSales: 0,
+        referenceSales: 0,
         totalSales: 0,
         discounts: 0,
         expectedCash: 0,
@@ -469,28 +475,34 @@ export function computeCashierWiseShiftReport(
       let invCash = 0;
       let invCard = 0;
       let invOnline = 0;
+      let invReference = 0;
       for (const p of inv.payments) {
         const amt = Number(p?.amount || 0);
         pSum += amt;
         if (p.type === 'card') invCard += amt;
         else if (p.type === 'online') invOnline += amt;
+        else if (p.type === 'reference') invReference += amt;
         else invCash += amt;
       }
       if (Math.abs(pSum - invNet) > 0.5 && inv.payments.length === 1) {
         const singleType = inv.payments[0]?.type;
         if (singleType === 'card') row.cardSales += invNet;
         else if (singleType === 'online') row.onlineSales += invNet;
+        else if (singleType === 'reference') row.referenceSales += invNet;
         else row.cashSales += invNet;
       } else {
         row.cashSales += invCash;
         row.cardSales += invCard;
         row.onlineSales += invOnline;
+        row.referenceSales += invReference;
       }
+    } else if (inv.referenceHeadId) {
+      row.referenceSales += invNet;
     } else {
       row.cashSales += invNet;
     }
 
-    row.totalSales = row.cashSales + row.cardSales + row.onlineSales;
+    row.totalSales = row.cashSales + row.cardSales + row.onlineSales + row.referenceSales;
     row.expectedCash = row.openingFloat + row.cashSales;
   }
 
@@ -510,6 +522,7 @@ export function computeCashierWiseShiftReport(
     totalCashSales: rows.reduce((s, r) => s + r.cashSales, 0),
     totalCardSales: rows.reduce((s, r) => s + r.cardSales, 0),
     totalOnlineSales: rows.reduce((s, r) => s + r.onlineSales, 0),
+    totalReferenceSales: rows.reduce((s, r) => s + r.referenceSales, 0),
     totalSales: rows.reduce((s, r) => s + r.totalSales, 0),
     totalOrders: rows.reduce((s, r) => s + r.ordersCount, 0),
     totalDiscounts: rows.reduce((s, r) => s + r.discounts, 0),
@@ -744,6 +757,7 @@ export function buildFullShiftDetailedReport(params: {
   let cashSales = 0;
   let cardSales = 0;
   let onlineSales = 0;
+  let referenceSales = 0;
 
   const tableById = new Map<string, Table>();
   const tableByName = new Map<string, Table>();
@@ -769,8 +783,11 @@ export function buildFullShiftDetailedReport(params: {
         if (p.type === 'cash') cashSales += amt;
         else if (p.type === 'card') cardSales += amt;
         else if (p.type === 'online') onlineSales += amt;
+        else if (p.type === 'reference') referenceSales += amt;
         else cashSales += amt;
       }
+    } else if (inv.referenceHeadId) {
+      referenceSales += Number(inv.total || 0);
     } else {
       cashSales += Number(inv.total || 0);
     }
@@ -850,10 +867,11 @@ export function buildFullShiftDetailedReport(params: {
     totalTax,
     totalServiceCharge,
     totalExtraCharge,
-    netRevenue: cashSales + cardSales + onlineSales,
+    netRevenue: cashSales + cardSales + onlineSales + referenceSales,
     cashSales,
     cardSales,
     onlineSales,
+    referenceSales,
     returnsCount: shiftReturns.length,
     returnsTotal,
     cashExpenses,
@@ -906,7 +924,7 @@ export function buildFullShiftReportPrintHtml(report: FullShiftDetailedReport): 
         <td class="num">${fmtRs(r.openingFloat)}</td>
         <td class="num">${r.ordersCount}</td>
         <td class="num">${fmtRs(r.cashSales)}</td>
-        <td class="num">${fmtRs(r.cardSales + r.onlineSales)}</td>
+        <td class="num">${fmtRs(r.cardSales + r.onlineSales)}${r.referenceSales > 0 ? `<div style="font-size:9px;color:#B45309;font-weight:700;">Ref: ${fmtRs(r.referenceSales)}</div>` : ''}</td>
         <td class="num"><b>${fmtRs(r.expectedCash)}</b></td>
         <td class="num"><b>${countedCell}</b></td>
         <td class="num">${varCell}</td>

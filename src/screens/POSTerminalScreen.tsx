@@ -342,6 +342,11 @@ export default function POSTerminalScreen({
   const menuItems = useRestaurantStore((state) => state.menuItems) || [];
   const regions = useRestaurantStore((state) => state.regions) || [];
   const customers = useRestaurantStore((state) => state.customers) || [];
+  const referenceHeads = useRestaurantStore((state) => state.referenceHeads) || [];
+  const activeReferenceHeads = useMemo(
+    () => (referenceHeads || []).filter((h) => h && h.isActive !== false),
+    [referenceHeads]
+  );
   const tables = useRestaurantStore((state) => state.tables) || [];
   const reservations = useRestaurantStore((state) => state.reservations) || [];
   const seatReservation = useRestaurantStore((state) => state.seatReservation);
@@ -593,8 +598,12 @@ export default function POSTerminalScreen({
   const [extraChargeAmount, setExtraChargeAmount] = useState('0');
   const [extraChargeReason, setExtraChargeReason] = useState('');
   const [extraChargeExpanded, setExtraChargeExpanded] = useState(false);
+  const [roundOffAmount, setRoundOffAmount] = useState<number>(0);
+  const [roundOffExpanded, setRoundOffExpanded] = useState(false);
   const [payments, setPayments] = useState<Payment[]>([{ type: 'cash', amount: 0 }]);
   const [activePaymentIndex, setActivePaymentIndex] = useState<number>(0);
+  const [selectedReferenceHeadId, setSelectedReferenceHeadId] = useState<string>('');
+  const [referenceNote, setReferenceNote] = useState<string>('');
 
   // Table Modal Filters
   const [tableModalFloor, setTableModalFloor] = useState<string>('All');
@@ -1115,6 +1124,10 @@ export default function POSTerminalScreen({
       setExtraChargeAmount('0');
       setExtraChargeReason('');
       setExtraChargeExpanded(false);
+      setRoundOffAmount(0);
+      setRoundOffExpanded(false);
+      setSelectedReferenceHeadId('');
+      setReferenceNote('');
       setActiveTakeawayPendingId(null);
       setActiveDeliverySessionId(null);
       setTakeawayCustomerName('');
@@ -1252,7 +1265,63 @@ export default function POSTerminalScreen({
   const deliveryCharges = orderType === 'delivery' ? (systemSettings.deliveryFeeDefault ?? 150) : 0;
   const tax = afterDiscount * effectiveTaxRate;
   const rawTotal = afterDiscount + extraChargeVal + tax + serviceCharge + deliveryCharges;
-  const total = systemSettings.roundTotals ? Math.round(rawTotal) : rawTotal;
+  const baseTotal = systemSettings.roundTotals ? Math.round(rawTotal) : rawTotal;
+  const total = Math.max(0, baseTotal + roundOffAmount);
+
+  useEffect(() => {
+    if (cart.length === 0 && roundOffAmount !== 0) {
+      setRoundOffAmount(0);
+      setRoundOffExpanded(false);
+    }
+  }, [cart.length, roundOffAmount]);
+
+  const applyRoundOffMode = (mode: 'smart' | 'to10' | 'down10' | 'down50' | 'down100' | 'clear') => {
+    if (mode === 'clear' || baseTotal <= 0) {
+      setRoundOffAmount(0);
+      if (checkoutModalVisible) {
+        setPayments((prev) => (prev.length === 1 ? [{ ...prev[0], amount: Math.round(baseTotal) }] : prev));
+      }
+      return;
+    }
+    const roundedBase = Math.round(baseTotal);
+    let delta = 0;
+    if (mode === 'smart') {
+      const rem10 = roundedBase % 10;
+      if (rem10 >= 8) {
+        delta = 10 - rem10;
+      } else if (rem10 > 0) {
+        delta = -rem10;
+      } else {
+        const rem50 = roundedBase % 50;
+        if (rem50 > 0) delta = -rem50;
+        else {
+          const rem100 = roundedBase % 100;
+          if (rem100 > 0 && roundedBase > 100) delta = -rem100;
+        }
+      }
+    } else if (mode === 'to10') {
+      const rem = roundedBase % 10;
+      delta = rem === 0 ? 0 : rem >= 5 ? 10 - rem : -rem;
+    } else if (mode === 'down10') {
+      const rem = roundedBase % 10;
+      delta = rem > 0 ? -rem : 0;
+    } else if (mode === 'down50') {
+      const rem = roundedBase % 50;
+      delta = rem > 0 ? -rem : 0;
+    } else if (mode === 'down100') {
+      const rem = roundedBase % 100;
+      delta = rem > 0 && roundedBase > 100 ? -rem : 0;
+    }
+    const nextDelta = Math.round(roundedBase + delta - baseTotal);
+    const nextTotal = Math.max(0, baseTotal + nextDelta);
+    setRoundOffAmount(nextDelta);
+    if (checkoutModalVisible) {
+      setPayments((prev) => (prev.length === 1 ? [{ ...prev[0], amount: Math.round(nextTotal) }] : prev));
+    }
+  };
+
+  const isReferenceCheckout = payments.some((p) => p.type === 'reference');
+  const selectedReferenceHeadObj = referenceHeads.find((h) => h.id === selectedReferenceHeadId);
 
   const totalPaid = payments.reduce((sum, p) => sum + (Number(p.amount) || 0), 0);
   const remaining = Math.max(0, total - totalPaid);
@@ -1921,6 +1990,10 @@ export default function POSTerminalScreen({
       setExtraChargeAmount('0');
       setExtraChargeReason('');
       setExtraChargeExpanded(false);
+      setRoundOffAmount(0);
+      setRoundOffExpanded(false);
+      setSelectedReferenceHeadId('');
+      setReferenceNote('');
       setActiveTakeawayPendingId(null);
       setActiveDeliverySessionId(null);
       setTakeawayCustomerName('');
@@ -3088,6 +3161,8 @@ export default function POSTerminalScreen({
     if (!ensureKotSentBeforeBilling('Pay & Generate Bill')) return;
     setPayments([{ type: 'cash', amount: Math.round(total) }]);
     setActivePaymentIndex(0);
+    setSelectedReferenceHeadId('');
+    setReferenceNote('');
     setCheckoutModalVisible(true);
   };
 
@@ -3157,6 +3232,17 @@ export default function POSTerminalScreen({
       const msg = `Please collect full payment. Remaining due: Rs. ${remainingToCollect.toFixed(0)}`;
       if (Platform.OS === 'web') window.alert(msg);
       else Alert.alert('Incomplete Payment', msg);
+      return;
+    }
+
+    const hasReferencePayment = payments.some((p) => p.type === 'reference' && (Number(p.amount) || 0) > 0);
+    const chosenRefHead = hasReferencePayment
+      ? referenceHeads.find((h) => h && h.id === selectedReferenceHeadId)
+      : undefined;
+    if (hasReferencePayment && !chosenRefHead) {
+      const msg = 'Please select a Reference Head (Owner / Management / VIP) before saving a Reference bill.';
+      if (Platform.OS === 'web') window.alert(msg);
+      else Alert.alert('Select Reference Head', msg);
       return;
     }
 
@@ -3264,12 +3350,21 @@ export default function POSTerminalScreen({
       discount: discountVal,
       extraCharge: extraChargeVal > 0 ? extraChargeVal : undefined,
       extraChargeReason: extraChargeVal > 0 ? (extraChargeReason.trim() || 'Extra Portion / Manual Charge') : undefined,
+      roundOff: roundOffAmount !== 0 ? roundOffAmount : undefined,
       tax,
       serviceCharge: serviceCharge > 0 ? serviceCharge : undefined,
       total,
       payments: invoicePayments,
       tenderedAmount: totalCollected,
       changeReturned: changeDueAmount,
+      ...(chosenRefHead
+        ? {
+          referenceHeadId: chosenRefHead.id,
+          referenceHeadName: chosenRefHead.name,
+          referencePaymentStatus: 'pending' as const,
+          referenceNote: referenceNote.trim() || undefined,
+        }
+        : {}),
       notes: resolvedInvoiceNotes,
     });
 
@@ -3365,6 +3460,10 @@ export default function POSTerminalScreen({
     setExtraChargeAmount('0');
     setExtraChargeReason('');
     setExtraChargeExpanded(false);
+    setRoundOffAmount(0);
+    setRoundOffExpanded(false);
+    setSelectedReferenceHeadId('');
+    setReferenceNote('');
     setActiveTakeawayPendingId(null);
     setActiveDeliverySessionId(null);
     setTakeawayCustomerName('');
@@ -3378,9 +3477,15 @@ export default function POSTerminalScreen({
   };
 
   const updatePayment = (idx: number, field: 'type' | 'amount', value: string) => {
-    const newP = [...payments];
+    const newP = payments.map((p) => ({ ...p }));
     if (field === 'type') {
       newP[idx].type = value as any;
+      if (value === 'reference' && newP.length === 1) {
+        newP[idx].amount = Math.round(total);
+        if (!selectedReferenceHeadId && activeReferenceHeads.length === 1) {
+          setSelectedReferenceHeadId(activeReferenceHeads[0].id);
+        }
+      }
     } else {
       newP[idx].amount = parseFloat(value) || 0;
     }
@@ -3623,6 +3728,7 @@ export default function POSTerminalScreen({
       discount: discountVal,
       extraCharge: extraChargeVal > 0 ? extraChargeVal : undefined,
       extraChargeReason: extraChargeVal > 0 ? (extraChargeReason.trim() || 'Extra Portion / Manual Charge') : undefined,
+      roundOff: roundOffAmount !== 0 ? roundOffAmount : undefined,
       tax,
       serviceCharge: serviceCharge > 0 ? serviceCharge : undefined,
       total,
@@ -5496,6 +5602,94 @@ export default function POSTerminalScreen({
                       </View>
                     )}
 
+                    {/* Round Off Row + Quick Rounding Presets */}
+                    <View style={styles.summaryLine}>
+                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                        <Text style={styles.summaryLabel}>Round Off</Text>
+                        <TouchableOpacity
+                          style={[
+                            styles.roundOffBtn,
+                            roundOffAmount !== 0 && styles.roundOffBtnActive,
+                          ]}
+                          onPress={() => {
+                            if (roundOffAmount === 0) {
+                              applyRoundOffMode('smart');
+                              setRoundOffExpanded(true);
+                            } else {
+                              setRoundOffExpanded((v) => !v);
+                            }
+                          }}
+                          activeOpacity={0.8}
+                        >
+                          <Ionicons
+                            name="swap-vertical-outline"
+                            size={11}
+                            color={roundOffAmount !== 0 ? '#FFFFFF' : '#52141C'}
+                          />
+                          <Text
+                            style={[
+                              styles.roundOffBtnText,
+                              roundOffAmount !== 0 && { color: '#FFFFFF' },
+                            ]}
+                          >
+                            {roundOffAmount !== 0 ? 'Adjust' : 'Round Off'}
+                          </Text>
+                        </TouchableOpacity>
+                        {roundOffAmount !== 0 && (
+                          <TouchableOpacity
+                            style={styles.roundOffClearMini}
+                            onPress={() => {
+                              applyRoundOffMode('clear');
+                              setRoundOffExpanded(false);
+                            }}
+                          >
+                            <Ionicons name="close" size={11} color="#DC2626" />
+                          </TouchableOpacity>
+                        )}
+                      </View>
+                      <Text
+                        style={[
+                          styles.summaryVal,
+                          roundOffAmount < 0 && { color: '#059669' },
+                          roundOffAmount > 0 && { color: '#B45309' },
+                        ]}
+                      >
+                        {roundOffAmount === 0
+                          ? 'Rs. 0'
+                          : `${roundOffAmount < 0 ? '- ' : '+ '}Rs. ${Math.abs(roundOffAmount).toLocaleString()}`}
+                      </Text>
+                    </View>
+
+                    {roundOffExpanded && (
+                      <View style={styles.roundOffChipsRow}>
+                        {[
+                          { key: 'to10' as const, label: 'Nearest 10' },
+                          { key: 'down10' as const, label: 'Down 10' },
+                          { key: 'down50' as const, label: 'Down 50' },
+                          { key: 'down100' as const, label: 'Down 100' },
+                        ].map((opt) => (
+                          <TouchableOpacity
+                            key={opt.key}
+                            style={styles.roundOffQuickChip}
+                            onPress={() => applyRoundOffMode(opt.key)}
+                          >
+                            <Text style={styles.roundOffQuickChipText}>{opt.label}</Text>
+                          </TouchableOpacity>
+                        ))}
+                        {roundOffAmount !== 0 && (
+                          <TouchableOpacity
+                            style={[styles.roundOffQuickChip, { backgroundColor: '#FEE2E2', borderColor: '#FCA5A5' }]}
+                            onPress={() => {
+                              applyRoundOffMode('clear');
+                              setRoundOffExpanded(false);
+                            }}
+                          >
+                            <Text style={[styles.roundOffQuickChipText, { color: '#DC2626' }]}>Reset</Text>
+                          </TouchableOpacity>
+                        )}
+                      </View>
+                    )}
+
                     <View style={styles.grandTotalRow}>
                       <Text style={styles.grandTotalLabel}>TOTAL PAYABLE</Text>
                       <Text style={styles.grandTotalAmount}>
@@ -6124,25 +6318,28 @@ export default function POSTerminalScreen({
         )}
       </View>
 
-      {/* Floating Bottom Bar on Menu Tab (All Devices) to Jump to Full-Page Cart */}
+      {/* Floating Bottom Bar on Menu Tab (Centered Pill on All Devices) to Jump to Full-Page Cart */}
       {mobileTab === 'menu' && totalCartQty > 0 && (
-        <TouchableOpacity
-          style={styles.mobileFloatingBar}
-          onPress={() => setMobileTab('cart')}
-          activeOpacity={0.9}
-        >
-          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
-            <View style={styles.mobileFloatingQtyCircle}>
-              <Text style={styles.mobileFloatingQtyText}>{totalCartQty}</Text>
+        <View pointerEvents="box-none" style={styles.mobileFloatingBarWrap}>
+          <TouchableOpacity
+            style={styles.mobileFloatingBar}
+            onPress={() => setMobileTab('cart')}
+            activeOpacity={0.9}
+          >
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+              <View style={styles.mobileFloatingQtyCircle}>
+                <Text style={styles.mobileFloatingQtyText}>{totalCartQty}</Text>
+              </View>
+              <Text style={styles.mobileFloatingLabel}>
+                View Cart ({totalCartQty} {totalCartQty === 1 ? 'Item' : 'Items'})
+              </Text>
             </View>
-            <Text style={styles.mobileFloatingLabel}>
-              View Cart & Bill ({totalCartQty} {totalCartQty === 1 ? 'Item' : 'Items'} Added)
+            <View style={styles.mobileFloatingDivider} />
+            <Text style={styles.mobileFloatingTotal}>
+              {hidePrices ? `Open Cart ➔` : `Rs. ${Math.round(total).toLocaleString()} • Open ➔`}
             </Text>
-          </View>
-          <Text style={styles.mobileFloatingTotal}>
-            {hidePrices ? `Open Cart (${totalCartQty}) ➔` : `Rs. ${Math.round(total).toLocaleString()} • Open Cart ➔`}
-          </Text>
-        </TouchableOpacity>
+          </TouchableOpacity>
+        </View>
       )}
 
       {/* ========================================================
@@ -6749,30 +6946,59 @@ export default function POSTerminalScreen({
               <View style={styles.checkoutLeftCol}>
                 {/* Total Banner */}
                 <View style={styles.checkoutTotalBanner}>
-                  <View>
+                  <View style={{ flex: 1 }}>
                     <Text style={styles.checkoutTotalLabel}>NET PAYABLE</Text>
                     <Text style={styles.checkoutTotalItems}>
                       {totalCartQty} items
                       {extraChargeVal > 0
                         ? ` • +Rs. ${extraChargeVal.toLocaleString()} (${extraChargeReason.trim() || 'Extra'})`
                         : ''}
+                      {roundOffAmount !== 0
+                        ? ` • Round Off ${roundOffAmount < 0 ? '-' : '+'}Rs. ${Math.abs(roundOffAmount).toLocaleString()}`
+                        : ''}
                     </Text>
                   </View>
-                  <Text style={styles.checkoutTotalValue}>
-                    Rs. {Math.round(total).toLocaleString()}
-                  </Text>
+                  <View style={{ alignItems: 'flex-end', gap: 6 }}>
+                    <Text style={styles.checkoutTotalValue}>
+                      Rs. {Math.round(total).toLocaleString()}
+                    </Text>
+                    <View style={{ flexDirection: 'row', gap: 6 }}>
+                      <TouchableOpacity
+                        style={styles.checkoutRoundOffBtn}
+                        onPress={() => applyRoundOffMode(roundOffAmount === 0 ? 'smart' : 'down50')}
+                        activeOpacity={0.8}
+                      >
+                        <Ionicons name="swap-vertical-outline" size={11} color="#24050A" />
+                        <Text style={styles.checkoutRoundOffBtnText}>
+                          {roundOffAmount === 0 ? 'Round Off' : 'Round 50'}
+                        </Text>
+                      </TouchableOpacity>
+                      {roundOffAmount !== 0 && (
+                        <TouchableOpacity
+                          style={[styles.checkoutRoundOffBtn, { backgroundColor: '#FEE2E2' }]}
+                          onPress={() => applyRoundOffMode('clear')}
+                        >
+                          <Text style={[styles.checkoutRoundOffBtnText, { color: '#DC2626' }]}>Undo</Text>
+                        </TouchableOpacity>
+                      )}
+                    </View>
+                  </View>
                 </View>
 
                 {/* Payment Lines */}
                 {payments.map((p, idx) => (
                   <View key={idx} style={styles.paymentLineCard}>
                     <View style={styles.paymentMethodTabs}>
-                      {(['cash', 'card', 'online'] as const).map((method) => {
+                      {(['cash', 'card', 'online', 'reference'] as const).map((method) => {
                         const active = p.type === method;
                         return (
                           <TouchableOpacity
                             key={method}
-                            style={[styles.payMethodTab, active && styles.payMethodTabActive]}
+                            style={[
+                              styles.payMethodTab,
+                              active && styles.payMethodTabActive,
+                              method === 'reference' && active && { backgroundColor: '#B45309', borderColor: '#B45309' },
+                            ]}
                             onPress={() => updatePayment(idx, 'type', method)}
                           >
                             <Ionicons
@@ -6781,13 +7007,21 @@ export default function POSTerminalScreen({
                                   ? 'cash-outline'
                                   : method === 'card'
                                     ? 'card-outline'
-                                    : 'phone-portrait-outline'
+                                    : method === 'online'
+                                      ? 'phone-portrait-outline'
+                                      : 'ribbon-outline'
                               }
-                              size={15}
-                              color={active ? '#FFFFFF' : '#475569'}
+                              size={14}
+                              color={active ? '#FFFFFF' : method === 'reference' ? '#B45309' : '#475569'}
                             />
-                            <Text style={[styles.payMethodTabText, active && { color: '#FFFFFF' }]}>
-                              {method.toUpperCase()}
+                            <Text
+                              style={[
+                                styles.payMethodTabText,
+                                method === 'reference' && !active && { color: '#B45309' },
+                                active && { color: '#FFFFFF' },
+                              ]}
+                            >
+                              {method === 'reference' ? 'REF' : method.toUpperCase()}
                             </Text>
                           </TouchableOpacity>
                         );
@@ -6795,7 +7029,9 @@ export default function POSTerminalScreen({
                     </View>
 
                     <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 10 }}>
-                      <Text style={{ fontSize: 13, fontWeight: '700', color: '#475569' }}>Tendered Rs.</Text>
+                      <Text style={{ fontSize: 13, fontWeight: '700', color: '#475569' }}>
+                        {p.type === 'reference' ? 'Reference Rs.' : 'Tendered Rs.'}
+                      </Text>
                       <TextInput
                         style={[styles.textInputField, { flex: 1, fontSize: 18, fontWeight: '900' }]}
                         keyboardType="numeric"
@@ -6814,6 +7050,79 @@ export default function POSTerminalScreen({
                   </View>
                 ))}
 
+                {/* Reference Head Picker (Owner / Management / VIP Accounts) */}
+                {isReferenceCheckout && (
+                  <View style={styles.referenceCheckoutCard}>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 }}>
+                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                        <Ionicons name="ribbon" size={15} color="#B45309" />
+                        <Text style={{ fontSize: 12.5, fontWeight: '900', color: '#78350F' }}>
+                          Select Reference Head (Owner / VIP Account)
+                        </Text>
+                      </View>
+                      {selectedReferenceHeadObj && (
+                        <View style={{ backgroundColor: '#FEF3C7', paddingHorizontal: 8, paddingVertical: 2, borderRadius: 999, borderWidth: 1, borderColor: '#F59E0B' }}>
+                          <Text style={{ fontSize: 10.5, fontWeight: '800', color: '#92400E' }}>
+                            PENDING UNTIL PAID
+                          </Text>
+                        </View>
+                      )}
+                    </View>
+
+                    {activeReferenceHeads.length === 0 ? (
+                      <View style={{ backgroundColor: '#FFF7ED', borderRadius: 8, padding: 10, borderWidth: 1, borderColor: '#FDBA74' }}>
+                        <Text style={{ fontSize: 12, fontWeight: '700', color: '#9A3412' }}>
+                          No active Reference Heads found. Admin / Master can add Reference Heads under Invoices → Reference Bills.
+                        </Text>
+                      </View>
+                    ) : (
+                      <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 7, marginBottom: 8 }}>
+                        {activeReferenceHeads.map((head) => {
+                          const selected = selectedReferenceHeadId === head.id;
+                          return (
+                            <TouchableOpacity
+                              key={head.id}
+                              style={[
+                                styles.refHeadChip,
+                                selected && styles.refHeadChipActive,
+                              ]}
+                              onPress={() => setSelectedReferenceHeadId(head.id)}
+                              activeOpacity={0.8}
+                            >
+                              <Ionicons
+                                name={selected ? 'checkmark-circle' : 'person-circle-outline'}
+                                size={14}
+                                color={selected ? '#F3D179' : '#92400E'}
+                              />
+                              <View>
+                                <Text style={[styles.refHeadChipName, selected && { color: '#FFFFFF' }]}>
+                                  {head.name}
+                                </Text>
+                                {head.roleOrRelation ? (
+                                  <Text style={[styles.refHeadChipSub, selected && { color: '#FDE68A' }]}>
+                                    {head.roleOrRelation}
+                                  </Text>
+                                ) : null}
+                              </View>
+                            </TouchableOpacity>
+                          );
+                        })}
+                      </View>
+                    )}
+
+                    <TextInput
+                      style={[styles.textInputField, { fontSize: 12.5, paddingVertical: 7, backgroundColor: '#FFFFFF' }]}
+                      placeholder="Optional note (e.g. Approved by Malik Sahib, Family Guest)..."
+                      placeholderTextColor="#94A3B8"
+                      value={referenceNote}
+                      onChangeText={setReferenceNote}
+                    />
+                    <Text style={{ fontSize: 10.5, fontWeight: '600', color: '#92400E', marginTop: 6 }}>
+                      • Included in Total Sales • Stays Pending until Admin marks Paid • Excluded from Cashier Cash Drawer
+                    </Text>
+                  </View>
+                )}
+
                 {/* Split Payment Button */}
                 {systemSettings.posAllowSplitPayment !== false &&
                   (role === 'admin' || can('posCanSplitPayment')) &&
@@ -6830,33 +7139,59 @@ export default function POSTerminalScreen({
                   )}
 
                 {/* Quick Cash Denominations */}
-                <View style={styles.quickCashRow}>
-                  <TouchableOpacity style={styles.quickCashPill} onPress={handleSetFullPayment}>
-                    <Text style={styles.quickCashText}>Exact ({Math.round(total)})</Text>
-                  </TouchableOpacity>
-                  {[500, 1000, 2000, 5000].map((amt) => (
-                    <TouchableOpacity
-                      key={amt}
-                      style={styles.quickCashPill}
-                      onPress={() => handleSetPaymentAmount(amt)}
-                    >
-                      <Text style={styles.quickCashText}>Rs. {amt}</Text>
+                {!isReferenceCheckout && (
+                  <View style={styles.quickCashRow}>
+                    <TouchableOpacity style={styles.quickCashPill} onPress={handleSetFullPayment}>
+                      <Text style={styles.quickCashText}>Exact ({Math.round(total)})</Text>
                     </TouchableOpacity>
-                  ))}
-                </View>
+                    {[500, 1000, 2000, 5000].map((amt) => (
+                      <TouchableOpacity
+                        key={amt}
+                        style={styles.quickCashPill}
+                        onPress={() => handleSetPaymentAmount(amt)}
+                      >
+                        <Text style={styles.quickCashText}>Rs. {amt}</Text>
+                      </TouchableOpacity>
+                    ))}
+                  </View>
+                )}
 
                 {/* Change Due / Balance Status */}
                 <View
                   style={[
                     styles.changeDueBanner,
-                    remaining > 0 ? { backgroundColor: '#FEF2F2', borderColor: '#FCA5A5' } : { backgroundColor: '#ECFDF5', borderColor: '#A7F3D0' },
+                    remaining > 0
+                      ? { backgroundColor: '#FEF2F2', borderColor: '#FCA5A5' }
+                      : isReferenceCheckout
+                        ? { backgroundColor: '#FFFBEB', borderColor: '#F59E0B' }
+                        : { backgroundColor: '#ECFDF5', borderColor: '#A7F3D0' },
                   ]}
                 >
-                  <Text style={{ fontSize: 13, fontWeight: '800', color: remaining > 0 ? '#DC2626' : '#065F46' }}>
-                    {remaining > 0 ? 'REMAINING BALANCE DUE' : 'CHANGE TO RETURN'}
+                  <Text
+                    style={{
+                      fontSize: 13,
+                      fontWeight: '800',
+                      color: remaining > 0 ? '#DC2626' : isReferenceCheckout ? '#92400E' : '#065F46',
+                    }}
+                  >
+                    {remaining > 0
+                      ? 'REMAINING BALANCE DUE'
+                      : isReferenceCheckout
+                        ? `REFERENCE ACCOUNT (${selectedReferenceHeadObj?.name || 'SELECT HEAD'})`
+                        : 'CHANGE TO RETURN'}
                   </Text>
-                  <Text style={{ fontSize: 20, fontWeight: '900', color: remaining > 0 ? '#DC2626' : '#059669' }}>
-                    Rs. {Math.round(remaining > 0 ? remaining : changeDue).toLocaleString()}
+                  <Text
+                    style={{
+                      fontSize: 20,
+                      fontWeight: '900',
+                      color: remaining > 0 ? '#DC2626' : isReferenceCheckout ? '#B45309' : '#059669',
+                    }}
+                  >
+                    {remaining > 0
+                      ? `Rs. ${Math.round(remaining).toLocaleString()}`
+                      : isReferenceCheckout
+                        ? 'PENDING'
+                        : `Rs. ${Math.round(changeDue).toLocaleString()}`}
                   </Text>
                 </View>
               </View>
@@ -6873,12 +7208,17 @@ export default function POSTerminalScreen({
                 )}
 
                 <TouchableOpacity
-                  style={[styles.confirmSettleBtn, remaining > 0.01 && { opacity: 0.55 }]}
+                  style={[
+                    styles.confirmSettleBtn,
+                    (remaining > 0.01 || (isReferenceCheckout && !selectedReferenceHeadId)) && { opacity: 0.55 },
+                  ]}
                   onPress={handleFinalizeOrder}
                 >
-                  <Ionicons name="checkmark-circle" size={20} color="#24050A" />
+                  <Ionicons name={isReferenceCheckout ? 'ribbon' : 'checkmark-circle'} size={20} color="#24050A" />
                   <Text style={styles.confirmSettleBtnText}>
-                    CONFIRM & PRINT RECEIPT (ENTER)
+                    {isReferenceCheckout
+                      ? 'SAVE REFERENCE BILL & PRINT (ENTER)'
+                      : 'CONFIRM & PRINT RECEIPT (ENTER)'}
                   </Text>
                 </TouchableOpacity>
               </View>
@@ -9083,21 +9423,137 @@ const styles = StyleSheet.create({
     fontWeight: '900',
   },
 
-  /* MOBILE FLOATING CART BAR */
-  mobileFloatingBar: {
+  /* ROUND OFF & REFERENCE CHECKOUT CONTROLS */
+  roundOffBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 6,
+    backgroundColor: '#FEF3C7',
+    borderWidth: 1,
+    borderColor: '#F59E0B',
+  },
+  roundOffBtnActive: {
+    backgroundColor: '#52141C',
+    borderColor: '#52141C',
+  },
+  roundOffBtnText: {
+    fontSize: 11,
+    fontWeight: '800',
+    color: '#52141C',
+  },
+  roundOffClearMini: {
+    width: 18,
+    height: 18,
+    borderRadius: 9,
+    backgroundColor: '#FEE2E2',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  roundOffChipsRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 6,
+    marginTop: 4,
+    marginBottom: 6,
+  },
+  roundOffQuickChip: {
+    paddingHorizontal: 9,
+    paddingVertical: 4,
+    borderRadius: 6,
+    backgroundColor: '#F8FAFC',
+    borderWidth: 1,
+    borderColor: '#CBD5E1',
+  },
+  roundOffQuickChipText: {
+    fontSize: 11,
+    fontWeight: '800',
+    color: '#334155',
+  },
+  checkoutRoundOffBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 9,
+    paddingVertical: 4,
+    borderRadius: 6,
+    backgroundColor: '#F3D179',
+  },
+  checkoutRoundOffBtnText: {
+    fontSize: 11,
+    fontWeight: '900',
+    color: '#24050A',
+  },
+  referenceCheckoutCard: {
+    backgroundColor: '#FFFBEB',
+    borderRadius: 10,
+    padding: 10,
+    borderWidth: 1.5,
+    borderColor: '#F59E0B',
+    marginBottom: 10,
+  },
+  refHeadChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+    borderRadius: 8,
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1.5,
+    borderColor: '#FDE68A',
+  },
+  refHeadChipActive: {
+    backgroundColor: '#52141C',
+    borderColor: '#D4AF37',
+  },
+  refHeadChipName: {
+    fontSize: 12.5,
+    fontWeight: '800',
+    color: '#0F172A',
+  },
+  refHeadChipSub: {
+    fontSize: 10,
+    fontWeight: '700',
+    color: '#92400E',
+  },
+
+  /* MOBILE / DESKTOP CENTERED FLOATING CART BAR */
+  mobileFloatingBarWrap: {
     position: 'absolute',
-    bottom: 12,
+    bottom: 14,
     left: 12,
     right: 12,
-    height: 52,
-    borderRadius: 12,
+    alignItems: 'center',
+    justifyContent: 'center',
+    zIndex: 40,
+  },
+  mobileFloatingBar: {
+    width: '100%',
+    maxWidth: 540,
+    minHeight: 54,
+    borderRadius: 999,
     backgroundColor: '#24050A',
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingHorizontal: 14,
+    justifyContent: 'center',
+    gap: 16,
+    paddingHorizontal: 22,
+    paddingVertical: 10,
     borderWidth: 1.5,
     borderColor: '#D4AF37',
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 6 },
+    shadowOpacity: 0.28,
+    shadowRadius: 12,
+    elevation: 8,
+  },
+  mobileFloatingDivider: {
+    width: 1,
+    height: 22,
+    backgroundColor: 'rgba(212, 175, 55, 0.4)',
   },
   mobileFloatingQtyCircle: {
     width: 28,

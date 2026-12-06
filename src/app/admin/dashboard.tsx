@@ -209,29 +209,34 @@ export default function AdminDashboard() {
     };
   }, [todaysInvoices, todaysSales]);
 
-  // Payment Breakdown (Cash vs Card vs Online)
+  // Payment Breakdown (Cash vs Card vs Online vs Reference)
   const paymentMetrics = useMemo(() => {
     let cash = 0;
     let card = 0;
     let online = 0;
+    let reference = 0;
 
     todaysInvoices.forEach(inv => {
       if (inv.payments && inv.payments.length > 0) {
         inv.payments.forEach(p => {
           if (p.type === 'card') card += p.amount;
           else if (p.type === 'online') online += p.amount;
+          else if (p.type === 'reference') reference += p.amount;
           else cash += p.amount;
         });
+      } else if (inv.referenceHeadId) {
+        reference += inv.total || 0;
       } else {
         cash += inv.total || 0;
       }
     });
 
-    const total = cash + card + online;
+    const total = cash + card + online + reference;
     return {
       cash: { amount: cash, pct: total > 0 ? Math.round((cash / total) * 100) : 0 },
       card: { amount: card, pct: total > 0 ? Math.round((card / total) * 100) : 0 },
       online: { amount: online, pct: total > 0 ? Math.round((online / total) * 100) : 0 },
+      reference: { amount: reference, pct: total > 0 ? Math.round((reference / total) * 100) : 0 },
     };
   }, [todaysInvoices]);
 
@@ -957,6 +962,12 @@ export default function AdminDashboard() {
                 <Text style={styles.frostedChipText}>Online: {canViewRevenue ? `Rs. ${paymentMetrics.online.amount.toLocaleString()}` : '••••••'}</Text>
               </View>
             )}
+            {paymentMetrics.reference.amount > 0 && (
+              <View style={styles.frostedChip}>
+                <Ionicons name="ribbon-outline" size={11} color="#FDE68A" />
+                <Text style={styles.frostedChipText}>Ref: {canViewRevenue ? `Rs. ${paymentMetrics.reference.amount.toLocaleString()}` : '••••••'}</Text>
+              </View>
+            )}
           </View>
 
           <View style={styles.kpiFooterJewel}>
@@ -1308,6 +1319,13 @@ export default function AdminDashboard() {
               <Text style={[styles.paymentPillTitle, { color: BRAND.purple }]}>Online ({paymentMetrics.online.pct}%)</Text>
               <Text style={styles.paymentPillAmt}>{canViewRevenue ? `Rs. ${paymentMetrics.online.amount.toLocaleString()}` : '••••••'}</Text>
             </View>
+
+            {paymentMetrics.reference.amount > 0 && (
+              <View style={[styles.paymentPill, { backgroundColor: '#FEF3C7' }]}>
+                <Text style={[styles.paymentPillTitle, { color: '#B45309' }]}>Reference ({paymentMetrics.reference.pct}%)</Text>
+                <Text style={styles.paymentPillAmt}>{canViewRevenue ? `Rs. ${paymentMetrics.reference.amount.toLocaleString()}` : '••••••'}</Text>
+              </View>
+            )}
           </View>
         </View>
       </View>

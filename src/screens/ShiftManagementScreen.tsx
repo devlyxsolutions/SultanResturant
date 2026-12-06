@@ -282,6 +282,7 @@ export default function ShiftManagementScreen() {
         cashSales: 0,
         cardSales: 0,
         onlineSales: 0,
+        referenceSales: 0,
         totalSales: 0,
         ordersCount: 0,
         cashPayouts: 0,
@@ -297,6 +298,7 @@ export default function ShiftManagementScreen() {
     let cashSales = 0;
     let cardSales = 0;
     let onlineSales = 0;
+    let referenceSales = 0;
     let totalNetSales = 0;
 
     shiftInvoices.forEach((inv) => {
@@ -307,11 +309,13 @@ export default function ShiftManagementScreen() {
         let invCash = 0;
         let invCard = 0;
         let invOnline = 0;
+        let invReference = 0;
         inv.payments.forEach((p) => {
           const amt = Number(p.amount || 0);
           pSum += amt;
           if (p.type === 'card') invCard += amt;
           else if (p.type === 'online') invOnline += amt;
+          else if (p.type === 'reference') invReference += amt;
           else invCash += amt;
         });
         // Guard against any minor payment-array rounding discrepancy vs authoritative inv.total
@@ -319,12 +323,16 @@ export default function ShiftManagementScreen() {
           const singleType = inv.payments[0]?.type;
           if (singleType === 'card') cardSales += invNet;
           else if (singleType === 'online') onlineSales += invNet;
+          else if (singleType === 'reference') referenceSales += invNet;
           else cashSales += invNet;
         } else {
           cashSales += invCash;
           cardSales += invCard;
           onlineSales += invOnline;
+          referenceSales += invReference;
         }
+      } else if (inv.referenceHeadId) {
+        referenceSales += invNet;
       } else if (inv.status === 'settled' || !inv.status) {
         cashSales += invNet;
       }
@@ -341,6 +349,7 @@ export default function ShiftManagementScreen() {
       cashSales,
       cardSales,
       onlineSales,
+      referenceSales,
       totalSales: totalNetSales,
       ordersCount: shiftInvoices.length,
       cashPayouts,
@@ -1423,6 +1432,18 @@ export default function ShiftManagementScreen() {
                     <Text style={styles.metricLabel}>Card & Digital (آن لائن)</Text>
                   </View>
 
+                  {!isCashierPrivacy && (shiftFinancials.referenceSales || 0) > 0 && (
+                    <View style={styles.metricTile}>
+                      <View style={[styles.metricIconWrap, { backgroundColor: '#FEF3C7' }]}>
+                        <Ionicons name="ribbon" size={18} color="#B45309" />
+                      </View>
+                      <Text style={[styles.metricValue, { color: '#B45309' }]}>
+                        Rs. {(shiftFinancials.referenceSales || 0).toLocaleString()}
+                      </Text>
+                      <Text style={styles.metricLabel}>Reference Bills (ریفرنس)</Text>
+                    </View>
+                  )}
+
                   <View style={styles.metricTile}>
                     <View style={[styles.metricIconWrap, { backgroundColor: '#FEF3C7' }]}>
                       <Ionicons name="receipt" size={18} color="#D97706" />
@@ -1810,6 +1831,14 @@ export default function ShiftManagementScreen() {
                                     Rs. {(row.cardSales + row.onlineSales).toLocaleString()}
                                   </Text>
                                 </View>
+                                {(row.referenceSales || 0) > 0 && (
+                                  <View style={{ flex: 1, minWidth: 100, backgroundColor: '#FFFBEB', borderRadius: 8, padding: 8, borderWidth: 1, borderColor: '#FDE68A' }}>
+                                    <Text style={{ fontSize: 10, color: '#92400E', fontWeight: '700' }}>Reference</Text>
+                                    <Text style={{ fontSize: 13.5, fontWeight: '900', color: '#B45309', marginTop: 2 }}>
+                                      Rs. {(row.referenceSales || 0).toLocaleString()}
+                                    </Text>
+                                  </View>
+                                )}
                                 <View style={{ flex: 1, minWidth: 110, backgroundColor: '#FDF2F4', borderRadius: 8, padding: 8, borderWidth: 1, borderColor: '#FBCFE8' }}>
                                   <Text style={{ fontSize: 10, color: '#831843', fontWeight: '700' }}>Expected Cash</Text>
                                   <Text style={{ fontSize: 13.5, fontWeight: '900', color: '#52171B', marginTop: 2 }}>
@@ -3472,7 +3501,7 @@ export default function ShiftManagementScreen() {
                         {
                           label: 'Card & Online',
                           val: `Rs. ${Math.round(fullShiftReport.cardSales + fullShiftReport.onlineSales).toLocaleString()}`,
-                          sub: `Card ${Math.round(fullShiftReport.cardSales).toLocaleString()} • Online ${Math.round(fullShiftReport.onlineSales).toLocaleString()}`,
+                          sub: `Card ${Math.round(fullShiftReport.cardSales).toLocaleString()} • Online ${Math.round(fullShiftReport.onlineSales).toLocaleString()}${fullShiftReport.referenceSales > 0 ? ` • Ref ${Math.round(fullShiftReport.referenceSales).toLocaleString()}` : ''}`,
                           bg: '#EFF6FF',
                           border: '#BFDBFE',
                           color: '#1D4ED8',

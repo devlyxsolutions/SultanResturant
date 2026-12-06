@@ -115,29 +115,34 @@ export default function ManagerDashboard() {
     return todaysInvoices.reduce((sum, inv) => sum + (inv.total || 0), 0);
   }, [todaysInvoices]);
 
-  // Payment Breakdown (Cash vs Card vs Online)
+  // Payment Breakdown (Cash vs Card vs Online vs Reference)
   const paymentMetrics = useMemo(() => {
     let cash = 0;
     let card = 0;
     let online = 0;
+    let reference = 0;
 
     todaysInvoices.forEach(inv => {
       if (inv.payments && inv.payments.length > 0) {
         inv.payments.forEach(p => {
           if (p.type === 'card') card += p.amount;
           else if (p.type === 'online') online += p.amount;
+          else if (p.type === 'reference') reference += p.amount;
           else cash += p.amount;
         });
+      } else if (inv.referenceHeadId) {
+        reference += inv.total || 0;
       } else {
         cash += inv.total || 0;
       }
     });
 
-    const sum = cash + card + online;
+    const sum = cash + card + online + reference;
     return {
       cash: { amount: cash, pct: sum > 0 ? Math.round((cash / sum) * 100) : 0 },
       card: { amount: card, pct: sum > 0 ? Math.round((card / sum) * 100) : 0 },
       online: { amount: online, pct: sum > 0 ? Math.round((online / sum) * 100) : 0 },
+      reference: { amount: reference, pct: sum > 0 ? Math.round((reference / sum) * 100) : 0 },
     };
   }, [todaysInvoices]);
 
@@ -537,6 +542,12 @@ export default function ManagerDashboard() {
               <Ionicons name="card-outline" size={11} color="#93C5FD" />
               <Text style={styles.frostedChipText}>Card: {canViewRevenue ? `Rs. ${paymentMetrics.card.amount.toLocaleString()} (${paymentMetrics.card.pct}%)` : '••••••'}</Text>
             </View>
+            {paymentMetrics.reference.amount > 0 && (
+              <View style={styles.frostedChip}>
+                <Ionicons name="ribbon-outline" size={11} color="#FDE68A" />
+                <Text style={styles.frostedChipText}>Ref: {canViewRevenue ? `Rs. ${paymentMetrics.reference.amount.toLocaleString()}` : '••••••'}</Text>
+              </View>
+            )}
           </View>
 
           <View style={styles.kpiFooterJewel}>

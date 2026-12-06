@@ -446,8 +446,20 @@ export type InvoiceFeedback = {
   status?: 'published' | 'reviewed';
 };
 
+export type ReferenceHead = {
+  id: string;
+  name: string;
+  roleOrRelation?: string;
+  phone?: string;
+  notes?: string;
+  isActive: boolean;
+  createdAt: number;
+  updatedAt: number;
+  createdBy?: string;
+};
+
 export type Payment = {
-  type: 'cash' | 'card' | 'online';
+  type: 'cash' | 'card' | 'online' | 'reference';
   amount: number;
   tendered?: number;
   change?: number;
@@ -480,12 +492,22 @@ export type Invoice = {
   serviceCharge?: number;
   extraCharge?: number;
   extraChargeReason?: string;
+  roundOff?: number;
   total: number;
   payments: Payment[];
   tenderedAmount?: number;
   changeReturned?: number;
   status?: 'settled' | 'voided' | 'refunded' | 'unpaid';
   isUnpaidBill?: boolean;
+  // Reference / Owner / Management Account billing (included in sales, pending until Admin marks paid)
+  referenceHeadId?: string;
+  referenceHeadName?: string;
+  referencePaymentStatus?: 'pending' | 'paid';
+  referenceNote?: string;
+  referencePaidAt?: number;
+  referencePaidBy?: string;
+  referencePaidMethod?: 'cash' | 'card' | 'online' | 'adjustment';
+  referencePaidNote?: string;
   voidReason?: string;
   voidedAt?: number;
   voidedBy?: string;
@@ -786,6 +808,20 @@ type RestaurantState = {
   addCustomer: (customer: Omit<Customer, 'id' | 'totalOrders' | 'totalSpent'>) => void;
   updateCustomer: (id: string, customer: Partial<Customer>) => void;
   deleteCustomer: (id: string) => void;
+  // Reference Heads (Owner / Partner / VIP Reference Accounts)
+  referenceHeads: ReferenceHead[];
+  addReferenceHead: (head: { name: string; roleOrRelation?: string; phone?: string; notes?: string; isActive?: boolean; createdBy?: string }) => ReferenceHead;
+  updateReferenceHead: (id: string, patch: Partial<Omit<ReferenceHead, 'id' | 'createdAt'>>) => void;
+  deleteReferenceHead: (id: string) => void;
+  markReferenceInvoicePaid: (
+    invoiceId: string,
+    opts?: {
+      paidMethod?: 'cash' | 'card' | 'online' | 'adjustment';
+      paidNote?: string;
+      paidBy?: string;
+    }
+  ) => Invoice | null;
+  markReferenceInvoicePending: (invoiceId: string, by?: string) => Invoice | null;
   feedbacks: InvoiceFeedback[];
   addFeedback: (feedback: Omit<InvoiceFeedback, 'id' | 'createdAt'>) => void;
   deleteFeedback: (id: string) => void;
@@ -1491,6 +1527,7 @@ export const useRestaurantStore = create<RestaurantState>()(
       invoices: [],
       salesReturns: [],
       customers: INITIAL_CUSTOMERS,
+      referenceHeads: [],
       feedbacks: INITIAL_FEEDBACKS,
       staff: INITIAL_STAFF,
       activeStaffSessions: [],
@@ -4424,6 +4461,119 @@ export const useRestaurantStore = create<RestaurantState>()(
         invoices: state.invoices.filter(inv => inv.id !== invoiceId)
       })),
 
+      addReferenceHead: (input) => {
+        const now = Date.now();
+        const actor = resolveCurrentAuthActor();
+        const created: ReferenceHead = {
+          id: `refh_${now}_${Math.random().toString(36).slice(2, 6)}`,
+          name: String(input.name || '').trim(),
+          roleOrRelation: input.roleOrRelation ? String(input.roleOrRelation).trim() : undefined,
+          phone: input.phone ? String(input.phone).trim() : undefined,
+          notes: input.notes ? String(input.notes).trim() : undefined,
+          isActive: input.isActive !== false,
+          createdAt: now,
+          updatedAt: now,
+          createdBy: (input.createdBy || actor.name || 'Admin').trim(),
+        };
+        set((state) => ({
+          referenceHeads: [created, ...(state.referenceHeads || [])],
+        }));
+        notifySync();
+        return created;
+      },
+
+      updateReferenceHead: (id, patch) => {
+        const now = Date.now();
+        set((state) => ({
+          referenceHeads: (state.referenceHeads || []).map((h) =>
+            h.id === id
+              ? {
+                ...h,
+                ...patch,
+                ...(patch.name !== undefined ? { name: String(patch.name).trim() } : {}),
+                ...(patch.roleOrRelation !== undefined ? { roleOrRelation: String(patch.roleOrRelation).trim() || undefined } : {}),
+                ...(patch.phone !== undefined ? { phone: String(patch.phone).trim() || undefined } : {}),
+                ...(patch.notes !== undefined ? { notes: String(patch.notes).trim() || undefined } : {}),
+                updatedAt: now,
+              }
+              : h
+          ),
+        }));
+        notifySync();
+      },
+
+      deleteReferenceHead: (id) => {
+        set((state) => ({
+          referenceHeads: (state.referenceHeads || []).filter((h) => h.id !== id),
+        }));
+        try {
+          // Record deletion tombstone in opsStore so LAN/Cloud peers never resurrect deleted Reference Heads
+          // eslint-disable-next-line @typescript-eslint/no-require-imports
+          const { useOpsStore } = require('./opsStore');
+          if (useOpsStore && typeof useOpsStore.setState === 'function') {
+            useOpsStore.setState((ops: any) => ({
+              deletedRecordIds: Array.from(new Set([...(ops.deletedRecordIds || []), id])).slice(-800),
+            }));
+          }
+        } catch { }
+        notifySync();
+      },
+
+      markReferenceInvoicePaid: (invoiceId, opts) => {
+        let updated: Invoice | null = null;
+        const now = Date.now();
+        const actor = resolveCurrentAuthActor();
+        set((state) => {
+          const idx = (state.invoices || []).findIndex((inv) => inv.id === invoiceId);
+          if (idx === -1) return state;
+          const prev = state.invoices[idx];
+          const nextInv: Invoice = {
+            ...prev,
+            referencePaymentStatus: 'paid',
+            referencePaidAt: now,
+            referencePaidBy: (opts?.paidBy || actor.name || 'Admin').trim(),
+            referencePaidMethod: opts?.paidMethod || 'cash',
+            referencePaidNote: opts?.paidNote ? String(opts.paidNote).trim() : prev.referencePaidNote,
+            updatedAt: now,
+          };
+          updated = nextInv;
+          const nextInvoices = state.invoices.slice();
+          nextInvoices[idx] = nextInv;
+          return { invoices: nextInvoices };
+        });
+        if (updated) {
+          notifySync();
+        }
+        return updated;
+      },
+
+      markReferenceInvoicePending: (invoiceId, by) => {
+        let updated: Invoice | null = null;
+        const now = Date.now();
+        set((state) => {
+          const idx = (state.invoices || []).findIndex((inv) => inv.id === invoiceId);
+          if (idx === -1) return state;
+          const prev = state.invoices[idx];
+          const nextInv: Invoice = {
+            ...prev,
+            referencePaymentStatus: 'pending',
+            referencePaidAt: undefined,
+            referencePaidBy: undefined,
+            referencePaidMethod: undefined,
+            referencePaidNote: by ? `Reopened as pending by ${by}` : undefined,
+            updatedAt: now,
+          };
+          updated = nextInv;
+          const nextInvoices = state.invoices.slice();
+          nextInvoices[idx] = nextInv;
+          return { invoices: nextInvoices };
+        });
+        if (updated) {
+          notifySync();
+        }
+        return updated;
+      },
+
       processSalesReturn: (input) => {
         const returnId = input.id || `RET-${Math.floor(10000 + Math.random() * 90000)}`;
         let success = false;
@@ -5697,7 +5847,16 @@ export const useRestaurantStore = create<RestaurantState>()(
                   Array.isArray((remoteState as any).deletedRecordIds) ? (remoteState as any).deletedRecordIds : []
                 );
                 const getInvTs = (i: any) => Number(i?.timeSettled || i?.timePlaced || i?.updatedAt || 0);
-                const remoteList = (remoteState.invoices || []).filter((i) => i && i.id && !deletedRecSet.has(i.id));
+                const localMap = new Map(state.invoices.filter((i) => i && i.id).map((i) => [i.id, i]));
+                const remoteList = (remoteState.invoices || [])
+                  .filter((i) => i && i.id && !deletedRecSet.has(i.id))
+                  .map((rem) => {
+                    const loc = localMap.get(rem.id);
+                    if (loc && Number(loc.updatedAt || 0) > Number(rem.updatedAt || 0)) {
+                      return loc;
+                    }
+                    return rem;
+                  });
                 const remoteMap = new Map(remoteList.map(i => [i.id, i]));
                 const localUnsynced = state.invoices.filter(i => i && i.id && !remoteMap.has(i.id) && !deletedRecSet.has(i.id));
                 // Cloud Firestore sends the newest 350 invoices (slim window). Old local archived bills older
@@ -5799,6 +5958,34 @@ export const useRestaurantStore = create<RestaurantState>()(
             ...(remoteState.attendance ? { attendance: remoteState.attendance } : {}),
             ...(remoteState.salaryPayments ? { salaryPayments: remoteState.salaryPayments } : {}),
             ...(remoteState.customers ? { customers: remoteState.customers } : {}),
+            ...(Array.isArray(remoteState.referenceHeads) ? {
+              referenceHeads: (() => {
+                let localDelIds: string[] = [];
+                try {
+                  // eslint-disable-next-line @typescript-eslint/no-require-imports
+                  const { useOpsStore } = require('./opsStore');
+                  localDelIds = Array.isArray(useOpsStore?.getState?.()?.deletedRecordIds)
+                    ? useOpsStore.getState().deletedRecordIds
+                    : [];
+                } catch { }
+                const deletedRecSet = new Set<string>([
+                  ...localDelIds,
+                  ...(Array.isArray((remoteState as any).deletedRecordIds) ? (remoteState as any).deletedRecordIds : []),
+                ]);
+                const hMap = new Map<string, ReferenceHead>();
+                for (const loc of (state.referenceHeads || [])) {
+                  if (loc && loc.id && !deletedRecSet.has(loc.id)) hMap.set(loc.id, loc);
+                }
+                for (const rem of remoteState.referenceHeads) {
+                  if (!rem || !rem.id || deletedRecSet.has(rem.id)) continue;
+                  const prev = hMap.get(rem.id);
+                  if (!prev || Number(rem.updatedAt || rem.createdAt || 0) >= Number(prev.updatedAt || prev.createdAt || 0)) {
+                    hMap.set(rem.id, rem);
+                  }
+                }
+                return Array.from(hMap.values()).sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+              })()
+            } : {}),
             ...(Array.isArray(remoteState.reservations) ? {
               reservations: (() => {
                 const resMap = new Map<string, Reservation>();

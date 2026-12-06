@@ -607,6 +607,10 @@ function buildEscPosBillBuffer(invoice) {
   if ((invoice.tax || 0) > 0) {
     parts.push(Buffer.from(`Tax:`.padEnd(24) + `Rs. ${Number(invoice.tax || 0).toLocaleString()}\n`, 'ascii'));
   }
+  if (Number(invoice.roundOff || 0) !== 0) {
+    const ro = Number(invoice.roundOff || 0);
+    parts.push(Buffer.from(`Round Off:`.padEnd(24) + `${ro < 0 ? '-' : '+'}Rs. ${Math.abs(ro).toLocaleString()}\n`, 'ascii'));
+  }
   const billNoteText = sanitizeThermalAscii([invoice.notes, invoice.packagingNotes].filter(Boolean).join(' | '));
   if (billNoteText) {
     parts.push(Buffer.from('------------------------------------\n', 'ascii'));
@@ -619,6 +623,19 @@ function buildEscPosBillBuffer(invoice) {
   parts.push(Buffer.from(`TOTAL: Rs. ${Number(invoice.total || 0).toLocaleString()}\n`, 'ascii'));
   parts.push(Buffer.from(esc + '!\x00', 'ascii'));
   parts.push(Buffer.from('====================================\n', 'ascii'));
+  if (invoice.referenceHeadName || invoice.referenceHeadId) {
+    const refName = sanitizeThermalAscii(invoice.referenceHeadName || invoice.referenceHeadId || '');
+    const refStatus = invoice.referencePaymentStatus === 'paid' ? 'PAID' : 'PENDING (UNPAID)';
+    parts.push(Buffer.from(`REFERENCE : ${refName.substring(0, 24)}\n`, 'ascii'));
+    parts.push(Buffer.from(`REF STATUS: ${refStatus}\n`, 'ascii'));
+    const refNote = sanitizeThermalAscii(invoice.referenceNote || '');
+    if (refNote) {
+      for (const nl of wrapThermalText(`REF NOTE: ${refNote}`, 36)) {
+        parts.push(Buffer.from(`${nl}\n`, 'ascii'));
+      }
+    }
+    parts.push(Buffer.from('------------------------------------\n', 'ascii'));
+  }
   parts.push(Buffer.from(esc + 'a\x01', 'ascii'));
   parts.push(Buffer.from('Thank you for dining with Sultan!\n', 'ascii'));
   parts.push(Buffer.from('Powered & Designed by Nizaam Digital Solution\n\n\n\n', 'ascii'));

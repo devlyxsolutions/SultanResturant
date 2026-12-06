@@ -29,7 +29,7 @@ import { isCancellationPasswordRequired, verifyCancellationPassword } from '../u
 import { usePagination } from '../hooks/usePagination';
 import { broadcastImmediately } from '../services/syncService';
 import { useAuthStore } from '../store/authStore';
-import { Invoice, OrderItem, Payment, useRestaurantStore } from '../store/restaurantStore';
+import { Invoice, OrderItem, Payment, ReferenceHead, useRestaurantStore } from '../store/restaurantStore';
 import { useRolePermissions } from '../store/roleStore';
 import { useSettingsStore } from '../store/settingsStore';
 import { useShiftStore } from '../store/shiftStore';
@@ -98,6 +98,13 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
   const menuItems = useRestaurantStore((state) => state.menuItems) || [];
   const voidInvoice = useRestaurantStore((state) => state.voidInvoice);
   const updateInvoice = useRestaurantStore((state) => state.updateInvoice);
+  const rawReferenceHeads = useRestaurantStore((state) => state.referenceHeads);
+  const referenceHeads = useMemo(() => rawReferenceHeads || [], [rawReferenceHeads]);
+  const addReferenceHead = useRestaurantStore((state) => state.addReferenceHead);
+  const updateReferenceHead = useRestaurantStore((state) => state.updateReferenceHead);
+  const deleteReferenceHead = useRestaurantStore((state) => state.deleteReferenceHead);
+  const markReferenceInvoicePaid = useRestaurantStore((state) => state.markReferenceInvoicePaid);
+  const markReferenceInvoicePending = useRestaurantStore((state) => state.markReferenceInvoicePending);
   const shifts = useShiftStore((state) => state.shifts) || [];
   const activeShiftId = useShiftStore((state) => state.activeShiftId);
 
@@ -109,10 +116,23 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
   const [selectedShiftId, setSelectedShiftId] = useState<string>('');
   const [floorFilter, setFloorFilter] = useState<string>('all');
   const [orderTypeFilter, setOrderTypeFilter] = useState<'all' | 'dine-in' | 'takeaway' | 'delivery'>('all');
-  const [paymentFilter, setPaymentFilter] = useState<'all' | 'cash' | 'card' | 'online'>('all');
-  const [statusFilter, setStatusFilter] = useState<'all' | 'pending' | 'settled' | 'voided' | 'refunded'>(
-    routeParams?.tab === 'pending' ? 'pending' : 'all'
+  const [paymentFilter, setPaymentFilter] = useState<'all' | 'cash' | 'card' | 'online' | 'reference'>('all');
+  const [statusFilter, setStatusFilter] = useState<'all' | 'pending' | 'reference' | 'settled' | 'voided' | 'refunded'>(
+    routeParams?.tab === 'pending' ? 'pending' : routeParams?.tab === 'reference' ? 'reference' : 'all'
   );
+  // Reference Heads Management & Settlement Modal State
+  const [selectedRefHeadFilter, setSelectedRefHeadFilter] = useState<string>('all');
+  const [refSubStatusFilter, setRefSubStatusFilter] = useState<'all' | 'pending' | 'paid'>('all');
+  const [refHeadModalVisible, setRefHeadModalVisible] = useState(false);
+  const [editingRefHead, setEditingRefHead] = useState<ReferenceHead | null>(null);
+  const [refHeadNameInput, setRefHeadNameInput] = useState('');
+  const [refHeadRoleInput, setRefHeadRoleInput] = useState('Owner');
+  const [refHeadPhoneInput, setRefHeadPhoneInput] = useState('');
+  const [refHeadNotesInput, setRefHeadNotesInput] = useState('');
+  const [refHeadActiveInput, setRefHeadActiveInput] = useState(true);
+  const [markPaidInvoice, setMarkPaidInvoice] = useState<Invoice | null>(null);
+  const [markPaidMethod, setMarkPaidMethod] = useState<'cash' | 'card' | 'online' | 'adjustment'>('cash');
+  const [markPaidNote, setMarkPaidNote] = useState('');
   const [selectedPendingBill, setSelectedPendingBill] = useState<PendingBillItem | null>(null);
   const [pendingPanelExpanded, setPendingPanelExpanded] = useState(true);
   const [selectedCashiers, setSelectedCashiers] = useState<string[]>([]);
@@ -124,8 +144,262 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
     if (routeParams?.tab === 'pending') {
       setStatusFilter('pending');
       setPendingPanelExpanded(true);
+    } else if (routeParams?.tab === 'reference') {
+      setStatusFilter('reference');
     }
   }, [routeParams?.tab]);
+
+  // Reference Accounts & Ledger Summary (all non-voided Reference invoices across all time)
+  const isInvoiceReference = (inv?: Invoice | null) =>
+    Boolean(
+      inv &&
+      (inv.referenceHeadId ||
+        inv.referenceHeadName ||
+        (Array.isArray(inv.payments) && inv.payments.some((p) => p?.type === 'reference')))
+    );
+
+  const referenceSummary = useMemo(() => {
+    const validRefInvoices = invoices.filter(
+      (inv) => inv && inv.status !== 'voided' && inv.status !== 'refunded' && isInvoiceReference(inv)
+    );
+    let totalAmount = 0;
+    let pendingAmount = 0;
+    let paidAmount = 0;
+    let pendingCount = 0;
+    let paidCount = 0;
+
+    const headStatsMap = new Map<
+      string,
+      {
+        id: string;
+        name: string;
+        roleOrRelation?: string;
+        phone?: string;
+        notes?: string;
+        isActive: boolean;
+        headObj?: ReferenceHead;
+        totalCount: number;
+        totalAmount: number;
+        pendingCount: number;
+        pendingAmount: number;
+        paidCount: number;
+        paidAmount: number;
+      }
+    >();
+
+    for (const h of referenceHeads) {
+      if (!h || !h.id) continue;
+      headStatsMap.set(h.id, {
+        id: h.id,
+        name: h.name,
+        roleOrRelation: h.roleOrRelation,
+        phone: h.phone,
+        notes: h.notes,
+        isActive: h.isActive !== false,
+        headObj: h,
+        totalCount: 0,
+        totalAmount: 0,
+        pendingCount: 0,
+        pendingAmount: 0,
+        paidCount: 0,
+        paidAmount: 0,
+      });
+    }
+
+    for (const inv of validRefInvoices) {
+      const amt = Number(inv.total || 0);
+      const isPaid = inv.referencePaymentStatus === 'paid';
+      totalAmount += amt;
+      if (isPaid) {
+        paidAmount += amt;
+        paidCount += 1;
+      } else {
+        pendingAmount += amt;
+        pendingCount += 1;
+      }
+      const key = inv.referenceHeadId || `name:${(inv.referenceHeadName || 'Reference').trim().toLowerCase()}`;
+      let entry = headStatsMap.get(key);
+      if (!entry) {
+        entry = {
+          id: key,
+          name: inv.referenceHeadName || 'Reference Account',
+          isActive: true,
+          totalCount: 0,
+          totalAmount: 0,
+          pendingCount: 0,
+          pendingAmount: 0,
+          paidCount: 0,
+          paidAmount: 0,
+        };
+        headStatsMap.set(key, entry);
+      }
+      entry.totalCount += 1;
+      entry.totalAmount += amt;
+      if (isPaid) {
+        entry.paidCount += 1;
+        entry.paidAmount += amt;
+      } else {
+        entry.pendingCount += 1;
+        entry.pendingAmount += amt;
+      }
+    }
+
+    const heads = Array.from(headStatsMap.values()).sort(
+      (a, b) => b.pendingAmount - a.pendingAmount || b.totalAmount - a.totalAmount || a.name.localeCompare(b.name)
+    );
+
+    return {
+      totalCount: validRefInvoices.length,
+      totalAmount,
+      pendingCount,
+      pendingAmount,
+      paidCount,
+      paidAmount,
+      heads,
+    };
+  }, [invoices, referenceHeads]);
+
+  const handleOpenAddRefHead = () => {
+    setEditingRefHead(null);
+    setRefHeadNameInput('');
+    setRefHeadRoleInput('Owner');
+    setRefHeadPhoneInput('');
+    setRefHeadNotesInput('');
+    setRefHeadActiveInput(true);
+    setRefHeadModalVisible(true);
+  };
+
+  const handleOpenEditRefHead = (head: ReferenceHead) => {
+    setEditingRefHead(head);
+    setRefHeadNameInput(head.name || '');
+    setRefHeadRoleInput(head.roleOrRelation || 'Owner');
+    setRefHeadPhoneInput(head.phone || '');
+    setRefHeadNotesInput(head.notes || '');
+    setRefHeadActiveInput(head.isActive !== false);
+    setRefHeadModalVisible(true);
+  };
+
+  const handleSaveRefHead = () => {
+    const cleanName = refHeadNameInput.trim();
+    if (!cleanName) {
+      if (Platform.OS === 'web') window.alert('Please enter a Reference Head name (e.g. Malik Sahib, Owner Family).');
+      else Alert.alert('Required', 'Please enter a Reference Head name.');
+      return;
+    }
+    if (editingRefHead) {
+      updateReferenceHead(editingRefHead.id, {
+        name: cleanName,
+        roleOrRelation: refHeadRoleInput.trim() || undefined,
+        phone: refHeadPhoneInput.trim() || undefined,
+        notes: refHeadNotesInput.trim() || undefined,
+        isActive: refHeadActiveInput,
+      });
+      showToast(`✅ Reference Head "${cleanName}" updated!`);
+    } else {
+      addReferenceHead({
+        name: cleanName,
+        roleOrRelation: refHeadRoleInput.trim() || undefined,
+        phone: refHeadPhoneInput.trim() || undefined,
+        notes: refHeadNotesInput.trim() || undefined,
+        isActive: refHeadActiveInput,
+        createdBy: user?.name || 'Master Admin',
+      });
+      showToast(`✅ Reference Head "${cleanName}" added!`);
+    }
+    broadcastImmediately();
+    setRefHeadModalVisible(false);
+  };
+
+  const handleDeleteRefHead = (head: ReferenceHead) => {
+    const confirmMsg = `Delete Reference Head "${head.name}"?\n\nPast invoices linked to this head will remain safe in the ledger, and this head will no longer appear for new POS bills.`;
+    const executeDelete = () => {
+      deleteReferenceHead(head.id);
+      if (selectedRefHeadFilter === head.id) setSelectedRefHeadFilter('all');
+      broadcastImmediately();
+      showToast(`🗑️ Reference Head "${head.name}" removed.`);
+    };
+    if (Platform.OS === 'web') {
+      if (window.confirm(confirmMsg)) executeDelete();
+    } else {
+      Alert.alert('Delete Reference Head', confirmMsg, [
+        { text: 'Cancel', style: 'cancel' },
+        { text: 'Delete', style: 'destructive', onPress: executeDelete },
+      ]);
+    }
+  };
+
+  const handleOpenMarkRefPaid = (inv: Invoice) => {
+    setMarkPaidInvoice(inv);
+    setMarkPaidMethod('cash');
+    setMarkPaidNote('');
+  };
+
+  const handleConfirmMarkRefPaid = () => {
+    if (!markPaidInvoice) return;
+    const actorName = user?.name || 'Master Admin';
+    const updated = markReferenceInvoicePaid(markPaidInvoice.id, {
+      paidMethod: markPaidMethod,
+      paidNote: markPaidNote.trim() || undefined,
+      paidBy: actorName,
+    });
+    if (updated) {
+      try {
+        recordSystemLog({
+          actorOverride: {
+            id: user?.id || 'admin',
+            name: actorName,
+            role: user?.role || 'Admin',
+          },
+          page: '/admin/invoices',
+          module: 'INVOICES_BILLING',
+          action: 'MARK_REFERENCE_INVOICE_PAID',
+          actionType: 'UPDATE',
+          severity: 'info',
+          entityType: 'Invoice',
+          entityId: updated.id,
+          entityName: `${updated.dailyInvoiceNumber || updated.id} (${updated.referenceHeadName || 'Reference'})`,
+          amount: Number(updated.total || 0),
+          summary: `Marked Reference Invoice #${updated.dailyInvoiceNumber || updated.id} (${updated.referenceHeadName || 'Reference'}) as PAID via ${markPaidMethod.toUpperCase()} — Rs. ${Math.round(updated.total || 0).toLocaleString()}`,
+          details: {
+            invoiceId: updated.id,
+            referenceHeadId: updated.referenceHeadId,
+            referenceHeadName: updated.referenceHeadName,
+            paidMethod: markPaidMethod,
+            paidNote: markPaidNote.trim() || undefined,
+          },
+        });
+      } catch { }
+      if (selectedInvoice && selectedInvoice.id === updated.id) {
+        setSelectedInvoice(updated);
+      }
+      broadcastImmediately();
+      showToast(`✅ Reference Invoice #${updated.dailyInvoiceNumber || updated.id} marked PAID!`);
+    }
+    setMarkPaidInvoice(null);
+  };
+
+  const handleRevertRefPending = (inv: Invoice) => {
+    const actorName = user?.name || 'Master Admin';
+    const confirmMsg = `Mark Reference Invoice #${inv.dailyInvoiceNumber || inv.id} (${inv.referenceHeadName || 'Reference'}) back as PENDING?`;
+    const exec = () => {
+      const updated = markReferenceInvoicePending(inv.id, actorName);
+      if (updated) {
+        if (selectedInvoice && selectedInvoice.id === updated.id) {
+          setSelectedInvoice(updated);
+        }
+        broadcastImmediately();
+        showToast(`⏳ Reference Invoice #${updated.dailyInvoiceNumber || updated.id} set back to PENDING.`);
+      }
+    };
+    if (Platform.OS === 'web') {
+      if (window.confirm(confirmMsg)) exec();
+    } else {
+      Alert.alert('Revert to Pending', confirmMsg, [
+        { text: 'Cancel', style: 'cancel' },
+        { text: 'Set Pending', onPress: exec },
+      ]);
+    }
+  };
 
   const posBaseRoute = userRole === 'admin' ? '/admin/pos' : '/manager/pos';
 
@@ -173,7 +447,7 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
   const [editServiceCharge, setEditServiceCharge] = useState('0');
   const [editExtraCharge, setEditExtraCharge] = useState('0');
   const [editExtraReason, setEditExtraReason] = useState('');
-  const [editPayMode, setEditPayMode] = useState<'cash' | 'card' | 'online'>('cash');
+  const [editPayMode, setEditPayMode] = useState<'cash' | 'card' | 'online' | 'reference'>('cash');
   const [editOrderType, setEditOrderType] = useState<'dine-in' | 'takeaway' | 'delivery'>('dine-in');
   const [editTableName, setEditTableName] = useState('');
   const [editCashier, setEditCashier] = useState('');
@@ -394,6 +668,22 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
     // Status Filter
     if (statusFilter === 'pending') {
       return [];
+    } else if (statusFilter === 'reference') {
+      result = result.filter((inv) => {
+        if (inv.status === 'voided') return false;
+        if (!isInvoiceReference(inv)) return false;
+        if (selectedRefHeadFilter !== 'all') {
+          const headKey = inv.referenceHeadId || `name:${(inv.referenceHeadName || 'Reference').trim().toLowerCase()}`;
+          if (headKey !== selectedRefHeadFilter) return false;
+        }
+        if (refSubStatusFilter === 'pending') {
+          return inv.referencePaymentStatus !== 'paid';
+        }
+        if (refSubStatusFilter === 'paid') {
+          return inv.referencePaymentStatus === 'paid';
+        }
+        return true;
+      });
     } else if (statusFilter === 'settled') {
       result = result.filter((inv) => inv.status !== 'voided' && inv.status !== 'refunded' && inv.status !== 'unpaid' && !inv.isUnpaidBill);
     } else if (statusFilter === 'voided') {
@@ -414,6 +704,8 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
     orderTypeFilter,
     paymentFilter,
     statusFilter,
+    selectedRefHeadFilter,
+    refSubStatusFilter,
     dateRanges,
   ]);
 
@@ -483,9 +775,12 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
         const customerMatch =
           inv.customer?.name?.toLowerCase().includes(q) ||
           inv.customer?.phone?.includes(q);
+        const refMatch =
+          inv.referenceHeadName?.toLowerCase().includes(q) ||
+          inv.referenceNote?.toLowerCase().includes(q);
         const itemMatch = inv.items?.some((it) => it.name?.toLowerCase().includes(q));
 
-        return idMatch || tableMatch || serverMatch || cashierMatch || customerMatch || itemMatch;
+        return idMatch || tableMatch || serverMatch || cashierMatch || customerMatch || refMatch || itemMatch;
       });
     }
 
@@ -521,12 +816,20 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
 
     let cashTotal = 0;
     let digitalTotal = 0;
+    let referenceTotal = 0;
 
     validInvoices.forEach((inv) => {
-      inv.payments?.forEach((p) => {
-        if (p.type === 'cash') cashTotal += p.amount || 0;
-        else digitalTotal += p.amount || 0;
-      });
+      if (inv.payments && inv.payments.length > 0) {
+        inv.payments.forEach((p) => {
+          if (p.type === 'cash') cashTotal += p.amount || 0;
+          else if (p.type === 'reference') referenceTotal += p.amount || 0;
+          else digitalTotal += p.amount || 0;
+        });
+      } else if (inv.referenceHeadId) {
+        referenceTotal += inv.total || 0;
+      } else {
+        cashTotal += inv.total || 0;
+      }
     });
 
     return {
@@ -538,6 +841,7 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
       aov,
       cashTotal,
       digitalTotal,
+      referenceTotal,
     };
   }, [filteredInvoices]);
 
@@ -824,7 +1128,13 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
     setEditExtraCharge(String(inv.extraCharge || 0));
     setEditExtraReason(inv.extraChargeReason || '');
     const firstPayType = inv.payments?.[0]?.type;
-    setEditPayMode(firstPayType === 'card' || firstPayType === 'online' ? firstPayType : 'cash');
+    setEditPayMode(
+      firstPayType === 'card' || firstPayType === 'online' || firstPayType === 'reference'
+        ? firstPayType
+        : inv.referenceHeadId
+          ? 'reference'
+          : 'cash'
+    );
     setEditOrderType(inv.orderType || 'dine-in');
     setEditTableName(inv.tableName || '');
     setEditCashier(inv.cashier || inv.server || '');
@@ -1218,7 +1528,7 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
           </TouchableOpacity>
         </View>
 
-        {/* QUICK VIEW PILLS: ALL BILLS | LIVE PENDING BILLS | SETTLED */}
+        {/* QUICK VIEW PILLS: ALL BILLS | LIVE PENDING BILLS | REFERENCE ACCOUNTS | SETTLED */}
         <View
           style={{
             flexDirection: 'row',
@@ -1238,11 +1548,21 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
                 icon: 'hourglass-outline' as const,
                 badgeAmount: allPendingBills.length > 0 ? `Rs. ${pendingBillsTotal.toLocaleString()}` : undefined,
               },
+              {
+                key: 'reference',
+                label: `Reference Bills (${referenceSummary.totalCount})`,
+                icon: 'ribbon-outline' as const,
+                badgeAmount:
+                  referenceSummary.pendingCount > 0
+                    ? `${referenceSummary.pendingCount} Pending • Rs. ${Math.round(referenceSummary.pendingAmount).toLocaleString()}`
+                    : `${referenceHeads.length} Heads`,
+              },
               { key: 'settled', label: 'Settled / Paid', icon: 'checkmark-circle-outline' as const },
             ] as const
           ).map((tab) => {
             const active = statusFilter === tab.key;
             const isPendingTab = tab.key === 'pending';
+            const isRefTab = tab.key === 'reference';
             return (
               <TouchableOpacity
                 key={tab.key}
@@ -1261,18 +1581,26 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
                   backgroundColor: active
                     ? isPendingTab
                       ? '#C2410C'
-                      : '#52141C'
+                      : isRefTab
+                        ? '#B45309'
+                        : '#52141C'
                     : isPendingTab && allPendingBills.length > 0
                       ? '#FFF7ED'
-                      : '#FFFFFF',
+                      : isRefTab && referenceSummary.pendingCount > 0
+                        ? '#FFFBEB'
+                        : '#FFFFFF',
                   borderWidth: 1.5,
                   borderColor: active
                     ? isPendingTab
                       ? '#C2410C'
-                      : '#52141C'
+                      : isRefTab
+                        ? '#B45309'
+                        : '#52141C'
                     : isPendingTab && allPendingBills.length > 0
                       ? '#FB923C'
-                      : '#CBD5E1',
+                      : isRefTab && referenceSummary.pendingCount > 0
+                        ? '#F59E0B'
+                        : '#CBD5E1',
                 }}
               >
                 <Ionicons
@@ -1283,7 +1611,9 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
                       ? '#FFFFFF'
                       : isPendingTab && allPendingBills.length > 0
                         ? '#C2410C'
-                        : '#475569'
+                        : isRefTab
+                          ? '#B45309'
+                          : '#475569'
                   }
                 />
                 <Text
@@ -1294,7 +1624,9 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
                       ? '#FFFFFF'
                       : isPendingTab && allPendingBills.length > 0
                         ? '#9A3412'
-                        : '#334155',
+                        : isRefTab
+                          ? '#92400E'
+                          : '#334155',
                   }}
                 >
                   {tab.label}
@@ -1302,7 +1634,7 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
                 {'badgeAmount' in tab && tab.badgeAmount ? (
                   <View
                     style={{
-                      backgroundColor: active ? 'rgba(255,255,255,0.22)' : '#FFEDD5',
+                      backgroundColor: active ? 'rgba(255,255,255,0.22)' : isRefTab ? '#FEF3C7' : '#FFEDD5',
                       paddingHorizontal: 7,
                       paddingVertical: 1.5,
                       borderRadius: 999,
@@ -1312,7 +1644,7 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
                       style={{
                         fontSize: 10.5,
                         fontWeight: '900',
-                        color: active ? '#FEF3C7' : '#C2410C',
+                        color: active ? '#FEF3C7' : isRefTab ? '#B45309' : '#C2410C',
                       }}
                     >
                       {tab.badgeAmount}
@@ -1323,6 +1655,262 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
             );
           })}
         </View>
+
+        {/* REFERENCE HEADS & ACCOUNTS LEDGER PANEL (SHOWN ON 'REFERENCE' TAB) */}
+        {statusFilter === 'reference' && (
+          <View
+            style={{
+              marginHorizontal: 16,
+              marginBottom: 14,
+              backgroundColor: '#FFFFFF',
+              borderRadius: 15,
+              borderWidth: 1.5,
+              borderColor: '#F59E0B',
+              overflow: 'hidden',
+              shadowColor: '#000',
+              shadowOffset: { width: 0, height: 2 },
+              shadowOpacity: 0.06,
+              shadowRadius: 6,
+              elevation: 2,
+            }}
+          >
+            {/* Reference Panel Header */}
+            <View
+              style={{
+                flexDirection: 'row',
+                flexWrap: 'wrap',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 10,
+                paddingHorizontal: 14,
+                paddingVertical: 12,
+                backgroundColor: '#FFFBEB',
+                borderBottomWidth: 1,
+                borderBottomColor: '#FDE68A',
+              }}
+            >
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, flex: 1, minWidth: 220 }}>
+                <View
+                  style={{
+                    width: 36,
+                    height: 36,
+                    borderRadius: 10,
+                    backgroundColor: '#FEF3C7',
+                    borderWidth: 1,
+                    borderColor: '#F59E0B',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                  }}
+                >
+                  <Ionicons name="ribbon" size={19} color="#B45309" />
+                </View>
+                <View style={{ flex: 1 }}>
+                  <Text style={{ fontSize: 14.5, fontWeight: '900', color: '#78350F' }}>
+                    Reference Heads & Owner Accounts Ledger
+                  </Text>
+                  <Text style={{ fontSize: 11.5, fontWeight: '600', color: '#92400E', marginTop: 1 }}>
+                    Included in Total Sales • Stays Pending until Admin / Master marks Paid
+                  </Text>
+                </View>
+              </View>
+
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                <View style={{ backgroundColor: '#FEF2F2', borderWidth: 1, borderColor: '#FCA5A5', borderRadius: 8, paddingHorizontal: 10, paddingVertical: 5 }}>
+                  <Text style={{ fontSize: 10, fontWeight: '800', color: '#991B1B' }}>PENDING ({referenceSummary.pendingCount})</Text>
+                  <Text style={{ fontSize: 13.5, fontWeight: '900', color: '#DC2626' }}>
+                    Rs. {Math.round(referenceSummary.pendingAmount).toLocaleString()}
+                  </Text>
+                </View>
+                <View style={{ backgroundColor: '#ECFDF5', borderWidth: 1, borderColor: '#A7F3D0', borderRadius: 8, paddingHorizontal: 10, paddingVertical: 5 }}>
+                  <Text style={{ fontSize: 10, fontWeight: '800', color: '#065F46' }}>PAID ({referenceSummary.paidCount})</Text>
+                  <Text style={{ fontSize: 13.5, fontWeight: '900', color: '#059669' }}>
+                    Rs. {Math.round(referenceSummary.paidAmount).toLocaleString()}
+                  </Text>
+                </View>
+                {isActualAdmin && (
+                  <TouchableOpacity
+                    onPress={handleOpenAddRefHead}
+                    activeOpacity={0.85}
+                    style={{
+                      flexDirection: 'row',
+                      alignItems: 'center',
+                      gap: 6,
+                      backgroundColor: '#52141C',
+                      paddingHorizontal: 13,
+                      paddingVertical: 9,
+                      borderRadius: 9,
+                      borderWidth: 1,
+                      borderColor: '#D4AF37',
+                    }}
+                  >
+                    <Ionicons name="add-circle" size={16} color="#F3D179" />
+                    <Text style={{ fontSize: 12.5, fontWeight: '900', color: '#F3D179' }}>
+                      Add Reference Head
+                    </Text>
+                  </TouchableOpacity>
+                )}
+              </View>
+            </View>
+
+            {/* Reference Heads Cards Strip */}
+            <View style={{ padding: 12, gap: 10 }}>
+              {/* Sub-status filter row */}
+              <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
+                <View style={{ flexDirection: 'row', gap: 6, flexWrap: 'wrap' }}>
+                  {(
+                    [
+                      { key: 'all', label: `All Ref Bills (${referenceSummary.totalCount})` },
+                      { key: 'pending', label: `Pending Only (${referenceSummary.pendingCount})` },
+                      { key: 'paid', label: `Paid Only (${referenceSummary.paidCount})` },
+                    ] as const
+                  ).map((st) => {
+                    const active = refSubStatusFilter === st.key;
+                    return (
+                      <TouchableOpacity
+                        key={st.key}
+                        onPress={() => setRefSubStatusFilter(st.key)}
+                        style={{
+                          paddingHorizontal: 10,
+                          paddingVertical: 5,
+                          borderRadius: 8,
+                          backgroundColor: active
+                            ? st.key === 'pending'
+                              ? '#DC2626'
+                              : st.key === 'paid'
+                                ? '#059669'
+                                : '#52141C'
+                            : '#F8FAFC',
+                          borderWidth: 1,
+                          borderColor: active
+                            ? 'transparent'
+                            : '#CBD5E1',
+                        }}
+                      >
+                        <Text
+                          style={{
+                            fontSize: 11.5,
+                            fontWeight: '800',
+                            color: active ? '#FFFFFF' : '#334155',
+                          }}
+                        >
+                          {st.label}
+                        </Text>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </View>
+
+                {selectedRefHeadFilter !== 'all' && (
+                  <TouchableOpacity
+                    onPress={() => setSelectedRefHeadFilter('all')}
+                    style={{ flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 9, paddingVertical: 4, borderRadius: 7, backgroundColor: '#FEF2F2', borderWidth: 1, borderColor: '#FCA5A5' }}
+                  >
+                    <Ionicons name="close-circle" size={13} color="#DC2626" />
+                    <Text style={{ fontSize: 11, fontWeight: '800', color: '#DC2626' }}>Show All Heads</Text>
+                  </TouchableOpacity>
+                )}
+              </View>
+
+              {referenceSummary.heads.length === 0 ? (
+                <View style={{ padding: 16, borderRadius: 10, backgroundColor: '#F8FAFC', borderWidth: 1, borderColor: '#E2E8F0', alignItems: 'center' }}>
+                  <Ionicons name="people-outline" size={26} color="#94A3B8" />
+                  <Text style={{ fontSize: 13, fontWeight: '800', color: '#334155', marginTop: 6 }}>
+                    No Reference Heads Configured Yet
+                  </Text>
+                  <Text style={{ fontSize: 11.5, color: '#64748B', marginTop: 2, textAlign: 'center' }}>
+                    {isActualAdmin
+                      ? 'Click "Add Reference Head" above to add Owner, Partner, or VIP reference accounts for POS billing.'
+                      : 'Ask Master / Admin to add Reference Heads so cashiers can bill under them.'}
+                  </Text>
+                </View>
+              ) : (
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 10 }}>
+                  {referenceSummary.heads.map((h) => {
+                    const isSelected = selectedRefHeadFilter === h.id;
+                    return (
+                      <TouchableOpacity
+                        key={h.id}
+                        activeOpacity={0.85}
+                        onPress={() => setSelectedRefHeadFilter(isSelected ? 'all' : h.id)}
+                        style={{
+                          minWidth: 215,
+                          flexGrow: 1,
+                          maxWidth: 320,
+                          backgroundColor: isSelected ? '#FFFBEB' : '#F8FAFC',
+                          borderRadius: 11,
+                          padding: 11,
+                          borderWidth: isSelected ? 2 : 1,
+                          borderColor: isSelected ? '#B45309' : h.pendingAmount > 0 ? '#FDE68A' : '#E2E8F0',
+                        }}
+                      >
+                        <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+                          <View style={{ flex: 1 }}>
+                            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5, flexWrap: 'wrap' }}>
+                              <Text style={{ fontSize: 13.5, fontWeight: '900', color: '#0F172A' }} numberOfLines={1}>
+                                {h.name}
+                              </Text>
+                              {h.roleOrRelation ? (
+                                <View style={{ backgroundColor: '#FEF3C7', paddingHorizontal: 6, paddingVertical: 1, borderRadius: 5 }}>
+                                  <Text style={{ fontSize: 9.5, fontWeight: '800', color: '#92400E' }}>
+                                    {h.roleOrRelation}
+                                  </Text>
+                                </View>
+                              ) : null}
+                              {!h.isActive && (
+                                <View style={{ backgroundColor: '#E2E8F0', paddingHorizontal: 5, paddingVertical: 1, borderRadius: 5 }}>
+                                  <Text style={{ fontSize: 9, fontWeight: '800', color: '#475569' }}>INACTIVE</Text>
+                                </View>
+                              )}
+                            </View>
+                            <Text style={{ fontSize: 11, color: '#64748B', fontWeight: '600', marginTop: 2 }}>
+                              {h.totalCount} bill(s) • Total Sale: Rs. {Math.round(h.totalAmount).toLocaleString()}
+                            </Text>
+                          </View>
+
+                          {isActualAdmin && h.headObj && (
+                            <View style={{ flexDirection: 'row', gap: 4 }}>
+                              <TouchableOpacity
+                                onPress={() => handleOpenEditRefHead(h.headObj!)}
+                                style={{ padding: 5, borderRadius: 6, backgroundColor: '#FFFFFF', borderWidth: 1, borderColor: '#CBD5E1' }}
+                              >
+                                <Ionicons name="create-outline" size={13} color="#334155" />
+                              </TouchableOpacity>
+                              <TouchableOpacity
+                                onPress={() => handleDeleteRefHead(h.headObj!)}
+                                style={{ padding: 5, borderRadius: 6, backgroundColor: '#FEF2F2', borderWidth: 1, borderColor: '#FECACA' }}
+                              >
+                                <Ionicons name="trash-outline" size={13} color="#DC2626" />
+                              </TouchableOpacity>
+                            </View>
+                          )}
+                        </View>
+
+                        <View style={{ flexDirection: 'row', gap: 8, marginTop: 8 }}>
+                          <View style={{ flex: 1, backgroundColor: '#FEF2F2', borderRadius: 7, padding: 6, borderWidth: 1, borderColor: '#FECACA' }}>
+                            <Text style={{ fontSize: 9.5, fontWeight: '800', color: '#991B1B' }}>
+                              PENDING ({h.pendingCount})
+                            </Text>
+                            <Text style={{ fontSize: 12.5, fontWeight: '900', color: '#DC2626' }}>
+                              Rs. {Math.round(h.pendingAmount).toLocaleString()}
+                            </Text>
+                          </View>
+                          <View style={{ flex: 1, backgroundColor: '#ECFDF5', borderRadius: 7, padding: 6, borderWidth: 1, borderColor: '#A7F3D0' }}>
+                            <Text style={{ fontSize: 9.5, fontWeight: '800', color: '#065F46' }}>
+                              PAID ({h.paidCount})
+                            </Text>
+                            <Text style={{ fontSize: 12.5, fontWeight: '900', color: '#059669' }}>
+                              Rs. {Math.round(h.paidAmount).toLocaleString()}
+                            </Text>
+                          </View>
+                        </View>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </View>
+              )}
+            </View>
+          </View>
+        )}
 
         {/* LIVE PENDING BILLS PANEL (ALWAYS SHOWN ON 'PENDING' TAB OR WHEN PENDING BILLS EXIST ON 'ALL') */}
         {(statusFilter === 'pending' || (statusFilter === 'all' && filteredPendingBills.length > 0)) && (
@@ -1813,6 +2401,7 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
                   { label: 'Cash', value: 'cash' },
                   { label: 'Card', value: 'card' },
                   { label: 'Online', value: 'online' },
+                  { label: 'Reference Account', value: 'reference' },
                 ]}
                 value={paymentFilter}
                 onSelect={(val) => setPaymentFilter(val as any)}
@@ -1826,6 +2415,7 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
                 options={[
                   { label: 'All Statuses', value: 'all' },
                   { label: `Pending Bills (${allPendingBills.length})`, value: 'pending' },
+                  { label: `Reference Bills (${referenceSummary.totalCount})`, value: 'reference' },
                   { label: 'Settled', value: 'settled' },
                   { label: 'Refunded', value: 'refunded' },
                   { label: 'Voided', value: 'voided' },
@@ -2124,6 +2714,8 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
                 setOrderTypeFilter('all');
                 setPaymentFilter('all');
                 setStatusFilter('all');
+                setSelectedRefHeadFilter('all');
+                setRefSubStatusFilter('all');
                 setSelectedCashiers([]);
               }}
               style={styles.clearFilterBtn}
@@ -2174,6 +2766,9 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
                 const isVoided = inv.status === 'voided';
                 const isRefunded = inv.status === 'refunded' || inv.returnStatus === 'full';
                 const isPartialReturn = inv.returnStatus === 'partial';
+                const isRefBill = isInvoiceReference(inv);
+                const isRefPending = isRefBill && inv.referencePaymentStatus !== 'paid' && !isVoided && !isRefunded;
+                const isRefPaid = isRefBill && inv.referencePaymentStatus === 'paid' && !isVoided && !isRefunded;
                 const itemsCount = inv.items?.reduce((sum, it) => sum + (it.qty || 1), 0) || 0;
                 const itemsPreview = (inv.items || [])
                   .slice(0, 3)
@@ -2210,6 +2805,16 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
                               <Ionicons name="alert-circle" size={10} color="#EA580C" />
                               <Text style={[styles.statusBadgeText, styles.statusBadgeTextPartial]}>PARTIAL</Text>
                             </View>
+                          ) : isRefPending ? (
+                            <View style={[styles.statusBadge, { backgroundColor: '#FEF3C7', borderColor: '#F59E0B' }]}>
+                              <Ionicons name="time" size={10} color="#B45309" />
+                              <Text style={[styles.statusBadgeText, { color: '#92400E' }]}>REF PENDING</Text>
+                            </View>
+                          ) : isRefPaid ? (
+                            <View style={[styles.statusBadge, styles.statusBadgeSettled]}>
+                              <Ionicons name="checkmark-done-circle" size={10} color="#059669" />
+                              <Text style={[styles.statusBadgeText, styles.statusBadgeTextSettled]}>REF PAID</Text>
+                            </View>
                           ) : (
                             <View style={[styles.statusBadge, styles.statusBadgeSettled]}>
                               <Ionicons name="checkmark-circle" size={10} color="#059669" />
@@ -2218,6 +2823,14 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
                           )}
 
                           <Text style={styles.rowInvoiceIdText}>#{inv.dailyInvoiceNumber || inv.id}</Text>
+
+                          {isRefBill && (
+                            <View style={{ backgroundColor: '#FFFBEB', borderWidth: 1, borderColor: '#F59E0B', paddingHorizontal: 6, paddingVertical: 1.5, borderRadius: 5 }}>
+                              <Text style={{ fontSize: 9.5, fontWeight: '900', color: '#92400E' }}>
+                                REF: {inv.referenceHeadName || 'Account'}
+                              </Text>
+                            </View>
+                          )}
 
                           {Boolean(inv.editedAt) && (
                             <View style={{ backgroundColor: '#FEF3C7', borderWidth: 1, borderColor: '#F59E0B', paddingHorizontal: 5, paddingVertical: 1, borderRadius: 5 }}>
@@ -2284,6 +2897,25 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
                           <Ionicons name="print-outline" size={13} color="#FFFFFF" />
                           <Text style={styles.actionBtnReceiptText}>Receipt</Text>
                         </TouchableOpacity>
+
+                        {isActualAdmin && isRefPending && (
+                          <TouchableOpacity
+                            style={{
+                              flexDirection: 'row',
+                              alignItems: 'center',
+                              gap: 4,
+                              paddingHorizontal: 9,
+                              paddingVertical: 6,
+                              borderRadius: 8,
+                              backgroundColor: '#059669',
+                            }}
+                            onPress={() => handleOpenMarkRefPaid(inv)}
+                            activeOpacity={0.8}
+                          >
+                            <Ionicons name="checkmark-circle" size={13} color="#FFFFFF" />
+                            <Text style={{ fontSize: 11, fontWeight: '900', color: '#FFFFFF' }}>Mark Paid</Text>
+                          </TouchableOpacity>
+                        )}
 
                         {isActualAdmin && !isVoided && (
                           <TouchableOpacity
@@ -2376,6 +3008,16 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
                             <Ionicons name="alert-circle" size={11} color="#EA580C" />
                             <Text style={[styles.statusBadgeText, styles.statusBadgeTextPartial]}>PARTIAL</Text>
                           </View>
+                        ) : isRefPending ? (
+                          <View style={[styles.statusBadge, { backgroundColor: '#FEF3C7', borderColor: '#F59E0B' }]}>
+                            <Ionicons name="time" size={11} color="#B45309" />
+                            <Text style={[styles.statusBadgeText, { color: '#92400E' }]}>REF PENDING</Text>
+                          </View>
+                        ) : isRefPaid ? (
+                          <View style={[styles.statusBadge, styles.statusBadgeSettled]}>
+                            <Ionicons name="checkmark-done-circle" size={11} color="#059669" />
+                            <Text style={[styles.statusBadgeText, styles.statusBadgeTextSettled]}>REF PAID</Text>
+                          </View>
                         ) : (
                           <View style={[styles.statusBadge, styles.statusBadgeSettled]}>
                             <Ionicons name="checkmark-circle" size={11} color="#059669" />
@@ -2392,6 +3034,14 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
                       </View>
 
                       <View style={styles.tableChipRow}>
+                        {isRefBill && (
+                          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 3, backgroundColor: '#FFFBEB', borderWidth: 1, borderColor: '#F59E0B', paddingHorizontal: 6, paddingVertical: 2, borderRadius: 6 }}>
+                            <Ionicons name="ribbon" size={10} color="#B45309" />
+                            <Text style={{ fontSize: 10, fontWeight: '900', color: '#92400E' }}>
+                              {inv.referenceHeadName || 'Reference'}
+                            </Text>
+                          </View>
+                        )}
                         <View style={[styles.typeBadgeCompact, {
                           backgroundColor: inv.orderType === 'dine-in' ? '#EFF6FF' : inv.orderType === 'takeaway' ? '#FFFBEB' : '#F5F3FF',
                           borderColor: inv.orderType === 'dine-in' ? '#BFDBFE' : inv.orderType === 'takeaway' ? '#FDE68A' : '#DDD6FE',
@@ -2500,6 +3150,27 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
                         <Ionicons name="print-outline" size={13} color="#FFFFFF" />
                         <Text style={styles.actionBtnReceiptText}>Receipt</Text>
                       </TouchableOpacity>
+
+                      {/* Admin Mark Reference Paid Button */}
+                      {isActualAdmin && isRefPending && (
+                        <TouchableOpacity
+                          style={{
+                            flexDirection: 'row',
+                            alignItems: 'center',
+                            gap: 4,
+                            paddingHorizontal: 9,
+                            paddingVertical: 6,
+                            borderRadius: 7,
+                            backgroundColor: '#059669',
+                          }}
+                          onPress={() => handleOpenMarkRefPaid(inv)}
+                          activeOpacity={0.75}
+                          {...(Platform.OS === 'web' ? ({ className: 'interactive-btn', title: 'Mark Reference Bill as Paid (Admin)' } as any) : {})}
+                        >
+                          <Ionicons name="checkmark-circle" size={13} color="#FFFFFF" />
+                          <Text style={{ fontSize: 11, fontWeight: '900', color: '#FFFFFF' }}>Mark Paid</Text>
+                        </TouchableOpacity>
+                      )}
 
                       {/* Admin Edit Button */}
                       {isActualAdmin && !isVoided && (
@@ -2781,11 +3452,120 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
                           <Text style={styles.calcKey}>GST Tax (16%)</Text>
                           <Text style={styles.calcVal}>Rs. {(selectedInvoice.tax || 0).toLocaleString()}</Text>
                         </View>
+                        {Number(selectedInvoice.roundOff || 0) !== 0 && (
+                          <View style={styles.calcRow}>
+                            <Text style={[styles.calcKey, { color: Number(selectedInvoice.roundOff || 0) < 0 ? '#059669' : '#B45309' }]}>
+                              Round Off
+                            </Text>
+                            <Text style={[styles.calcVal, { color: Number(selectedInvoice.roundOff || 0) < 0 ? '#059669' : '#B45309' }]}>
+                              {Number(selectedInvoice.roundOff || 0) < 0 ? '- ' : '+ '}Rs. {Math.abs(Number(selectedInvoice.roundOff || 0)).toLocaleString()}
+                            </Text>
+                          </View>
+                        )}
                         <View style={[styles.calcRow, styles.calcGrandRow]}>
                           <Text style={[styles.calcGrandKey, isSmallMobile && { fontSize: 14 }]}>TOTAL AMOUNT</Text>
                           <Text style={[styles.calcGrandVal, isSmallMobile && { fontSize: 16 }]}>Rs. {(selectedInvoice.total || 0).toLocaleString()}</Text>
                         </View>
                       </View>
+
+                      {/* Reference Account Status Box */}
+                      {isInvoiceReference(selectedInvoice) && (
+                        <View
+                          style={{
+                            marginBottom: 14,
+                            padding: 12,
+                            borderRadius: 12,
+                            backgroundColor: selectedInvoice.referencePaymentStatus === 'paid' ? '#ECFDF5' : '#FFFBEB',
+                            borderWidth: 1.5,
+                            borderColor: selectedInvoice.referencePaymentStatus === 'paid' ? '#10B981' : '#F59E0B',
+                            gap: 6,
+                          }}
+                        >
+                          <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
+                            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                              <Ionicons
+                                name="ribbon"
+                                size={17}
+                                color={selectedInvoice.referencePaymentStatus === 'paid' ? '#047857' : '#B45309'}
+                              />
+                              <Text style={{ fontSize: 13.5, fontWeight: '900', color: '#0F172A' }}>
+                                Reference Head: {selectedInvoice.referenceHeadName || 'Reference Account'}
+                              </Text>
+                            </View>
+                            <View
+                              style={{
+                                paddingHorizontal: 9,
+                                paddingVertical: 3,
+                                borderRadius: 999,
+                                backgroundColor: selectedInvoice.referencePaymentStatus === 'paid' ? '#059669' : '#D97706',
+                              }}
+                            >
+                              <Text style={{ fontSize: 10.5, fontWeight: '900', color: '#FFFFFF' }}>
+                                {selectedInvoice.referencePaymentStatus === 'paid' ? 'PAID / SETTLED' : 'PENDING PAYMENT'}
+                              </Text>
+                            </View>
+                          </View>
+
+                          {selectedInvoice.referenceNote ? (
+                            <Text style={{ fontSize: 12, color: '#475569', fontWeight: '600' }}>
+                              Ref Note: {selectedInvoice.referenceNote}
+                            </Text>
+                          ) : null}
+
+                          {selectedInvoice.referencePaymentStatus === 'paid' && (
+                            <Text style={{ fontSize: 11.5, color: '#065F46', fontWeight: '700' }}>
+                              Settled via {(selectedInvoice.referencePaidMethod || 'cash').toUpperCase()}
+                              {selectedInvoice.referencePaidBy ? ` by ${selectedInvoice.referencePaidBy}` : ''}
+                              {selectedInvoice.referencePaidAt ? ` on ${formatDateTime(selectedInvoice.referencePaidAt)}` : ''}
+                              {selectedInvoice.referencePaidNote ? ` • ${selectedInvoice.referencePaidNote}` : ''}
+                            </Text>
+                          )}
+
+                          {isActualAdmin && selectedInvoice.status !== 'voided' && (
+                            <View style={{ flexDirection: 'row', gap: 8, marginTop: 4 }}>
+                              {selectedInvoice.referencePaymentStatus !== 'paid' ? (
+                                <TouchableOpacity
+                                  onPress={() => handleOpenMarkRefPaid(selectedInvoice)}
+                                  style={{
+                                    flexDirection: 'row',
+                                    alignItems: 'center',
+                                    gap: 6,
+                                    backgroundColor: '#059669',
+                                    paddingHorizontal: 14,
+                                    paddingVertical: 8,
+                                    borderRadius: 8,
+                                  }}
+                                >
+                                  <Ionicons name="checkmark-circle" size={15} color="#FFFFFF" />
+                                  <Text style={{ fontSize: 12.5, fontWeight: '900', color: '#FFFFFF' }}>
+                                    Mark Reference Bill as Paid
+                                  </Text>
+                                </TouchableOpacity>
+                              ) : (
+                                <TouchableOpacity
+                                  onPress={() => handleRevertRefPending(selectedInvoice)}
+                                  style={{
+                                    flexDirection: 'row',
+                                    alignItems: 'center',
+                                    gap: 5,
+                                    backgroundColor: '#FFFFFF',
+                                    borderWidth: 1,
+                                    borderColor: '#F59E0B',
+                                    paddingHorizontal: 12,
+                                    paddingVertical: 7,
+                                    borderRadius: 8,
+                                  }}
+                                >
+                                  <Ionicons name="refresh-outline" size={14} color="#B45309" />
+                                  <Text style={{ fontSize: 12, fontWeight: '800', color: '#B45309' }}>
+                                    Revert to Pending
+                                  </Text>
+                                </TouchableOpacity>
+                              )}
+                            </View>
+                          )}
+                        </View>
+                      )}
 
                       {/* Payment Receipts Section */}
                       <View style={styles.paymentsSection}>
@@ -2794,11 +3574,23 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
                           <View key={idx} style={styles.paymentDetailRow}>
                             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
                               <Ionicons
-                                name={p.type === 'cash' ? 'cash-outline' : p.type === 'card' ? 'card-outline' : 'phone-portrait-outline'}
+                                name={
+                                  p.type === 'cash'
+                                    ? 'cash-outline'
+                                    : p.type === 'card'
+                                      ? 'card-outline'
+                                      : p.type === 'reference'
+                                        ? 'ribbon-outline'
+                                        : 'phone-portrait-outline'
+                                }
                                 size={18}
-                                color="#4a121a"
+                                color={p.type === 'reference' ? '#B45309' : '#4a121a'}
                               />
-                              <Text style={[styles.paymentMethodName, isSmallMobile && { fontSize: 12 }]}>{p.type.toUpperCase()} PAYMENT</Text>
+                              <Text style={[styles.paymentMethodName, isSmallMobile && { fontSize: 12 }]}>
+                                {p.type === 'reference'
+                                  ? `REFERENCE (${selectedInvoice.referenceHeadName || 'ACCOUNT'})`
+                                  : `${p.type.toUpperCase()} PAYMENT`}
+                              </Text>
                             </View>
                             <Text style={[styles.paymentAmountVal, isSmallMobile && { fontSize: 13 }]}>Rs. {(p.amount || 0).toLocaleString()}</Text>
                           </View>
@@ -3434,7 +4226,7 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
                   <View style={{ gap: 5 }}>
                     <Text style={{ fontSize: 11, fontWeight: '800', color: '#475569' }}>Payment Method</Text>
                     <View style={{ flexDirection: 'row', gap: 8 }}>
-                      {(['cash', 'card', 'online'] as const).map((pm) => {
+                      {(['cash', 'card', 'online', 'reference'] as const).map((pm) => {
                         const active = editPayMode === pm;
                         return (
                           <TouchableOpacity
@@ -3799,6 +4591,373 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
           )}
         </View>
       </Modal>
+      {/* ADD / EDIT REFERENCE HEAD MODAL (ADMIN / MASTER) */}
+      <Modal
+        visible={refHeadModalVisible}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setRefHeadModalVisible(false)}
+      >
+        <View
+          style={{
+            flex: 1,
+            backgroundColor: 'rgba(15, 23, 42, 0.58)',
+            justifyContent: 'center',
+            alignItems: 'center',
+            padding: 16,
+          }}
+        >
+          <View
+            style={{
+              width: '100%',
+              maxWidth: 480,
+              backgroundColor: '#FFFFFF',
+              borderRadius: 16,
+              overflow: 'hidden',
+              borderWidth: 1.5,
+              borderColor: '#D4AF37',
+            }}
+          >
+            <View
+              style={{
+                backgroundColor: '#52141C',
+                paddingHorizontal: 18,
+                paddingVertical: 14,
+                flexDirection: 'row',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+              }}
+            >
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                <Ionicons name="ribbon" size={20} color="#F3D179" />
+                <Text style={{ fontSize: 16, fontWeight: '900', color: '#FFFFFF' }}>
+                  {editingRefHead ? 'Edit Reference Head' : 'Add Reference Head'}
+                </Text>
+              </View>
+              <TouchableOpacity onPress={() => setRefHeadModalVisible(false)}>
+                <Ionicons name="close" size={22} color="#F3D179" />
+              </TouchableOpacity>
+            </View>
+
+            <View style={{ padding: 16, gap: 12 }}>
+              <View style={{ gap: 4 }}>
+                <Text style={{ fontSize: 12, fontWeight: '800', color: '#334155' }}>Reference Head Name *</Text>
+                <TextInput
+                  style={{
+                    borderWidth: 1.5,
+                    borderColor: '#CBD5E1',
+                    borderRadius: 9,
+                    paddingHorizontal: 12,
+                    paddingVertical: 9,
+                    fontSize: 14,
+                    fontWeight: '700',
+                    color: '#0F172A',
+                    backgroundColor: '#F8FAFC',
+                  }}
+                  value={refHeadNameInput}
+                  onChangeText={setRefHeadNameInput}
+                  placeholder="e.g. Malik Sahib, Haji Sahib, Owner Family"
+                  placeholderTextColor="#94A3B8"
+                />
+              </View>
+
+              <View style={{ gap: 6 }}>
+                <Text style={{ fontSize: 12, fontWeight: '800', color: '#334155' }}>Category / Relation</Text>
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+                  {['Owner', 'Partner', 'Management', 'VIP Guest', 'Corporate'].map((preset) => {
+                    const active = refHeadRoleInput.trim().toLowerCase() === preset.toLowerCase();
+                    return (
+                      <TouchableOpacity
+                        key={preset}
+                        onPress={() => setRefHeadRoleInput(preset)}
+                        style={{
+                          paddingHorizontal: 10,
+                          paddingVertical: 5,
+                          borderRadius: 8,
+                          backgroundColor: active ? '#52141C' : '#F1F5F9',
+                          borderWidth: 1,
+                          borderColor: active ? '#D4AF37' : '#CBD5E1',
+                        }}
+                      >
+                        <Text style={{ fontSize: 11.5, fontWeight: '800', color: active ? '#F3D179' : '#334155' }}>
+                          {preset}
+                        </Text>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </View>
+                <TextInput
+                  style={{
+                    borderWidth: 1,
+                    borderColor: '#CBD5E1',
+                    borderRadius: 9,
+                    paddingHorizontal: 12,
+                    paddingVertical: 8,
+                    fontSize: 13,
+                    color: '#0F172A',
+                  }}
+                  value={refHeadRoleInput}
+                  onChangeText={setRefHeadRoleInput}
+                  placeholder="Custom label (optional)..."
+                  placeholderTextColor="#94A3B8"
+                />
+              </View>
+
+              <View style={{ flexDirection: 'row', gap: 10 }}>
+                <View style={{ flex: 1, gap: 4 }}>
+                  <Text style={{ fontSize: 12, fontWeight: '800', color: '#334155' }}>Phone (Optional)</Text>
+                  <TextInput
+                    style={{
+                      borderWidth: 1,
+                      borderColor: '#CBD5E1',
+                      borderRadius: 9,
+                      paddingHorizontal: 12,
+                      paddingVertical: 8,
+                      fontSize: 13,
+                      color: '#0F172A',
+                    }}
+                    value={refHeadPhoneInput}
+                    onChangeText={setRefHeadPhoneInput}
+                    placeholder="03XX-XXXXXXX"
+                    placeholderTextColor="#94A3B8"
+                  />
+                </View>
+                <View style={{ gap: 4 }}>
+                  <Text style={{ fontSize: 12, fontWeight: '800', color: '#334155' }}>POS Status</Text>
+                  <TouchableOpacity
+                    onPress={() => setRefHeadActiveInput((v) => !v)}
+                    style={{
+                      paddingHorizontal: 12,
+                      paddingVertical: 9,
+                      borderRadius: 9,
+                      backgroundColor: refHeadActiveInput ? '#ECFDF5' : '#F1F5F9',
+                      borderWidth: 1.5,
+                      borderColor: refHeadActiveInput ? '#10B981' : '#94A3B8',
+                      flexDirection: 'row',
+                      alignItems: 'center',
+                      gap: 6,
+                    }}
+                  >
+                    <Ionicons
+                      name={refHeadActiveInput ? 'checkmark-circle' : 'pause-circle'}
+                      size={15}
+                      color={refHeadActiveInput ? '#059669' : '#64748B'}
+                    />
+                    <Text style={{ fontSize: 12, fontWeight: '900', color: refHeadActiveInput ? '#047857' : '#475569' }}>
+                      {refHeadActiveInput ? 'Active' : 'Inactive'}
+                    </Text>
+                  </TouchableOpacity>
+                </View>
+              </View>
+
+              <View style={{ gap: 4 }}>
+                <Text style={{ fontSize: 12, fontWeight: '800', color: '#334155' }}>Notes (Optional)</Text>
+                <TextInput
+                  style={{
+                    borderWidth: 1,
+                    borderColor: '#CBD5E1',
+                    borderRadius: 9,
+                    paddingHorizontal: 12,
+                    paddingVertical: 8,
+                    fontSize: 13,
+                    color: '#0F172A',
+                  }}
+                  value={refHeadNotesInput}
+                  onChangeText={setRefHeadNotesInput}
+                  placeholder="Monthly settlement / Owner family reference..."
+                  placeholderTextColor="#94A3B8"
+                />
+              </View>
+
+              <View style={{ flexDirection: 'row', gap: 10, marginTop: 6 }}>
+                <TouchableOpacity
+                  onPress={() => setRefHeadModalVisible(false)}
+                  style={{
+                    flex: 1,
+                    paddingVertical: 11,
+                    borderRadius: 10,
+                    backgroundColor: '#F1F5F9',
+                    alignItems: 'center',
+                  }}
+                >
+                  <Text style={{ fontSize: 13, fontWeight: '800', color: '#475569' }}>Cancel</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  onPress={handleSaveRefHead}
+                  style={{
+                    flex: 1.5,
+                    paddingVertical: 11,
+                    borderRadius: 10,
+                    backgroundColor: '#52141C',
+                    borderWidth: 1,
+                    borderColor: '#D4AF37',
+                    alignItems: 'center',
+                  }}
+                >
+                  <Text style={{ fontSize: 13.5, fontWeight: '900', color: '#F3D179' }}>
+                    {editingRefHead ? 'Save Changes' : 'Create Reference Head'}
+                  </Text>
+                </TouchableOpacity>
+              </View>
+            </View>
+          </View>
+        </View>
+      </Modal>
+
+      {/* MARK REFERENCE INVOICE PAID MODAL (ADMIN / MASTER) */}
+      <Modal
+        visible={Boolean(markPaidInvoice)}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setMarkPaidInvoice(null)}
+      >
+        <View
+          style={{
+            flex: 1,
+            backgroundColor: 'rgba(15, 23, 42, 0.58)',
+            justifyContent: 'center',
+            alignItems: 'center',
+            padding: 16,
+          }}
+        >
+          {markPaidInvoice && (
+            <View
+              style={{
+                width: '100%',
+                maxWidth: 460,
+                backgroundColor: '#FFFFFF',
+                borderRadius: 16,
+                overflow: 'hidden',
+                borderWidth: 1.5,
+                borderColor: '#10B981',
+              }}
+            >
+              <View
+                style={{
+                  backgroundColor: '#065F46',
+                  paddingHorizontal: 18,
+                  paddingVertical: 14,
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                }}
+              >
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                  <Ionicons name="checkmark-done-circle" size={20} color="#A7F3D0" />
+                  <Text style={{ fontSize: 15.5, fontWeight: '900', color: '#FFFFFF' }}>
+                    Mark Reference Bill Paid
+                  </Text>
+                </View>
+                <TouchableOpacity onPress={() => setMarkPaidInvoice(null)}>
+                  <Ionicons name="close" size={22} color="#A7F3D0" />
+                </TouchableOpacity>
+              </View>
+
+              <View style={{ padding: 16, gap: 12 }}>
+                <View style={{ backgroundColor: '#FFFBEB', borderRadius: 10, padding: 11, borderWidth: 1, borderColor: '#FDE68A' }}>
+                  <Text style={{ fontSize: 12, fontWeight: '800', color: '#92400E' }}>
+                    Invoice #{markPaidInvoice.dailyInvoiceNumber || markPaidInvoice.id} • {markPaidInvoice.referenceHeadName || 'Reference'}
+                  </Text>
+                  <Text style={{ fontSize: 20, fontWeight: '900', color: '#0F172A', marginTop: 2 }}>
+                    Rs. {Math.round(markPaidInvoice.total || 0).toLocaleString()}
+                  </Text>
+                </View>
+
+                <View style={{ gap: 6 }}>
+                  <Text style={{ fontSize: 12, fontWeight: '800', color: '#334155' }}>Payment Received Mode</Text>
+                  <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 7 }}>
+                    {(
+                      [
+                        { key: 'cash', label: 'Cash Received', icon: 'cash-outline' as const },
+                        { key: 'online', label: 'Bank / Online', icon: 'phone-portrait-outline' as const },
+                        { key: 'card', label: 'Card', icon: 'card-outline' as const },
+                        { key: 'adjustment', label: 'Owner Adjustment', icon: 'ribbon-outline' as const },
+                      ] as const
+                    ).map((m) => {
+                      const active = markPaidMethod === m.key;
+                      return (
+                        <TouchableOpacity
+                          key={m.key}
+                          onPress={() => setMarkPaidMethod(m.key)}
+                          style={{
+                            flexDirection: 'row',
+                            alignItems: 'center',
+                            gap: 5,
+                            paddingHorizontal: 11,
+                            paddingVertical: 8,
+                            borderRadius: 8,
+                            backgroundColor: active ? '#059669' : '#F8FAFC',
+                            borderWidth: 1.5,
+                            borderColor: active ? '#059669' : '#CBD5E1',
+                          }}
+                        >
+                          <Ionicons name={m.icon} size={14} color={active ? '#FFFFFF' : '#475569'} />
+                          <Text style={{ fontSize: 12, fontWeight: '800', color: active ? '#FFFFFF' : '#334155' }}>
+                            {m.label}
+                          </Text>
+                        </TouchableOpacity>
+                      );
+                    })}
+                  </View>
+                </View>
+
+                <View style={{ gap: 4 }}>
+                  <Text style={{ fontSize: 12, fontWeight: '800', color: '#334155' }}>Settlement Note (Optional)</Text>
+                  <TextInput
+                    style={{
+                      borderWidth: 1,
+                      borderColor: '#CBD5E1',
+                      borderRadius: 9,
+                      paddingHorizontal: 12,
+                      paddingVertical: 8,
+                      fontSize: 13,
+                      color: '#0F172A',
+                    }}
+                    value={markPaidNote}
+                    onChangeText={setMarkPaidNote}
+                    placeholder="e.g. Paid by Malik Sahib in office / Bank ref #..."
+                    placeholderTextColor="#94A3B8"
+                  />
+                </View>
+
+                <View style={{ flexDirection: 'row', gap: 10, marginTop: 4 }}>
+                  <TouchableOpacity
+                    onPress={() => setMarkPaidInvoice(null)}
+                    style={{
+                      flex: 1,
+                      paddingVertical: 11,
+                      borderRadius: 10,
+                      backgroundColor: '#F1F5F9',
+                      alignItems: 'center',
+                    }}
+                  >
+                    <Text style={{ fontSize: 13, fontWeight: '800', color: '#475569' }}>Cancel</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    onPress={handleConfirmMarkRefPaid}
+                    style={{
+                      flex: 1.5,
+                      paddingVertical: 11,
+                      borderRadius: 10,
+                      backgroundColor: '#059669',
+                      alignItems: 'center',
+                      flexDirection: 'row',
+                      justifyContent: 'center',
+                      gap: 6,
+                    }}
+                  >
+                    <Ionicons name="checkmark-circle" size={17} color="#FFFFFF" />
+                    <Text style={{ fontSize: 13.5, fontWeight: '900', color: '#FFFFFF' }}>
+                      Confirm Paid
+                    </Text>
+                  </TouchableOpacity>
+                </View>
+              </View>
+            </View>
+          )}
+        </View>
+      </Modal>
+
       <CancellationPasswordModal
         visible={isCancelAuthOpen}
         title={cancelPromptConfig?.title || 'Authorize Invoice Cancellation'}

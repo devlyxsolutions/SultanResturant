@@ -627,6 +627,7 @@ const INITIAL_STATE = {
   operationalDayStartAt: 0,
   invoiceSequenceState: { dayStartAt: 0, lastSeq: 0, pendingByTableId: {} },
   customers: [],
+  referenceHeads: [],
   serviceRequests: [],
   playlandTickets: [],
   playlandRides: DEFAULT_PLAYLAND_RIDES,
@@ -5345,7 +5346,7 @@ function readRequestBody(req) {
 // =========================================================================
 // READ-ONLY SERVER HEALTH TELEMETRY (Zero state mutation, ~0.1ms snapshot)
 // =========================================================================
-const SERVER_WEB_VERSION = 97;
+const SERVER_WEB_VERSION = 98;
 const MAX_HEALTH_HISTORY = 180; // 6 minutes @ 2s intervals (~15 KB RAM)
 const serverHealthMetrics = {
   startedAt: Date.now(),
@@ -6249,8 +6250,15 @@ async function handleRequest(req, res) {
 
   const url = new URL(req.url, `http://${req.headers.host}`);
 
-  // Rate Limiting Enforcement (never throttle local print agents, high-throughput system audit logs, or internal sync calls)
-  if (!url.pathname.startsWith('/api/print') && !url.pathname.startsWith('/api/system-logs') && !checkRateLimit(clientIp)) {
+  // Rate Limiting Enforcement (strictly protect public & auth endpoints; never throttle internal LAN POS/Sync/Print/Audit calls)
+  const isInternalPosPath =
+    url.pathname.startsWith('/api/print') ||
+    url.pathname.startsWith('/api/system-logs') ||
+    url.pathname.startsWith('/api/sync') ||
+    url.pathname.startsWith('/api/pos/') ||
+    url.pathname.startsWith('/api/server/health') ||
+    url.pathname.startsWith('/api/app-update');
+  if (!isInternalPosPath && !checkRateLimit(clientIp)) {
     res.writeHead(429, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({ success: false, error: 'Rate limit reached. Please wait a moment.' }));
     return;
@@ -11530,7 +11538,12 @@ function buildLeanBroadcastState(st, opts = {}) {
       if (!includeInvoices) continue;
       const allInv = Array.isArray(st.invoices) ? st.invoices : [];
       if (allInv.length > LIVE_BROADCAST_MAX_INVOICES) {
-        out.invoices = allInv.slice(0, LIVE_BROADCAST_MAX_INVOICES);
+        const recentInv = allInv.slice(0, LIVE_BROADCAST_MAX_INVOICES);
+        const recentIds = new Set(recentInv.map((i) => i && i.id).filter(Boolean));
+        const olderPendingRef = allInv.filter(
+          (i) => i && i.id && !recentIds.has(i.id) && i.status !== 'voided' && i.status !== 'refunded' && i.referencePaymentStatus === 'pending'
+        );
+        out.invoices = olderPendingRef.length > 0 ? [...recentInv, ...olderPendingRef] : recentInv;
         out.isSlimInvoiceWindow = true;
       } else {
         out.invoices = allInv;
@@ -11702,7 +11715,7 @@ function computeStateFingerprint(st) {
         ? st.pendingTakeaways.map(p => `${p?.id}:${p?.status}:${p?.updatedAt || 0}:${p?.total || 0}`).sort().join(',')
         : '',
       invoicesKey: Array.isArray(st.invoices)
-        ? `${st.invoices.length}:${st.invoices.reduce((m, i) => Math.max(m, Number(i?.updatedAt || 0)), 0)}:${st.invoices.slice(0, 25).map(i => `${i?.id}:${i?.status || 'paid'}:${i?.total || 0}:${i?.updatedAt || 0}`).join(',')}`
+        ? `${st.invoices.length}:${st.invoices.reduce((m, i) => Math.max(m, Number(i?.updatedAt || 0)), 0)}:${st.invoices.slice(0, 25).map(i => `${i?.id}:${i?.status || 'paid'}:${i?.total || 0}:${i?.referencePaymentStatus || ''}:${i?.updatedAt || 0}`).join(',')}`
         : '0',
       operationalDayStartAt: Number(st.operationalDayStartAt || 0),
       invoiceSeqKey: st.invoiceSequenceState
@@ -11717,6 +11730,9 @@ function computeStateFingerprint(st) {
       categoriesLen: Array.isArray(st.categories) ? st.categories.length : 0,
       zonesLen: Array.isArray(st.zones) ? st.zones.length : 0,
       customersLen: Array.isArray(st.customers) ? st.customers.length : 0,
+      referenceHeadsState: Array.isArray(st.referenceHeads)
+        ? st.referenceHeads.map(h => `${h?.id}:${h?.name}:${h?.isActive !== false ? 1 : 0}:${h?.updatedAt || 0}`).sort().join('|')
+        : '',
       inventoryResetEpoch: Number(st.inventoryResetEpoch || 0),
       inventoryState: Array.isArray(st.inventory)
         ? st.inventory.map(i => `${i?.id}:${i?.stock}:${i?.location || ''}:${i?.beverageStorageMode || ''}:${i?.updatedAt || 0}`).join('|')
@@ -11917,7 +11933,7 @@ function applyStateUpdate(partialState, senderId, originWs = null, options = {})
   // so they MUST NOT appear in allowedKeys (otherwise the generic else-branch clobbers lastSeq backwards!).
   let modified = false;
   let hasNewSessionRevocation = false;
-  const allowedKeys = ['systemSettings', 'deletedTicketIds', 'deletedTableIds', 'deletedFloorIds', 'floors', 'inventoryResetEpoch', 'deletedInventoryIds', 'deletedStorageZoneIds', 'deletedInventoryCategories', 'deletedRecordIds', 'shifts', 'activeShiftId', 'tableMoveLogs', 'lastTableMoveAlert', 'tickets', 'pendingTakeaways', 'tables', 'onlineOrders', 'pendingFloorOrderAlert', 'appUsers', 'appUserLogs', 'invoices', 'menuItems', 'categories', 'regions', 'zones', 'staff', 'attendance', 'salaryPayments', 'feedbacks', 'salesReturns', 'customers', 'reservations', 'lastBillPaidAlert', 'lastFoodReadyAlert', 'cancelledOrderLogs', 'lastOrderCancelledAlert', 'serviceRequests', 'playlandTickets', 'playlandRides', 'inventory', 'storageZones', 'inventoryCategories', 'assetCategories', 'expenseCategories', 'stockMovements', 'chillerHandovers', 'expenses', 'feedback', 'unavailableItemIds', 'suppliers', 'purchaseOrders', 'supplierPayments', 'recipes', 'kitchenSessions', 'kitchenConsumption', 'kitchenManualUsage', 'kitchenCash', 'kitchenSettings', 'assets', 'damageRecords', 'roles', 'activeStaffSessions', 'revokedDeviceIds'];
+  const allowedKeys = ['systemSettings', 'deletedTicketIds', 'deletedTableIds', 'deletedFloorIds', 'floors', 'inventoryResetEpoch', 'deletedInventoryIds', 'deletedStorageZoneIds', 'deletedInventoryCategories', 'deletedRecordIds', 'shifts', 'activeShiftId', 'tableMoveLogs', 'lastTableMoveAlert', 'tickets', 'pendingTakeaways', 'tables', 'onlineOrders', 'pendingFloorOrderAlert', 'appUsers', 'appUserLogs', 'invoices', 'menuItems', 'categories', 'regions', 'zones', 'staff', 'attendance', 'salaryPayments', 'feedbacks', 'salesReturns', 'customers', 'referenceHeads', 'reservations', 'lastBillPaidAlert', 'lastFoodReadyAlert', 'cancelledOrderLogs', 'lastOrderCancelledAlert', 'serviceRequests', 'playlandTickets', 'playlandRides', 'inventory', 'storageZones', 'inventoryCategories', 'assetCategories', 'expenseCategories', 'stockMovements', 'chillerHandovers', 'expenses', 'feedback', 'unavailableItemIds', 'suppliers', 'purchaseOrders', 'supplierPayments', 'recipes', 'kitchenSessions', 'kitchenConsumption', 'kitchenManualUsage', 'kitchenCash', 'kitchenSettings', 'assets', 'damageRecords', 'roles', 'activeStaffSessions', 'revokedDeviceIds'];
   if (partialState.operationalDayStartAt !== undefined) {
     const incDayStart = Number(partialState.operationalDayStartAt || 0);
     const curDayStart = Number(serverState.operationalDayStartAt || 0);
@@ -13391,7 +13407,7 @@ function applyStateUpdate(partialState, senderId, originWs = null, options = {})
           // Already merged into serverState sets above
         } else if (isStaleInventoryClient && (key === 'inventory' || key === 'inventoryCategories' || key === 'stockMovements' || key === 'chillerHandovers')) {
           // Ignore stale pre-reset inventory/categories/movements from older devices!
-        } else if (['suppliers', 'purchaseOrders', 'supplierPayments', 'expenses', 'assets', 'damageRecords', 'recipes', 'invoices', 'customers'].includes(key)) {
+        } else if (['suppliers', 'purchaseOrders', 'supplierPayments', 'expenses', 'assets', 'damageRecords', 'recipes', 'invoices', 'customers', 'referenceHeads'].includes(key)) {
           const incArr = Array.isArray(sanitized) ? sanitized : [];
           const currArr = Array.isArray(serverState[key]) ? serverState[key] : [];
           if (incArr.length === 0 && currArr.length > 0 && !currArr.every((r) => r && deletedRecSet.has(r.id))) {
@@ -13895,7 +13911,15 @@ function buildSlimCloudState() {
     deletedTicketIds: (serverState.deletedTicketIds || []).slice(-120),
     operationalDayStartAt: serverState.operationalDayStartAt || 0,
     invoiceSequenceState: serverState.invoiceSequenceState || { dayStartAt: 0, lastSeq: 0, pendingByTableId: {} },
-    invoices: sortInvoicesNewestFirst([...(serverState.invoices || [])]).slice(0, 350),
+    invoices: (() => {
+      const sorted = sortInvoicesNewestFirst([...(serverState.invoices || [])]);
+      const head = sorted.slice(0, 350);
+      const headIds = new Set(head.map((i) => i && i.id).filter(Boolean));
+      const olderPendingRef = sorted.filter(
+        (i) => i && i.id && !headIds.has(i.id) && i.status !== 'voided' && i.status !== 'refunded' && i.referencePaymentStatus === 'pending'
+      );
+      return olderPendingRef.length > 0 ? [...head, ...olderPendingRef] : head;
+    })(),
     customers: (serverState.customers || []).slice(0, 200),
     reservations: (serverState.reservations || []).slice(0, 80),
     attendance: (serverState.attendance || []).slice(0, 150),
@@ -13929,6 +13953,7 @@ function buildSlimCloudState() {
     menuItems: serverState.menuItems || [],
     categories: serverState.categories || [],
     staff: serverState.staff || [],
+    referenceHeads: serverState.referenceHeads || [],
     onlineOrders: (serverState.onlineOrders || []).slice(0, 80),
     pendingFloorOrderAlert: serverState.pendingFloorOrderAlert || null,
     lastBillPaidAlert: serverState.lastBillPaidAlert || null,

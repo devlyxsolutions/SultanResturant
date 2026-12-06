@@ -1352,6 +1352,7 @@ function broadcastLocalState(force = false) {
         invoiceSequenceState: state.invoiceSequenceState,
         invoices: state.invoices,
         customers: state.customers,
+        referenceHeads: state.referenceHeads || [],
         menuItems: state.menuItems,
         categories: state.categories,
         regions: state.regions,

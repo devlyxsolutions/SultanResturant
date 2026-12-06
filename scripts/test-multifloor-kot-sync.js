@@ -2639,7 +2639,7 @@ async function runTests() {
     assert.strictEqual(h47Res.status, 200, '/api/server/health returns 200');
     const h47 = await h47Res.json();
     assert.ok(['HEALTHY', 'WARNING', 'CRITICAL'].includes(h47.status), 'Health status is valid enum');
-    assert.strictEqual(h47.server?.webVersion, 97, 'Health reports live webVersion 97');
+    assert.strictEqual(h47.server?.webVersion, 98, 'Health reports live webVersion 98');
     assert.strictEqual(typeof h47.performance?.cpuPercent, 'number', 'Health reports numeric cpuPercent');
     assert.strictEqual(typeof h47.performance?.ramRssMb, 'number', 'Health reports numeric ramRssMb');
     assert.strictEqual(typeof h47.performance?.broadcastsPerMin, 'number', 'Health reports broadcastsPerMin');
@@ -3575,7 +3575,163 @@ async function runTests() {
     assert.ok(shHelp63.includes('getCashierDrawerInShift') && shHelp63.includes('openDrawersCount') && shHelp63.includes('totalCountedCash'), 'shiftReportHelpers computes per-cashier status, counted cash, variance & totals');
     assert.ok(shUi63.includes('Close My Cash Counter (Blind Handover)') && shUi63.includes('+ Open Cashier Counter') && shUi63.includes('Cashier-Wise Accounts ('), 'ShiftManagementScreen provides independent cashier close, Master counter open/close/reopen & history cashier-wise accounts');
 
-    console.log('ALL 63 MULTI-FLOOR SYNC, DUAL-CASHIER SIMULTANEOUS KOT, SESSION PERSISTENCE, ANTI-LOOP, PAID-GUARD, ANTI-GHOST, SINGLE-PRINT, MENU-MERGE, DUPLICATE-REPRINT, MULTI-CASHIER-SHIFT, INVOICE-EDIT, OUTBOX-HEAL, ANTI-PINGPONG, FOREIGN-MENU-BLOCK, STRICT-SHIFT-PENDING-BILL, ANTI-BROADCAST-STORM, STALE-BILLED-GUARD, KDS-NOTIF-TOGGLE, PRINT-NOTES, SERVER-HEALTH, ADDON-DELTA-KOT, NO-UNPAID-ON-KOT, CASHIER-PRINTED-ACK, FIREBASE-INVOICE-SORT, STALE-CLOUD-HEAL, ORDER-INVARIANT-FINGERPRINT, CROSS-DAY-KOT-COLLISION, MIDNIGHT-SHIFT-CONTINUITY, ROLE-CASHIER-ISOLATION, UNIQUE-ID, MASTER-CANCELLATION-PASSWORD, PEAK-HOUR-LEAN-BROADCAST, RUSH-HOUR-ADAPTIVE-CLOUD-SYNC & INDEPENDENT-PER-CASHIER-SHIFT TESTS PASSED!');
+    // =========================================================================
+    // TEST 64 (v98 Reference Heads CRUD Sync, Deletion Tombstone, Reference Bill & Admin Mark Paid):
+    // =========================================================================
+    const t64Base = Date.now() + 5000;
+    const r64_1 = await (await fetch(`${baseUrl}/api/sync`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        senderId: 'ADMIN_REF_64',
+        packetId: 'pkt_64_add_heads',
+        timestamp: t64Base,
+        state: {
+          referenceHeads: [
+            { id: 'refh_malik_64', name: 'Malik Sahib', roleOrRelation: 'Owner', isActive: true, createdAt: t64Base, updatedAt: t64Base },
+            { id: 'refh_temp_64', name: 'Temp Guest', roleOrRelation: 'VIP', isActive: true, createdAt: t64Base, updatedAt: t64Base },
+          ],
+        },
+      }),
+    })).text();
+    // Delete refh_temp_64 with tombstone
+    const r64_2 = await (await fetch(`${baseUrl}/api/sync`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        senderId: 'ADMIN_REF_64',
+        packetId: 'pkt_64_del_head',
+        timestamp: t64Base + 1000,
+        state: {
+          referenceHeads: [
+            { id: 'refh_malik_64', name: 'Malik Sahib', roleOrRelation: 'Owner', isActive: true, createdAt: t64Base, updatedAt: t64Base },
+          ],
+          deletedRecordIds: ['refh_temp_64'],
+        },
+      }),
+    })).text();
+    // Stale peer attempts to resurrect refh_temp_64
+    const r64_3 = await (await fetch(`${baseUrl}/api/sync`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        senderId: 'STALE_PEER_64',
+        packetId: 'pkt_64_stale_head',
+        timestamp: t64Base + 1500,
+        state: {
+          referenceHeads: [
+            { id: 'refh_malik_64', name: 'Malik Sahib', roleOrRelation: 'Owner', isActive: true, createdAt: t64Base, updatedAt: t64Base },
+            { id: 'refh_temp_64', name: 'Temp Guest', roleOrRelation: 'VIP', isActive: true, createdAt: t64Base, updatedAt: t64Base },
+          ],
+        },
+      }),
+    })).text();
+    const sync64Heads = await (await fetch(`${baseUrl}/api/sync`)).json();
+    assert.ok((sync64Heads.referenceHeads || []).some((h) => h && h.id === 'refh_malik_64' && h.name === 'Malik Sahib'), `Active Reference Head Malik Sahib persisted (got: ${JSON.stringify(sync64Heads.referenceHeads)} r1=${r64_1} r2=${r64_2} r3=${r64_3})`);
+    assert.ok(!(sync64Heads.referenceHeads || []).some((h) => h && h.id === 'refh_temp_64'), 'Deleted Reference Head refh_temp_64 MUST NOT be resurrected by stale peer');
+
+    // Settle a Reference bill with Round Off (+1 on 4299 -> 4300)
+    const refInv64Id = 'INV-20261206-6401';
+    const settle64Res = await (await fetch(`${baseUrl}/api/pos/settle-bill`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        invoice: {
+          id: refInv64Id,
+          invoiceSeq: 6401,
+          dailyInvoiceNumber: 'INV-6401',
+          orderType: 'dine-in',
+          tableName: 'GF-03',
+          server: 'Bilal',
+          cashier: 'Sharjeel (Cashier)',
+          subTotal: 4299,
+          discount: 0,
+          tax: 0,
+          roundOff: 1,
+          total: 4300,
+          items: [{ id: 'i64-1', name: 'Mutton Karahi', price: 4299, qty: 1 }],
+          payments: [{ type: 'reference', amount: 4300 }],
+          status: 'settled',
+          referenceHeadId: 'refh_malik_64',
+          referenceHeadName: 'Malik Sahib',
+          referencePaymentStatus: 'pending',
+          referenceNote: 'Owner Family Dinner',
+          timePlaced: Date.now(),
+          timeSettled: Date.now(),
+          updatedAt: t64Base + 2000,
+        },
+      }),
+    })).json();
+    assert.strictEqual(settle64Res.success, true, 'Reference invoice settled via /api/pos/settle-bill');
+    const savedRefInv = (settle64Res.state?.invoices || []).find((i) => i && i.id === refInv64Id);
+    assert.strictEqual(savedRefInv?.referenceHeadId, 'refh_malik_64', 'Reference head ID persisted on invoice');
+    assert.strictEqual(savedRefInv?.referencePaymentStatus, 'pending', 'Reference invoice starts PENDING until Admin marks paid');
+    assert.strictEqual(savedRefInv?.roundOff, 1, 'Round Off value (+1) persisted on invoice');
+
+    // Admin marks Reference invoice PAID; stale cashier snapshot with pending MUST NOT revert it
+    const t64Paid = t64Base + 5000;
+    await fetch(`${baseUrl}/api/sync`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        senderId: 'ADMIN_MARK_PAID_64',
+        packetId: 'pkt_64_mark_paid',
+        timestamp: t64Paid,
+        state: {
+          invoices: [{
+            ...savedRefInv,
+            referencePaymentStatus: 'paid',
+            referencePaidAt: t64Paid,
+            referencePaidBy: 'Master Admin',
+            referencePaidMethod: 'online',
+            referencePaidNote: 'Settled via bank transfer',
+            updatedAt: t64Paid,
+          }],
+        },
+      }),
+    });
+    await fetch(`${baseUrl}/api/sync`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        senderId: 'STALE_CASHIER_64',
+        packetId: 'pkt_64_stale_pending',
+        timestamp: t64Paid + 1000,
+        state: {
+          invoices: [{
+            ...savedRefInv,
+            referencePaymentStatus: 'pending',
+            updatedAt: t64Base + 2000, // Stale older timestamp!
+          }],
+        },
+      }),
+    });
+    const sync64Paid = await (await fetch(`${baseUrl}/api/sync`)).json();
+    const finalRefInv = (sync64Paid.invoices || []).find((i) => i && i.id === refInv64Id);
+    assert.strictEqual(finalRefInv?.referencePaymentStatus, 'paid', 'Reference invoice MUST remain PAID against stale pending snapshot');
+    assert.strictEqual(finalRefInv?.referencePaidMethod, 'online', 'Reference paid method preserved');
+
+    // =========================================================================
+    // TEST 65 (v98 Reference Accounting Isolation, POS Round Off, Centered Cart Bar & Receipt Contracts):
+    // =========================================================================
+    const shHelp65 = fs.readFileSync(path.join(__dirname, '..', 'src', 'utils', 'shiftReportHelpers.ts'), 'utf8');
+    const shScreen65 = fs.readFileSync(path.join(__dirname, '..', 'src', 'screens', 'ShiftManagementScreen.tsx'), 'utf8');
+    const adminDash65 = fs.readFileSync(path.join(__dirname, '..', 'src', 'app', 'admin', 'dashboard.tsx'), 'utf8');
+    const mgrDash65 = fs.readFileSync(path.join(__dirname, '..', 'src', 'app', 'manager', 'dashboard.tsx'), 'utf8');
+    const reports65 = fs.readFileSync(path.join(__dirname, '..', 'src', 'app', 'admin', 'reports.tsx'), 'utf8');
+    const pos65 = fs.readFileSync(path.join(__dirname, '..', 'src', 'screens', 'POSTerminalScreen.tsx'), 'utf8');
+    const invScreen65 = fs.readFileSync(path.join(__dirname, '..', 'src', 'screens', 'InvoicesScreen.tsx'), 'utf8');
+    const invComp65 = fs.readFileSync(path.join(__dirname, '..', 'src', 'components', 'Invoice.tsx'), 'utf8');
+    const prHelper65 = fs.readFileSync(path.join(__dirname, '..', 'printerHelper.js'), 'utf8');
+
+    assert.ok(shHelp65.includes("p.type === 'reference'") && shHelp65.includes('referenceSales'), 'shiftReportHelpers isolates referenceSales from cashier expectedCash while including in totalSales/netRevenue');
+    assert.ok(shScreen65.includes("p.type === 'reference'") && shScreen65.includes('referenceSales'), 'ShiftManagementScreen isolates referenceSales from expectedCash');
+    assert.ok(adminDash65.includes("p.type === 'reference'") && mgrDash65.includes("p.type === 'reference'") && reports65.includes("p.type === 'reference'"), 'Dashboards & Reports isolate Reference payments from Cash totals');
+    assert.ok(pos65.includes('applyRoundOffMode') && pos65.includes('roundOffBtn') && pos65.includes('mobileFloatingBarWrap') && pos65.includes('isReferenceCheckout'), 'POSTerminalScreen has Round Off button, centered bottom cart bar, and Reference Head checkout');
+    assert.ok(invScreen65.includes('Reference Heads & Owner Accounts Ledger') && invScreen65.includes('markReferenceInvoicePaid') && invScreen65.includes('addReferenceHead'), 'InvoicesScreen has Reference Heads CRUD and Pending/Paid ledger');
+    assert.ok(invComp65.includes('Round Off:') && invComp65.includes('REFERENCE ACCOUNT:') && prHelper65.includes('Round Off:') && prHelper65.includes('REFERENCE :'), 'Web & ESC/POS receipt printers render Round Off and Reference Account status');
+
+    console.log('ALL 65 MULTI-FLOOR SYNC, DUAL-CASHIER SIMULTANEOUS KOT, SESSION PERSISTENCE, ANTI-LOOP, PAID-GUARD, ANTI-GHOST, SINGLE-PRINT, MENU-MERGE, DUPLICATE-REPRINT, MULTI-CASHIER-SHIFT, INVOICE-EDIT, OUTBOX-HEAL, ANTI-PINGPONG, FOREIGN-MENU-BLOCK, STRICT-SHIFT-PENDING-BILL, ANTI-BROADCAST-STORM, STALE-BILLED-GUARD, KDS-NOTIF-TOGGLE, PRINT-NOTES, SERVER-HEALTH, ADDON-DELTA-KOT, NO-UNPAID-ON-KOT, CASHIER-PRINTED-ACK, FIREBASE-INVOICE-SORT, STALE-CLOUD-HEAL, ORDER-INVARIANT-FINGERPRINT, CROSS-DAY-KOT-COLLISION, MIDNIGHT-SHIFT-CONTINUITY, ROLE-CASHIER-ISOLATION, UNIQUE-ID, MASTER-CANCELLATION-PASSWORD, PEAK-HOUR-LEAN-BROADCAST, RUSH-HOUR-ADAPTIVE-CLOUD-SYNC, INDEPENDENT-PER-CASHIER-SHIFT & REFERENCE-HEADS-ROUNDOFF-CENTERED-BAR TESTS PASSED!');
   } finally {
     try { if (wsKds) wsKds.close(); } catch (_) { }
     try { srvProc.kill('SIGKILL'); } catch (_) { }

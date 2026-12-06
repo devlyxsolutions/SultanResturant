@@ -442,12 +442,16 @@ export default function ReportsScreen() {
       });
       let cashSales = 0;
       let cardOnlineSales = 0;
+      let referenceSales = 0;
       for (const inv of shInvoices) {
         if (Array.isArray(inv.payments) && inv.payments.length > 0) {
           for (const p of inv.payments) {
             if (p.type === 'cash') cashSales += Number(p.amount || 0);
+            else if (p.type === 'reference') referenceSales += Number(p.amount || 0);
             else cardOnlineSales += Number(p.amount || 0);
           }
+        } else if (inv.referenceHeadId) {
+          referenceSales += Number(inv.total || 0);
         } else {
           cashSales += Number(inv.total || 0);
         }
@@ -475,7 +479,8 @@ export default function ReportsScreen() {
         ordersCount: shInvoices.length,
         cashSales,
         cardOnlineSales,
-        totalRevenue: cashSales + cardOnlineSales,
+        referenceSales,
+        totalRevenue: cashSales + cardOnlineSales + referenceSales,
         cashExpenses,
         expectedCash,
         countedCash,
@@ -574,8 +579,9 @@ export default function ReportsScreen() {
           if (p.type === 'cash') cashFromRestaurant += p.amount;
           else if (p.type === 'card') cardFromRestaurant += p.amount;
           else if (p.type === 'online') onlineFromRestaurant += p.amount;
+          // Reference bills stay in netRestaurantRevenue & Reference Ledger without inflating Cash/Card/Online drawer totals
         });
-      } else {
+      } else if (!inv.referenceHeadId) {
         cashFromRestaurant += inv.total || 0;
       }
 
