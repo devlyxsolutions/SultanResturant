@@ -47,6 +47,13 @@ export type Table = {
   isPaid?: boolean;
   lastInvoiceId?: string;
   billedAt?: number;
+  /** Highest provisional/temp bill total handed to customer in this sitting (anti-leakage guard). */
+  tempBillPrintedTotal?: number;
+  tempBillPrintedAt?: number;
+  tempBillPrintedBy?: string;
+  tempBillPrintCount?: number;
+  /** Number of partial/split bills already settled in this sitting. */
+  splitBillCount?: number;
   occupiedSince?: number;
   lastSettledAt?: number;
   ordersUpdatedAt?: number;
@@ -499,6 +506,23 @@ export type Invoice = {
   changeReturned?: number;
   status?: 'settled' | 'voided' | 'refunded' | 'unpaid';
   isUnpaidBill?: boolean;
+  /** Sitting anchor timestamp from table.occupiedSince (used for server-side double-settle lock). */
+  tableOccupiedSince?: number;
+  /** Waiter handover collection ID if collected by Order Taker before cashier receive. */
+  waiterPayId?: string;
+  /** Split bill markers when a single table sitting produces multiple partial invoices. */
+  isSplitBill?: boolean;
+  splitBillPart?: number;
+  /** Anti-fraud telemetry captured when bill was finalized. */
+  tempBillPrintedTotal?: number;
+  fraudFlags?: string[];
+  fraudAuthBy?: string;
+  /** Master Admin explicit override audit metadata when modifying a closed-shift invoice. */
+  closedShiftOverrideAuthorized?: boolean;
+  closedShiftOverrideBy?: string;
+  closedShiftOverrideAt?: number;
+  closedShiftAdjustmentDate?: string;
+  closedShiftOriginalId?: string;
   // Reference / Owner / Management Account billing (included in sales, pending until Admin marks paid)
   referenceHeadId?: string;
   referenceHeadName?: string;
@@ -798,11 +822,29 @@ type RestaurantState = {
       notes?: string;
       customer?: Customer;
       editReason?: string;
+      closedShiftOverride?: {
+        authorized: boolean;
+        by: string;
+        originalShiftId: string;
+        adjustmentDate: string;
+      };
     },
     editedBy?: string
   ) => Invoice | null;
-  voidInvoice: (invoiceId: string, reason?: string, voidedBy?: string) => void;
+  voidInvoice: (
+    invoiceId: string,
+    reason?: string,
+    voidedBy?: string,
+    closedShiftOverride?: {
+      authorized: boolean;
+      by: string;
+      originalShiftId: string;
+      adjustmentDate: string;
+    }
+  ) => void;
   deleteInvoice: (invoiceId: string) => void;
+  /** Removes a locally optimistic duplicate invoice rejected by the server double-settle lock. */
+  removeRejectedInvoice: (invoiceId: string) => void;
   processSalesReturn: (input: Omit<SalesReturn, 'id' | 'returnedAt' | 'status'> & { id?: string }) => { ok: true; id: string } | { ok: false; error: string };
   cancelSalesReturn: (returnId: string, by: string) => void;
   addCustomer: (customer: Omit<Customer, 'id' | 'totalOrders' | 'totalSpent'>) => void;
@@ -2768,6 +2810,9 @@ export const useRestaurantStore = create<RestaurantState>()(
               lastInvoiceId: invoiceId,
               occupiedSince: Math.max(Number(t.occupiedSince || 0), Number(t.lastSettledAt || 0) + 1000) || now,
               billedAt: now,
+              tempBillPrintedTotal: Math.max(Number(t.tempBillPrintedTotal || 0), Number(nextBillTotal || 0)),
+              tempBillPrintedAt: now,
+              tempBillPrintCount: Number(t.tempBillPrintCount || 0) + 1,
               orders: nextOrders,
               billTotal: nextBillTotal,
               extraCharge: resolvedExtra > 0 ? resolvedExtra : undefined,
@@ -3090,6 +3135,44 @@ export const useRestaurantStore = create<RestaurantState>()(
 
         const now = Date.now();
         const linkedReservationId = targetTable?.reservationId;
+
+        // Phase 4 #13B: Merged Child Table Guard — if releasing a secondary joined table while its primary
+        // table is still active, rescue any stray items/tickets onto the primary table instead of orphaning them!
+        if (targetTable?.mergedInto) {
+          const primaryTbl = state.tables.find(
+            (t) => t && t.id === targetTable.mergedInto && (t.status === 'occupied' || t.status === 'billed')
+          );
+          if (primaryTbl) {
+            const rescuedOrders = (primaryTbl.orders || []).map((o) => ({ ...o }));
+            (targetTable.orders || []).forEach((childIt) => {
+              if (!childIt || Number(childIt.qty || 0) <= 0) return;
+              const same = rescuedOrders.find(
+                (o) => o.id === childIt.id && Math.round(Number(o.price || 0)) === Math.round(Number(childIt.price || 0))
+              );
+              if (same) same.qty += childIt.qty;
+              else rescuedOrders.push({ ...childIt });
+            });
+            const rescuedBill = rescuedOrders.reduce((s, it) => s + Number(it.price || 0) * Number(it.qty || 1), 0);
+            notifySync();
+            return {
+              tables: state.tables.map((t) => {
+                if (t.id === primaryTbl.id) {
+                  return { ...t, orders: rescuedOrders, billTotal: Math.max(Number(t.billTotal || 0), rescuedBill), ordersUpdatedAt: now };
+                }
+                if (t.id === tableId) {
+                  return { ...t, status: 'available' as const, orders: [], billTotal: 0, mergedInto: undefined, lastSettledAt: now };
+                }
+                return t;
+              }),
+              tickets: (state.tickets || []).map((tk) =>
+                tk && !tk.isSettled && tk.tableId === tableId
+                  ? { ...tk, tableId: primaryTbl.id, tableName: `${primaryTbl.name} (From ${targetTable.name})` }
+                  : tk
+              ),
+            };
+          }
+        }
+
         const archivedTickets = capTicketsWithHistory(
           (state.tickets || []).map(t =>
             (t.tableId === tableId || (t.settledTableId === tableId && !t.isSettled))
@@ -3127,6 +3210,11 @@ export const useRestaurantStore = create<RestaurantState>()(
               lastInvoiceId: undefined,
               occupiedSince: undefined,
               billedAt: undefined,
+              tempBillPrintedTotal: undefined,
+              tempBillPrintedAt: undefined,
+              tempBillPrintedBy: undefined,
+              tempBillPrintCount: undefined,
+              splitBillCount: undefined,
               ordersUpdatedAt: undefined,
               lastSettledAt: Math.max(
                 now,
@@ -3905,14 +3993,21 @@ export const useRestaurantStore = create<RestaurantState>()(
           const secondary = state.tables.find(t => t.id === secondaryTableId);
           if (!primary || !secondary) return state;
 
-          // Combine orders
+          // Combine orders — Phase 4 #11: preserve punch-time price lock (never overwrite an existing item's earlier price!)
           const combinedOrders = (primary.orders || []).map(o => ({ ...o }));
           (secondary.orders || []).forEach(secItem => {
-            const found = combinedOrders.find(o => o.id === secItem.id);
+            const found = combinedOrders.find(
+              o => o.id === secItem.id && Math.round(Number(o.price || 0)) === Math.round(Number(secItem.price || 0))
+            );
             if (found) {
               found.qty += secItem.qty;
             } else {
-              combinedOrders.push({ ...secItem });
+              combinedOrders.push({
+                ...secItem,
+                id: combinedOrders.some(o => o.id === secItem.id)
+                  ? `${secItem.id}::p${Math.round(Number(secItem.price || 0))}`
+                  : secItem.id,
+              });
             }
           });
 
@@ -4375,6 +4470,15 @@ export const useRestaurantStore = create<RestaurantState>()(
             editedAt: now,
             editedBy: editorName,
             ...(cleanReason ? { editReason: cleanReason } : {}),
+            ...(patch.closedShiftOverride?.authorized
+              ? {
+                  closedShiftOverrideAuthorized: true,
+                  closedShiftOverrideBy: patch.closedShiftOverride.by,
+                  closedShiftOverrideAt: now,
+                  closedShiftAdjustmentDate: patch.closedShiftOverride.adjustmentDate,
+                  closedShiftOriginalId: patch.closedShiftOverride.originalShiftId,
+                }
+              : {}),
             editHistory: nextHistory,
           };
 
@@ -4387,7 +4491,7 @@ export const useRestaurantStore = create<RestaurantState>()(
         return updatedResult;
       },
 
-      voidInvoice: (invoiceId, reason, voidedBy) => set((state) => {
+      voidInvoice: (invoiceId, reason, voidedBy, closedShiftOverride) => set((state) => {
         const now = Date.now();
         const actor = resolveCurrentAuthActor();
         const targetInv = (state.invoices || []).find(inv => inv.id === invoiceId);
@@ -4452,6 +4556,15 @@ export const useRestaurantStore = create<RestaurantState>()(
                 voidReason: reason || 'Voided by authorized manager',
                 voidedAt: now,
                 voidedBy: voidedBy || actor.name || 'Staff',
+                ...(closedShiftOverride?.authorized
+                  ? {
+                      closedShiftOverrideAuthorized: true,
+                      closedShiftOverrideBy: closedShiftOverride.by,
+                      closedShiftOverrideAt: now,
+                      closedShiftAdjustmentDate: closedShiftOverride.adjustmentDate,
+                      closedShiftOriginalId: closedShiftOverride.originalShiftId,
+                    }
+                  : {}),
                 updatedAt: now,
               }
               : inv
@@ -4463,6 +4576,10 @@ export const useRestaurantStore = create<RestaurantState>()(
 
       deleteInvoice: (invoiceId) => set((state) => ({
         invoices: state.invoices.filter(inv => inv.id !== invoiceId)
+      })),
+
+      removeRejectedInvoice: (invoiceId) => set((state) => ({
+        invoices: (state.invoices || []).filter((inv) => inv && inv.id !== invoiceId),
       })),
 
       addReferenceHead: (input) => {

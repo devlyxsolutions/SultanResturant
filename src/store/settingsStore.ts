@@ -26,6 +26,15 @@ export interface SystemSettings {
   cancellationPasswordEnabled: boolean;
   cancellationPassword: string;
   cancellationPasswordUpdatedAt: number;
+  // Fraud & Leakage Prevention Guards (Phase 1 #2)
+  fraudGuardEnabled: boolean;
+  maxDiscountWithoutAuthAmount: number;
+  maxDiscountWithoutAuthPercent: number;
+  requireAuthOnTempBillReduction: boolean;
+  requireAuthOnReferenceCheckout: boolean;
+  // Multi-Cashier Quick Lock & QR Order Approval Gate (Phase 2 #5 & Phase 5 #15)
+  posIdleLockMinutes: number;
+  requireApprovalForTakeawayDeliveryQr: boolean;
   autoPrintReceiptOnPay: boolean;
   autoSendKdsOnOrder: boolean;
   roundTotals: boolean;
@@ -147,6 +156,13 @@ export const DEFAULT_SYSTEM_SETTINGS: SystemSettings = {
   cancellationPasswordEnabled: false,
   cancellationPassword: '',
   cancellationPasswordUpdatedAt: 0,
+  fraudGuardEnabled: true,
+  maxDiscountWithoutAuthAmount: 200,
+  maxDiscountWithoutAuthPercent: 5,
+  requireAuthOnTempBillReduction: true,
+  requireAuthOnReferenceCheckout: false,
+  posIdleLockMinutes: 0,
+  requireApprovalForTakeawayDeliveryQr: true,
   autoPrintReceiptOnPay: true,
   autoSendKdsOnOrder: true,
   roundTotals: true,

@@ -1,6 +1,7 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Alert,
+  Platform,
   ScrollView,
   StyleSheet,
   Text,
@@ -107,12 +108,15 @@ export default function PlaylandCounterView({
   const clearCart = usePlaylandStore((s) => s.clearCart);
   const issueTicket = usePlaylandStore((s) => s.issueTicket);
   const completeTicketSession = usePlaylandStore((s) => s.completeTicketSession);
+  const extendTicketSession = usePlaylandStore((s) => s.extendTicketSession);
   const syncFromServer = usePlaylandStore((s) => s.syncFromServer);
 
   // Full-Screen top workspace tabs
   const [activeView, setActiveView] = useState<'counter' | 'pending' | 'paid' | 'families'>('counter');
   const [isSyncing, setIsSyncing] = useState(false);
   const [nowTick, setNowTick] = useState(() => Date.now());
+  const [overduePulse, setOverduePulse] = useState(false);
+  const alertedOverdueTicketIdsRef = useRef<Set<string>>(new Set());
 
   // Billing Mode & Table Tag (Separate vs Dine-In Table Tag)
   const [billingMode, setBillingMode] = useState<PlaylandBillingMode>('separate');
@@ -140,7 +144,7 @@ export default function PlaylandCounterView({
   const [completedTicket, setCompletedTicket] = useState<PlaylandTicket | null>(null);
   const [quickCollectTicket, setQuickCollectTicket] = useState<PlaylandTicket | null>(null);
 
-  // Background isolated sync + 30s live session timer tick
+  // Background isolated sync + 10s live session timer tick (Phase 6 #16: instant Time-Over detection!)
   useEffect(() => {
     syncFromServer().catch(() => { });
     const syncTimer = setInterval(() => {
@@ -148,7 +152,7 @@ export default function PlaylandCounterView({
     }, 25000);
     const clockTimer = setInterval(() => {
       setNowTick(Date.now());
-    }, 30000);
+    }, 10000);
     return () => {
       clearInterval(syncTimer);
       clearInterval(clockTimer);
@@ -197,6 +201,55 @@ export default function PlaylandCounterView({
     }
     return map;
   }, [tickets, chairServices, nowTick]);
+
+  // Phase 6 #16: Detect overdue Massage Chair sessions & fire gentle 1-time chime + flashing visual pulse
+  const overdueChairTickets = useMemo(() => {
+    const list: { chairName: string; ticket: PlaylandTicket; overdueMins: number }[] = [];
+    for (const ch of chairServices) {
+      const primary = (chairOccupancyMap[ch.id] || [])[0];
+      if (primary && primary.sessionEndsAt && nowTick >= primary.sessionEndsAt) {
+        list.push({
+          chairName: ch.name,
+          ticket: primary,
+          overdueMins: Math.max(1, Math.floor((nowTick - primary.sessionEndsAt) / 60000)),
+        });
+      }
+    }
+    return list;
+  }, [chairServices, chairOccupancyMap, nowTick]);
+
+  useEffect(() => {
+    if (overdueChairTickets.length === 0) return;
+    const pulseTimer = setInterval(() => setOverduePulse((p) => !p), 900);
+    // Subtle one-time chime when a chair first becomes overdue
+    let hasNewOverdue = false;
+    for (const item of overdueChairTickets) {
+      if (!alertedOverdueTicketIdsRef.current.has(item.ticket.id)) {
+        alertedOverdueTicketIdsRef.current.add(item.ticket.id);
+        hasNewOverdue = true;
+      }
+    }
+    if (hasNewOverdue && Platform.OS === 'web' && typeof window !== 'undefined') {
+      try {
+        const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
+        if (AudioCtx) {
+          const ctx = new AudioCtx();
+          const osc = ctx.createOscillator();
+          const gain = ctx.createGain();
+          osc.type = 'sine';
+          osc.frequency.setValueAtTime(880, ctx.currentTime);
+          osc.frequency.setValueAtTime(1174, ctx.currentTime + 0.16);
+          gain.gain.setValueAtTime(0.18, ctx.currentTime);
+          gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.45);
+          osc.connect(gain);
+          gain.connect(ctx.destination);
+          osc.start(ctx.currentTime);
+          osc.stop(ctx.currentTime + 0.45);
+        }
+      } catch { }
+    }
+    return () => clearInterval(pulseTimer);
+  }, [overdueChairTickets]);
 
   // Pending & Paid counters
   const pendingTickets = useMemo(
@@ -355,6 +408,14 @@ export default function PlaylandCounterView({
         : [{ id: 'std', name: service.duration || '60 Mins', durationMinutes: 60, price: service.price }];
 
     const accent = service.color || BRAND.gold;
+    const isOverdueChair = Boolean(
+      isOccupiedChair && primaryActive && primaryActive.sessionEndsAt && nowTick >= primaryActive.sessionEndsAt
+    );
+    const overdueMins =
+      isOverdueChair && primaryActive?.sessionEndsAt
+        ? Math.max(1, Math.floor((nowTick - primaryActive.sessionEndsAt) / 60000))
+        : 0;
+    const isPendingChairBill = Boolean(primaryActive && getEffectiveBillStatus(primaryActive) === 'pending');
 
     return (
       <View
@@ -363,16 +424,21 @@ export default function PlaylandCounterView({
           styles.stationCard,
           isChair && isWideChairs && { flex: 1, minWidth: 260 },
           isOccupiedChair && styles.stationCardOccupied,
+          isOverdueChair && {
+            borderColor: overduePulse ? '#DC2626' : '#FCA5A5',
+            borderWidth: 2,
+            backgroundColor: overduePulse ? '#FEF2F2' : '#FFFFFF',
+          },
         ]}
       >
-        <View style={[styles.stationTopAccent, { backgroundColor: accent }]} />
+        <View style={[styles.stationTopAccent, { backgroundColor: isOverdueChair ? '#DC2626' : accent }]} />
 
         <View style={styles.stationCardHeader}>
           <View style={[styles.stationIconBox, { backgroundColor: `${accent}18`, borderColor: `${accent}40` }]}>
             <Ionicons
               name={(service.icon || (isChair ? 'sparkles-outline' : 'happy-outline')) as keyof typeof Ionicons.glyphMap}
               size={22}
-              color={accent}
+              color={isOverdueChair ? '#DC2626' : accent}
             />
           </View>
 
@@ -385,12 +451,23 @@ export default function PlaylandCounterView({
 
           {/* Live Status Pill */}
           {isChair ? (
-            <View style={[styles.liveStatusPill, isOccupiedChair ? styles.livePillBusy : styles.livePillFree]}>
-              <View style={[styles.liveDot, { backgroundColor: isOccupiedChair ? '#D97706' : '#059669' }]} />
-              <Text style={[styles.liveStatusText, { color: isOccupiedChair ? '#92400E' : '#065F46' }]}>
-                {isOccupiedChair
-                  ? `IN USE • ${formatRemainingSession(primaryActive, nowTick)}`
-                  : 'AVAILABLE'}
+            <View
+              style={[
+                styles.liveStatusPill,
+                isOverdueChair
+                  ? { backgroundColor: '#DC2626', borderColor: '#991B1B' }
+                  : isOccupiedChair
+                    ? styles.livePillBusy
+                    : styles.livePillFree,
+              ]}
+            >
+              <View style={[styles.liveDot, { backgroundColor: isOverdueChair ? '#FFFFFF' : isOccupiedChair ? '#D97706' : '#059669' }]} />
+              <Text style={[styles.liveStatusText, { color: isOverdueChair ? '#FFFFFF' : isOccupiedChair ? '#92400E' : '#065F46' }]}>
+                {isOverdueChair
+                  ? `⏰ TIME OVER (+${overdueMins}m)`
+                  : isOccupiedChair
+                    ? `IN USE • ${formatRemainingSession(primaryActive, nowTick)}`
+                    : 'AVAILABLE'}
               </Text>
             </View>
           ) : (
@@ -403,25 +480,75 @@ export default function PlaylandCounterView({
           )}
         </View>
 
-        {/* Active chair occupant strip with quick Free Chair button */}
+        {/* Active chair occupant strip with Time-Over Extend, Pending Collect & Free Chair actions */}
         {isOccupiedChair && primaryActive && (
-          <View style={styles.occupantBar}>
-            <View style={{ flex: 1 }}>
-              <Text style={styles.occupantText} numberOfLines={1}>
+          <View
+            style={[
+              styles.occupantBar,
+              isOverdueChair && { backgroundColor: '#FEE2E2', borderColor: '#FCA5A5', flexWrap: 'wrap', gap: 6 },
+            ]}
+          >
+            <View style={{ flex: 1, minWidth: 130 }}>
+              <Text style={[styles.occupantText, isOverdueChair && { color: '#991B1B' }]} numberOfLines={1}>
+                {isOverdueChair ? `⏰ OVERDUE +${overdueMins}m • ` : ''}
                 Guest: {primaryActive.childName || 'Guest'}
                 {getTicketBillingMode(primaryActive) === 'dine_in' && primaryActive.linkedTableName
                   ? ` • ${primaryActive.linkedTableName}`
                   : ''}
-                {getEffectiveBillStatus(primaryActive) === 'pending' ? ' (Pending Bill)' : ' (Paid)'}
+                {isPendingChairBill ? ` (Pending Rs. ${Math.round(primaryActive.totalAmount || 0)})` : ' (Paid)'}
               </Text>
             </View>
-            <TouchableOpacity
-              style={styles.freeChairBtn}
-              onPress={() => completeTicketSession(primaryActive.id)}
-            >
-              <Ionicons name="checkmark-done" size={13} color="#065F46" />
-              <Text style={styles.freeChairBtnText}>Free Chair</Text>
-            </TouchableOpacity>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>
+              {isPendingChairBill && (
+                <TouchableOpacity
+                  style={{
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    gap: 3,
+                    paddingHorizontal: 8,
+                    paddingVertical: 5,
+                    borderRadius: 7,
+                    backgroundColor: '#DC2626',
+                  }}
+                  onPress={() => setQuickCollectTicket(primaryActive)}
+                >
+                  <Ionicons name="cash-outline" size={12} color="#FFFFFF" />
+                  <Text style={{ fontSize: 10.5, fontWeight: '900', color: '#FFFFFF' }}>Collect</Text>
+                </TouchableOpacity>
+              )}
+              <TouchableOpacity
+                style={{
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  gap: 3,
+                  paddingHorizontal: 8,
+                  paddingVertical: 5,
+                  borderRadius: 7,
+                  backgroundColor: '#FFFBEB',
+                  borderWidth: 1,
+                  borderColor: '#F59E0B',
+                }}
+                onPress={() => extendTicketSession(primaryActive.id, 30, 150)}
+              >
+                <Ionicons name="time-outline" size={12} color="#B45309" />
+                <Text style={{ fontSize: 10.5, fontWeight: '900', color: '#92400E' }}>+30m</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={styles.freeChairBtn}
+                onPress={() => {
+                  if (isPendingChairBill) {
+                    const warnMsg = `⚠️ ${service.name} bill (Rs. ${Math.round(primaryActive.totalAmount || 0).toLocaleString()}) is still PENDING!\n\nFree chair anyway? (Pending bill will remain in Pending Bills tab to collect.)`;
+                    if (Platform.OS === 'web') {
+                      if (!window.confirm(warnMsg)) return;
+                    }
+                  }
+                  completeTicketSession(primaryActive.id);
+                }}
+              >
+                <Ionicons name="checkmark-done" size={13} color="#065F46" />
+                <Text style={styles.freeChairBtnText}>Free Chair</Text>
+              </TouchableOpacity>
+            </View>
           </View>
         )}
 
@@ -459,19 +586,29 @@ export default function PlaylandCounterView({
         </View>
 
         {chairServices.map((ch) => {
-          const busy = (chairOccupancyMap[ch.id] || []).length > 0;
+          const activeTk = (chairOccupancyMap[ch.id] || [])[0];
+          const busy = Boolean(activeTk);
+          const overdue = Boolean(activeTk && activeTk.sessionEndsAt && nowTick >= activeTk.sessionEndsAt);
           return (
             <View
               key={ch.id}
               style={[
                 styles.statusSummaryChip,
-                busy ? { backgroundColor: '#FFFBEB', borderColor: '#FCD34D' } : { backgroundColor: '#ECFDF5', borderColor: '#A7F3D0' },
+                overdue
+                  ? { backgroundColor: '#FEF2F2', borderColor: '#DC2626' }
+                  : busy
+                    ? { backgroundColor: '#FFFBEB', borderColor: '#FCD34D' }
+                    : { backgroundColor: '#ECFDF5', borderColor: '#A7F3D0' },
               ]}
             >
-              <View style={[styles.liveDot, { backgroundColor: busy ? '#D97706' : '#059669' }]} />
+              <View style={[styles.liveDot, { backgroundColor: overdue ? '#DC2626' : busy ? '#D97706' : '#059669' }]} />
               <Text style={styles.statusSummaryLbl}>{ch.name}:</Text>
-              <Text style={[styles.statusSummaryVal, { color: busy ? '#92400E' : '#065F46' }]}>
-                {busy ? formatRemainingSession((chairOccupancyMap[ch.id] || [])[0], nowTick) : 'Free'}
+              <Text style={[styles.statusSummaryVal, { color: overdue ? '#DC2626' : busy ? '#92400E' : '#065F46' }]}>
+                {overdue
+                  ? `TIME OVER (+${Math.max(1, Math.floor((nowTick - (activeTk?.sessionEndsAt || nowTick)) / 60000))}m)`
+                  : busy
+                    ? formatRemainingSession(activeTk, nowTick)
+                    : 'Free'}
               </Text>
             </View>
           );

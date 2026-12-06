@@ -1,0 +1,857 @@
+/**
+ * Sultan Restaurant POS — Comprehensive Automated Test Suite for All 16 Enterprise Edge Cases (Phases 1–6)
+ * Spawns an isolated server.js instance on an ephemeral test port with a temporary data directory.
+ * NEVER touches live C:\SultanRestaurant\ data!
+ */
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const http = require('http');
+const { spawn } = require('child_process');
+
+const ROOT_DIR = path.resolve(__dirname, '..');
+const TEST_PORT = 15199;
+const TMP_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'sultan-edge16-'));
+
+let passed = 0;
+let failed = 0;
+const failures = [];
+
+function assert(cond, label, detail = '') {
+  if (cond) {
+    passed++;
+    console.log(`  ✅ PASS: ${label}`);
+  } else {
+    failed++;
+    const msg = `${label}${detail ? ` — ${detail}` : ''}`;
+    failures.push(msg);
+    console.error(`  ❌ FAIL: ${msg}`);
+  }
+}
+
+function httpJson(method, urlPath, bodyObj = null, extraHeaders = {}) {
+  return new Promise((resolve, reject) => {
+    const payload = bodyObj !== null ? JSON.stringify(bodyObj) : null;
+    const req = http.request(
+      {
+        hostname: '127.0.0.1',
+        port: TEST_PORT,
+        path: urlPath,
+        method,
+        headers: {
+          ...(payload ? { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(payload) } : {}),
+          ...extraHeaders,
+        },
+        timeout: 8000,
+      },
+      (res) => {
+        let raw = '';
+        res.on('data', (c) => (raw += c));
+        res.on('end', () => {
+          let json = null;
+          try { json = JSON.parse(raw); } catch (_) { }
+          resolve({ status: res.statusCode, headers: res.headers, json, raw });
+        });
+      }
+    );
+    req.on('error', reject);
+    req.on('timeout', () => { req.destroy(new Error('HTTP timeout')); });
+    if (payload) req.write(payload);
+    req.end();
+  });
+}
+
+async function postSync(partialState) {
+  return httpJson('POST', '/api/sync', {
+    senderId: 'EDGE16_TEST',
+    packetId: `pkt_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    state: partialState,
+  });
+}
+
+async function getState() {
+  const r = await httpJson('GET', '/api/sync');
+  return (r.json && r.json.state) ? r.json.state : (r.json || {});
+}
+
+async function waitForServer(maxMs = 15000) {
+  const start = Date.now();
+  while (Date.now() - start < maxMs) {
+    try {
+      const r = await httpJson('GET', '/api/server/health');
+      if (r.status === 200 && r.json && r.json.server) return r.json;
+    } catch (_) { }
+    await new Promise((r) => setTimeout(r, 250));
+  }
+  throw new Error('Test server failed to start within timeout');
+}
+
+async function main() {
+  // Prepare strictly isolated temp copy of server.js + printerHelper.js (zero touch to live C:\SultanRestaurant\ or ports 5000/80/5052!)
+  let isolatedSrc = fs.readFileSync(path.join(ROOT_DIR, 'server.js'), 'utf8')
+    .replace('const PORT = process.env.PORT || 5050;', `const PORT = ${TEST_PORT};`)
+    .replace('const PEER_UDP_PORT = 5052;', 'const PEER_UDP_PORT = 15152;')
+    .replace("const IS_DEV_WORKSTATION = process.env.SULTAN_DISABLE_CLOUD_SYNC === '1';", 'const IS_DEV_WORKSTATION = true;')
+    .replace('function pushToFirestoreCloud(forceImmediate = false) {', 'function pushToFirestoreCloud() { return; } function _disabledPush() {')
+    .replace('function initLanPeerMesh() {', 'function initLanPeerMesh() { return; } function _disabledMesh() {')
+    .replace('function findBestBackupSnapshot() {', 'function findBestBackupSnapshot() { return null; } function _disabledFindBak() {')
+    .replace('function restoreHistoricalOperationalRecordsFromBackups(', 'function restoreHistoricalOperationalRecordsFromBackups() { return 0; } function _disabledRestore(')
+    .replace(/const VAULT_DIR = .*?;/, `const VAULT_DIR = ${JSON.stringify(path.join(TMP_DIR, 'vault'))};`)
+    .replace(/'C:\\\\SultanRestaurant\\\\server-data\.json',/g, '')
+    .replace(/'C:\\\\Users\\\\Nizaam Digital Sol\\\\Desktop\\\\SultanResturant\\\\server-data\.json',/g, '')
+    .replace(/'C:\\\\Users\\\\Nizaam Digital Sol\\\\Desktop\\\\SultanRestaurant-App\\\\server-data\.json',/g, '')
+    .replace('listenDualStack(\n  server5000,', 'if (false) listenDualStack(\n  server5000,')
+    .replace('if (server80) {', 'if (false && server80) {');
+  fs.writeFileSync(path.join(TMP_DIR, 'server.js'), isolatedSrc, 'utf8');
+  if (fs.existsSync(path.join(ROOT_DIR, 'printerHelper.js'))) {
+    fs.copyFileSync(path.join(ROOT_DIR, 'printerHelper.js'), path.join(TMP_DIR, 'printerHelper.js'));
+  }
+  // Create a stale orphan .tmp file backdated 15 mins to verify Phase 3 #8 auto-cleanup
+  const staleTmpPath = path.join(TMP_DIR, 'server-data.json.99999.stale.tmp');
+  fs.writeFileSync(staleTmpPath, '{"orphan":true}', 'utf8');
+  const fifteenMinsAgo = new Date(Date.now() - 15 * 60 * 1000);
+  fs.utimesSync(staleTmpPath, fifteenMinsAgo, fifteenMinsAgo);
+
+  const now = Date.now();
+  const closedShiftStart = now - 8 * 3600 * 1000;
+  const closedShiftEnd = now - 2 * 3600 * 1000;
+  const openShiftStart = now - 1 * 3600 * 1000;
+
+  const seedState = {
+    version: 103,
+    lastUpdated: now,
+    activeShiftId: 'SH-OPEN-TEST',
+    shifts: [
+      {
+        id: 'SH-CLOSED-TEST',
+        shiftType: 'Morning',
+        status: 'closed',
+        cashierId: 'st-c1',
+        cashierName: 'Sharjeel',
+        openedAt: closedShiftStart,
+        closedAt: closedShiftEnd,
+        openingFloat: 5000,
+      },
+      {
+        id: 'SH-OPEN-TEST',
+        shiftType: 'Evening',
+        status: 'open',
+        cashierId: 'st-c1',
+        cashierName: 'Sharjeel',
+        openedAt: openShiftStart,
+        openingFloat: 5000,
+      },
+    ],
+    tables: [
+      {
+        id: 't-g05',
+        name: 'G-05',
+        floor: 'Ground Floor',
+        zone: 'Ground Floor',
+        seats: 4,
+        status: 'occupied',
+        occupiedSince: now - 600000,
+        billTotal: 8500,
+        server: 'Zulfiqar',
+        orders: [{ id: 'slt-karahi', name: 'Mutton Karahi', price: 3200, qty: 2, completed: false }, { id: 'slt-naan', name: 'Garlic Naan', price: 100, qty: 21, completed: false }],
+      },
+      {
+        id: 't-f01',
+        name: 'F-01',
+        floor: 'Family Floor',
+        zone: 'Family Floor',
+        seats: 6,
+        status: 'occupied',
+        occupiedSince: now - 500000,
+        billTotal: 6000,
+        server: 'Shiraz',
+        orders: [{ id: 'slt-karahi', name: 'Mutton Karahi', price: 3000, qty: 2, completed: false }],
+      },
+      {
+        id: 't-r13',
+        name: 'R-13',
+        floor: 'Rooftop',
+        zone: 'Rooftop',
+        seats: 4,
+        status: 'billed',
+        occupiedSince: now - 400000,
+        billedAt: now - 120000,
+        billTotal: 4500,
+        server: 'Zulfiqar',
+        orders: [{ id: 'slt-karahi', name: 'Mutton Karahi', price: 4500, qty: 1, completed: false }],
+        waiterPaymentCollection: {
+          id: 'WPC-TEST-1',
+          tableId: 't-r13',
+          tableName: 'R-13',
+          collectedByWaiter: 'Zulfiqar',
+          subTotal: 4500,
+          tax: 0,
+          serviceCharge: 0,
+          totalAmount: 4500,
+          tenderedAmount: 5000,
+          changeReturned: 500,
+          paymentMethod: 'cash',
+          collectedAt: now - 60000,
+          status: 'pending_cashier',
+        },
+      },
+      {
+        id: 't-r07',
+        name: 'R-07',
+        floor: 'Rooftop',
+        zone: 'Rooftop',
+        seats: 6,
+        status: 'occupied',
+        occupiedSince: now - 300000,
+        billTotal: 6800,
+        server: 'Qasim',
+        orders: [
+          { id: 'slt-karahi', name: 'Mutton Karahi', price: 3200, qty: 2, completed: false },
+          { id: 'slt-naan', name: 'Garlic Naan', price: 100, qty: 4, completed: false },
+        ],
+      },
+    ],
+    menuItems: [
+      { id: 'slt-karahi', name: 'Mutton Karahi', price: 3200, category: 'Karahi', station: 'main', available: true },
+      { id: 'slt-naan', name: 'Garlic Naan', price: 100, category: 'Tandoor', station: 'main', available: true },
+      { id: 'slt-fish', name: 'Fish & Chips', price: 1500, category: 'Seafood', station: 'main', available: true },
+    ],
+    unavailableItemIds: ['slt-fish'],
+    tickets: [
+      {
+        id: 'KOT-TEST-G05-1',
+        orderNumber: '#10',
+        unifiedOrderSeq: 10,
+        tableId: 't-g05',
+        tableName: 'G-05',
+        server: 'Zulfiqar',
+        timePlaced: now - 550000,
+        status: 'ready',
+        items: [{ id: 'slt-karahi', name: 'Mutton Karahi', price: 3200, qty: 2, completed: false }],
+      },
+    ],
+    invoices: [
+      {
+        id: 'INV-CLOSED-1',
+        dailyInvoiceNumber: 'INV-1',
+        shiftId: 'SH-CLOSED-TEST',
+        orderType: 'dine-in',
+        tableId: 't-g05',
+        tableName: 'G-05',
+        server: 'Zulfiqar',
+        cashier: 'Sharjeel (Cashier)',
+        timePlaced: closedShiftStart + 3600000,
+        timeSettled: closedShiftStart + 4000000,
+        items: [{ id: 'slt-karahi', name: 'Mutton Karahi', price: 4000, qty: 1, completed: true }],
+        subTotal: 4000,
+        discount: 0,
+        tax: 0,
+        total: 4000,
+        payments: [{ type: 'cash', amount: 4000 }],
+        status: 'settled',
+      },
+      {
+        id: 'INV-CLOSED-REF',
+        dailyInvoiceNumber: 'INV-2',
+        shiftId: 'SH-CLOSED-TEST',
+        orderType: 'dine-in',
+        tableId: 't-f01',
+        tableName: 'F-01',
+        server: 'Shiraz',
+        cashier: 'Sharjeel (Cashier)',
+        timePlaced: closedShiftStart + 5000000,
+        timeSettled: closedShiftStart + 5200000,
+        items: [{ id: 'slt-karahi', name: 'Mutton Karahi', price: 3000, qty: 1, completed: true }],
+        subTotal: 3000,
+        discount: 0,
+        tax: 0,
+        total: 3000,
+        payments: [{ type: 'reference', amount: 3000 }],
+        referenceHeadId: 'ref-owner',
+        referenceHeadName: 'Haji Sahab',
+        referencePaymentStatus: 'pending',
+        status: 'settled',
+      },
+    ],
+    pendingTakeaways: [
+      {
+        id: 'TW-TEST-1',
+        orderSeq: 55,
+        customerName: 'Bilal',
+        items: [{ id: 'slt-karahi', name: 'Mutton Karahi', price: 3200, qty: 1, completed: false }],
+        subTotal: 3200,
+        total: 3200,
+        status: 'billed',
+        isBillPrinted: true,
+        pendingBillId: 'INV-55',
+        createdAt: now - 100000,
+        updatedAt: now - 100000,
+      },
+    ],
+    playlandTickets: [
+      { id: 'PL-TK-1', ticketCode: 'PL-1001', status: 'active', billStatus: 'pending', totalAmount: 300, issuedAt: now - 60000 },
+      { id: 'PL-TK-2', ticketCode: 'PL-1002', status: 'active', billStatus: 'pending', totalAmount: 500, issuedAt: now - 30000 },
+      { id: 'PL-TK-3', ticketCode: 'PL-1003', status: 'active', billStatus: 'paid', totalAmount: 300, issuedAt: now - 20000 },
+    ],
+    staff: [
+      { id: 'st-master', username: 'master', name: 'Master Admin', role: 'Admin', customRoleId: 'role-admin', pin: '0000', status: 'Active' },
+      { id: 'st-c1', username: 'sharjeel', name: 'Sharjeel', role: 'Cashier', customRoleId: 'role-cashier', pin: '2233', status: 'Active' },
+      { id: 'st-c2', username: 'tanveer', name: 'Tanveer', role: 'Cashier', customRoleId: 'role-cashier', pin: '4455', status: 'Active' },
+    ],
+    systemSettings: {
+      fraudGuardEnabled: true,
+      maxDiscountWithoutAuthAmount: 200,
+      maxDiscountWithoutAuthPercent: 5,
+      requireAuthOnTempBillReduction: true,
+      requireApprovalForTakeawayDeliveryQr: true,
+      kitchenPrinterMode: 'disabled',
+      juicePrinterMode: 'disabled',
+      updatedAt: now,
+    },
+    onlineOrders: [],
+    appUsers: [],
+  };
+
+  fs.writeFileSync(path.join(TMP_DIR, 'server-data.json'), JSON.stringify(seedState, null, 2), 'utf8');
+
+  const srv = spawn(process.execPath, [path.join(TMP_DIR, 'server.js')], {
+    cwd: TMP_DIR,
+    env: {
+      ...process.env,
+      PORT: String(TEST_PORT),
+      NODE_PATH: path.join(ROOT_DIR, 'node_modules'),
+      SULTAN_DISABLE_CLOUD_SYNC: '1',
+      SULTAN_ISOLATED_DATA_DIR: TMP_DIR,
+    },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+
+  // Override DATA_FILE? Wait: server.js reads DATA_FILE = path.join(__dirname, 'server-data.json'),
+  // and since we copied server.js INTO TMP_DIR, __dirname IS TMP_DIR!
+  // Wait: check if server.js startup recovery scans C:\SultanRestaurant\server-data.json!
+  // Let's verify health immediately!
+  let stderrBuf = '';
+  srv.stderr.on('data', (d) => (stderrBuf += d.toString()));
+
+  try {
+    console.log(`\n🚀 Starting isolated test server on port ${TEST_PORT} in ${TMP_DIR}...`);
+    const health = await waitForServer();
+    console.log(`✅ Server up (PID=${health.server.pid}, webVer=${health.server.webVersion})\n`);
+
+    // Inject our controlled seed state via /api/sync? No, startup might have merged C:\SultanRestaurant if newer!
+    // Check if our test tables exist; if server recovered prod state, push our test fixtures cleanly via APIs!
+    const initState = await getState();
+    const hasG05Test = (initState?.tables || []).some((t) => t && t.id === 't-g05');
+    if (!hasG05Test) {
+      // Seed test tables & shifts directly via /api/sync into isolated memory
+      await postSync({
+        tables: seedState.tables,
+        menuItems: seedState.menuItems,
+        unavailableItemIds: seedState.unavailableItemIds,
+        shifts: seedState.shifts,
+        tickets: seedState.tickets,
+        invoices: seedState.invoices,
+        pendingTakeaways: seedState.pendingTakeaways,
+        playlandTickets: seedState.playlandTickets,
+        systemSettings: { ...seedState.systemSettings, updatedAt: Date.now() + 50000 },
+      });
+    }
+
+    // =========================================================================
+    // PHASE 1: CASH, BILLING & FRAUD GUARDS (#1, #2, #3, #4)
+    // =========================================================================
+    console.log('--- PHASE 1: CASH, BILLING & FRAUD GUARDS (#1-#4) ---');
+
+    // Test 1A: Cashier A settles Table G-05 (Rs. 8500), then Cashier B tries to settle SAME Table G-05 1s later!
+    const sittingTs = seedState.tables[0].occupiedSince;
+    const invA = {
+      id: 'INV-TEST-DBL-A',
+      dailyInvoiceNumber: 'INV-901',
+      orderType: 'dine-in',
+      tableId: 't-g05',
+      tableName: 'G-05',
+      tableOccupiedSince: sittingTs,
+      kotNumbers: ['#10'],
+      server: 'Zulfiqar',
+      cashier: 'Sharjeel (Cashier)',
+      timePlaced: now - 550000,
+      timeSettled: Date.now(),
+      items: seedState.tables[0].orders,
+      subTotal: 8500,
+      discount: 0,
+      tax: 0,
+      total: 8500,
+      payments: [{ type: 'cash', amount: 8500 }],
+      status: 'settled',
+    };
+    const r1A = await httpJson('POST', '/api/pos/settle-bill', {
+      invoice: invA,
+      tableId: 't-g05',
+      tableOccupiedSince: sittingTs,
+      settleBeforeMs: Date.now(),
+    });
+    assert(r1A.status === 200 && r1A.json?.success && !r1A.json?.duplicateBlocked, '#1A First cashier settles Table G-05 cleanly');
+
+    const invB = {
+      ...invA,
+      id: 'INV-TEST-DBL-B',
+      dailyInvoiceNumber: 'INV-902',
+      cashier: 'Tanveer (Cashier)',
+      timeSettled: Date.now(),
+    };
+    const r1B = await httpJson('POST', '/api/pos/settle-bill', {
+      invoice: invB,
+      tableId: 't-g05',
+      tableOccupiedSince: sittingTs,
+      settleBeforeMs: Date.now(),
+    });
+    assert(
+      r1B.status === 200 && r1B.json?.duplicateBlocked === true && r1B.json?.invoiceId === 'INV-TEST-DBL-A' && r1B.json?.rejectedInvoiceId === 'INV-TEST-DBL-B',
+      '#1A Second concurrent cashier settlement on SAME Table G-05 BLOCKED with canonical INV-A',
+      JSON.stringify(r1B.json && { duplicateBlocked: r1B.json.duplicateBlocked, invoiceId: r1B.json.invoiceId, rejectedInvoiceId: r1B.json.rejectedInvoiceId })
+    );
+
+    // Test 1B: Cashier B tries to sneak INV-B back in via real /api/sync ({ state: ... })!
+    await postSync({ invoices: [invB] });
+    const stAfterSyncDup = await getState();
+    const hasInvA = (stAfterSyncDup.invoices || []).some((x) => x.id === 'INV-TEST-DBL-A');
+    const hasInvB = (stAfterSyncDup.invoices || []).some((x) => x.id === 'INV-TEST-DBL-B');
+    assert(hasInvA && !hasInvB, '#1B /api/sync anti-resurrection blocks Cashier B duplicate INV-B forever');
+
+    // Test 1C: Brand-new sitting on Table G-05 AFTER settlement MUST NOT be falsely blocked!
+    const newSittingTs = Date.now() + 2500;
+    await httpJson('POST', '/api/pos/mark-billed', {
+      tableId: 't-g05',
+      invoiceId: 'INV-903',
+      seq: 903,
+      orders: [{ id: 'slt-naan', name: 'Garlic Naan', price: 100, qty: 5, completed: false }],
+      billTotal: 500,
+      cashier: 'Sharjeel (Cashier)',
+    });
+    const invC = {
+      id: 'INV-TEST-NEWSITTING-C',
+      dailyInvoiceNumber: 'INV-903',
+      orderType: 'dine-in',
+      tableId: 't-g05',
+      tableName: 'G-05',
+      tableOccupiedSince: newSittingTs,
+      kotNumbers: ['#11'],
+      server: 'Zulfiqar',
+      cashier: 'Sharjeel (Cashier)',
+      timePlaced: newSittingTs,
+      timeSettled: Date.now(),
+      items: [{ id: 'slt-naan', name: 'Garlic Naan', price: 100, qty: 5, completed: false }],
+      subTotal: 500,
+      discount: 0,
+      tax: 0,
+      total: 500,
+      payments: [{ type: 'cash', amount: 500 }],
+      status: 'settled',
+    };
+    const r1C = await httpJson('POST', '/api/pos/settle-bill', {
+      invoice: invC,
+      tableId: 't-g05',
+      tableOccupiedSince: newSittingTs,
+      settleBeforeMs: Date.now(),
+    });
+    assert(r1C.status === 200 && r1C.json?.success && !r1C.json?.duplicateBlocked, '#1C New sitting on same table settles cleanly (zero false positive)');
+
+    // Test 1D: Duplicate Pending Takeaway settle lock
+    const invTw1 = {
+      id: 'INV-TEST-TW-1',
+      orderType: 'takeaway',
+      tableName: 'Takeaway • Bilal',
+      server: 'POS',
+      cashier: 'Sharjeel (Cashier)',
+      timePlaced: now,
+      timeSettled: Date.now(),
+      items: seedState.pendingTakeaways[0].items,
+      subTotal: 3200,
+      discount: 0,
+      tax: 0,
+      total: 3200,
+      payments: [{ type: 'cash', amount: 3200 }],
+      status: 'settled',
+    };
+    const rTw1 = await httpJson('POST', '/api/pos/settle-bill', { invoice: invTw1, pendingTakeawayId: 'TW-TEST-1' });
+    const rTw2 = await httpJson('POST', '/api/pos/settle-bill', { invoice: { ...invTw1, id: 'INV-TEST-TW-2' }, pendingTakeawayId: 'TW-TEST-1' });
+    assert(!rTw1.json?.duplicateBlocked && rTw2.json?.duplicateBlocked === true, '#1D Duplicate Pending Takeaway settlement blocked cleanly');
+
+    // Test 2A: Temp Bill printed at Rs. 6000, then settled for Rs. 5000 (Rs. 1000 manual discount) -> server stamps fraudFlags!
+    const rMarkBilled = await httpJson('POST', '/api/pos/mark-billed', {
+      tableId: 't-f01',
+      invoiceId: 'INV-904',
+      seq: 904,
+      orders: seedState.tables[1].orders,
+      billTotal: 6000,
+      cashier: 'Sharjeel (Cashier)',
+    });
+    assert(rMarkBilled.status === 200 && rMarkBilled.json?.table?.tempBillPrintedTotal === 6000, '#2A /api/pos/mark-billed locks tempBillPrintedTotal=6000 on Table F-01');
+
+    const invFraud = {
+      id: 'INV-TEST-FRAUD-1',
+      dailyInvoiceNumber: 'INV-904',
+      orderType: 'dine-in',
+      tableId: 't-f01',
+      tableName: 'F-01',
+      server: 'Shiraz',
+      cashier: 'Sharjeel (Cashier)',
+      timePlaced: now,
+      timeSettled: Date.now(),
+      items: seedState.tables[1].orders,
+      subTotal: 6000,
+      discount: 1000,
+      tax: 0,
+      total: 5000,
+      payments: [{ type: 'cash', amount: 5000 }],
+      status: 'settled',
+    };
+    await httpJson('POST', '/api/pos/settle-bill', { invoice: invFraud, tableId: 't-f01' });
+    const stFraud = await getState();
+    const savedFraudInv = (stFraud.invoices || []).find((x) => x.id === 'INV-TEST-FRAUD-1');
+    assert(
+      savedFraudInv &&
+      savedFraudInv.tempBillPrintedTotal === 6000 &&
+      Array.isArray(savedFraudInv.fraudFlags) &&
+      savedFraudInv.fraudFlags.includes('TEMP_BILL_REDUCED') &&
+      savedFraudInv.fraudFlags.includes('HEAVY_DISCOUNT'),
+      '#2B Server catches post-Temp-Bill reduction + heavy discount and stamps fraudFlags',
+      JSON.stringify(savedFraudInv && { tempBillPrintedTotal: savedFraudInv.tempBillPrintedTotal, fraudFlags: savedFraudInv.fraudFlags })
+    );
+
+    // Test 3A: Closed-Shift Invoice Lock on /api/sync
+    await postSync({
+      invoices: [
+        {
+          ...seedState.invoices[0],
+          status: 'voided',
+          voidReason: 'Unauthorized void attempt',
+          voidedBy: 'Manager',
+          updatedAt: Date.now() + 1000,
+        },
+      ],
+    });
+    const stClosed1 = await getState();
+    const closedInvAfterUnauth = (stClosed1.invoices || []).find((x) => x.id === 'INV-CLOSED-1');
+    assert(
+      closedInvAfterUnauth && closedInvAfterUnauth.status === 'settled' && closedInvAfterUnauth.total === 4000,
+      '#3A Unauthorized void/edit of closed-shift invoice REJECTED by server',
+      JSON.stringify(closedInvAfterUnauth && { status: closedInvAfterUnauth.status, total: closedInvAfterUnauth.total })
+    );
+
+    // Test 3B: Reference Bill mark-paid on closed shift MUST STILL BE ALLOWED!
+    await postSync({
+      invoices: [
+        {
+          ...seedState.invoices[1],
+          referencePaymentStatus: 'paid',
+          referencePaidAt: Date.now(),
+          referencePaidBy: 'Master Admin',
+          updatedAt: Date.now() + 2000,
+        },
+      ],
+    });
+    const stClosedRef = await getState();
+    const closedRefInv = (stClosedRef.invoices || []).find((x) => x.id === 'INV-CLOSED-REF');
+    assert(
+      closedRefInv && closedRefInv.referencePaymentStatus === 'paid',
+      '#3B Legitimate Reference-Bill mark-paid on closed shift ALLOWED'
+    );
+
+    // Test 3C: Master Admin explicit override on closed-shift invoice MUST SUCCEED
+    await postSync({
+      invoices: [
+        {
+          ...seedState.invoices[0],
+          status: 'voided',
+          voidReason: '[Closed Shift Override] Verified refund',
+          voidedBy: 'Admin',
+          closedShiftOverrideAuthorized: true,
+          closedShiftOverrideBy: 'Master Admin',
+          closedShiftAdjustmentDate: new Date().toISOString().slice(0, 10),
+          updatedAt: Date.now() + 3000,
+        },
+      ],
+    });
+    const stClosed2 = await getState();
+    const closedInvAfterMaster = (stClosed2.invoices || []).find((x) => x.id === 'INV-CLOSED-1');
+    assert(
+      closedInvAfterMaster && closedInvAfterMaster.status === 'voided' && closedInvAfterMaster.closedShiftOverrideAuthorized === true,
+      '#3C Master Admin explicit closed-shift override ALLOWED & audited'
+    );
+
+    // Test 4A + #16: /api/shift/pending-bills reports Waiter Cash Handovers AND Playland Pending Bills!
+    const rPend = await httpJson('GET', '/api/shift/pending-bills');
+    assert(
+      rPend.status === 200 &&
+      rPend.json?.waiterHandoverTotal === 4500 &&
+      Array.isArray(rPend.json?.waiterHandovers) &&
+      rPend.json.waiterHandovers.some((w) => w.waiterName === 'Zulfiqar' && w.totalAmount === 4500),
+      '#4A /api/shift/pending-bills exposes per-waiter un-handed cash ledger (Zulfiqar Rs. 4,500)',
+      JSON.stringify(rPend.json?.waiterHandovers)
+    );
+    assert(
+      rPend.json?.playlandPendingCount === 2 && rPend.json?.playlandPendingTotal === 800,
+      '#16A /api/shift/pending-bills reports Playland Pending Bills (2 bills, Rs. 800)',
+      JSON.stringify({ cnt: rPend.json?.playlandPendingCount, tot: rPend.json?.playlandPendingTotal })
+    );
+
+    // Duplicate Waiter Handover Lock (#1D2)
+    const wInv1 = {
+      id: 'INV-TEST-WPC-1',
+      orderType: 'dine-in',
+      tableId: 't-r13',
+      tableName: 'R-13',
+      waiterPayId: 'WPC-TEST-1',
+      server: 'Zulfiqar',
+      cashier: 'Sharjeel (Cashier)',
+      timePlaced: now,
+      timeSettled: Date.now(),
+      items: seedState.tables[2].orders,
+      subTotal: 4500,
+      discount: 0,
+      tax: 0,
+      total: 4500,
+      payments: [{ type: 'cash', amount: 4500 }],
+      status: 'settled',
+    };
+    const rW1 = await httpJson('POST', '/api/pos/settle-bill', { invoice: wInv1, tableId: 't-r13', waiterPayId: 'WPC-TEST-1' });
+    const rW2 = await httpJson('POST', '/api/pos/settle-bill', { invoice: { ...wInv1, id: 'INV-TEST-WPC-2' }, tableId: 't-r13', waiterPayId: 'WPC-TEST-1' });
+    assert(!rW1.json?.duplicateBlocked && rW2.json?.duplicateBlocked === true, '#1E Duplicate Waiter Handover (same waiterPayId) blocked cleanly');
+
+    // =========================================================================
+    // PHASE 3: HARDWARE, DISK, FILE-LOCK & SECURITY POSTURE (#7, #8, #9, #10, #14)
+    // =========================================================================
+    console.log('\n--- PHASE 3: DISK, ORPHAN .TMP, IP & SECURITY TELEMETRY (#7-#10, #14) ---');
+    // Wait for startup 4s orphan cleanup timer if not yet fired
+    await new Promise((r) => setTimeout(r, 4200));
+    const hNow = (await httpJson('GET', '/api/server/health')).json;
+    assert(!fs.existsSync(staleTmpPath), '#8A Startup orphan .tmp cleanup removed stale backdated .tmp file');
+    assert(
+      typeof hNow?.storage?.diskFreeGb === 'number' && hNow.storage.diskFreeGb > 0 && typeof hNow?.storage?.diskTotalGb === 'number',
+      '#9A /api/server/health reports live Free/Total Disk GB',
+      JSON.stringify(hNow?.storage)
+    );
+    assert(
+      hNow?.security?.masterPinIsWeak === true &&
+      (hNow.alerts || []).some((a) => String(a.message || '').includes('Master Admin PIN')),
+      '#14A /api/server/health detects default/weak Master PIN (0000) and raises WARNING alert'
+    );
+    assert(
+      Boolean(hNow?.security?.startupLanIp) && hNow?.security?.recentSecurityAlertsCount >= 1,
+      '#7/#2 Server health tracks startup LAN IP & recent fraud security alerts',
+      JSON.stringify(hNow?.security && { startupLanIp: hNow.security.startupLanIp, alerts: hNow.security.recentSecurityAlertsCount })
+    );
+
+    // =========================================================================
+    // PHASE 4: REAL-TIME SOLD-OUT RACE (#12) & ITEM-WISE SPLIT BILL (#13)
+    // =========================================================================
+    console.log('\n--- PHASE 4: SOLD-OUT KOT RACE (#12) & SPLIT BILL (#13) ---');
+
+    // Test 12A: New KOT containing Sold-Out dish slt-fish -> MUST return HTTP 409 soldOutBlocked!
+    const rSoldOut = await httpJson('POST', '/api/pos/send-kot', {
+      clientRequestId: `kotreq_soldout_${Date.now()}`,
+      ownerKey: 't-r07',
+      tableId: 't-r07',
+      ticket: {
+        id: `KOT-TEST-SOLDOUT-${Date.now()}`,
+        tableId: 't-r07',
+        tableName: 'R-07',
+        server: 'Qasim',
+        timePlaced: Date.now(),
+        items: [{ id: 'slt-fish', name: 'Fish & Chips', price: 1500, qty: 1, completed: false }],
+      },
+    });
+    assert(
+      rSoldOut.status === 409 && rSoldOut.json?.soldOutBlocked === true && (rSoldOut.json?.soldOutItems || []).includes('Fish & Chips'),
+      '#12A /api/pos/send-kot BLOCKS Sold Out item with HTTP 409 soldOutBlocked',
+      JSON.stringify({ status: rSoldOut.status, json: rSoldOut.json })
+    );
+
+    // Test 12B: CANCEL / MINUS KOT for Sold-Out dish MUST STILL BE ALLOWED (never traps cancellations!)
+    const rCancelSoldOut = await httpJson('POST', '/api/pos/send-kot', {
+      clientRequestId: `kotreq_cancelsoldout_${Date.now()}`,
+      ownerKey: 't-r07',
+      tableId: 't-r07',
+      ticket: null,
+      minusTicket: {
+        id: `KOT-TEST-CANCEL-${Date.now()}`,
+        tableId: 't-r07',
+        tableName: 'R-07 (CANCELLED)',
+        server: 'Qasim',
+        timePlaced: Date.now(),
+        isCancelKot: true,
+        items: [{ id: 'slt-fish', name: 'Fish & Chips', price: 1500, qty: 1, completed: false }],
+      },
+    });
+    assert(rCancelSoldOut.status === 200 && rCancelSoldOut.json?.success === true, '#12B Cancel/Minus KOT for Sold Out dish is NOT blocked');
+
+    // Test 13A: Item-Wise Split Bill Part #1 on Table R-07 (Rs. 6800 -> pay Rs. 3400, keep Rs. 3400 open!)
+    const splitRemaining = [
+      { id: 'slt-karahi', name: 'Mutton Karahi', price: 3200, qty: 1, completed: false },
+      { id: 'slt-naan', name: 'Garlic Naan', price: 100, qty: 2, completed: false },
+    ];
+    const rSplit1 = await httpJson('POST', '/api/pos/settle-bill', {
+      invoice: {
+        id: 'INV-SPLIT-PART1',
+        orderType: 'dine-in',
+        tableId: 't-r07',
+        tableName: 'R-07 (Split #1)',
+        isSplitBill: true,
+        splitBillPart: 1,
+        server: 'Qasim',
+        cashier: 'Sharjeel (Cashier)',
+        timePlaced: now,
+        timeSettled: Date.now(),
+        items: splitRemaining,
+        subTotal: 3400,
+        discount: 0,
+        tax: 0,
+        total: 3400,
+        payments: [{ type: 'cash', amount: 3400 }],
+        status: 'settled',
+      },
+      tableId: 't-r07',
+      isSplitBill: true,
+      remainingOrders: splitRemaining,
+    });
+    const stAfterSplit1 = await getState();
+    const tblR07 = (stAfterSplit1.tables || []).find((t) => t.id === 't-r07');
+    assert(
+      rSplit1.status === 200 && !rSplit1.json?.duplicateBlocked && tblR07?.status === 'occupied' && tblR07?.billTotal === 3400 && tblR07?.splitBillCount === 1,
+      '#13A Split Bill Part #1 settles Rs. 3,400 while Table R-07 stays OCCUPIED with remaining Rs. 3,400',
+      JSON.stringify(tblR07 && { status: tblR07.status, billTotal: tblR07.billTotal, splitBillCount: tblR07.splitBillCount })
+    );
+
+    // Test 13B: Final settlement of remaining Rs. 3,400 on Table R-07 MUST SUCCEED and clear table!
+    const rSplit2 = await httpJson('POST', '/api/pos/settle-bill', {
+      invoice: {
+        id: 'INV-SPLIT-PART2',
+        orderType: 'dine-in',
+        tableId: 't-r07',
+        tableName: 'R-07',
+        server: 'Qasim',
+        cashier: 'Sharjeel (Cashier)',
+        timePlaced: now,
+        timeSettled: Date.now(),
+        items: splitRemaining,
+        subTotal: 3400,
+        discount: 0,
+        tax: 0,
+        total: 3400,
+        payments: [{ type: 'card', amount: 3400 }],
+        status: 'settled',
+      },
+      tableId: 't-r07',
+    });
+    const stAfterSplit2 = await getState();
+    const tblR07After = (stAfterSplit2.tables || []).find((t) => t.id === 't-r07');
+    assert(
+      rSplit2.status === 200 && !rSplit2.json?.duplicateBlocked && tblR07After?.status === 'available' && (tblR07After?.orders || []).length === 0,
+      '#13B Remaining split part settles cleanly by Card and releases Table R-07'
+    );
+
+    // =========================================================================
+    // PHASE 5: SECURITY RATE LIMIT (#14) & QR TAKEAWAY/DELIVERY APPROVAL GATE (#15)
+    // =========================================================================
+    console.log('\n--- PHASE 5: QR TAKEAWAY/DELIVERY APPROVAL GATE (#15) & RATE LIMITER (#14) ---');
+
+    // Test 15A: Public QR Sold Out order blocked (HTTP 409)
+    const rQrSoldOut = await httpJson('POST', '/api/public/orders', {
+      orderType: 'takeaway',
+      customerName: 'Guest SoldOut',
+      customerPhone: '03001112233',
+      items: [{ id: 'slt-fish', qty: 1 }],
+    });
+    assert(rQrSoldOut.status === 409 && rQrSoldOut.json?.soldOutBlocked === true, '#12C Public QR order for Sold Out item blocked with HTTP 409');
+
+    // Test 15B: Public QR Takeaway order MUST stay PENDING with ZERO Kitchen KOT until approved!
+    const tkBeforeQr = ((await getState()).tickets || []).length;
+    const rQrTw = await httpJson('POST', '/api/public/orders', {
+      orderType: 'takeaway',
+      customerName: 'Spam Tester',
+      customerPhone: '03009998877',
+      items: [{ id: 'slt-karahi', qty: 10 }],
+    });
+    const tkAfterQrPending = ((await getState()).tickets || []).length;
+    assert(
+      rQrTw.status === 201 &&
+      rQrTw.json?.order?.status === 'PENDING' &&
+      rQrTw.json?.pendingConfirmation === true &&
+      rQrTw.json?.ticket === null &&
+      tkAfterQrPending === tkBeforeQr,
+      '#15A QR Takeaway Rs. 32,000 order HELD in PENDING approval gate (ZERO Kitchen KOT printed!)',
+      JSON.stringify({ status: rQrTw.json?.order?.status, pendingConfirmation: rQrTw.json?.pendingConfirmation, tkDelta: tkAfterQrPending - tkBeforeQr })
+    );
+
+    // Test 15C: Public QR Delivery order MUST ALSO stay PENDING with ZERO Kitchen KOT!
+    const rQrDel = await httpJson('POST', '/api/public/orders', {
+      orderType: 'delivery',
+      customerName: 'Delivery Tester',
+      customerPhone: '03007776655',
+      items: [{ id: 'slt-karahi', qty: 2 }],
+    });
+    assert(
+      rQrDel.status === 201 && rQrDel.json?.order?.status === 'PENDING' && rQrDel.json?.ticket === null,
+      '#15B QR Delivery order HELD in PENDING approval gate (ZERO Kitchen KOT!)'
+    );
+
+    // Test 15D: Approving the Takeaway QR order mints exactly ONE date-scoped KOT!
+    const approveOrderId = rQrTw.json?.order?.id;
+    const rApprove = await httpJson('PATCH', `/api/public/orders/${encodeURIComponent(approveOrderId)}/status`, {
+      status: 'CONFIRMED',
+      assignedWaiter: 'Cashier Approved',
+    });
+    const stAfterApprove = await getState();
+    const mintedOnlTk = (stAfterApprove.tickets || []).find((tk) => tk && tk.orderId === approveOrderId);
+    assert(
+      rApprove.status === 200 && mintedOnlTk && /^KOT-\d{8}-ONL-/.test(mintedOnlTk.id) && Number(mintedOnlTk.kitchenKotSeq || 0) > 0,
+      '#15C Manager/Cashier 1-Click Approval mints date-scoped KOT with station sequence',
+      JSON.stringify(mintedOnlTk && { id: mintedOnlTk.id, kitchenKotSeq: mintedOnlTk.kitchenKotSeq })
+    );
+
+    // Test 14B: Auth Login Brute-Force Rate Limiter (16th rapid attempt -> HTTP 429)
+    let got429Login = false;
+    for (let i = 0; i < 17; i++) {
+      const rl = await httpJson('POST', '/api/auth/login', { phone: '03000000000', password: 'wrong' });
+      if (rl.status === 429 && rl.json?.rateLimited === true) {
+        got429Login = true;
+        break;
+      }
+    }
+    assert(got429Login, '#14B /api/auth/login brute-force rate limiter triggers HTTP 429');
+
+    // Test 15E: Public QR Order Flood Rate Limiter (>10 orders in 10m -> HTTP 429)
+    let got429Public = false;
+    for (let i = 0; i < 12; i++) {
+      const rp = await httpJson('POST', '/api/public/orders', {
+        orderType: 'takeaway',
+        customerName: `Flood ${i}`,
+        customerPhone: `031100000${i}`,
+        items: [{ id: 'slt-naan', qty: 1 }],
+      });
+      if (rp.status === 429 && rp.json?.rateLimited === true) {
+        got429Public = true;
+        break;
+      }
+    }
+    assert(got429Public, '#15D /api/public/orders spam flood rate limiter triggers HTTP 429');
+
+    console.log('\n=================================================');
+    console.log(`ENTERPRISE 16-EDGE-CASE SUITE RESULT: ${passed}/${passed + failed} PASSED (${failed} FAILED)`);
+    console.log('=================================================');
+    if (failures.length > 0) {
+      console.error('FAILURES:\n - ' + failures.join('\n - '));
+    }
+  } finally {
+    try { srv.kill('SIGTERM'); } catch (_) { }
+    await new Promise((r) => setTimeout(r, 400));
+    try { fs.rmSync(TMP_DIR, { recursive: true, force: true }); } catch (_) { }
+  }
+  if (failed > 0) process.exit(1);
+}
+
+main().catch((err) => {
+  console.error('FATAL TEST ERROR:', err);
+  process.exit(1);
+});

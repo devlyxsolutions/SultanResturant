@@ -319,6 +319,7 @@ interface PlaylandState {
   ) => PlaylandTicket | null;
 
   completeTicketSession: (ticketId: string) => PlaylandTicket | null;
+  extendTicketSession: (ticketId: string, extraMinutes: number, extraPrice?: number) => PlaylandTicket | null;
   refundTicket: (ticketId: string) => void;
   redeemTicket: (ticketIdOrCode: string) => { success: boolean; message: string };
   markPlaylandReferencePaid: (
@@ -679,6 +680,41 @@ export const usePlaylandStore = create<PlaylandState>()(
               updatedAt: now,
             };
             return updated;
+          });
+          return { tickets: next };
+        });
+        if (updated) {
+          get().pushToServer().catch(() => { });
+        }
+        return updated;
+      },
+
+      extendTicketSession: (ticketId, extraMinutes, extraPrice = 0) => {
+        let updated: PlaylandTicket | null = null;
+        const mins = Math.max(5, Math.round(Number(extraMinutes) || 30));
+        const addAmt = Math.max(0, Math.round(Number(extraPrice) || 0));
+        set((state) => {
+          const next = state.tickets.map((t) => {
+            if (t.id !== ticketId) return t;
+            if (t.status === 'refunded') return t;
+            const prevTs = Number(t.updatedAt || t.issuedAt || 0);
+            const now = Math.max(Date.now(), prevTs + 1);
+            const baseEnd = Math.max(now, Number(t.sessionEndsAt || now));
+            const nextEndsAt = baseEnd + mins * 60 * 1000;
+            const nextSub = Math.round(Number(t.subTotal || t.totalAmount || 0) + addAmt);
+            const nextTotal = Math.max(0, nextSub + Number(t.roundOff || 0));
+            const extNote = `+${mins}m Extended${addAmt > 0 ? ` (+Rs. ${addAmt})` : ''}`;
+            const nextTicket: PlaylandTicket = {
+              ...t,
+              status: 'active',
+              sessionEndsAt: nextEndsAt,
+              subTotal: nextSub,
+              totalAmount: nextTotal,
+              notes: t.notes ? `${t.notes} • ${extNote}` : extNote,
+              updatedAt: now,
+            };
+            updated = nextTicket;
+            return nextTicket;
           });
           return { tickets: next };
         });

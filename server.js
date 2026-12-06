@@ -36,7 +36,8 @@ const discoveredLanPeers = new Map();
 const knownRemoteLanIps = new Set(['192.168.1.10']);
 const SYSTEM_LOGS_FILE = path.join(__dirname, 'system-logs.ndjson');
 const MAX_SYSTEM_LOGS_IN_MEMORY = 50000;
-const MAX_SYSTEM_LOGS_FILE_BYTES = 50 * 1024 * 1024; // 50 MB auto-rotation
+const MAX_SYSTEM_LOGS_FILE_BYTES = 15 * 1024 * 1024; // 15 MB auto-rotation (Phase 3 #9)
+const MAX_SYSTEM_LOG_ARCHIVES = 5; // Keep newest 5 rotated archives (~90 MB max total)
 
 let systemLogsMemory = []; // chronological order (O(1) push; queried newest-first)
 let systemLogSeqCounter = 0;
@@ -84,6 +85,16 @@ function flushSystemLogsToDisk() {
       if (st.size > MAX_SYSTEM_LOGS_FILE_BYTES) {
         const archivePath = path.join(__dirname, `system-logs-archive-${Date.now()}.ndjson`);
         fs.renameSync(SYSTEM_LOGS_FILE, archivePath);
+        // Prune older log archives keeping only the newest MAX_SYSTEM_LOG_ARCHIVES (Phase 3 #9)
+        try {
+          const archives = fs.readdirSync(__dirname)
+            .filter((f) => /^system-logs-archive-\d+\.ndjson$/.test(f))
+            .map((f) => ({ name: f, full: path.join(__dirname, f), mtime: fs.statSync(path.join(__dirname, f)).mtimeMs }))
+            .sort((a, b) => b.mtime - a.mtime);
+          for (let i = MAX_SYSTEM_LOG_ARCHIVES; i < archives.length; i++) {
+            try { fs.unlinkSync(archives[i].full); } catch (_) { }
+          }
+        } catch (_) { }
       }
     }
   } catch (_) { }
@@ -4734,34 +4745,162 @@ function syncTicketStatusToLedger(ticket) {
   }
 }
 
-// Crash-safe atomic disk write with fsync so sudden power cuts never lose orders or corrupt JSON
+// Phase 3 #8: Windows Antivirus / Defender Lock-Resilient Atomic JSON Writers
+// Retries EPERM/EBUSY/EACCES on rename with progressive backoff, falls back safely, and never leaks .tmp files!
+const RETRYABLE_WIN_FS_CODES = new Set(['EPERM', 'EBUSY', 'EACCES', 'ENOTEMPTY', 'EAGAIN']);
+
 function writeJsonFileCrashSafe(filePath, contentStr) {
   const dir = path.dirname(filePath);
   if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-  const tmpFile = `${filePath}.tmp`;
-  const fd = fs.openSync(tmpFile, 'w');
+  const tmpFile = `${filePath}.${process.pid}.${Date.now()}.tmp`;
   try {
-    fs.writeSync(fd, contentStr, 0, 'utf8');
-    fs.fsyncSync(fd);
-  } finally {
-    fs.closeSync(fd);
+    const fd = fs.openSync(tmpFile, 'w');
+    try {
+      fs.writeSync(fd, contentStr, 0, 'utf8');
+      fs.fsyncSync(fd);
+    } finally {
+      fs.closeSync(fd);
+    }
+    let renamed = false;
+    for (let attempt = 0; attempt < 4; attempt++) {
+      try {
+        fs.renameSync(tmpFile, filePath);
+        renamed = true;
+        break;
+      } catch (err) {
+        if (!RETRYABLE_WIN_FS_CODES.has(err?.code) || attempt === 3) {
+          if (RETRYABLE_WIN_FS_CODES.has(err?.code)) {
+            if (typeof serverHealthMetrics !== 'undefined') serverHealthMetrics.diskWriteRetries++;
+            // Safe direct overwrite fallback when AV briefly locks target rename
+            fs.copyFileSync(tmpFile, filePath);
+            renamed = true;
+            try { fs.unlinkSync(tmpFile); } catch (_) { }
+            break;
+          }
+          throw err;
+        }
+        if (typeof serverHealthMetrics !== 'undefined') serverHealthMetrics.diskWriteRetries++;
+        const waitUntil = Date.now() + 35 * (attempt + 1);
+        while (Date.now() < waitUntil) { /* brief sync backoff */ }
+      }
+    }
+    if (!renamed) {
+      fs.copyFileSync(tmpFile, filePath);
+      try { fs.unlinkSync(tmpFile); } catch (_) { }
+    }
+  } catch (err) {
+    if (typeof serverHealthMetrics !== 'undefined') serverHealthMetrics.diskWriteFailures++;
+    try { if (fs.existsSync(tmpFile)) fs.unlinkSync(tmpFile); } catch (_) { }
+    throw err;
   }
-  fs.renameSync(tmpFile, filePath);
 }
 
-// Non-blocking crash-safe atomic write (keeps HTTP/WebSocket event loop <15ms even under heavy POS load!)
+// Non-blocking crash-safe atomic write with 5x Windows AV lock retry + fallback (Phase 3 #8)
 async function writeJsonFileCrashSafeAsync(filePath, contentStr) {
   const dir = path.dirname(filePath);
   await fs.promises.mkdir(dir, { recursive: true });
-  const tmpFile = `${filePath}.${process.pid}.${Date.now()}.tmp`;
-  const fh = await fs.promises.open(tmpFile, 'w');
+  const tmpFile = `${filePath}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 5)}.tmp`;
   try {
-    await fh.writeFile(contentStr, 'utf8');
-    await fh.sync();
-  } finally {
-    await fh.close();
+    const fh = await fs.promises.open(tmpFile, 'w');
+    try {
+      await fh.writeFile(contentStr, 'utf8');
+      await fh.sync();
+    } finally {
+      await fh.close();
+    }
+    const backoffs = [40, 80, 140, 220, 320];
+    let renamed = false;
+    for (let attempt = 0; attempt <= backoffs.length; attempt++) {
+      try {
+        await fs.promises.rename(tmpFile, filePath);
+        renamed = true;
+        break;
+      } catch (err) {
+        if (!RETRYABLE_WIN_FS_CODES.has(err?.code)) throw err;
+        if (typeof serverHealthMetrics !== 'undefined') serverHealthMetrics.diskWriteRetries++;
+        if (attempt === backoffs.length) {
+          // Final fallback: direct copyFile overwrite + remove tmpFile (zero data loss, zero orphan .tmp!)
+          await fs.promises.copyFile(tmpFile, filePath);
+          try { await fs.promises.unlink(tmpFile); } catch (_) { }
+          renamed = true;
+          break;
+        }
+        await new Promise((resolve) => setTimeout(resolve, backoffs[attempt]));
+      }
+    }
+    if (!renamed) {
+      await fs.promises.copyFile(tmpFile, filePath);
+      try { await fs.promises.unlink(tmpFile); } catch (_) { }
+    }
+  } catch (err) {
+    if (typeof serverHealthMetrics !== 'undefined') serverHealthMetrics.diskWriteFailures++;
+    try { await fs.promises.unlink(tmpFile); } catch (_) { }
+    throw err;
   }
-  await fs.promises.rename(tmpFile, filePath);
+}
+
+// Phase 3 #8: Sweep stale orphan *.tmp files (older than 5 mins) left by previous power cuts / AV locks
+function cleanupOrphanTmpFiles() {
+  const dirs = [__dirname, BACKUP_DIR, VAULT_DIR, VAULT_BACKUP_DIR];
+  const cutoff = Date.now() - 5 * 60 * 1000;
+  let cleaned = 0;
+  for (const d of dirs) {
+    try {
+      if (!d || !fs.existsSync(d)) continue;
+      for (const name of fs.readdirSync(d)) {
+        if (!name.endsWith('.tmp')) continue;
+        const full = path.join(d, name);
+        try {
+          const st = fs.statSync(full);
+          if (st.isFile() && st.mtimeMs < cutoff) {
+            fs.unlinkSync(full);
+            cleaned++;
+          }
+        } catch (_) { }
+      }
+    } catch (_) { }
+  }
+  if (cleaned > 0 && typeof serverHealthMetrics !== 'undefined') {
+    serverHealthMetrics.orphanTmpCleaned += cleaned;
+    console.log(`[Sultan Hub Storage] Cleaned ${cleaned} stale orphan .tmp file(s).`);
+  }
+  return cleaned;
+}
+
+// Phase 3 #9: Automatic Backup Retention Pruning (keep 30 days daily + 15 newest deploy/recovery folders)
+function pruneOldBackups(dirPath) {
+  let removed = 0;
+  try {
+    if (!dirPath || !fs.existsSync(dirPath)) return 0;
+    const entries = fs.readdirSync(dirPath);
+    const dailyFiles = [];
+    const snapshotDirs = [];
+    const cutoff30Days = Date.now() - 30 * 24 * 60 * 60 * 1000;
+
+    for (const name of entries) {
+      const full = path.join(dirPath, name);
+      let st;
+      try { st = fs.statSync(full); } catch (_) { continue; }
+      if (st.isFile() && /^server-data-\d{4}-\d{2}-\d{2}\.json$/.test(name)) {
+        dailyFiles.push({ name, full, mtime: st.mtimeMs });
+      } else if (st.isDirectory() && /^(pre-deploy-|recover-v\d+-|auto-snapshot-)/.test(name)) {
+        snapshotDirs.push({ name, full, mtime: st.mtimeMs });
+      }
+    }
+
+    dailyFiles.sort((a, b) => b.mtime - a.mtime);
+    for (let i = 30; i < dailyFiles.length; i++) {
+      if (dailyFiles[i].mtime < cutoff30Days) {
+        try { fs.unlinkSync(dailyFiles[i].full); removed++; } catch (_) { }
+      }
+    }
+
+    snapshotDirs.sort((a, b) => b.mtime - a.mtime);
+    for (let i = 15; i < snapshotDirs.length; i++) {
+      try { fs.rmSync(snapshotDirs[i].full, { recursive: true, force: true }); removed++; } catch (_) { }
+    }
+  } catch (_) { }
+  return removed;
 }
 
 // Crash-safe immediate sync flush (used on clean shutdown signals) + non-blocking coalesced runtime flush
@@ -4832,6 +4971,10 @@ async function runAsyncMirrorBackups() {
         await writeJsonFileCrashSafeAsync(dailyPath, payloadStr);
       }
       lastBackupDate = today;
+      // Run daily maintenance pruning & orphan .tmp cleanup (Phase 3 #8 & #9)
+      pruneOldBackups(BACKUP_DIR);
+      pruneOldBackups(VAULT_BACKUP_DIR);
+      cleanupOrphanTmpFiles();
     }
 
     // External Windows AppData Database Vault + cross-folder mirrors (100% async, never stalls POS!)
@@ -4898,9 +5041,17 @@ async function runAsyncMirrorBackups() {
   }
 }
 
-function persistState() {
+function persistState(opts = {}) {
   serverHealthMetrics.lastPersistAt = Date.now();
-  if (!primaryFlushTimer) {
+  // Phase 3 #10: Critical financial events (settle-bill, shift-close, send-kot) flush with 0ms debounce
+  // so sudden power cut right after taking cash never loses the bill!
+  if (opts && opts.critical) {
+    if (primaryFlushTimer) {
+      clearTimeout(primaryFlushTimer);
+      primaryFlushTimer = null;
+    }
+    runCoalescedPrimaryFlush();
+  } else if (!primaryFlushTimer) {
     primaryFlushTimer = setTimeout(() => {
       primaryFlushTimer = null;
       runCoalescedPrimaryFlush();
@@ -4912,13 +5063,32 @@ function persistState() {
   const now = Date.now();
   const elapsed = now - lastMirrorBackupAt;
   if (!mirrorBackupTimer) {
-    const delay = elapsed >= MIRROR_BACKUP_INTERVAL_MS ? 1500 : (MIRROR_BACKUP_INTERVAL_MS - elapsed);
+    const delay = opts && opts.critical && elapsed >= 15000
+      ? 500
+      : (elapsed >= MIRROR_BACKUP_INTERVAL_MS ? 1500 : (MIRROR_BACKUP_INTERVAL_MS - elapsed));
     mirrorBackupTimer = setTimeout(() => {
       mirrorBackupTimer = null;
       runAsyncMirrorBackups();
     }, delay);
   }
 }
+
+// Run startup orphan .tmp sweep & periodic 6-hour housekeeping (Phase 3 #8 & #9)
+setTimeout(() => {
+  try {
+    cleanupOrphanTmpFiles();
+    pruneOldBackups(BACKUP_DIR);
+    pruneOldBackups(VAULT_BACKUP_DIR);
+  } catch (_) { }
+}, 4000);
+const storageHousekeepingTimer = setInterval(() => {
+  try {
+    cleanupOrphanTmpFiles();
+    pruneOldBackups(BACKUP_DIR);
+    pruneOldBackups(VAULT_BACKUP_DIR);
+  } catch (_) { }
+}, 6 * 60 * 60 * 1000);
+if (typeof storageHousekeepingTimer.unref === 'function') storageHousekeepingTimer.unref();
 
 for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
   try {
@@ -5271,6 +5441,31 @@ function sanitizeMenuItem(item) {
   };
 }
 
+// Phase 5 #14 & #15: Sliding-Window IP Rate Limiter (protects auth login & public QR order endpoints from brute-force / spam)
+const ipRateLimitBuckets = new Map();
+function checkIpRateLimit(bucketName, rawIp, maxHits, windowMs) {
+  const ip = String(rawIp || 'unknown').replace(/^::ffff:/, '').trim() || 'unknown';
+  const key = `${bucketName}::${ip}`;
+  const now = Date.now();
+  const cutoff = now - windowMs;
+  const prev = ipRateLimitBuckets.get(key) || [];
+  const recent = prev.filter((ts) => ts > cutoff);
+  if (recent.length >= maxHits) {
+    const oldest = recent[0] || now;
+    const retryAfterSec = Math.max(1, Math.ceil((oldest + windowMs - now) / 1000));
+    ipRateLimitBuckets.set(key, recent);
+    return { allowed: false, retryAfterSec, hits: recent.length, ip };
+  }
+  recent.push(now);
+  ipRateLimitBuckets.set(key, recent);
+  if (ipRateLimitBuckets.size > 2000) {
+    for (const [k, arr] of ipRateLimitBuckets.entries()) {
+      if (!arr.length || arr[arr.length - 1] < cutoff) ipRateLimitBuckets.delete(k);
+    }
+  }
+  return { allowed: true, retryAfterSec: 0, hits: recent.length, ip };
+}
+
 // Helper: Read JSON request body
 function readRequestBody(req) {
   return new Promise((resolve, reject) => {
@@ -5290,7 +5485,7 @@ function readRequestBody(req) {
 // =========================================================================
 // READ-ONLY SERVER HEALTH TELEMETRY (Zero state mutation, ~0.1ms snapshot)
 // =========================================================================
-const SERVER_WEB_VERSION = 102;
+const SERVER_WEB_VERSION = 103;
 const MAX_HEALTH_HISTORY = 180; // 6 minutes @ 2s intervals (~15 KB RAM)
 const serverHealthMetrics = {
   startedAt: Date.now(),
@@ -5312,6 +5507,11 @@ const serverHealthMetrics = {
   history: [],
   cachedBackupInfo: { checkedAt: 0, name: null, mtimeMs: 0 },
   cachedDbSizeMb: { checkedAt: 0, mb: 0 },
+  cachedDiskInfo: { checkedAt: 0, freeGb: null, totalGb: null, usedPercent: null, logSizeMb: 0, vaultAgoSec: null },
+  diskWriteRetries: 0,
+  diskWriteFailures: 0,
+  orphanTmpCleaned: 0,
+  startupLanIp: '',
 };
 
 function recordRollingMetric(arr, nowMs = Date.now()) {
@@ -5406,6 +5606,43 @@ function getStorageHealthCached(nowMs) {
     } catch (_) { }
     serverHealthMetrics.cachedBackupInfo = { checkedAt: nowMs, name: latestName, mtimeMs: latestMtime };
   }
+  if (nowMs - serverHealthMetrics.cachedDiskInfo.checkedAt > 30000) {
+    let freeGb = null;
+    let totalGb = null;
+    let usedPercent = null;
+    let logSizeMb = 0;
+    let vaultAgoSec = null;
+    try {
+      if (typeof fs.statfsSync === 'function') {
+        const sfs = fs.statfsSync(__dirname);
+        const totalBytes = Number(sfs.blocks || 0) * Number(sfs.bsize || 0);
+        const freeBytes = Number(sfs.bavail || sfs.bfree || 0) * Number(sfs.bsize || 0);
+        if (totalBytes > 0) {
+          totalGb = Math.round((totalBytes / (1024 * 1024 * 1024)) * 10) / 10;
+          freeGb = Math.round((freeBytes / (1024 * 1024 * 1024)) * 10) / 10;
+          usedPercent = Math.round(((totalBytes - freeBytes) / totalBytes) * 1000) / 10;
+        }
+      }
+    } catch (_) { }
+    try {
+      if (fs.existsSync(SYSTEM_LOGS_FILE)) {
+        logSizeMb = Math.round((fs.statSync(SYSTEM_LOGS_FILE).size / (1024 * 1024)) * 100) / 100;
+      }
+    } catch (_) { }
+    try {
+      if (fs.existsSync(VAULT_DATA_FILE)) {
+        vaultAgoSec = Math.max(0, Math.round((nowMs - fs.statSync(VAULT_DATA_FILE).mtimeMs) / 1000));
+      }
+    } catch (_) { }
+    serverHealthMetrics.cachedDiskInfo = {
+      checkedAt: nowMs,
+      freeGb,
+      totalGb,
+      usedPercent,
+      logSizeMb,
+      vaultAgoSec,
+    };
+  }
   return {
     dbFileSizeMb: serverHealthMetrics.cachedDbSizeMb.mb,
     lastPersistAgoSec: Math.max(0, Math.round((nowMs - serverHealthMetrics.lastPersistAt) / 1000)),
@@ -5413,6 +5650,14 @@ function getStorageHealthCached(nowMs) {
     lastBackupAgoSec: serverHealthMetrics.cachedBackupInfo.mtimeMs > 0
       ? Math.max(0, Math.round((nowMs - serverHealthMetrics.cachedBackupInfo.mtimeMs) / 1000))
       : null,
+    diskFreeGb: serverHealthMetrics.cachedDiskInfo.freeGb,
+    diskTotalGb: serverHealthMetrics.cachedDiskInfo.totalGb,
+    diskUsedPercent: serverHealthMetrics.cachedDiskInfo.usedPercent,
+    logFileSizeMb: serverHealthMetrics.cachedDiskInfo.logSizeMb,
+    vaultMirrorAgoSec: serverHealthMetrics.cachedDiskInfo.vaultAgoSec,
+    diskWriteRetries: serverHealthMetrics.diskWriteRetries,
+    diskWriteFailures: serverHealthMetrics.diskWriteFailures,
+    orphanTmpCleaned: serverHealthMetrics.orphanTmpCleaned,
   };
 }
 
@@ -5522,6 +5767,31 @@ function buildServerHealthSnapshot() {
   if (totalPendingPrints >= 8) elevate('CRITICAL', `${totalPendingPrints} KOT print jobs queued/stuck`);
   else if (totalPendingPrints >= 3) elevate('WARNING', `${totalPendingPrints} KOT print jobs waiting in queue`);
 
+  // Phase 3 #7 & #9 & Phase 5 #14: Live Disk Space, IP Drift, and Weak PIN Security Posture Alerts
+  const storageInfo = getStorageHealthCached(now);
+  if (storageInfo.diskFreeGb !== null) {
+    if (storageInfo.diskFreeGb < 5) elevate('CRITICAL', `CRITICAL LOW DISK SPACE: Only ${storageInfo.diskFreeGb} GB free on server drive!`);
+    else if (storageInfo.diskFreeGb < 15) elevate('WARNING', `Low disk space warning: ${storageInfo.diskFreeGb} GB free`);
+  }
+  if (storageInfo.diskWriteFailures > 0) {
+    elevate('WARNING', `${storageInfo.diskWriteFailures} disk write error(s) detected (AV lock/disk check recommended)`);
+  }
+  const currentLanIp = getServerLanIp();
+  if (!serverHealthMetrics.startupLanIp && currentLanIp) {
+    serverHealthMetrics.startupLanIp = currentLanIp;
+  }
+  if (serverHealthMetrics.startupLanIp && currentLanIp && currentLanIp !== serverHealthMetrics.startupLanIp) {
+    elevate('CRITICAL', `SERVER IP CHANGED: ${serverHealthMetrics.startupLanIp} -> ${currentLanIp} (Set Static IP / DHCP Reservation!)`);
+  }
+  const masterStaffRec = (Array.isArray(serverState.staff) ? serverState.staff : []).find(
+    (s) => s && (s.id === 'st-master' || String(s.username || '').toLowerCase() === 'master')
+  );
+  const weakPins = new Set(['0000', '1111', '1234', '9999', '000000', '123456']);
+  const masterPinIsWeak = Boolean(masterStaffRec && weakPins.has(String(masterStaffRec.pin || '').trim()));
+  if (masterPinIsWeak) {
+    elevate('WARNING', 'Security: Master Admin PIN is still a default/weak PIN — change it in Staff Settings!');
+  }
+
   const wsClientsCount = wss ? wss.clients.size : 0;
   const historyPoints = serverHealthMetrics.history.length > 0
     ? serverHealthMetrics.history
@@ -5594,7 +5864,14 @@ function buildServerHealthSnapshot() {
       activeStaffSessionsCount: freshSessions.length,
       activeStaffSessions: freshSessions,
     },
-    storage: getStorageHealthCached(now),
+    storage: storageInfo,
+    security: {
+      masterPinIsWeak,
+      ipDriftDetected: Boolean(serverHealthMetrics.startupLanIp && currentLanIp && currentLanIp !== serverHealthMetrics.startupLanIp),
+      startupLanIp: serverHealthMetrics.startupLanIp || currentLanIp,
+      recentSecurityAlertsCount: Array.isArray(serverState.recentSecurityAlerts) ? serverState.recentSecurityAlerts.length : 0,
+      recentSecurityAlerts: Array.isArray(serverState.recentSecurityAlerts) ? serverState.recentSecurityAlerts.slice(0, 10) : [],
+    },
     cloudSync: (() => {
       const rush = getRushHourStatus(now);
       return {
@@ -6358,6 +6635,26 @@ async function handleRequest(req, res) {
 
   // POST /api/auth/login
   if (url.pathname === '/api/auth/login' && req.method === 'POST') {
+    const loginLimit = checkIpRateLimit('auth_login', clientIp, 15, 5 * 60 * 1000);
+    if (!loginLimit.allowed) {
+      appendSystemLogs({
+        actorId: loginLimit.ip,
+        actorName: `IP ${loginLimit.ip}`,
+        actorRole: 'Guest',
+        category: 'SECURITY',
+        action: 'AUTH_RATE_LIMITED',
+        severity: 'WARN',
+        summary: `Rate-limited /api/auth/login from IP ${loginLimit.ip} (${loginLimit.hits} attempts in 5m)`,
+      });
+      res.writeHead(429, { 'Content-Type': 'application/json', 'Retry-After': String(loginLimit.retryAfterSec) });
+      res.end(JSON.stringify({
+        success: false,
+        rateLimited: true,
+        retryAfterSec: loginLimit.retryAfterSec,
+        error: `Too many login attempts. Please wait ${loginLimit.retryAfterSec}s before trying again.`,
+      }));
+      return;
+    }
     try {
       const payload = await readRequestBody(req);
       const { phone, password, deviceInfo } = payload;
@@ -6437,6 +6734,26 @@ async function handleRequest(req, res) {
   // ==============================================================
   // POST /api/auth/staff-session/login
   if (url.pathname === '/api/auth/staff-session/login' && req.method === 'POST') {
+    const staffLoginLimit = checkIpRateLimit('staff_session_login', clientIp, 30, 5 * 60 * 1000);
+    if (!staffLoginLimit.allowed) {
+      appendSystemLogs({
+        actorId: staffLoginLimit.ip,
+        actorName: `IP ${staffLoginLimit.ip}`,
+        actorRole: 'Staff',
+        category: 'SECURITY',
+        action: 'STAFF_LOGIN_RATE_LIMITED',
+        severity: 'WARN',
+        summary: `Rate-limited /api/auth/staff-session/login from IP ${staffLoginLimit.ip}`,
+      });
+      res.writeHead(429, { 'Content-Type': 'application/json', 'Retry-After': String(staffLoginLimit.retryAfterSec) });
+      res.end(JSON.stringify({
+        success: false,
+        rateLimited: true,
+        retryAfterSec: staffLoginLimit.retryAfterSec,
+        error: `Too many sign-in attempts. Please wait ${staffLoginLimit.retryAfterSec}s.`,
+      }));
+      return;
+    }
     try {
       const payload = await readRequestBody(req);
       const {
@@ -6572,7 +6889,7 @@ async function handleRequest(req, res) {
       serverState.activeStaffSessions = [...otherUsersSessions, ...remainingOtherDevices, newSession];
       serverState.lastUpdated = now;
       lastStateFingerprint = computeStateFingerprint(serverState);
-      persistState();
+      persistState({ critical: true });
 
       if (kickedSessions.length > 0) {
         console.log(
@@ -6706,7 +7023,7 @@ async function handleRequest(req, res) {
       );
       serverState.lastUpdated = now;
       lastStateFingerprint = computeStateFingerprint(serverState);
-      persistState();
+      persistState({ critical: true });
 
       broadcastToClients({
         type: 'FORCE_LOGOUT_DEVICE',
@@ -6787,7 +7104,7 @@ async function handleRequest(req, res) {
       };
       serverState.lastUpdated = now;
       lastStateFingerprint = computeStateFingerprint(serverState);
-      persistState();
+      persistState({ critical: true });
 
       broadcastToClients({
         type: 'FORCE_LOGOUT_DEVICE',
@@ -8183,6 +8500,26 @@ async function handleRequest(req, res) {
 
   // 5. Order Placement: POST /api/public/orders or /api/orders
   if ((url.pathname === '/api/public/orders' || url.pathname === '/api/orders') && req.method === 'POST') {
+    const pubOrderLimit = checkIpRateLimit('public_orders', clientIp, 10, 10 * 60 * 1000);
+    if (!pubOrderLimit.allowed) {
+      appendSystemLogs({
+        actorId: pubOrderLimit.ip,
+        actorName: `IP ${pubOrderLimit.ip}`,
+        actorRole: 'Guest',
+        category: 'SECURITY',
+        action: 'PUBLIC_ORDER_RATE_LIMITED',
+        severity: 'WARN',
+        summary: `Blocked spam public QR order flood from IP ${pubOrderLimit.ip} (>10 orders in 10m)`,
+      });
+      res.writeHead(429, { 'Content-Type': 'application/json', 'Retry-After': String(pubOrderLimit.retryAfterSec) });
+      res.end(JSON.stringify({
+        success: false,
+        rateLimited: true,
+        retryAfterSec: pubOrderLimit.retryAfterSec,
+        error: `Order limit reached for this device. Please wait ${pubOrderLimit.retryAfterSec}s or ask staff for assistance.`,
+      }));
+      return;
+    }
     try {
       const payload = await readRequestBody(req);
 
@@ -8225,16 +8562,27 @@ async function handleRequest(req, res) {
         return;
       }
 
-      // Authoritative server-side price calculation
+      // Authoritative server-side price & Sold-Out calculation (Phase 4 #12 + Phase 5 #15)
       const dbItems = serverState.menuItems || [];
+      const pubSoldOutSet = new Set(
+        (Array.isArray(serverState.unavailableItemIds) ? serverState.unavailableItemIds : [])
+          .map((x) => String(x || '').trim().toLowerCase())
+          .filter(Boolean)
+      );
       let calculatedSubtotal = 0;
       const verifiedItems = [];
+      const pubBlockedSoldOut = [];
 
       for (const cartItem of payload.items) {
         const menuItemId = cartItem.menuItem ? cartItem.menuItem.id : cartItem.id;
         const qty = Math.max(1, parseInt(cartItem.quantity || cartItem.qty || 1, 10));
 
         const dbItem = dbItems.find(m => m.id === menuItemId);
+        const lowId = String(menuItemId || '').trim().toLowerCase();
+        if (pubSoldOutSet.has(lowId) || dbItem?.available === false || dbItem?.isAvailable === false) {
+          pubBlockedSoldOut.push(dbItem?.name || cartItem.menuItem?.name || cartItem.name || menuItemId);
+          continue;
+        }
         let unitPrice = dbItem ? Number(dbItem.price) : (Number(cartItem.price) || 0);
 
         if (cartItem.selectedVariant && dbItem && Array.isArray(dbItem.variants)) {
@@ -8269,6 +8617,17 @@ async function handleRequest(req, res) {
             station: itemStation,
           }
         });
+      }
+
+      if (pubBlockedSoldOut.length > 0) {
+        res.writeHead(409, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+          success: false,
+          soldOutBlocked: true,
+          soldOutItems: Array.from(new Set(pubBlockedSoldOut)),
+          error: `Sorry, the following item(s) are currently Sold Out: ${Array.from(new Set(pubBlockedSoldOut)).join(', ')}`,
+        }));
+        return;
       }
 
       // Recipe BOM auto-deduction from inventory if configured
@@ -8315,12 +8674,18 @@ async function handleRequest(req, res) {
       }
       const orderFloor = tableInfo.floor || foundTable?.floor || foundTable?.zone || 'Ground Floor';
 
+      // Phase 5 #15: Require 1-click Cashier / Manager Approval for Takeaway & Delivery QR orders too
+      // (closes fake Rs. 30,000 takeaway spam KOT loophole — defaults to true unless Master explicitly turns off)
+      const requireApprovalForOrder =
+        orderType === 'dine_in' ||
+        serverState.systemSettings?.requireApprovalForTakeawayDeliveryQr !== false;
+
       const newOrder = {
         id: orderId,
         orderNumber,
         source: 'mobile_app',
         orderType: orderType, // 'dine_in' | 'takeaway' | 'delivery'
-        floor: orderFloor,
+        floor: orderType === 'dine_in' ? orderFloor : (orderType === 'takeaway' ? 'Takeaway Counter' : 'Delivery Desk'),
         seatingType: tableInfo.seatingType || foundTable?.seatingType || undefined,
         tableId: targetTableId,
         tableName: targetTableName,
@@ -8340,7 +8705,7 @@ async function handleRequest(req, res) {
         total: grandTotal,
         paymentMethod: payload.paymentMethod || (orderType === 'dine_in' || orderType === 'takeaway' ? 'pay_at_counter' : 'cash_on_delivery'),
         isPaid: payload.paymentMethod === 'card' || payload.paymentMethod === 'easypaisa' || payload.paymentMethod === 'jazzcash',
-        status: orderType === 'dine_in' ? 'PENDING' : 'CONFIRMED',
+        status: requireApprovalForOrder ? 'PENDING' : 'CONFIRMED',
         createdAt: Date.now(),
         estimatedDeliveryMinutes: orderType === 'dine_in' ? 20 : (orderType === 'takeaway' ? 15 : 35)
       };
@@ -8349,13 +8714,14 @@ async function handleRequest(req, res) {
       if (!serverState.onlineOrders) serverState.onlineOrders = [];
       serverState.onlineOrders.unshift(newOrder);
 
-      // Dine-in orders require Floor Manager confirmation with continuous repeating notification
-      if (orderType === 'dine_in') {
+      // Require Floor Manager / Cashier / Admin confirmation BEFORE minting or printing any Kitchen KOT!
+      if (requireApprovalForOrder) {
         const floorAlert = {
           id: `alert-${Date.now()}`,
           orderId: newOrder.id,
           orderNumber: newOrder.orderNumber,
-          floor: orderFloor,
+          orderType,
+          floor: newOrder.floor,
           tableId: targetTableId,
           tableName: targetTableName,
           customerName,
@@ -8456,7 +8822,7 @@ async function handleRequest(req, res) {
       let activeTicket = typeof kotTicket !== 'undefined' ? kotTicket : null;
 
       broadcastToClients({
-        type: orderType === 'dine_in' ? 'PENDING_FLOOR_ORDER_ALERT' : 'NEW_ORDER_ALERT',
+        type: requireApprovalForOrder ? 'PENDING_FLOOR_ORDER_ALERT' : 'NEW_ORDER_ALERT',
         alert: serverState.pendingFloorOrderAlert,
         order: newOrder,
         ticket: activeTicket,
@@ -8470,7 +8836,7 @@ async function handleRequest(req, res) {
         data: newOrder,
         order: newOrder,
         ticket: activeTicket,
-        pendingConfirmation: orderType === 'dine_in',
+        pendingConfirmation: requireApprovalForOrder,
         message: orderType === 'dine_in'
           ? 'Order submitted and sent to Floor Manager for confirmation.'
           : 'Order created and dispatched to Sultan Kitchen successfully!'
@@ -8637,6 +9003,7 @@ async function handleRequest(req, res) {
           if (printerHelper && typeof printerHelper.normalizeTicketStations === 'function') {
             printerHelper.normalizeTicketStations(ticket, serverState.menuItems || [], isAutoRouteBeveragesEnabled());
           }
+          assignStationKotSequences(ticket);
           if (!serverState.tickets) serverState.tickets = [];
           serverState.tickets.unshift(ticket);
           if (ticket) queueAutoPrintTicket(ticket, 'auto');
@@ -8644,8 +9011,8 @@ async function handleRequest(req, res) {
           if (assignedWaiter) ticket.server = assignedWaiter;
         }
 
-        // Occupy table
-        if (order.tableId && order.tableId !== 'DINE-IN-APP') {
+        // Occupy table ONLY for dine-in orders (never occupy a dine-in table for approved Takeaway/Delivery QR orders!)
+        if (order.orderType === 'dine_in' && order.tableId && order.tableId !== 'DINE-IN-APP') {
           const foundTable = (serverState.tables || []).find(t => t.id === order.tableId || t.name.toLowerCase() === (order.tableName || '').toLowerCase());
           if (foundTable) {
             foundTable.status = 'occupied';
@@ -9233,6 +9600,13 @@ async function handleRequest(req, res) {
         amount: amt,
         openedAt: Number(t.billedAt || t.occupiedSince || tks[0]?.timePlaced || Date.now()),
         statusLabel: wpc ? 'WAITER HANDOVER' : t.status === 'billed' ? 'PENDING BILL' : 'RUNNING TABLE',
+        ...(wpc ? {
+          waiterCollected: true,
+          waiterCollectedBy: wpc.collectedByWaiter || t.server || 'Order Taker',
+          waiterCollectedAmount: Math.round(Number(wpc.totalAmount || amt)),
+          waiterPaymentMethod: wpc.paymentMethod || 'cash',
+          waiterPayId: wpc.id || '',
+        } : {}),
       });
     }
     for (const p of takeawaysList) {
@@ -9274,7 +9648,38 @@ async function handleRequest(req, res) {
       });
     }
     const totalAmount = items.reduce((s, it) => s + Math.round(Number(it.amount || 0)), 0);
-    return { items, count: items.length, totalAmount };
+    // Group pending waiter cash/payment handovers (Phase 1 #4)
+    const waiterMap = new Map();
+    for (const it of items) {
+      if (!it.waiterCollected) continue;
+      const wName = String(it.waiterCollectedBy || it.server || 'Order Taker').trim();
+      const k = wName.toLowerCase();
+      const prev = waiterMap.get(k) || { waiterName: wName, totalAmount: 0, count: 0, tables: [], paymentMethods: [] };
+      prev.totalAmount += Math.round(Number(it.waiterCollectedAmount || it.amount || 0));
+      prev.count += 1;
+      if (it.label && !prev.tables.includes(it.label)) prev.tables.push(it.label);
+      const pm = String(it.waiterPaymentMethod || 'cash').toUpperCase();
+      if (!prev.paymentMethods.includes(pm)) prev.paymentMethods.push(pm);
+      waiterMap.set(k, prev);
+    }
+    const waiterHandovers = Array.from(waiterMap.values()).sort((a, b) => b.totalAmount - a.totalAmount);
+    const waiterHandoverTotal = waiterHandovers.reduce((s, w) => s + w.totalAmount, 0);
+
+    // Count unpaid Playland Pending Bills (Phase 6 #16)
+    const playlandList = Array.isArray(st?.playlandTickets) ? st.playlandTickets : [];
+    const unpaidPlayland = playlandList.filter((pt) => pt && pt.status !== 'cancelled' && pt.status !== 'refunded' && pt.billStatus === 'pending');
+    const playlandPendingCount = unpaidPlayland.length;
+    const playlandPendingTotal = unpaidPlayland.reduce((s, pt) => s + Math.round(Number(pt.totalAmount || 0)), 0);
+
+    return {
+      items,
+      count: items.length,
+      totalAmount,
+      waiterHandovers,
+      waiterHandoverTotal,
+      playlandPendingCount,
+      playlandPendingTotal,
+    };
   };
 
   if (url.pathname === '/api/admin/start-new-day' && req.method === 'POST') {
@@ -9419,7 +9824,7 @@ async function handleRequest(req, res) {
 
       serverState.lastUpdated = now;
       lastStateFingerprint = computeStateFingerprint(serverState);
-      persistState();
+      persistState({ critical: true });
       appendSystemLogs(
         {
           actorId: 'admin',
@@ -9587,6 +9992,61 @@ async function handleRequest(req, res) {
           timestamp: now,
         }));
         return;
+      }
+
+      // 1a. Phase 4 #12: Real-Time Out-of-Stock ("Sold Out") Race Guard on /api/pos/send-kot
+      // Blocks new/add-on KOTs containing dishes that Kitchen just marked Sold Out (never blocks CANCEL/MINUS KOTs!)
+      if (rawTicket && !isCancelOrMinusTicket(rawTicket) && Array.isArray(rawTicket.items) && rawTicket.items.length > 0) {
+        const soldOutIdSet = new Set(
+          (Array.isArray(serverState.unavailableItemIds) ? serverState.unavailableItemIds : [])
+            .map((x) => String(x || '').trim().toLowerCase())
+            .filter(Boolean)
+        );
+        const menuCatalog = Array.isArray(serverState.menuItems) ? serverState.menuItems : [];
+        const offMenuIds = new Set();
+        const offMenuNames = new Set();
+        const enforceZeroStock = Boolean(serverState.systemSettings?.blockOutOfStockPosOrders);
+        for (const m of menuCatalog) {
+          if (!m) continue;
+          const isOff =
+            m.available === false ||
+            m.isAvailable === false ||
+            (enforceZeroStock && m.trackStock && typeof m.stockQty === 'number' && m.stockQty <= 0);
+          if (isOff) {
+            if (m.id) offMenuIds.add(String(m.id).trim().toLowerCase());
+            if (m.name) offMenuNames.add(String(m.name).trim().toLowerCase());
+          }
+        }
+        const blockedSoldOut = [];
+        for (const it of rawTicket.items) {
+          if (!it) continue;
+          const rawId = String(it.id || '').trim().toLowerCase();
+          const basePriceStripped = rawId.replace(/::p\d+(\.\d+)?$/i, '').split('::')[0];
+          const baseNoVariant = basePriceStripped.replace(/-[^-]+$/, '');
+          const rawName = String(it.name || '').trim().toLowerCase();
+          const baseName = rawName.replace(/\s*\([^)]*\)\s*$/, '').trim();
+          const hit =
+            (rawId && (soldOutIdSet.has(rawId) || offMenuIds.has(rawId))) ||
+            (basePriceStripped && (soldOutIdSet.has(basePriceStripped) || offMenuIds.has(basePriceStripped))) ||
+            (baseNoVariant && (soldOutIdSet.has(baseNoVariant) || offMenuIds.has(baseNoVariant))) ||
+            (rawName && offMenuNames.has(rawName)) ||
+            (baseName && offMenuNames.has(baseName));
+          if (hit) {
+            blockedSoldOut.push(it.name || it.id);
+          }
+        }
+        if (blockedSoldOut.length > 0) {
+          const uniqueBlocked = Array.from(new Set(blockedSoldOut));
+          console.warn(`[Sultan Hub][SoldOutGuard] BLOCKED KOT ${rawTicket.id || 'NEW'} due to Sold Out item(s): ${uniqueBlocked.join(', ')}`);
+          res.writeHead(409, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+          res.end(JSON.stringify({
+            success: false,
+            soldOutBlocked: true,
+            soldOutItems: uniqueBlocked,
+            error: `Sold Out! Kitchen ne yeh item(s) Out of Stock mark kar diye hain: ${uniqueBlocked.join(', ')}`,
+          }));
+          return;
+        }
       }
 
       // 1b. Permanent Ghost-KOT, Stale-Outbox & Table-Move Redirect Protection
@@ -10146,7 +10606,7 @@ async function handleRequest(req, res) {
 
       serverState.lastUpdated = now;
       lastStateFingerprint = computeStateFingerprint(serverState);
-      persistState();
+      persistState({ critical: true });
       // Peak-hour fast lean broadcast: KOT dispatch never changes historical invoices (~1.5MB saved per KOT!)
       scheduleCoalescedStateBroadcast({
         includeInvoices: false,
@@ -10214,6 +10674,10 @@ async function handleRequest(req, res) {
           lastInvoiceId: body.invoiceId || body.dailyInvoiceNumber || t.lastInvoiceId,
           occupiedSince: Math.max(Number(t.occupiedSince || 0), (Number(t.lastSettledAt || 0) + 1000)) || now,
           billedAt: now,
+          tempBillPrintedTotal: Math.max(Number(t.tempBillPrintedTotal || 0), Number(nextBillTotal || 0)),
+          tempBillPrintedAt: now,
+          tempBillPrintedBy: String(body.cashier || t.tempBillPrintedBy || t.server || 'Cashier'),
+          tempBillPrintCount: Number(t.tempBillPrintCount || 0) + 1,
           orders: nextOrders,
           billTotal: nextBillTotal,
           extraCharge: resolvedExtra > 0 ? resolvedExtra : undefined,
@@ -10241,7 +10705,7 @@ async function handleRequest(req, res) {
       }
       serverState.lastUpdated = now;
       lastStateFingerprint = computeStateFingerprint(serverState);
-      persistState();
+      persistState({ critical: true });
       scheduleCoalescedStateBroadcast({
         includeInvoices: false,
         includeTickets: true,
@@ -10360,7 +10824,7 @@ async function handleRequest(req, res) {
 
       serverState.lastUpdated = now;
       lastStateFingerprint = computeStateFingerprint(serverState);
-      persistState();
+      persistState({ critical: true });
       scheduleCoalescedStateBroadcast({
         includeInvoices: false,
         includeTickets: true,
@@ -10389,7 +10853,121 @@ async function handleRequest(req, res) {
       const body = await readRequestBody(req);
       const invoice = body && body.invoice && typeof body.invoice === 'object' ? body.invoice : null;
       const tableId = body && body.tableId ? String(body.tableId) : (invoice?.tableId ? String(invoice.tableId) : '');
+      const pendingTakeawayIdEarly = body && body.pendingTakeawayId ? String(body.pendingTakeawayId).trim() : '';
+      const isSplitBill = Boolean(body?.isSplitBill || invoice?.isSplitBill);
+      const splitRemainingOrders = Array.isArray(body?.remainingOrders) ? body.remainingOrders : null;
       const now = Date.now();
+
+      // =========================================================================
+      // PHASE 1 #1: ATOMIC DOUBLE-SETTLE TABLE / SITTING / HANDOVER LOCK
+      // Prevents 2 cashiers settling the same table, pending takeaway, or waiter
+      // handover simultaneously and creating duplicate paid invoices!
+      // =========================================================================
+      if (invoice && invoice.id && !isSplitBill) {
+        if (!Array.isArray(serverState.invoices)) serverState.invoices = [];
+        if (!Array.isArray(serverState.rejectedDuplicateInvoiceIds)) serverState.rejectedDuplicateInvoiceIds = [];
+        const liveTableBeforeSettle = tableId && Array.isArray(serverState.tables)
+          ? serverState.tables.find((t) => t && t.id === tableId)
+          : null;
+        const incomingOccupiedSince = Number(body?.tableOccupiedSince || invoice?.tableOccupiedSince || liveTableBeforeSettle?.occupiedSince || 0);
+        const incomingWaiterPayId = String(body?.waiterPayId || invoice?.waiterPayId || '').trim();
+        const incomingKots = new Set((Array.isArray(invoice.kotNumbers) ? invoice.kotNumbers : []).map((k) => String(k).trim()).filter(Boolean));
+        const liveTwBefore = pendingTakeawayIdEarly && Array.isArray(serverState.pendingTakeaways)
+          ? serverState.pendingTakeaways.find((p) => p && p.id === pendingTakeawayIdEarly)
+          : null;
+
+        let duplicateCanonical = null;
+        let duplicateReason = '';
+
+        // Check A: Duplicate waiterPayId handover
+        if (incomingWaiterPayId) {
+          const dupW = serverState.invoices.find((ex) =>
+            ex && ex.id && ex.id !== invoice.id && ex.status !== 'voided' && ex.status !== 'refunded' &&
+            String(ex.waiterPayId || '').trim() === incomingWaiterPayId
+          );
+          if (dupW) {
+            duplicateCanonical = dupW;
+            duplicateReason = `Waiter handover ${incomingWaiterPayId} already settled as ${dupW.dailyInvoiceNumber || dupW.id}`;
+          }
+        }
+
+        // Check B: Pending takeaway already settled by another cashier
+        if (!duplicateCanonical && liveTwBefore && liveTwBefore.status === 'settled' && liveTwBefore.settledInvoiceId && liveTwBefore.settledInvoiceId !== invoice.id) {
+          const dupTw = serverState.invoices.find((ex) => ex && ex.id === liveTwBefore.settledInvoiceId && ex.status !== 'voided');
+          if (dupTw) {
+            duplicateCanonical = dupTw;
+            duplicateReason = `Takeaway ${pendingTakeawayIdEarly} already settled as ${dupTw.dailyInvoiceNumber || dupTw.id}`;
+          }
+        }
+
+        // Check C: Same table sitting settled within 120s (table already cleared OR same occupiedSince OR overlapping KOTs)
+        if (!duplicateCanonical && tableId) {
+          const tableAlreadyCleared = liveTableBeforeSettle &&
+            liveTableBeforeSettle.status === 'available' &&
+            (!Array.isArray(liveTableBeforeSettle.orders) || liveTableBeforeSettle.orders.length === 0);
+          const dupT = serverState.invoices.find((ex) => {
+            if (!ex || !ex.id || ex.id === invoice.id) return false;
+            if (ex.status === 'voided' || ex.status === 'refunded' || ex.isSplitBill) return false;
+            if (String(ex.tableId || '') !== tableId) return false;
+            const exTs = Number(ex.timeSettled || ex.timePlaced || 0);
+            if (!exTs || Math.abs(now - exTs) > 120000) return false;
+            if (!tableAlreadyCleared && incomingOccupiedSince > exTs + 500) return false;
+            const exOcc = Number(ex.tableOccupiedSince || 0);
+            const sameSittingTs = incomingOccupiedSince > 0 && ((exOcc > 0 && exOcc === incomingOccupiedSince) || exTs >= incomingOccupiedSince);
+            const exKots = Array.isArray(ex.kotNumbers) ? ex.kotNumbers.map((k) => String(k).trim()).filter(Boolean) : [];
+            const sharesKot = incomingKots.size > 0 && exKots.some((k) => incomingKots.has(k));
+            return tableAlreadyCleared || sameSittingTs || sharesKot;
+          });
+          if (dupT) {
+            duplicateCanonical = dupT;
+            duplicateReason = `Table ${invoice.tableName || tableId} already settled by ${dupT.cashier || dupT.server || 'Cashier'} as ${dupT.dailyInvoiceNumber || dupT.id}`;
+          }
+        }
+
+        if (duplicateCanonical) {
+          if (!serverState.rejectedDuplicateInvoiceIds.includes(String(invoice.id))) {
+            serverState.rejectedDuplicateInvoiceIds = [...serverState.rejectedDuplicateInvoiceIds.slice(-399), String(invoice.id)];
+          }
+          appendSystemLogs({
+            actorId: invoice.cashier || 'cashier',
+            actorName: invoice.cashier || 'Cashier',
+            actorRole: 'Cashier',
+            category: 'SECURITY',
+            action: 'DOUBLE_SETTLE_BLOCKED',
+            severity: 'WARN',
+            targetId: tableId || pendingTakeawayIdEarly || invoice.id,
+            targetName: invoice.tableName || tableId || 'Bill',
+            summary: `Blocked duplicate bill ${invoice.id} (Rs. ${Math.round(Number(invoice.total || 0))}) — ${duplicateReason}`,
+          });
+          persistState();
+          console.warn(`[Sultan Hub][DoubleSettleLock] BLOCKED duplicate ${invoice.id} -> canonical ${duplicateCanonical.id} (${duplicateReason})`);
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({
+            success: true,
+            duplicateBlocked: true,
+            rejectedInvoiceId: String(invoice.id),
+            invoiceId: duplicateCanonical.id,
+            canonicalInvoice: duplicateCanonical,
+            message: `Duplicate bill blocked: ${duplicateReason}`,
+            timestamp: now,
+            state: buildLeanBroadcastState(serverState, {
+              includeInvoices: true,
+              includeTickets: true,
+              includeKitchenConsumption: false,
+            }),
+          }));
+          return;
+        }
+      }
+
+      const preSettleTable = tableId && Array.isArray(serverState.tables)
+        ? serverState.tables.find((t) => t && t.id === tableId)
+        : null;
+      const preSettleTempBillTotal = Math.max(
+        Number(preSettleTable?.tempBillPrintedTotal || 0),
+        Number(invoice?.tempBillPrintedTotal || 0),
+        Number(body?.tempBillPrintedTotal || 0)
+      );
 
       if (invoice && invoice.id) {
         if (!Array.isArray(serverState.invoices)) serverState.invoices = [];
@@ -10417,13 +10995,79 @@ async function handleRequest(req, res) {
             isSameInvoiceUpdate = true;
           }
         }
+        // Server-Side Fraud / Leakage Audit Flags (Phase 1 #2 — catches even legacy/bypassed clients!)
+        const sysCfg = serverState.systemSettings || {};
+        const maxDiscAmt = Math.max(0, Number(sysCfg.maxDiscountWithoutAuthAmount ?? 200));
+        const maxDiscPct = Math.max(0, Number(sysCfg.maxDiscountWithoutAuthPercent ?? 5));
+        const invSub = Math.max(0, Number(invoice.subTotal || 0));
+        const invTotal = Math.max(0, Number(invoice.total || 0));
+        const invDisc = Math.max(0, Number(invoice.discount || 0));
+        const invRoundOff = Number(invoice.roundOff || 0);
+        const serverFraudFlags = new Set(Array.isArray(invoice.fraudFlags) ? invoice.fraudFlags : []);
+        if (!isSplitBill && preSettleTempBillTotal > 0 && invTotal < preSettleTempBillTotal - 1) {
+          serverFraudFlags.add('TEMP_BILL_REDUCED');
+        }
+        if (invDisc > 0 && (invDisc > maxDiscAmt || (invSub > 0 && (invDisc / invSub) * 100 > maxDiscPct))) {
+          serverFraudFlags.add('HEAVY_DISCOUNT');
+        }
+        if (invRoundOff < -Math.max(100, maxDiscAmt)) {
+          serverFraudFlags.add('HEAVY_NEGATIVE_ROUNDOFF');
+        }
+        const isRefInv = Boolean(
+          invoice.referenceHeadId ||
+          invoice.referenceHeadName ||
+          (Array.isArray(invoice.payments) && invoice.payments.some((p) => p && p.type === 'reference'))
+        );
+        if (isRefInv) {
+          serverFraudFlags.add('REFERENCE_BILL');
+        }
+        const finalFraudFlags = Array.from(serverFraudFlags);
+
         const timeCheckedInvoice = {
           ...invoice,
           id: resolvedInvId,
           shiftId: invoice.shiftId || openShiftForInv?.id || undefined,
           timePlaced: safePlaced,
           timeSettled: safeSettled,
+          ...(body?.tableOccupiedSince || preSettleTable?.occupiedSince
+            ? { tableOccupiedSince: Number(body?.tableOccupiedSince || preSettleTable?.occupiedSince) }
+            : {}),
+          ...(preSettleTempBillTotal > 0 ? { tempBillPrintedTotal: preSettleTempBillTotal } : {}),
+          ...(finalFraudFlags.length > 0 ? { fraudFlags: finalFraudFlags } : {}),
         };
+        if (finalFraudFlags.length > 0) {
+          const isHighRisk = finalFraudFlags.includes('TEMP_BILL_REDUCED') || finalFraudFlags.includes('HEAVY_DISCOUNT') || finalFraudFlags.includes('HEAVY_NEGATIVE_ROUNDOFF');
+          const alertMsg = `Invoice ${timeCheckedInvoice.dailyInvoiceNumber || resolvedInvId} (${invoice.tableName || invoice.orderType || 'POS'} • Rs. ${Math.round(invTotal)}) flagged: [${finalFraudFlags.join(', ')}]${preSettleTempBillTotal > 0 ? ` | TempBill Rs. ${Math.round(preSettleTempBillTotal)}` : ''}${invoice.fraudAuthBy ? ` | Auth: ${invoice.fraudAuthBy}` : ' | NO_AUTH'}`;
+          appendSystemLogs({
+            actorId: invoice.cashier || 'cashier',
+            actorName: invoice.cashier || 'Cashier',
+            actorRole: 'Cashier',
+            category: 'SECURITY',
+            action: isHighRisk ? 'BILL_FRAUD_FLAG' : 'REFERENCE_BILL_LOG',
+            severity: isHighRisk && !invoice.fraudAuthBy ? 'CRITICAL' : 'WARN',
+            targetId: resolvedInvId,
+            targetName: invoice.tableName || resolvedInvId,
+            summary: alertMsg,
+          });
+          if (!Array.isArray(serverState.recentSecurityAlerts)) serverState.recentSecurityAlerts = [];
+          serverState.recentSecurityAlerts = [
+            {
+              id: `sec_${now}_${Math.random().toString(36).slice(2, 6)}`,
+              type: isHighRisk ? 'BILL_FRAUD_FLAG' : 'REFERENCE_BILL_LOG',
+              severity: isHighRisk && !invoice.fraudAuthBy ? 'critical' : 'warn',
+              invoiceId: resolvedInvId,
+              tableName: invoice.tableName || '',
+              cashier: invoice.cashier || 'Cashier',
+              flags: finalFraudFlags,
+              total: invTotal,
+              tempBillPrintedTotal: preSettleTempBillTotal || undefined,
+              authBy: invoice.fraudAuthBy || undefined,
+              message: alertMsg,
+              timestamp: now,
+            },
+            ...serverState.recentSecurityAlerts,
+          ].slice(0, 60);
+        }
         const cleanInvoice = sanitizeInvoicesCashierRoleLabels([timeCheckedInvoice])[0] || timeCheckedInvoice;
         if (isSameInvoiceUpdate && existingIdx >= 0) {
           serverState.invoices[existingIdx] = { ...serverState.invoices[existingIdx], ...cleanInvoice };
@@ -10487,7 +11131,27 @@ async function handleRequest(req, res) {
         recentPendingAllocations.delete(pendingTakeawayId);
       }
 
-      if (tableId) {
+      if (tableId && isSplitBill && splitRemainingOrders && splitRemainingOrders.length > 0) {
+        // PARTIAL SPLIT BILL (Phase 4 #13): keep table occupied with ONLY the remaining unpaid items!
+        if (Array.isArray(serverState.tables)) {
+          const nextRemainTotal = Math.round(
+            splitRemainingOrders.reduce((s, it) => s + Number(it?.price || 0) * Number(it?.qty || 1), 0)
+          );
+          serverState.tables = serverState.tables.map((t) => {
+            if (!t || t.id !== tableId) return t;
+            return {
+              ...t,
+              status: 'occupied',
+              isPaid: false,
+              orders: splitRemainingOrders.map((i) => ({ ...i })),
+              billTotal: nextRemainTotal,
+              splitBillCount: Number(t.splitBillCount || 0) + 1,
+              tempBillPrintedTotal: undefined,
+              ordersUpdatedAt: now,
+            };
+          });
+        }
+      } else if (tableId) {
         if (serverState.invoiceSequenceState?.pendingByTableId?.[tableId]) {
           delete serverState.invoiceSequenceState.pendingByTableId[tableId];
         }
@@ -10526,6 +11190,11 @@ async function handleRequest(req, res) {
                 lastInvoiceId: undefined,
                 occupiedSince: undefined,
                 billedAt: undefined,
+                tempBillPrintedTotal: undefined,
+                tempBillPrintedAt: undefined,
+                tempBillPrintedBy: undefined,
+                tempBillPrintCount: undefined,
+                splitBillCount: undefined,
                 ordersUpdatedAt: undefined,
                 lastSettledAt: safeSettledTs,
                 mergedInto: undefined,
@@ -10544,7 +11213,7 @@ async function handleRequest(req, res) {
 
       serverState.lastUpdated = now;
       lastStateFingerprint = computeStateFingerprint(serverState);
-      persistState();
+      persistState({ critical: true });
       scheduleCoalescedStateBroadcast({
         includeInvoices: Boolean(invoice && invoice.id),
         includeTickets: true,
@@ -10857,6 +11526,10 @@ async function handleRequest(req, res) {
       count: summary.count,
       totalAmount: summary.totalAmount,
       items: summary.items,
+      waiterHandovers: summary.waiterHandovers || [],
+      waiterHandoverTotal: summary.waiterHandoverTotal || 0,
+      playlandPendingCount: summary.playlandPendingCount || 0,
+      playlandPendingTotal: summary.playlandPendingTotal || 0,
       hasOpenShift: Boolean(openShift),
       activeShiftId: openShift ? openShift.id : null,
       serverTime: Date.now(),
@@ -13060,6 +13733,9 @@ function applyStateUpdate(partialState, senderId, originWs = null, options = {})
                   status: 'billed',
                   isPaid: false,
                   billedAt: nextBilledAt,
+                  tempBillPrintedTotal: Math.max(Number(curr.tempBillPrintedTotal || 0), Number(inc.tempBillPrintedTotal || 0)) || undefined,
+                  tempBillPrintedAt: Math.max(Number(curr.tempBillPrintedAt || 0), Number(inc.tempBillPrintedAt || 0)) || undefined,
+                  tempBillPrintCount: Math.max(Number(curr.tempBillPrintCount || 0), Number(inc.tempBillPrintCount || 0)) || undefined,
                   occupiedSince: nextOccupiedSince,
                   lastInvoiceId: incIsFreshBilled
                     ? (inc.lastInvoiceId || curr.lastInvoiceId)
@@ -13114,6 +13790,9 @@ function applyStateUpdate(partialState, senderId, originWs = null, options = {})
                 status: 'occupied',
                 isPaid: false,
                 occupiedSince: Math.max(curr.occupiedSince || 0, inc.occupiedSince || 0, currReleaseTs + 1) || Date.now(),
+                tempBillPrintedTotal: Math.max(Number(curr.tempBillPrintedTotal || 0), Number(inc.tempBillPrintedTotal || 0)) || undefined,
+                tempBillPrintedAt: Math.max(Number(curr.tempBillPrintedAt || 0), Number(inc.tempBillPrintedAt || 0)) || undefined,
+                tempBillPrintCount: Math.max(Number(curr.tempBillPrintCount || 0), Number(inc.tempBillPrintCount || 0)) || undefined,
                 billTotal: resolvedBill,
                 orders: bestOrders,
                 ordersUpdatedAt: Math.max(currOrdersAt, incOrdersAt) || undefined,
@@ -13666,13 +14345,98 @@ function applyStateUpdate(partialState, senderId, originWs = null, options = {})
             }
             const dayWinFrom = Number(serverState.dayResetWindow?.fromTs || 0);
             const dayWinTo = Number(serverState.dayResetWindow?.toTs || 0);
+            const rejectedDupInvSet = new Set(Array.isArray(serverState.rejectedDuplicateInvoiceIds) ? serverState.rejectedDuplicateInvoiceIds : []);
+            const closedShiftsList = key === 'invoices'
+              ? (Array.isArray(serverState.shifts) ? serverState.shifts.filter((s) => s && s.status !== 'open') : [])
+              : [];
+            const isInvoiceInClosedShift = (inv) => {
+              if (!inv || closedShiftsList.length === 0) return null;
+              if (inv.shiftId) {
+                const match = closedShiftsList.find((s) => s.id === inv.shiftId);
+                if (match) return match;
+              }
+              const ts = Number(inv.timeSettled || inv.timePlaced || 0);
+              if (ts > 0) {
+                for (const s of closedShiftsList) {
+                  const st = Number(s.openedAt || 0);
+                  const en = Number(s.closedAt || 0);
+                  if (st > 0 && en >= st && ts >= st && ts <= en + 60000) return s;
+                }
+              }
+              return null;
+            };
             for (const inc of incArr) {
               if (!inc || !inc.id || deletedRecSet.has(inc.id)) continue;
-              if (key === 'invoices' && dayWinTo > dayWinFrom && dayWinFrom > 0) {
-                const invTs = Number(inc.timeSettled || inc.timePlaced || 0);
-                if (invTs >= dayWinFrom && invTs <= dayWinTo) continue;
+              if (key === 'invoices') {
+                // Phase 1 #1 Anti-Resurrection: never allow a blocked duplicate invoice to sneak in via /api/sync!
+                if (rejectedDupInvSet.has(String(inc.id))) continue;
+                if (dayWinTo > dayWinFrom && dayWinFrom > 0) {
+                  const invTs = Number(inc.timeSettled || inc.timePlaced || 0);
+                  if (invTs >= dayWinFrom && invTs <= dayWinTo) continue;
+                }
               }
               const prev = rMap.get(inc.id);
+              if (key === 'invoices' && !prev && !inc.isSplitBill && inc.status !== 'voided' && inc.status !== 'refunded') {
+                // Phase 1 #1 Sync-level duplicate guard for same waiterPayId or same table sitting within 120s
+                const incWp = String(inc.waiterPayId || '').trim();
+                const incTs = Number(inc.timeSettled || inc.timePlaced || 0);
+                const incOcc = Number(inc.tableOccupiedSince || 0);
+                const incKots = new Set((Array.isArray(inc.kotNumbers) ? inc.kotNumbers : []).map((k) => String(k).trim()).filter(Boolean));
+                let isSyncDup = false;
+                for (const ex of rMap.values()) {
+                  if (!ex || !ex.id || ex.id === inc.id || ex.status === 'voided' || ex.status === 'refunded' || ex.isSplitBill) continue;
+                  if (incWp && String(ex.waiterPayId || '').trim() === incWp) { isSyncDup = true; break; }
+                  if (inc.tableId && String(ex.tableId || '') === String(inc.tableId)) {
+                    const exTs = Number(ex.timeSettled || ex.timePlaced || 0);
+                    if (exTs > 0 && incTs > 0 && Math.abs(incTs - exTs) <= 120000) {
+                      const exOcc = Number(ex.tableOccupiedSince || 0);
+                      const sameOcc = incOcc > 0 && exOcc > 0 && incOcc === exOcc;
+                      const exKots = Array.isArray(ex.kotNumbers) ? ex.kotNumbers.map((k) => String(k).trim()).filter(Boolean) : [];
+                      const sharesKot = incKots.size > 0 && exKots.some((k) => incKots.has(k));
+                      if (sameOcc || sharesKot) { isSyncDup = true; break; }
+                    }
+                  }
+                }
+                if (isSyncDup) continue;
+              }
+              if (key === 'invoices' && prev) {
+                // Phase 1 #3: Closed-Shift Invoice Lock on Server!
+                const closedSh = isInvoiceInClosedShift(prev);
+                if (closedSh) {
+                  const financialMutated =
+                    (inc.status && inc.status !== prev.status && (inc.status === 'voided' || inc.status === 'refunded')) ||
+                    Math.round(Number(inc.total ?? prev.total ?? 0)) !== Math.round(Number(prev.total ?? 0)) ||
+                    Math.round(Number(inc.discount ?? prev.discount ?? 0)) !== Math.round(Number(prev.discount ?? 0)) ||
+                    (Array.isArray(inc.items) && JSON.stringify(inc.items) !== JSON.stringify(prev.items || []));
+                  if (financialMutated && inc.closedShiftOverrideAuthorized !== true) {
+                    appendSystemLogs({
+                      actorId: inc.editedBy || inc.voidedBy || 'staff',
+                      actorName: inc.editedBy || inc.voidedBy || 'Staff',
+                      actorRole: 'Staff',
+                      category: 'SECURITY',
+                      action: 'CLOSED_SHIFT_MUTATION_BLOCKED',
+                      severity: 'CRITICAL',
+                      targetId: prev.id,
+                      targetName: prev.dailyInvoiceNumber || prev.id,
+                      summary: `Blocked unauthorized edit/void of closed-shift invoice ${prev.dailyInvoiceNumber || prev.id} (Shift ${closedSh.id})`,
+                    });
+                    continue;
+                  }
+                  if (financialMutated && inc.closedShiftOverrideAuthorized === true && !prev.closedShiftOverrideAt) {
+                    appendSystemLogs({
+                      actorId: inc.closedShiftOverrideBy || 'Master Admin',
+                      actorName: inc.closedShiftOverrideBy || 'Master Admin',
+                      actorRole: 'Admin',
+                      category: 'SECURITY',
+                      action: 'CLOSED_SHIFT_ADMIN_OVERRIDE',
+                      severity: 'WARN',
+                      targetId: prev.id,
+                      targetName: prev.dailyInvoiceNumber || prev.id,
+                      summary: `Master Admin (${inc.closedShiftOverrideBy || 'Admin'}) unlocked closed Shift ${closedSh.id} invoice ${prev.dailyInvoiceNumber || prev.id} (Adjustment Date: ${inc.closedShiftAdjustmentDate || new Date().toISOString().slice(0, 10)})`,
+                    });
+                  }
+                }
+              }
               if (!prev || getRecTs(inc) >= getRecTs(prev)) {
                 rMap.set(inc.id, { ...(prev || {}), ...inc });
               }

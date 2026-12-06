@@ -36,7 +36,7 @@ import { useRestaurantStore } from '../../store/restaurantStore';
 import { useRolePermissions } from '../../store/roleStore';
 import { useSettingsStore } from '../../store/settingsStore';
 import { useShiftStore } from '../../store/shiftStore';
-import { getEffectiveBusinessDayStart } from '../../utils/shiftReportHelpers';
+import { getEffectiveBusinessDayStart, getOperationalDayDescriptor } from '../../utils/shiftReportHelpers';
 import {
   DEFAULT_PDF_OPTIONS,
   downloadExecutivePdf,
@@ -295,12 +295,13 @@ export default function ReportsScreen() {
   const timeWindow = useMemo(() => {
     const now = nowTs;
     const calendarTodayStart = startOfDay(now);
-    const effectiveBusinessTodayStart = getEffectiveBusinessDayStart({
+    const opDayInfo = getOperationalDayDescriptor({
       activeShift,
       shifts,
       operationalDayStartAt,
       now,
     });
+    const effectiveBusinessTodayStart = opDayInfo.startAt;
     const todayStart = calendarTodayStart;
     const dayMs = 86400000;
     const todayEnd = Math.max(now + 60000, calendarTodayStart + dayMs - 1);
@@ -365,23 +366,29 @@ export default function ReportsScreen() {
         return {
           start: effectiveBusinessTodayStart,
           end: todayEnd,
-          prevStart: todayStart - dayMs,
-          prevEnd: todayStart,
-          prevLabel: 'vs yesterday',
+          prevStart: opDayInfo.yesterdayStart,
+          prevEnd: opDayInfo.yesterdayEnd,
+          prevLabel: opDayInfo.spansMidnight ? 'vs prior op. day' : 'vs yesterday',
           daysCount: 1,
-          label: "Today's Financial Audit",
-          shortRange: formatDay(effectiveBusinessTodayStart),
+          label: opDayInfo.spansMidnight
+            ? `Operational Day (Shift ${opDayInfo.shiftId || ''} • Post-Midnight)`
+            : opDayInfo.hasOpenShift
+              ? `Today's Operational Day (${opDayInfo.shiftId || 'Active Shift'})`
+              : "Today's Financial Audit",
+          shortRange: opDayInfo.spansMidnight
+            ? `${formatDay(effectiveBusinessTodayStart)} (Post-Midnight Active)`
+            : formatDay(effectiveBusinessTodayStart),
         };
       case 'yesterday':
         return {
-          start: todayStart - dayMs,
-          end: todayStart,
-          prevStart: todayStart - 2 * dayMs,
-          prevEnd: todayStart - dayMs,
+          start: opDayInfo.yesterdayStart,
+          end: opDayInfo.yesterdayEnd,
+          prevStart: opDayInfo.yesterdayStart - dayMs,
+          prevEnd: opDayInfo.yesterdayStart,
           prevLabel: 'vs prior day',
           daysCount: 1,
-          label: "Yesterday's Audit",
-          shortRange: formatDay(todayStart - dayMs),
+          label: opDayInfo.spansMidnight ? 'Previous Operational Day Audit' : "Yesterday's Audit",
+          shortRange: formatDay(opDayInfo.yesterdayStart),
         };
       case 'week':
         return {

@@ -28,6 +28,8 @@ import SultanLogo from '../components/SultanLogo';
 import { TouchNumericKeypad } from '../components/TouchNumericKeypad';
 import { CancellationPasswordModal, useCancellationGate } from '../components/CancellationPasswordModal';
 import { isCancellationPasswordRequired } from '../utils/cancellationGuard';
+import { evaluateBillFraudTriggers, verifyFraudAuthSecret } from '../utils/billingGuards';
+import { recordSystemLog } from '../services/auditLogService';
 import {
   FLOOR_ORDER,
   getTableFloor,
@@ -604,6 +606,112 @@ export default function POSTerminalScreen({
   const [activePaymentIndex, setActivePaymentIndex] = useState<number>(0);
   const [selectedReferenceHeadId, setSelectedReferenceHeadId] = useState<string>('');
   const [referenceNote, setReferenceNote] = useState<string>('');
+  // Phase 1 #2: Fraud / Discount / Temp-Bill Reduction Authorization Modal
+  const [fraudAuthModal, setFraudAuthModal] = useState<{
+    reasons: string[];
+    flags: string[];
+    onAuthorized: (authBy: string) => void;
+  } | null>(null);
+  const [fraudAuthSecret, setFraudAuthSecret] = useState('');
+  const [fraudAuthError, setFraudAuthError] = useState('');
+  // Phase 2 #5: Quick Switch Cashier PIN / Counter Lock Modal (zero browser logout, zero cart loss!)
+  const [quickSwitchModalVisible, setQuickSwitchModalVisible] = useState(false);
+  const [isCounterLocked, setIsCounterLocked] = useState(false);
+  const [quickSwitchPin, setQuickSwitchPin] = useState('');
+  const [quickSwitchError, setQuickSwitchError] = useState('');
+  // Phase 4 #13: Item-Wise Split Bill Modal State (settle selected items into Part #1 while remaining items stay open!)
+  const [splitBillModalVisible, setSplitBillModalVisible] = useState(false);
+  const [splitQtys, setSplitQtys] = useState<Record<string, number>>({});
+  const [splitPayMethod, setSplitPayMethod] = useState<'cash' | 'card' | 'online'>('cash');
+
+  // Optional Idle Auto-Lock (when Master enables posIdleLockMinutes > 0 in Settings)
+  const lastActivityRef = useRef<number>(Date.now());
+  useEffect(() => {
+    const idleMins = Math.max(0, Number(systemSettings.posIdleLockMinutes || 0));
+    if (!idleMins || Platform.OS !== 'web' || typeof window === 'undefined') return;
+    const touch = () => { lastActivityRef.current = Date.now(); };
+    const evs = ['mousemove', 'keydown', 'touchstart', 'mousedown'] as const;
+    evs.forEach((ev) => window.addEventListener(ev, touch, { passive: true }));
+    const timer = setInterval(() => {
+      if (!isCounterLocked && Date.now() - lastActivityRef.current >= idleMins * 60 * 1000) {
+        setIsCounterLocked(true);
+        setQuickSwitchPin('');
+        setQuickSwitchError('');
+        setQuickSwitchModalVisible(true);
+      }
+    }, 15000);
+    return () => {
+      clearInterval(timer);
+      evs.forEach((ev) => window.removeEventListener(ev, touch));
+    };
+  }, [systemSettings.posIdleLockMinutes, isCounterLocked]);
+
+  const handleQuickSwitchByPin = (rawPin?: string) => {
+    const pin = String(rawPin ?? quickSwitchPin).trim();
+    if (!pin) {
+      setQuickSwitchError('Enter 4-digit Cashier / Manager PIN.');
+      return;
+    }
+    const matched = (staff || []).find((s) => {
+      if (!s || s.status === 'Inactive') return false;
+      if (String(s.pin || '').trim() !== pin) return false;
+      const r = String(s.role || '').trim().toLowerCase();
+      const cr = String(s.customRoleId || '').trim().toLowerCase();
+      // Only allow Cashier, Manager, Floor Manager, or Admin to operate POS billing counter
+      const isPosEligible =
+        s.id === 'st-master' ||
+        r.includes('admin') ||
+        r.includes('manager') ||
+        r.includes('cashier') ||
+        cr === 'role-admin' ||
+        cr === 'role-manager' ||
+        cr === 'role-cashier' ||
+        cr === 'role-floor-manager';
+      return isPosEligible;
+    });
+    if (!matched) {
+      setQuickSwitchError('Invalid PIN or role does not have POS Counter access.');
+      return;
+    }
+    const prevName = user?.name || 'Previous User';
+    const rLow = String(matched.role || '').trim().toLowerCase();
+    const mappedRole =
+      matched.id === 'st-master' || rLow === 'admin' || matched.customRoleId === 'role-admin'
+        ? 'admin'
+        : rLow.includes('floor')
+          ? 'floor_manager'
+          : 'manager';
+    const nextZones =
+      Array.isArray(matched.assignedZones) && matched.assignedZones.length > 0
+        ? matched.assignedZones
+        : matched.assignedZone
+          ? [matched.assignedZone]
+          : undefined;
+    useAuthStore.getState().login(matched.name, mappedRole, {
+      staffId: matched.id,
+      username: matched.username,
+      customRoleId: matched.customRoleId,
+      assignedZone: matched.assignedZone,
+      assignedZones: nextZones,
+      sessionId: user?.sessionId,
+      loginTime: Date.now(),
+    });
+    try {
+      recordSystemLog({
+        module: 'ROLES_SECURITY',
+        action: isCounterLocked ? 'POS Counter Unlocked via PIN' : 'Quick Cashier Switch via PIN',
+        actionType: 'SECURITY',
+        severity: 'info',
+        summary: `POS Counter switched from "${prevName}" to "${matched.name}" (${matched.role}) via Quick PIN without logging out.`,
+      });
+    } catch {}
+    lastActivityRef.current = Date.now();
+    setIsCounterLocked(false);
+    setQuickSwitchModalVisible(false);
+    setQuickSwitchPin('');
+    setQuickSwitchError('');
+    showKdsToast(`👤 Active Counter Cashier: ${matched.name} (${matched.role})`);
+  };
 
   // Table Modal Filters
   const [tableModalFloor, setTableModalFloor] = useState<string>('All');
@@ -1717,14 +1825,27 @@ export default function POSTerminalScreen({
       return;
     }
     setCart((prev) => {
-      const existing = prev.find((i) => i.id === item.id);
-      if (existing) {
-        return prev.map((i) => (i.id === item.id ? { ...i, qty: i.qty + 1 } : i));
+      // Phase 4 #11: Punch-Time Price Lock! Never overwrite an earlier punched item's locked price when menu price changes mid-service.
+      const existingSamePrice = prev.find(
+        (i) => i.id === item.id && Math.round(Number(i.price || 0)) === Math.round(Number(item.price || 0))
+      );
+      if (existingSamePrice) {
+        return prev.map((i) =>
+          i.id === existingSamePrice.id && Math.round(Number(i.price || 0)) === Math.round(Number(item.price || 0))
+            ? { ...i, qty: i.qty + 1 }
+            : i
+        );
+      }
+      const existingDifferentPrice = prev.find((i) => i.id === item.id);
+      const lineId = existingDifferentPrice ? `${item.id}::p${Math.round(Number(item.price || 0))}` : item.id;
+      const existingTagged = prev.find((i) => i.id === lineId);
+      if (existingTagged) {
+        return prev.map((i) => (i.id === lineId ? { ...i, qty: i.qty + 1 } : i));
       }
       return [
         ...prev,
         {
-          id: item.id,
+          id: lineId,
           name: item.name,
           price: item.price,
           qty: 1,
@@ -1741,17 +1862,33 @@ export default function POSTerminalScreen({
     const variantName = `${variantModalItem.name} (${variant.name})`;
     const cleanNote = variantNoteDraft.trim() || undefined;
     setCart((prev) => {
-      const existing = prev.find((i) => i.id === variantId);
-      if (existing) {
+      // Phase 4 #11: Punch-Time Price Lock for variants too
+      const existingSamePrice = prev.find(
+        (i) => i.id === variantId && Math.round(Number(i.price || 0)) === Math.round(Number(variant.price || 0))
+      );
+      if (existingSamePrice) {
         const mergedNote = cleanNote
-          ? Array.from(new Set([existing.notes, cleanNote].filter(Boolean))).join(', ')
-          : existing.notes;
-        return prev.map((i) => (i.id === variantId ? { ...i, qty: i.qty + 1, notes: mergedNote } : i));
+          ? Array.from(new Set([existingSamePrice.notes, cleanNote].filter(Boolean))).join(', ')
+          : existingSamePrice.notes;
+        return prev.map((i) =>
+          i.id === variantId && Math.round(Number(i.price || 0)) === Math.round(Number(variant.price || 0))
+            ? { ...i, qty: i.qty + 1, notes: mergedNote }
+            : i
+        );
+      }
+      const existingDiffPrice = prev.find((i) => i.id === variantId);
+      const lineId = existingDiffPrice ? `${variantId}::p${Math.round(Number(variant.price || 0))}` : variantId;
+      const existingTagged = prev.find((i) => i.id === lineId);
+      if (existingTagged) {
+        const mergedNote = cleanNote
+          ? Array.from(new Set([existingTagged.notes, cleanNote].filter(Boolean))).join(', ')
+          : existingTagged.notes;
+        return prev.map((i) => (i.id === lineId ? { ...i, qty: i.qty + 1, notes: mergedNote } : i));
       }
       return [
         ...prev,
         {
-          id: variantId,
+          id: lineId,
           name: variantName,
           price: variant.price,
           qty: 1,
@@ -2465,6 +2602,19 @@ export default function POSTerminalScreen({
                   ackedResp = parsed;
                   break;
                 }
+              } else if (res.status === 409) {
+                const errData = await res.json().catch(() => null);
+                if (errData && errData.soldOutBlocked) {
+                  // Phase 4 #12: Drop sold-out blocked KOT from outbox & alert Cashier!
+                  ackedResp = { success: true, expired: true, soldOutBlocked: true };
+                  if (job.ticket?.id) {
+                    useRestaurantStore.setState((s) => ({
+                      tickets: (s.tickets || []).filter((tk) => tk && tk.id !== job.ticket.id),
+                    }));
+                  }
+                  showKdsToast(`🚫 ${errData.error || 'Dish Sold Out — KOT Blocked!'}`);
+                  break;
+                }
               } else if (res.status === 400) {
                 // Permanent client validation error (e.g. empty legacy payload) -> drop so outbox never loops forever!
                 ackedResp = { success: true, expired: true };
@@ -2936,6 +3086,39 @@ export default function POSTerminalScreen({
       return;
     }
 
+    // Phase 4 #12: Real-Time Out-of-Stock ("Sold Out") Race Check on newly added KOT items (never blocks cancel-only KOT!)
+    if (addedKotItems.length > 0) {
+      const liveSoldOut = new Set(
+        (useOpsStore.getState().unavailableItemIds || []).map((x) => String(x || '').trim().toLowerCase())
+      );
+      const blockedDishes: string[] = [];
+      for (const k of addedKotItems) {
+        const idLow = String(k.item?.id || '').trim().toLowerCase();
+        const baseId = idLow.replace(/::p\d+(\.\d+)?$/i, '').split('::')[0];
+        const baseNoVar = baseId.replace(/-[^-]+$/, '');
+        const menuRec = (menuItems || []).find((m) => {
+          if (!m) return false;
+          const mId = String(m.id || '').trim().toLowerCase();
+          return mId === idLow || mId === baseId || mId === baseNoVar;
+        });
+        if (
+          liveSoldOut.has(idLow) ||
+          liveSoldOut.has(baseId) ||
+          liveSoldOut.has(baseNoVar) ||
+          menuRec?.available === false
+        ) {
+          blockedDishes.push(k.item?.name || k.item?.id || 'Item');
+        }
+      }
+      if (blockedDishes.length > 0) {
+        const uniq = Array.from(new Set(blockedDishes));
+        const msg = `🚫 SOLD OUT! Kitchen ne yeh item(s) Out of Stock mark kar diye hain:\n\n• ${uniq.join('\n• ')}\n\nCart se hata kar dobara Send KOT karein.`;
+        if (Platform.OS === 'web') window.alert(msg);
+        else Alert.alert('Sold Out — KOT Blocked', msg);
+        return;
+      }
+    }
+
     isSendingKotRef.current = true;
     setTimeout(() => {
       isSendingKotRef.current = false;
@@ -3250,230 +3433,305 @@ export default function POSTerminalScreen({
     const targetTableName = selectedTableObj?.name || `Table ${targetTableId}`;
     const wasDineIn = orderType === 'dine-in' && targetTableId;
 
-    const fallbackRoleLabel =
-      user?.customRoleId === 'role-cashier'
-        ? 'Cashier'
-        : role === 'admin'
-          ? 'Admin'
-          : role === 'floor_manager'
-            ? 'Floor Manager'
-            : 'Cashier';
-    const currentUserName = user?.name
-      ? formatStaffWithExactRole(user.name, fallbackRoleLabel)
-      : 'POS Cashier';
-    const orderCreator = selectedServer
-      ? formatStaffWithExactRole(selectedServer, 'Order Taker')
-      : currentUserName;
-    const cashierName = currentUserName;
-    const changeDueAmount = Math.max(0, totalCollected - total);
-
-    const invoicePayments = payments
-      .filter((p) => (Number(p.amount) || 0) > 0)
-      .map((p) => {
-        if (p.type === 'cash' && changeDueAmount > 0) {
-          return {
-            ...p,
-            tendered: p.amount,
-            amount: Math.max(0, p.amount - changeDueAmount),
-            change: changeDueAmount,
-          };
-        }
-        return p;
-      });
-
-    const twGuestName = orderType === 'takeaway' ? resolveTakeawayGuestName() : '';
-    const resolvedInvoiceCustomer =
-      selectedCustomerObj ||
-      (twGuestName
-        ? {
-          id: activeTakeawayPendingId || `tw-guest-${Date.now()}`,
-          name: twGuestName,
-          phone: '',
-          totalOrders: 0,
-          totalSpent: 0,
-        }
-        : undefined);
-    const resolvedInvoiceTableName =
-      selectedTableObj?.name || (orderType === 'takeaway' && twGuestName ? `Takeaway • ${twGuestName}` : undefined);
-
-    const settledPendingTwId = orderType === 'takeaway' ? activeTakeawayPendingId : null;
-    const settledPendingTwObj = settledPendingTwId
-      ? pendingTakeaways.find((p) => p && p.id === settledPendingTwId)
-      : undefined;
-
-    const linkedTicketsForInvoice: typeof tickets = [];
-    if (targetTableId) {
-      linkedTicketsForInvoice.push(...computeTableBaseline(targetTableId).tableTickets);
+    // Phase 1 #4: Waiter Cash Collection Handover Guard (never silently wipe waiter-collected cash!)
+    const activeWpc = wasDineIn && selectedTableObj?.waiterPaymentCollection?.status === 'pending_cashier'
+      ? selectedTableObj.waiterPaymentCollection
+      : null;
+    if (activeWpc && Platform.OS === 'web') {
+      const okHandover = window.confirm(
+        `⚠️ WAITER CASH HANDOVER ALERT!\n\nOrder Taker "${activeWpc.collectedByWaiter}" ne pehle hi ${targetTableName} se Rs. ${Math.round(activeWpc.totalAmount || 0).toLocaleString()} (${String(activeWpc.paymentMethod || 'cash').toUpperCase()}) collect kar liye hain.\n\nKya aap ne "${activeWpc.collectedByWaiter}" se yeh cash physically receive kar li hai? (OK dabane par handover record ho kar bill settle hoga)`
+      );
+      if (!okHandover) return;
     }
-    if (settledPendingTwId) {
-      tickets.forEach((tk) => {
-        if (tk && !tk.isSettled && (tk.tableId === settledPendingTwId || (settledPendingTwObj?.ticketIds || []).includes(tk.id))) {
-          if (!linkedTicketsForInvoice.some((x) => x.id === tk.id)) linkedTicketsForInvoice.push(tk);
-        }
-      });
-    }
-    if (loadedTicketId) {
-      const loadedTk = tickets.find((tk) => tk && tk.id === loadedTicketId);
-      if (loadedTk && !linkedTicketsForInvoice.some((x) => x.id === loadedTk.id)) {
-        linkedTicketsForInvoice.push(loadedTk);
-      }
-    }
-    if (activeDeliverySessionId) {
-      tickets.forEach((tk) => {
-        if (tk && !tk.isSettled && tk.tableId === activeDeliverySessionId) {
-          if (!linkedTicketsForInvoice.some((x) => x.id === tk.id)) linkedTicketsForInvoice.push(tk);
-        }
-      });
-    }
-    const invoiceKotNumbers = extractKotNumbersFromTickets(linkedTicketsForInvoice);
-    const settlementOwnerKey =
-      selectedTableObj?.id || settledPendingTwId || activeDeliverySessionId || undefined;
-    const resolvedInvoiceNotes =
-      orderNotes.trim() ||
-      settledPendingTwObj?.notes?.trim() ||
-      extractOrderNotesFromTickets(linkedTicketsForInvoice) ||
-      undefined;
-    const resolvedInvoiceItems = enrichItemsWithTicketNotes(cart, linkedTicketsForInvoice);
 
-    const invoice = createInvoicePayload({
-      ownerKey: settlementOwnerKey,
-      orderType,
-      kotNumbers: invoiceKotNumbers.length > 0 ? invoiceKotNumbers : undefined,
-      server: orderCreator,
-      orderTakenBy: orderCreator,
-      cashier: cashierName,
-      customer: resolvedInvoiceCustomer,
-      tableName: resolvedInvoiceTableName,
-      tableId: selectedTableObj?.id,
-      items: resolvedInvoiceItems,
+    // Phase 1 #2: Post-Temp-Bill Drop, Heavy Manual Discount & Negative Round-Off Fraud Guard
+    const printedTempTotal = wasDineIn
+      ? Math.max(Number(selectedTableObj?.tempBillPrintedTotal || 0), selectedTableObj?.status === 'billed' ? Number(selectedTableObj?.billTotal || 0) : 0)
+      : (orderType === 'takeaway' && activeTakeawayPendingId
+          ? Number(pendingTakeaways.find((p) => p && p.id === activeTakeawayPendingId && p.isBillPrinted)?.total || 0)
+          : 0);
+    const fraudCheck = evaluateBillFraudTriggers({
       subTotal,
-      discount: discountVal,
-      extraCharge: extraChargeVal > 0 ? extraChargeVal : undefined,
-      extraChargeReason: extraChargeVal > 0 ? (extraChargeReason.trim() || 'Extra Portion / Manual Charge') : undefined,
-      roundOff: roundOffAmount !== 0 ? roundOffAmount : undefined,
-      tax,
-      serviceCharge: serviceCharge > 0 ? serviceCharge : undefined,
       total,
-      payments: invoicePayments,
-      tenderedAmount: totalCollected,
-      changeReturned: changeDueAmount,
-      ...(chosenRefHead
-        ? {
-          referenceHeadId: chosenRefHead.id,
-          referenceHeadName: chosenRefHead.name,
-          referencePaymentStatus: 'pending' as const,
-          referenceNote: referenceNote.trim() || undefined,
-        }
-        : {}),
-      notes: resolvedInvoiceNotes,
-    });
-
-    // Clear prior table / pending takeaway tickets on bill settlement.
-    // STRICT RULE: KOTs are ONLY dispatched when the user explicitly clicks "Send KOT (F8)" — NEVER on Pending/Temp Bill or Collect Payment.
-    if (loadedTicketId) {
-      dismissTicket(loadedTicketId, { isSettlementCleanup: true });
-      setLoadedTicketId(null);
-    }
-    if (targetTableId) {
-      clearTableTickets(targetTableId, { isSettlementCleanup: true });
-    }
-    if (activeDeliverySessionId) {
-      clearTableTickets(activeDeliverySessionId, { isSettlementCleanup: true });
-    }
-    if (settledPendingTwId) {
-      settlePendingTakeaway(settledPendingTwId, invoice.id);
-    }
-
-    saveInvoice(invoice);
-
-    // Release Dine-In table & clear table items immediately after collecting payment
-    if (wasDineIn && targetTableId) {
-      settleBill(targetTableId);
-    }
-
-    const ticketsToSettleIds = Array.from(
-      new Set([...(settledPendingTwObj?.ticketIds || [])])
-    );
-
-    postPosAtomicEndpoint('/api/pos/settle-bill', {
-      invoice,
-      tableId: wasDineIn && targetTableId ? targetTableId : undefined,
-      pendingTakeawayId: settledPendingTwId || undefined,
-      ticketsToSettleIds,
-      settleBeforeMs: Date.now(),
-    }).catch(() => { });
-    broadcastImmediately();
-
-    if (selectedCustomerObj) {
-      updateCustomer(selectedCustomerObj.id, {
-        totalOrders: selectedCustomerObj.totalOrders + 1,
-        totalSpent: selectedCustomerObj.totalSpent + total,
-      });
-    }
-
-    isRecentlyPaidRef.current = true;
-    publishCustomerDisplayState({
-      isPosActive: true,
-      status: 'paid',
-      cart: cart.map((item) => ({
-        id: item.id,
-        name: item.name,
-        price: item.price,
-        qty: item.qty,
-        notes: item.notes,
-        subtotal: item.price * item.qty,
-      })),
-      itemCount: cart.reduce((s, i) => s + i.qty, 0),
-      subTotal,
       discountVal,
-      extraCharge: extraChargeVal,
-      extraChargeReason: extraChargeVal > 0 ? (extraChargeReason.trim() || 'Extra Portion') : '',
-      tax,
-      serviceCharge,
-      deliveryCharges,
-      total,
-      tenderedAmount: totalCollected,
-      changeDue: changeDueAmount,
-      orderType,
-      tableName: targetTableName,
-      customerName: selectedCustomerObj?.name,
-      cashierName,
-      invoiceId: invoice.id,
-      lastUpdated: Date.now(),
+      roundOffAmount,
+      hasReferencePayment,
+      tempBillPrintedTotal: printedTempTotal,
+      isSplitBill: false,
+      settings: systemSettings,
     });
-    setTimeout(() => {
-      isRecentlyPaidRef.current = false;
+
+    const executeFinalizeOrder = (fraudAuthBy?: string) => {
+      const fallbackRoleLabel =
+        user?.customRoleId === 'role-cashier'
+          ? 'Cashier'
+          : role === 'admin'
+            ? 'Admin'
+            : role === 'floor_manager'
+              ? 'Floor Manager'
+              : 'Cashier';
+      const currentUserName = user?.name
+        ? formatStaffWithExactRole(user.name, fallbackRoleLabel)
+        : 'POS Cashier';
+      const orderCreator = selectedServer
+        ? formatStaffWithExactRole(selectedServer, 'Order Taker')
+        : currentUserName;
+      const cashierName = currentUserName;
+      const changeDueAmount = Math.max(0, totalCollected - total);
+
+      const invoicePayments = payments
+        .filter((p) => (Number(p.amount) || 0) > 0)
+        .map((p) => {
+          if (p.type === 'cash' && changeDueAmount > 0) {
+            return {
+              ...p,
+              tendered: p.amount,
+              amount: Math.max(0, p.amount - changeDueAmount),
+              change: changeDueAmount,
+            };
+          }
+          return p;
+        });
+
+      const twGuestName = orderType === 'takeaway' ? resolveTakeawayGuestName() : '';
+      const resolvedInvoiceCustomer =
+        selectedCustomerObj ||
+        (twGuestName
+          ? {
+            id: activeTakeawayPendingId || `tw-guest-${Date.now()}`,
+            name: twGuestName,
+            phone: '',
+            totalOrders: 0,
+            totalSpent: 0,
+          }
+          : undefined);
+      const resolvedInvoiceTableName =
+        selectedTableObj?.name || (orderType === 'takeaway' && twGuestName ? `Takeaway • ${twGuestName}` : undefined);
+
+      const settledPendingTwId = orderType === 'takeaway' ? activeTakeawayPendingId : null;
+      const settledPendingTwObj = settledPendingTwId
+        ? pendingTakeaways.find((p) => p && p.id === settledPendingTwId)
+        : undefined;
+
+      const linkedTicketsForInvoice: typeof tickets = [];
+      if (targetTableId) {
+        linkedTicketsForInvoice.push(...computeTableBaseline(targetTableId).tableTickets);
+      }
+      if (settledPendingTwId) {
+        tickets.forEach((tk) => {
+          if (tk && !tk.isSettled && (tk.tableId === settledPendingTwId || (settledPendingTwObj?.ticketIds || []).includes(tk.id))) {
+            if (!linkedTicketsForInvoice.some((x) => x.id === tk.id)) linkedTicketsForInvoice.push(tk);
+          }
+        });
+      }
+      if (loadedTicketId) {
+        const loadedTk = tickets.find((tk) => tk && tk.id === loadedTicketId);
+        if (loadedTk && !linkedTicketsForInvoice.some((x) => x.id === loadedTk.id)) {
+          linkedTicketsForInvoice.push(loadedTk);
+        }
+      }
+      if (activeDeliverySessionId) {
+        tickets.forEach((tk) => {
+          if (tk && !tk.isSettled && tk.tableId === activeDeliverySessionId) {
+            if (!linkedTicketsForInvoice.some((x) => x.id === tk.id)) linkedTicketsForInvoice.push(tk);
+          }
+        });
+      }
+      const invoiceKotNumbers = extractKotNumbersFromTickets(linkedTicketsForInvoice);
+      const settlementOwnerKey =
+        selectedTableObj?.id || settledPendingTwId || activeDeliverySessionId || undefined;
+      const handoverAuditNote = activeWpc
+        ? `Collected by Order Taker: ${activeWpc.collectedByWaiter} (${String(activeWpc.paymentMethod || 'cash').toUpperCase()}) • Handover confirmed by ${cashierName}`
+        : '';
+      const baseNotes =
+        orderNotes.trim() ||
+        settledPendingTwObj?.notes?.trim() ||
+        extractOrderNotesFromTickets(linkedTicketsForInvoice) ||
+        '';
+      const resolvedInvoiceNotes = [handoverAuditNote, baseNotes].filter(Boolean).join(' • ') || undefined;
+      const resolvedInvoiceItems = enrichItemsWithTicketNotes(cart, linkedTicketsForInvoice);
+
+      const invoice = createInvoicePayload({
+        ownerKey: settlementOwnerKey,
+        orderType,
+        kotNumbers: invoiceKotNumbers.length > 0 ? invoiceKotNumbers : undefined,
+        server: orderCreator,
+        orderTakenBy: orderCreator,
+        cashier: cashierName,
+        customer: resolvedInvoiceCustomer,
+        tableName: resolvedInvoiceTableName,
+        tableId: selectedTableObj?.id,
+        tableOccupiedSince: selectedTableObj?.occupiedSince,
+        waiterPayId: activeWpc?.id || undefined,
+        tempBillPrintedTotal: printedTempTotal > 0 ? printedTempTotal : undefined,
+        fraudFlags: fraudCheck.flags.length > 0 ? fraudCheck.flags : undefined,
+        fraudAuthBy: fraudAuthBy || (role === 'admin' && fraudCheck.flags.length > 0 ? `${user?.name || 'Master'} (Admin)` : undefined),
+        items: resolvedInvoiceItems,
+        subTotal,
+        discount: discountVal,
+        extraCharge: extraChargeVal > 0 ? extraChargeVal : undefined,
+        extraChargeReason: extraChargeVal > 0 ? (extraChargeReason.trim() || 'Extra Portion / Manual Charge') : undefined,
+        roundOff: roundOffAmount !== 0 ? roundOffAmount : undefined,
+        tax,
+        serviceCharge: serviceCharge > 0 ? serviceCharge : undefined,
+        total,
+        payments: invoicePayments,
+        tenderedAmount: totalCollected,
+        changeReturned: changeDueAmount,
+        ...(chosenRefHead
+          ? {
+            referenceHeadId: chosenRefHead.id,
+            referenceHeadName: chosenRefHead.name,
+            referencePaymentStatus: 'pending' as const,
+            referenceNote: referenceNote.trim() || undefined,
+          }
+          : {}),
+        notes: resolvedInvoiceNotes,
+      });
+
+      if (loadedTicketId) {
+        dismissTicket(loadedTicketId, { isSettlementCleanup: true });
+        setLoadedTicketId(null);
+      }
+      if (targetTableId) {
+        clearTableTickets(targetTableId, { isSettlementCleanup: true });
+      }
+      if (activeDeliverySessionId) {
+        clearTableTickets(activeDeliverySessionId, { isSettlementCleanup: true });
+      }
+      if (settledPendingTwId) {
+        settlePendingTakeaway(settledPendingTwId, invoice.id);
+      }
+
+      saveInvoice(invoice);
+
+      if (wasDineIn && targetTableId) {
+        settleBill(targetTableId);
+      }
+
+      const ticketsToSettleIds = Array.from(
+        new Set([...(settledPendingTwObj?.ticketIds || [])])
+      );
+
+      // Phase 1 #1: Check server Double-Settle Lock (fast 450ms LAN race before thermal print so duplicate bills never print!)
+      const settlePromise = postPosAtomicEndpoint('/api/pos/settle-bill', {
+        invoice,
+        tableId: wasDineIn && targetTableId ? targetTableId : undefined,
+        tableOccupiedSince: selectedTableObj?.occupiedSince || undefined,
+        waiterPayId: activeWpc?.id || undefined,
+        tempBillPrintedTotal: printedTempTotal > 0 ? printedTempTotal : undefined,
+        pendingTakeawayId: settledPendingTwId || undefined,
+        ticketsToSettleIds,
+        settleBeforeMs: Date.now(),
+      }).catch(() => null);
+
+      Promise.race([
+        settlePromise,
+        new Promise<null>((resolve) => setTimeout(() => resolve(null), 450)),
+      ]).then((serverRes: any) => {
+        if (serverRes && serverRes.duplicateBlocked) {
+          useRestaurantStore.getState().removeRejectedInvoice(invoice.id);
+          const dupMsg = serverRes.message || `Duplicate bill blocked — table already settled as ${serverRes.invoiceId || ''}.`;
+          showKdsToast(`🛡️ ${dupMsg}`);
+          if (Platform.OS === 'web') window.alert(`🛡️ ${dupMsg}`);
+          else Alert.alert('Duplicate Bill Blocked', dupMsg);
+          return;
+        }
+        printInvoiceReceipt(invoice);
+      });
+
+      // Late reconciliation if server took >450ms and returned duplicateBlocked
+      settlePromise.then((serverRes: any) => {
+        if (serverRes && serverRes.duplicateBlocked) {
+          useRestaurantStore.getState().removeRejectedInvoice(invoice.id);
+          showKdsToast(`🛡️ ${serverRes.message || 'Duplicate settlement blocked by Master Server'}`);
+        }
+      });
+
+      broadcastImmediately();
+
+      if (selectedCustomerObj) {
+        updateCustomer(selectedCustomerObj.id, {
+          totalOrders: selectedCustomerObj.totalOrders + 1,
+          totalSpent: selectedCustomerObj.totalSpent + total,
+        });
+      }
+
+      isRecentlyPaidRef.current = true;
       publishCustomerDisplayState({
-        ...INITIAL_CFD_STATE,
         isPosActive: true,
-        status: 'idle',
+        status: 'paid',
+        cart: cart.map((item) => ({
+          id: item.id,
+          name: item.name,
+          price: item.price,
+          qty: item.qty,
+          notes: item.notes,
+          subtotal: item.price * item.qty,
+        })),
+        itemCount: cart.reduce((s, i) => s + i.qty, 0),
+        subTotal,
+        discountVal,
+        extraCharge: extraChargeVal,
+        extraChargeReason: extraChargeVal > 0 ? (extraChargeReason.trim() || 'Extra Portion') : '',
+        tax,
+        serviceCharge,
+        deliveryCharges,
+        total,
+        tenderedAmount: totalCollected,
+        changeDue: changeDueAmount,
+        orderType,
+        tableName: targetTableName,
+        customerName: selectedCustomerObj?.name,
         cashierName,
+        invoiceId: invoice.id,
         lastUpdated: Date.now(),
       });
-    }, 5000);
+      setTimeout(() => {
+        isRecentlyPaidRef.current = false;
+        publishCustomerDisplayState({
+          ...INITIAL_CFD_STATE,
+          isPosActive: true,
+          status: 'idle',
+          cashierName,
+          lastUpdated: Date.now(),
+        });
+      }, 5000);
 
-    setCart([]);
-    setLoadedCart([]);
-    setOrderNotes('');
-    setSelectedEventCampaign(null);
-    setDiscountAmount('0');
-    setExtraChargeAmount('0');
-    setExtraChargeReason('');
-    setExtraChargeExpanded(false);
-    setRoundOffAmount(0);
-    setRoundOffExpanded(false);
-    setSelectedReferenceHeadId('');
-    setReferenceNote('');
-    setActiveTakeawayPendingId(null);
-    setActiveDeliverySessionId(null);
-    setTakeawayCustomerName('');
-    setTakeawayNameError(false);
-    setCheckoutModalVisible(false);
-    setSelectedCustomerId('');
-    setSelectedTableId('');
-    setSelectedServer('');
+      setCart([]);
+      setLoadedCart([]);
+      setOrderNotes('');
+      setSelectedEventCampaign(null);
+      setDiscountAmount('0');
+      setExtraChargeAmount('0');
+      setExtraChargeReason('');
+      setExtraChargeExpanded(false);
+      setRoundOffAmount(0);
+      setRoundOffExpanded(false);
+      setSelectedReferenceHeadId('');
+      setReferenceNote('');
+      setActiveTakeawayPendingId(null);
+      setActiveDeliverySessionId(null);
+      setTakeawayCustomerName('');
+      setTakeawayNameError(false);
+      setCheckoutModalVisible(false);
+      setSelectedCustomerId('');
+      setSelectedTableId('');
+      setSelectedServer('');
+    };
 
-    printInvoiceReceipt(invoice);
+    if (fraudCheck.requiresAuth && role !== 'admin') {
+      setFraudAuthSecret('');
+      setFraudAuthError('');
+      setFraudAuthModal({
+        reasons: fraudCheck.reasons,
+        flags: fraudCheck.flags,
+        onAuthorized: (authBy) => executeFinalizeOrder(authBy),
+      });
+      return;
+    }
+
+    executeFinalizeOrder();
   };
 
   const updatePayment = (idx: number, field: 'type' | 'amount', value: string) => {
@@ -3758,6 +4016,7 @@ export default function POSTerminalScreen({
         billTotal: resolvedPendingTotal,
         extraCharge: extraChargeVal,
         extraChargeReason: resolvedExtraReason || '',
+        cashier: formatStaffWithExactRole(user?.name, 'Cashier'),
       }).catch(() => { });
     } else if (orderType === 'takeaway' && takeawayId && takeawayName) {
       const existingTw = pendingTakeaways.find((p) => p && p.id === takeawayId);
@@ -3927,16 +4186,28 @@ export default function POSTerminalScreen({
       setExtraChargeExpanded(false);
       setSelectedTableId('');
     }
-    postPosAtomicEndpoint('/api/pos/settle-bill', {
+    const handoverSettlePromise = postPosAtomicEndpoint('/api/pos/settle-bill', {
       invoice,
       tableId: targetTable.id,
+      tableOccupiedSince: targetTable.occupiedSince || undefined,
+      waiterPayId: col.id,
       settleBeforeMs: Date.now(),
-    }).catch(() => { });
+    }).catch(() => null);
     broadcastImmediately();
-    printInvoiceReceipt(invoice);
-    showKdsToast(
-      `✅ Received Rs. ${col.totalAmount.toLocaleString()} from ${col.collectedByWaiter} & settled ${targetTable.name}!`
-    );
+    Promise.race([
+      handoverSettlePromise,
+      new Promise<null>((resolve) => setTimeout(() => resolve(null), 450)),
+    ]).then((res: any) => {
+      if (res && res.duplicateBlocked) {
+        useRestaurantStore.getState().removeRejectedInvoice(invoice.id);
+        showKdsToast(`🛡️ ${res.message || 'Waiter handover already settled by another cashier!'}`);
+        return;
+      }
+      printInvoiceReceipt(invoice);
+      showKdsToast(
+        `✅ Received Rs. ${col.totalAmount.toLocaleString()} from ${col.collectedByWaiter} & settled ${targetTable.name}!`
+      );
+    });
   };
 
   if (role !== 'admin' && !can('canAccessPOS')) {
@@ -4184,6 +4455,31 @@ export default function POSTerminalScreen({
                 {assignedCashierFloors.join(', ')}
               </Text>
             </View>
+          )}
+
+          {/* Phase 2 #5: 1-Click Quick Cashier Switch / Counter Lock Button */}
+          {!isOrderTakerRole && (
+            <TouchableOpacity
+              style={[
+                styles.topActionBtn,
+                {
+                  backgroundColor: 'rgba(16, 185, 129, 0.22)',
+                  borderColor: 'rgba(52, 211, 153, 0.55)',
+                },
+              ]}
+              onPress={() => {
+                setQuickSwitchPin('');
+                setQuickSwitchError('');
+                setQuickSwitchModalVisible(true);
+              }}
+            >
+              <Ionicons name="key-outline" size={14} color="#A7F3D0" />
+              {!isMobile && (
+                <Text style={[styles.topActionText, { color: '#ECFDF5' }]} numberOfLines={1}>
+                  {user?.name ? `${user.name.split(' ')[0]} • Switch` : 'Switch PIN'}
+                </Text>
+              )}
+            </TouchableOpacity>
           )}
 
           {/* Shift Status */}
@@ -6936,9 +7232,39 @@ export default function POSTerminalScreen({
                   {selectedServer ? `• Order Taker: ${selectedServer}` : ''}
                 </Text>
               </View>
-              <TouchableOpacity style={styles.modalCloseBtn} onPress={() => setCheckoutModalVisible(false)}>
-                <Ionicons name="close" size={20} color="#475569" />
-              </TouchableOpacity>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                {orderType === 'dine-in' && selectedTableId && totalCartQty > 1 && (
+                  <TouchableOpacity
+                    style={{
+                      flexDirection: 'row',
+                      alignItems: 'center',
+                      gap: 5,
+                      paddingHorizontal: 10,
+                      paddingVertical: 7,
+                      borderRadius: 9,
+                      backgroundColor: '#FEF3C7',
+                      borderWidth: 1,
+                      borderColor: '#F59E0B',
+                    }}
+                    onPress={() => {
+                      const initMap: Record<string, number> = {};
+                      cart.forEach((it) => {
+                        initMap[it.id] = 0;
+                      });
+                      setSplitQtys(initMap);
+                      setSplitPayMethod('cash');
+                      setSplitBillModalVisible(true);
+                    }}
+                    activeOpacity={0.8}
+                  >
+                    <Ionicons name="git-branch-outline" size={14} color="#B45309" />
+                    <Text style={{ fontSize: 11.5, fontWeight: '900', color: '#92400E' }}>Split Bill (Items)</Text>
+                  </TouchableOpacity>
+                )}
+                <TouchableOpacity style={styles.modalCloseBtn} onPress={() => setCheckoutModalVisible(false)}>
+                  <Ionicons name="close" size={20} color="#475569" />
+                </TouchableOpacity>
+              </View>
             </View>
 
             <View style={[styles.checkoutBody, isMobile && { flexDirection: 'column' }]}>
@@ -8419,6 +8745,353 @@ export default function POSTerminalScreen({
                   {isSavingCashierDrawer ? 'Saving...' : 'Save Opening Balance'}
                 </Text>
               </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      </Modal>
+      {/* PHASE 4 #13: ITEM-WISE SPLIT BILL MODAL (Settle Part #1 while Remaining Items stay open on table!) */}
+      <Modal visible={splitBillModalVisible} transparent animationType="fade">
+        <View style={{ flex: 1, backgroundColor: 'rgba(15,23,42,0.78)', justifyContent: 'center', alignItems: 'center', padding: 16 }}>
+          <View style={{ width: '100%', maxWidth: 520, maxHeight: '88%', backgroundColor: '#FFFFFF', borderRadius: 18, overflow: 'hidden', borderWidth: 2, borderColor: '#F59E0B' }}>
+            <View style={{ backgroundColor: '#FFFBEB', padding: 14, borderBottomWidth: 1, borderBottomColor: '#FDE68A', flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
+              <View style={{ flex: 1 }}>
+                <Text style={{ fontSize: 15.5, fontWeight: '900', color: '#92400E' }}>
+                  ✂️ Split Bill by Items — {selectedTableObj?.name || 'Table'}
+                </Text>
+                <Text style={{ fontSize: 11.5, fontWeight: '600', color: '#B45309' }}>
+                  Select items for Guest #1 bill. Unselected items stay open on the table!
+                </Text>
+              </View>
+              <TouchableOpacity onPress={() => setSplitBillModalVisible(false)} style={{ padding: 6 }}>
+                <Ionicons name="close" size={20} color="#92400E" />
+              </TouchableOpacity>
+            </View>
+            {(() => {
+              const splitItems: OrderItem[] = [];
+              const remainItems: OrderItem[] = [];
+              cart.forEach((it) => {
+                const chosen = Math.max(0, Math.min(it.qty, Number(splitQtys[it.id] || 0)));
+                if (chosen > 0) splitItems.push({ ...it, qty: chosen });
+                if (it.qty - chosen > 0) remainItems.push({ ...it, qty: it.qty - chosen });
+              });
+              const partSub = splitItems.reduce((s, i) => s + Number(i.price || 0) * Number(i.qty || 1), 0);
+              const partTax = partSub * effectiveTaxRate;
+              const partSvc = systemSettings.serviceChargeEnabled ? partSub * ((systemSettings.serviceChargePercent || 0) / 100) : 0;
+              const partTotal = systemSettings.roundTotals ? Math.round(partSub + partTax + partSvc) : (partSub + partTax + partSvc);
+              const remainSub = remainItems.reduce((s, i) => s + Number(i.price || 0) * Number(i.qty || 1), 0);
+              const canConfirmSplit = splitItems.length > 0 && remainItems.length > 0;
+              return (
+                <>
+                  <View style={{ flexDirection: 'row', gap: 8, paddingHorizontal: 14, paddingTop: 10 }}>
+                    <TouchableOpacity
+                      style={{ paddingHorizontal: 10, paddingVertical: 6, borderRadius: 8, backgroundColor: '#EEF2FF', borderWidth: 1, borderColor: '#C7D2FE' }}
+                      onPress={() => {
+                        const halfMap: Record<string, number> = {};
+                        let pickedAny = false;
+                        cart.forEach((it, idx) => {
+                          const h = it.qty > 1 ? Math.floor(it.qty / 2) : (idx % 2 === 0 ? 1 : 0);
+                          halfMap[it.id] = h;
+                          if (h > 0) pickedAny = true;
+                        });
+                        if (!pickedAny && cart[0]) halfMap[cart[0].id] = 1;
+                        setSplitQtys(halfMap);
+                      }}
+                    >
+                      <Text style={{ fontSize: 11.5, fontWeight: '800', color: '#3730A3' }}>Auto Half (~50%)</Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity
+                      style={{ paddingHorizontal: 10, paddingVertical: 6, borderRadius: 8, backgroundColor: '#F1F5F9', borderWidth: 1, borderColor: '#CBD5E1' }}
+                      onPress={() => {
+                        const cleared: Record<string, number> = {};
+                        cart.forEach((it) => { cleared[it.id] = 0; });
+                        setSplitQtys(cleared);
+                      }}
+                    >
+                      <Text style={{ fontSize: 11.5, fontWeight: '800', color: '#475569' }}>Clear All</Text>
+                    </TouchableOpacity>
+                  </View>
+                  <ScrollView style={{ maxHeight: 280, paddingHorizontal: 14, paddingVertical: 10 }}>
+                    {cart.map((it) => {
+                      const chosen = Math.max(0, Math.min(it.qty, Number(splitQtys[it.id] || 0)));
+                      return (
+                        <View key={it.id} style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingVertical: 8, borderBottomWidth: 1, borderBottomColor: '#F1F5F9' }}>
+                          <View style={{ flex: 1, paddingRight: 8 }}>
+                            <Text style={{ fontSize: 13, fontWeight: '800', color: '#0F172A' }}>{it.name}</Text>
+                            <Text style={{ fontSize: 11, color: '#64748B', fontWeight: '600' }}>
+                              Rs. {Math.round(it.price).toLocaleString()} × {it.qty} on table
+                            </Text>
+                          </View>
+                          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                            <TouchableOpacity
+                              onPress={() => setSplitQtys((p) => ({ ...p, [it.id]: Math.max(0, (p[it.id] || 0) - 1) }))}
+                              style={{ width: 30, height: 30, borderRadius: 8, backgroundColor: '#F1F5F9', alignItems: 'center', justifyContent: 'center' }}
+                            >
+                              <Text style={{ fontSize: 16, fontWeight: '900', color: '#334155' }}>-</Text>
+                            </TouchableOpacity>
+                            <Text style={{ minWidth: 36, textAlign: 'center', fontSize: 13.5, fontWeight: '900', color: chosen > 0 ? '#059669' : '#94A3B8' }}>
+                              {chosen}/{it.qty}
+                            </Text>
+                            <TouchableOpacity
+                              onPress={() => setSplitQtys((p) => ({ ...p, [it.id]: Math.min(it.qty, (p[it.id] || 0) + 1) }))}
+                              style={{ width: 30, height: 30, borderRadius: 8, backgroundColor: '#ECFDF5', borderWidth: 1, borderColor: '#6EE7B7', alignItems: 'center', justifyContent: 'center' }}
+                            >
+                              <Text style={{ fontSize: 16, fontWeight: '900', color: '#047857' }}>+</Text>
+                            </TouchableOpacity>
+                          </View>
+                        </View>
+                      );
+                    })}
+                  </ScrollView>
+                  <View style={{ padding: 14, borderTopWidth: 1, borderTopColor: '#E2E8F0', backgroundColor: '#F8FAFC', gap: 10 }}>
+                    <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
+                      <View>
+                        <Text style={{ fontSize: 11, fontWeight: '700', color: '#64748B' }}>THIS SPLIT BILL</Text>
+                        <Text style={{ fontSize: 18, fontWeight: '900', color: '#059669' }}>Rs. {Math.round(partTotal).toLocaleString()}</Text>
+                      </View>
+                      <View style={{ alignItems: 'flex-end' }}>
+                        <Text style={{ fontSize: 11, fontWeight: '700', color: '#64748B' }}>STAYS ON TABLE</Text>
+                        <Text style={{ fontSize: 15, fontWeight: '800', color: '#B45309' }}>Rs. {Math.round(remainSub).toLocaleString()} ({remainItems.reduce((s, i) => s + i.qty, 0)} items)</Text>
+                      </View>
+                    </View>
+                    <View style={{ flexDirection: 'row', gap: 8 }}>
+                      {(['cash', 'card', 'online'] as const).map((m) => (
+                        <TouchableOpacity
+                          key={m}
+                          onPress={() => setSplitPayMethod(m)}
+                          style={{
+                            flex: 1,
+                            paddingVertical: 8,
+                            borderRadius: 9,
+                            alignItems: 'center',
+                            backgroundColor: splitPayMethod === m ? '#52171B' : '#FFFFFF',
+                            borderWidth: 1,
+                            borderColor: splitPayMethod === m ? '#52171B' : '#CBD5E1',
+                          }}
+                        >
+                          <Text style={{ fontSize: 12, fontWeight: '900', color: splitPayMethod === m ? '#F3D179' : '#334155' }}>
+                            {m.toUpperCase()}
+                          </Text>
+                        </TouchableOpacity>
+                      ))}
+                    </View>
+                    {!canConfirmSplit && (
+                      <Text style={{ fontSize: 11.5, fontWeight: '700', color: '#B45309', textAlign: 'center' }}>
+                        Select at least 1 item to pay AND leave at least 1 item on table (or use normal Settle for full bill).
+                      </Text>
+                    )}
+                    <TouchableOpacity
+                      disabled={!canConfirmSplit}
+                      style={{
+                        paddingVertical: 12,
+                        borderRadius: 11,
+                        backgroundColor: canConfirmSplit ? '#059669' : '#CBD5E1',
+                        alignItems: 'center',
+                      }}
+                      onPress={() => {
+                        if (!canConfirmSplit || !selectedTableId || !selectedTableObj) return;
+                        const nextPart = Number(selectedTableObj.splitBillCount || 0) + 1;
+                        const cashierLabel = user?.name ? formatStaffWithExactRole(user.name, role === 'admin' ? 'Admin' : 'Cashier') : 'POS Cashier';
+                        const orderCreatorLabel = selectedServer ? formatStaffWithExactRole(selectedServer, 'Order Taker') : cashierLabel;
+                        const splitInv = createInvoicePayload({
+                          ownerKey: `${selectedTableObj.id}_split_${nextPart}`,
+                          orderType: 'dine-in',
+                          server: orderCreatorLabel,
+                          orderTakenBy: orderCreatorLabel,
+                          cashier: cashierLabel,
+                          tableId: selectedTableObj.id,
+                          tableName: `${selectedTableObj.name} (Split #${nextPart})`,
+                          tableOccupiedSince: selectedTableObj.occupiedSince,
+                          isSplitBill: true,
+                          splitBillPart: nextPart,
+                          items: splitItems,
+                          subTotal: partSub,
+                          discount: 0,
+                          tax: partTax,
+                          serviceCharge: partSvc > 0 ? partSvc : undefined,
+                          total: partTotal,
+                          payments: [{ type: splitPayMethod, amount: Math.round(partTotal) }],
+                          tenderedAmount: Math.round(partTotal),
+                          changeReturned: 0,
+                          notes: `Split Bill Part #${nextPart} (${splitPayMethod.toUpperCase()}) — Remaining ${remainItems.reduce((s, i) => s + i.qty, 0)} item(s) still open on ${selectedTableObj.name}`,
+                        });
+                        saveInvoice(splitInv);
+                        useRestaurantStore.getState().updateTable(selectedTableObj.id, {
+                          status: 'occupied',
+                          orders: remainItems,
+                          billTotal: remainSub,
+                          splitBillCount: nextPart,
+                          tempBillPrintedTotal: undefined,
+                          ordersUpdatedAt: Date.now(),
+                        });
+                        postPosAtomicEndpoint('/api/pos/settle-bill', {
+                          invoice: splitInv,
+                          tableId: selectedTableObj.id,
+                          isSplitBill: true,
+                          remainingOrders: remainItems,
+                          settleBeforeMs: Date.now(),
+                        }).catch(() => { });
+                        broadcastImmediately();
+                        setCart(remainItems);
+                        setLoadedCart(JSON.parse(JSON.stringify(remainItems)));
+                        setPayments([{ type: 'cash', amount: Math.round(remainSub) }]);
+                        setSplitBillModalVisible(false);
+                        printInvoiceReceipt(splitInv);
+                        showKdsToast(`✂️ Split Bill #${nextPart} (Rs. ${Math.round(partTotal).toLocaleString()} ${splitPayMethod.toUpperCase()}) paid! Remaining Rs. ${Math.round(remainSub).toLocaleString()} stays open on ${selectedTableObj.name}.`);
+                      }}
+                    >
+                      <Text style={{ fontSize: 13.5, fontWeight: '900', color: '#FFFFFF' }}>
+                        Settle Split Part #{Number(selectedTableObj?.splitBillCount || 0) + 1} (Rs. {Math.round(partTotal).toLocaleString()}) & Print
+                      </Text>
+                    </TouchableOpacity>
+                  </View>
+                </>
+              );
+            })()}
+          </View>
+        </View>
+      </Modal>
+      {/* PHASE 2 #5: QUICK SWITCH CASHIER / LOCK COUNTER PIN MODAL */}
+      <Modal
+        visible={quickSwitchModalVisible || isCounterLocked}
+        transparent
+        animationType="fade"
+        onRequestClose={() => {
+          if (!isCounterLocked) setQuickSwitchModalVisible(false);
+        }}
+      >
+        <View style={{ flex: 1, backgroundColor: 'rgba(15,23,42,0.82)', justifyContent: 'center', alignItems: 'center', padding: 20 }}>
+          <View style={{ width: '100%', maxWidth: 400, backgroundColor: '#FFFFFF', borderRadius: 18, overflow: 'hidden', borderWidth: 2, borderColor: isCounterLocked ? '#DC2626' : '#059669' }}>
+            <View style={{ backgroundColor: isCounterLocked ? '#FEF2F2' : '#ECFDF5', padding: 16, borderBottomWidth: 1, borderBottomColor: isCounterLocked ? '#FECACA' : '#A7F3D0', flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+              <Ionicons name={isCounterLocked ? 'lock-closed' : 'people-circle'} size={26} color={isCounterLocked ? '#DC2626' : '#059669'} />
+              <View style={{ flex: 1 }}>
+                <Text style={{ fontSize: 15.5, fontWeight: '900', color: isCounterLocked ? '#991B1B' : '#065F46' }}>
+                  {isCounterLocked ? 'POS Counter Locked' : 'Quick Switch Cashier (PIN)'}
+                </Text>
+                <Text style={{ fontSize: 11.5, fontWeight: '600', color: '#475569' }}>
+                  Current: {user?.name || 'Cashier'} • Cart & open tables stay intact
+                </Text>
+              </View>
+            </View>
+            <View style={{ padding: 16, gap: 12 }}>
+              <TextInput
+                value={quickSwitchPin}
+                onChangeText={(v) => { setQuickSwitchPin(v.replace(/\s/g, '')); setQuickSwitchError(''); }}
+                placeholder="Enter Cashier / Manager PIN"
+                placeholderTextColor="#94A3B8"
+                secureTextEntry
+                keyboardType="numeric"
+                autoFocus
+                onSubmitEditing={() => handleQuickSwitchByPin()}
+                style={{ borderWidth: 1.5, borderColor: quickSwitchError ? '#DC2626' : '#CBD5E1', borderRadius: 12, paddingHorizontal: 14, paddingVertical: 12, fontSize: 18, fontWeight: '900', letterSpacing: 6, textAlign: 'center', color: '#0F172A' }}
+              />
+              {Boolean(quickSwitchError) && (
+                <Text style={{ fontSize: 12, fontWeight: '700', color: '#DC2626', textAlign: 'center' }}>{quickSwitchError}</Text>
+              )}
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, justifyContent: 'center' }}>
+                {['1', '2', '3', '4', '5', '6', '7', '8', '9', 'C', '0', '⌫'].map((k) => (
+                  <TouchableOpacity
+                    key={k}
+                    style={{ width: '30%', paddingVertical: 11, borderRadius: 10, backgroundColor: k === 'C' ? '#FEE2E2' : k === '⌫' ? '#FEF3C7' : '#F1F5F9', alignItems: 'center' }}
+                    onPress={() => {
+                      setQuickSwitchError('');
+                      if (k === 'C') setQuickSwitchPin('');
+                      else if (k === '⌫') setQuickSwitchPin((p) => p.slice(0, -1));
+                      else setQuickSwitchPin((p) => (p.length < 8 ? p + k : p));
+                    }}
+                  >
+                    <Text style={{ fontSize: 16, fontWeight: '900', color: '#0F172A' }}>{k}</Text>
+                  </TouchableOpacity>
+                ))}
+              </View>
+              <View style={{ flexDirection: 'row', gap: 8, marginTop: 4 }}>
+                {!isCounterLocked && (
+                  <>
+                    <TouchableOpacity
+                      style={{ flex: 1, paddingVertical: 11, borderRadius: 10, backgroundColor: '#F1F5F9', alignItems: 'center' }}
+                      onPress={() => { setQuickSwitchModalVisible(false); setQuickSwitchPin(''); setQuickSwitchError(''); }}
+                    >
+                      <Text style={{ fontSize: 12.5, fontWeight: '800', color: '#475569' }}>Cancel</Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity
+                      style={{ flex: 1, paddingVertical: 11, borderRadius: 10, backgroundColor: '#FEF2F2', borderWidth: 1, borderColor: '#FCA5A5', alignItems: 'center' }}
+                      onPress={() => { setIsCounterLocked(true); setQuickSwitchPin(''); setQuickSwitchError(''); }}
+                    >
+                      <Text style={{ fontSize: 12.5, fontWeight: '900', color: '#DC2626' }}>🔒 Lock</Text>
+                    </TouchableOpacity>
+                  </>
+                )}
+                <TouchableOpacity
+                  style={{ flex: 1.4, paddingVertical: 11, borderRadius: 10, backgroundColor: '#059669', alignItems: 'center' }}
+                  onPress={() => handleQuickSwitchByPin()}
+                >
+                  <Text style={{ fontSize: 13, fontWeight: '900', color: '#FFFFFF' }}>
+                    {isCounterLocked ? 'Unlock Counter' : 'Switch Cashier'}
+                  </Text>
+                </TouchableOpacity>
+              </View>
+            </View>
+          </View>
+        </View>
+      </Modal>
+      {/* PHASE 1 #2: FRAUD / TEMP-BILL DROP / HEAVY DISCOUNT AUTHORIZATION MODAL */}
+      <Modal visible={Boolean(fraudAuthModal)} transparent animationType="fade">
+        <View style={{ flex: 1, backgroundColor: 'rgba(15,23,42,0.72)', justifyContent: 'center', alignItems: 'center', padding: 20 }}>
+          <View style={{ width: '100%', maxWidth: 440, backgroundColor: '#FFFFFF', borderRadius: 16, overflow: 'hidden', borderWidth: 2, borderColor: '#DC2626' }}>
+            <View style={{ backgroundColor: '#FEF2F2', padding: 16, borderBottomWidth: 1, borderBottomColor: '#FECACA', flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+              <Ionicons name="shield-checkmark" size={24} color="#DC2626" />
+              <View style={{ flex: 1 }}>
+                <Text style={{ fontSize: 15, fontWeight: '900', color: '#991B1B' }}>Manager / Master Authorization Required</Text>
+                <Text style={{ fontSize: 11.5, color: '#B91C1C', fontWeight: '600' }}>Billing Leakage & Fraud Guard</Text>
+              </View>
+            </View>
+            <View style={{ padding: 16, gap: 10 }}>
+              {(fraudAuthModal?.reasons || []).map((r, idx) => (
+                <View key={idx} style={{ backgroundColor: '#FFFBEB', borderWidth: 1, borderColor: '#FDE68A', borderRadius: 8, padding: 10 }}>
+                  <Text style={{ fontSize: 12.5, fontWeight: '700', color: '#92400E' }}>⚠️ {r}</Text>
+                </View>
+              ))}
+              <Text style={{ fontSize: 12, fontWeight: '800', color: '#334155', marginTop: 4 }}>
+                {isCancellationPasswordRequired(systemSettings)
+                  ? 'Enter Master Cancellation Password:'
+                  : 'Enter Admin / Manager PIN (or Cancellation Password):'}
+              </Text>
+              <TextInput
+                value={fraudAuthSecret}
+                onChangeText={(v) => { setFraudAuthSecret(v); setFraudAuthError(''); }}
+                placeholder="Enter PIN / Password"
+                placeholderTextColor="#94A3B8"
+                secureTextEntry
+                autoFocus
+                style={{ borderWidth: 1.5, borderColor: fraudAuthError ? '#DC2626' : '#CBD5E1', borderRadius: 10, paddingHorizontal: 12, paddingVertical: 10, fontSize: 15, fontWeight: '800', color: '#0F172A' }}
+              />
+              {Boolean(fraudAuthError) && (
+                <Text style={{ fontSize: 12, fontWeight: '700', color: '#DC2626' }}>{fraudAuthError}</Text>
+              )}
+              <View style={{ flexDirection: 'row', gap: 10, marginTop: 6 }}>
+                <TouchableOpacity
+                  style={{ flex: 1, paddingVertical: 11, borderRadius: 10, backgroundColor: '#F1F5F9', alignItems: 'center' }}
+                  onPress={() => { setFraudAuthModal(null); setFraudAuthSecret(''); setFraudAuthError(''); }}
+                >
+                  <Text style={{ fontSize: 13, fontWeight: '800', color: '#475569' }}>Cancel</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={{ flex: 1.4, paddingVertical: 11, borderRadius: 10, backgroundColor: '#DC2626', alignItems: 'center' }}
+                  onPress={() => {
+                    const check = verifyFraudAuthSecret(fraudAuthSecret, systemSettings, staff);
+                    if (!check.ok) {
+                      setFraudAuthError(check.error || 'Invalid PIN or Password.');
+                      return;
+                    }
+                    const cb = fraudAuthModal?.onAuthorized;
+                    setFraudAuthModal(null);
+                    setFraudAuthSecret('');
+                    setFraudAuthError('');
+                    if (cb) cb(check.authorizedBy || 'Authorized Manager');
+                  }}
+                >
+                  <Text style={{ fontSize: 13, fontWeight: '900', color: '#FFFFFF' }}>Verify & Settle Bill</Text>
+                </TouchableOpacity>
+              </View>
             </View>
           </View>
         </View>

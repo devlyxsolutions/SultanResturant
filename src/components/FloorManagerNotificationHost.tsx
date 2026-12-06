@@ -97,6 +97,8 @@ export function FloorManagerNotificationHost() {
 
     return onlineOrders.filter((o) => {
       if (o.status !== 'PENDING' && o.status !== ('pending' as any)) return false;
+      // Phase 5 #15: Pending Takeaway & Delivery QR orders are visible to ALL Managers/Cashiers/Admins regardless of floor scope!
+      if (o.orderType === 'takeaway' || o.orderType === 'delivery') return true;
       if (isAllFloors) return true;
 
       const orderFloor = (o.floor || '').trim().toLowerCase();
@@ -213,7 +215,13 @@ export function FloorManagerNotificationHost() {
             {/* Header Badge */}
             <View style={styles.urgentBadge}>
               <MaterialCommunityIcons name="bell-ring" size={24} color="#FFF" style={styles.pulseIcon} />
-              <Text style={styles.urgentTitle}>NEW DIGITAL MENU ORDER — REQUIRES CONFIRMATION</Text>
+              <Text style={styles.urgentTitle}>
+                {currentPendingOrder.orderType === 'takeaway'
+                  ? 'NEW QR TAKEAWAY ORDER — APPROVAL REQUIRED'
+                  : currentPendingOrder.orderType === 'delivery'
+                    ? 'NEW QR DELIVERY ORDER — APPROVAL REQUIRED'
+                    : 'NEW DIGITAL MENU ORDER — REQUIRES CONFIRMATION'}
+              </Text>
             </View>
 
             {/* Subheader Alert Instruction */}

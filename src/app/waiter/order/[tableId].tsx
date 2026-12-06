@@ -602,6 +602,39 @@ export default function TableOrderScreen() {
   // STEP #5 -> #6: Confirmed KOT Dispatch via Fast Atomic Master Server /api/pos/send-kot!
   const handleConfirmAndSendKot = async () => {
     if (cart.length === 0 || isSendingKot) return;
+
+    // Phase 4 #12: Live Out-of-Stock ("Sold Out") Race Check BEFORE sending KOT
+    const liveUnavailable = new Set(
+      (useOpsStore.getState().unavailableItemIds || []).map((x) => String(x || '').trim().toLowerCase())
+    );
+    const liveMenu = useRestaurantStore.getState().menuItems || [];
+    const soldOutInCart: string[] = [];
+    for (const c of cart) {
+      const idLow = String(c.item?.id || '').trim().toLowerCase();
+      const baseId = idLow.replace(/::p\d+(\.\d+)?$/i, '').split('::')[0];
+      const baseNoVar = baseId.replace(/-[^-]+$/, '');
+      const menuRec = liveMenu.find((m) => {
+        if (!m) return false;
+        const mId = String(m.id || '').trim().toLowerCase();
+        return mId === idLow || mId === baseId || mId === baseNoVar;
+      });
+      if (
+        liveUnavailable.has(idLow) ||
+        liveUnavailable.has(baseId) ||
+        liveUnavailable.has(baseNoVar) ||
+        menuRec?.available === false
+      ) {
+        soldOutInCart.push(c.item?.name || c.item?.id || 'Item');
+      }
+    }
+    if (soldOutInCart.length > 0) {
+      const uniqueNames = Array.from(new Set(soldOutInCart));
+      const msg = `⚠️ SOLD OUT! Kitchen ne yeh dish(es) khatam (Out of Stock) mark kar di hain:\n\n• ${uniqueNames.join('\n• ')}\n\nInhein cart se hata kar KOT dobara bhejein.`;
+      if (Platform.OS === 'web') window.alert(msg);
+      else Alert.alert('Dish Sold Out', msg);
+      return;
+    }
+
     setIsSendingKot(true);
 
     try {
@@ -711,6 +744,21 @@ export default function TableOrderScreen() {
               ...(ctrl ? { signal: ctrl.signal } : {}),
             });
             if (tmr) clearTimeout(tmr);
+            if (res.status === 409) {
+              const errData = await res.json().catch(() => null);
+              if (errData && errData.soldOutBlocked) {
+                // Server caught sub-second Sold-Out race! Roll back optimistic local ticket & drop outbox job!
+                writeWaiterKotOutbox(readWaiterKotOutbox().filter((j) => j.clientRequestId !== clientRequestId));
+                useRestaurantStore.setState((s) => ({
+                  tickets: (s.tickets || []).filter((tk) => tk && tk.id !== explicitTicketId),
+                }));
+                const blockedMsg = errData.error || `Sold Out: ${(errData.soldOutItems || []).join(', ')}`;
+                if (Platform.OS === 'web') window.alert(`🚫 ${blockedMsg}`);
+                else Alert.alert('Dish Sold Out (Blocked)', blockedMsg);
+                setIsSendingKot(false);
+                return;
+              }
+            }
             if (res.ok) {
               const resp = await res.json().catch(() => null);
               if (resp && resp.success) {

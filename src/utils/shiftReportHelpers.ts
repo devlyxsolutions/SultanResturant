@@ -233,6 +233,79 @@ export function getEffectiveBusinessDayStart(params: {
 }
 
 /**
+ * Midnight Cross-Over Descriptor (Phase 2 #6):
+ * Clearly reports whether the current "Today" Operational Day belongs to a running shift
+ * that started before 12:00 AM midnight so Reports & Invoices never confuse calendar day vs shift day,
+ * and computes a non-overlapping "Yesterday" window.
+ */
+export function getOperationalDayDescriptor(params: {
+  activeShift?: ShiftRecord | null;
+  shifts?: ShiftRecord[] | null;
+  operationalDayStartAt?: number;
+  now?: number;
+}): {
+  startAt: number;
+  yesterdayStart: number;
+  yesterdayEnd: number;
+  spansMidnight: boolean;
+  hasOpenShift: boolean;
+  shiftId: string | null;
+  todayChipLabel: string;
+  bannerText: string;
+} {
+  const now = Number(params.now || Date.now());
+  const d = new Date(now);
+  const calendarMidnight = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+  const dayMs = 24 * 60 * 60 * 1000;
+  const startAt = getEffectiveBusinessDayStart(params);
+
+  const openShift =
+    (params.activeShift && params.activeShift.status === 'open' ? params.activeShift : null) ||
+    (Array.isArray(params.shifts) ? params.shifts.find((s) => s && s.status === 'open') || null : null);
+
+  const spansMidnight = Boolean(openShift && Number(openShift.openedAt || 0) > 0 && Number(openShift.openedAt) < calendarMidnight);
+  const opAnchorMidnight = (() => {
+    const od = new Date(startAt);
+    return new Date(od.getFullYear(), od.getMonth(), od.getDate()).getTime();
+  })();
+
+  // Non-overlapping Yesterday window: if shift started yesterday and is STILL open past midnight,
+  // "Yesterday" MUST end strictly before effective startAt so active shift bills never double-count!
+  const yesterdayStart = spansMidnight ? opAnchorMidnight - dayMs : calendarMidnight - dayMs;
+  const yesterdayEnd = spansMidnight ? Math.max(yesterdayStart, startAt - 1) : calendarMidnight - 1;
+
+  const openTimeStr = openShift?.openedAt
+    ? new Date(openShift.openedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+    : '';
+  const openDateStr = openShift?.openedAt
+    ? new Date(openShift.openedAt).toLocaleDateString('en-PK', { day: '2-digit', month: 'short' })
+    : '';
+
+  const todayChipLabel = spansMidnight
+    ? 'Today (Op. Day • Post-Midnight)'
+    : openShift
+      ? 'Today (Active Shift)'
+      : 'Today';
+
+  const bannerText = spansMidnight && openShift
+    ? `Operational Day (${openShift.id} • opened ${openDateStr} ${openTimeStr} — includes post-midnight sales until shift close)`
+    : openShift
+      ? `Operational Day (${openShift.id} • opened ${openTimeStr})`
+      : `Operational Day (${d.toLocaleDateString('en-PK', { day: '2-digit', month: 'short', year: 'numeric' })})`;
+
+  return {
+    startAt,
+    yesterdayStart,
+    yesterdayEnd,
+    spansMidnight,
+    hasOpenShift: Boolean(openShift),
+    shiftId: openShift ? openShift.id : null,
+    todayChipLabel,
+    bannerText,
+  };
+}
+
+/**
  * Matches whether a paid invoice belongs to a given ShiftRecord.
  * Uses explicit invoice.shiftId when tagged (v91+), falling back cleanly to [openedAt, closedAt] for legacy invoices.
  */

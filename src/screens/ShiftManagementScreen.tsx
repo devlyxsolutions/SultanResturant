@@ -37,6 +37,8 @@ import {
   getPendingBillsTotal,
   PendingBillItem,
 } from '../utils/pendingBillsHelper';
+import { computeWaiterHandoverSummary } from '../utils/billingGuards';
+import { usePlaylandStore } from '../store/playlandStore';
 import {
   buildFullShiftDetailedReport,
   buildFullShiftReportPrintHtml,
@@ -107,6 +109,21 @@ export default function ShiftManagementScreen() {
     [tables, pendingTakeaways, tickets, invoices]
   );
   const pendingBillsTotal = useMemo(() => getPendingBillsTotal(pendingBills), [pendingBills]);
+  // Phase 1 #4: Live Per-Waiter Pending Cash Handover Ledger
+  const waiterHandoverSummary = useMemo(
+    () => computeWaiterHandoverSummary(tables, invoices),
+    [tables, invoices]
+  );
+  // Phase 6 #16: Live Playland Pending Bills Reminder (separate ledger, non-blocking reminder on Shift Close)
+  const playlandTickets = usePlaylandStore((s) => s.tickets) || [];
+  const unpaidPlaylandBills = useMemo(
+    () => playlandTickets.filter((pt) => pt && pt.status !== 'refunded' && pt.billStatus === 'pending'),
+    [playlandTickets]
+  );
+  const unpaidPlaylandTotal = useMemo(
+    () => unpaidPlaylandBills.reduce((sum, pt) => sum + Math.round(Number(pt.totalAmount || 0)), 0),
+    [unpaidPlaylandBills]
+  );
   const posBaseRoute = user?.role === 'admin' ? '/admin/pos' : '/manager/pos';
   const invoicesBaseRoute = user?.role === 'admin' ? '/admin/invoices' : '/manager/invoices';
 
@@ -827,15 +844,28 @@ export default function ShiftManagementScreen() {
       }
     }
 
-    // STRICT RULE 1: Block closing shift if ANY pending bill / open table / pending takeaway exists locally
+    // STRICT RULE 1: Block closing shift if ANY pending bill / open table / pending takeaway / waiter cash handover exists locally
     if (pendingBills.length > 0) {
+      const waiterNote = waiterHandoverSummary.totalCount > 0
+        ? ` (Is mein ${waiterHandoverSummary.totalCount} Waiter Cash Handover Rs. ${waiterHandoverSummary.totalAmount.toLocaleString()} bhi shamil hai!)`
+        : '';
       setPendingBlockerModal({
-        title: 'Shift Close Blocked • پینڈنگ بل باقی ہیں',
-        subtitle: `Shift close karne se pehle neechay diye gaye ${pendingBills.length} pending bill(s) (Rs. ${pendingBillsTotal.toLocaleString()}) settle/clear karna lazmi hai.`,
+        title: waiterHandoverSummary.totalCount > 0
+          ? 'Shift Close Blocked • پینڈنگ بلز + ویٹر کیش ہینڈ اوور باقی ہے'
+          : 'Shift Close Blocked • پینڈنگ بل باقی ہیں',
+        subtitle: `Shift close karne se pehle neechay diye gaye ${pendingBills.length} pending bill(s) (Rs. ${pendingBillsTotal.toLocaleString()})${waiterNote} settle/clear karna lazmi hai.`,
         items: pendingBills,
         totalAmount: pendingBillsTotal,
       });
       return;
+    }
+
+    // Phase 6 #16: Playland Unpaid Pending Bills Reminder on Shift Close
+    if (unpaidPlaylandBills.length > 0 && Platform.OS === 'web') {
+      const okPlayland = window.confirm(
+        `🎡 PLAYLAND PENDING BILLS REMINDER!\n\nAbhi Play Area / Massage Chairs ke ${unpaidPlaylandBills.length} Pending Bill(s) UNPAID hain (Total: Rs. ${unpaidPlaylandTotal.toLocaleString()}).\n\nBehtar hai pehle Playland pending bills settle kar lein taake raat ko cash miss na ho.\n\nPhir bhi Restaurant Shift close karni hai?`
+      );
+      if (!okPlayland) return;
     }
 
     if (!countedCashInput.trim() || countedNum <= 0) {
@@ -2085,6 +2115,94 @@ export default function ShiftManagementScreen() {
                           </TouchableOpacity>
                         )}
                       </View>
+                    </View>
+                  )}
+
+                  {/* PHASE 1 #4: LIVE PER-WAITER UN-HANDED CASH LEDGER */}
+                  {waiterHandoverSummary.totalCount > 0 && (
+                    <View
+                      style={{
+                        backgroundColor: '#FFFBEB',
+                        borderWidth: 1.5,
+                        borderColor: '#F59E0B',
+                        borderRadius: 12,
+                        padding: 12,
+                        marginBottom: 12,
+                        gap: 8,
+                      }}
+                    >
+                      <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
+                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                          <Ionicons name="wallet" size={16} color="#B45309" />
+                          <Text style={{ fontSize: 12.5, fontWeight: '900', color: '#92400E' }}>
+                            Order Taker Cash Handover Pending ({waiterHandoverSummary.totalCount})
+                          </Text>
+                        </View>
+                        <Text style={{ fontSize: 13, fontWeight: '900', color: '#B45309' }}>
+                          Rs. {waiterHandoverSummary.totalAmount.toLocaleString()}
+                        </Text>
+                      </View>
+                      {waiterHandoverSummary.byWaiter.map((w) => (
+                        <View
+                          key={w.waiterName}
+                          style={{
+                            flexDirection: 'row',
+                            alignItems: 'center',
+                            justifyContent: 'space-between',
+                            backgroundColor: '#FFFFFF',
+                            borderRadius: 8,
+                            paddingHorizontal: 10,
+                            paddingVertical: 7,
+                            borderWidth: 1,
+                            borderColor: '#FDE68A',
+                          }}
+                        >
+                          <View style={{ flex: 1 }}>
+                            <Text style={{ fontSize: 12, fontWeight: '800', color: '#1E293B' }}>
+                              👤 {w.waiterName} ({w.paymentMethods.join('/')})
+                            </Text>
+                            <Text style={{ fontSize: 11, color: '#64748B', fontWeight: '600' }}>
+                              Tables: {w.tables.join(', ')}
+                            </Text>
+                          </View>
+                          <Text style={{ fontSize: 12.5, fontWeight: '900', color: '#B45309' }}>
+                            Rs. {w.totalAmount.toLocaleString()}
+                          </Text>
+                        </View>
+                      ))}
+                    </View>
+                  )}
+
+                  {/* PHASE 6 #16: PLAYLAND UNPAID PENDING BILLS REMINDER */}
+                  {unpaidPlaylandBills.length > 0 && (
+                    <View
+                      style={{
+                        backgroundColor: '#FDF2F8',
+                        borderWidth: 1.5,
+                        borderColor: '#EC4899',
+                        borderRadius: 12,
+                        padding: 12,
+                        marginBottom: 12,
+                        flexDirection: 'row',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: 10,
+                      }}
+                    >
+                      <View style={{ flex: 1 }}>
+                        <Text style={{ fontSize: 12.5, fontWeight: '900', color: '#9D174D' }}>
+                          🎡 {unpaidPlaylandBills.length} Playland Pending Bill(s) Unpaid (Rs. {unpaidPlaylandTotal.toLocaleString()})
+                        </Text>
+                        <Text style={{ fontSize: 11, color: '#BE185D', fontWeight: '600', marginTop: 2 }}>
+                          Play Area & Massage Chairs ke pending bills closing se pehle clear kar lein.
+                        </Text>
+                      </View>
+                      <TouchableOpacity
+                        onPress={() => router.push('/playland' as any)}
+                        style={{ backgroundColor: '#9D174D', paddingHorizontal: 10, paddingVertical: 7, borderRadius: 8 }}
+                      >
+                        <Text style={{ fontSize: 11, fontWeight: '800', color: '#FFFFFF' }}>Open Playland</Text>
+                      </TouchableOpacity>
                     </View>
                   )}
 

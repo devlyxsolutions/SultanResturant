@@ -2951,6 +2951,65 @@ export default function AdminSettingsScreen() {
               draft.autoSendKdsOnOrder,
               (v) => applySettingPatchImmediate({ autoSendKdsOnOrder: v })
             )}
+            {renderToggleRow(
+              'Billing Fraud & Leakage Guard (Anti-Theft)',
+              'Require Manager/Admin PIN or Cancellation Password on heavy discounts, negative round-off, or dropping a bill after Temp Bill print',
+              draft.fraudGuardEnabled !== false,
+              (v) => applySettingPatchImmediate({ fraudGuardEnabled: v })
+            )}
+            {renderToggleRow(
+              'Lock Amount After Temp Bill Print',
+              'Require authorization if a cashier lowers the final total after printing a Temporary/Pending Bill',
+              draft.requireAuthOnTempBillReduction !== false,
+              (v) => applySettingPatchImmediate({ requireAuthOnTempBillReduction: v })
+            )}
+            {renderToggleRow(
+              'Require PIN for Reference / Owner Account Bills',
+              'Require Manager/Admin PIN before settling any bill to a Reference Head account',
+              Boolean(draft.requireAuthOnReferenceCheckout),
+              (v) => applySettingPatchImmediate({ requireAuthOnReferenceCheckout: v })
+            )}
+            {renderToggleRow(
+              'Require Approval for QR Takeaway & Delivery Orders',
+              'Hold public QR Takeaway & Delivery orders in PENDING approval until Cashier/Manager clicks Confirm (prevents fake spam KOTs)',
+              draft.requireApprovalForTakeawayDeliveryQr !== false,
+              (v) => applySettingPatchImmediate({ requireApprovalForTakeawayDeliveryQr: v })
+            )}
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 10, marginTop: 6, marginBottom: 8 }}>
+              <View style={{ flex: 1, minWidth: 150 }}>
+                <Text style={{ fontSize: 11.5, fontWeight: '800', color: '#475569', marginBottom: 4 }}>
+                  Max Free Discount (Rs.)
+                </Text>
+                <TextInput
+                  style={{ borderWidth: 1, borderColor: '#CBD5E1', borderRadius: 8, paddingHorizontal: 10, paddingVertical: 8, fontSize: 13, fontWeight: '700', color: '#0F172A', backgroundColor: '#FFFFFF' }}
+                  keyboardType="numeric"
+                  value={String(draft.maxDiscountWithoutAuthAmount ?? 200)}
+                  onChangeText={(txt) => setDraft((p) => ({ ...p, maxDiscountWithoutAuthAmount: Math.max(0, Number(txt.replace(/[^\d]/g, '')) || 0) }))}
+                />
+              </View>
+              <View style={{ flex: 1, minWidth: 150 }}>
+                <Text style={{ fontSize: 11.5, fontWeight: '800', color: '#475569', marginBottom: 4 }}>
+                  Max Free Discount (%)
+                </Text>
+                <TextInput
+                  style={{ borderWidth: 1, borderColor: '#CBD5E1', borderRadius: 8, paddingHorizontal: 10, paddingVertical: 8, fontSize: 13, fontWeight: '700', color: '#0F172A', backgroundColor: '#FFFFFF' }}
+                  keyboardType="numeric"
+                  value={String(draft.maxDiscountWithoutAuthPercent ?? 5)}
+                  onChangeText={(txt) => setDraft((p) => ({ ...p, maxDiscountWithoutAuthPercent: Math.max(0, Math.min(100, Number(txt.replace(/[^\d]/g, '')) || 0)) }))}
+                />
+              </View>
+              <View style={{ flex: 1, minWidth: 150 }}>
+                <Text style={{ fontSize: 11.5, fontWeight: '800', color: '#475569', marginBottom: 4 }}>
+                  POS Idle Auto-Lock (Mins, 0=Off)
+                </Text>
+                <TextInput
+                  style={{ borderWidth: 1, borderColor: '#CBD5E1', borderRadius: 8, paddingHorizontal: 10, paddingVertical: 8, fontSize: 13, fontWeight: '700', color: '#0F172A', backgroundColor: '#FFFFFF' }}
+                  keyboardType="numeric"
+                  value={String(draft.posIdleLockMinutes ?? 0)}
+                  onChangeText={(txt) => setDraft((p) => ({ ...p, posIdleLockMinutes: Math.max(0, Number(txt.replace(/[^\d]/g, '')) || 0) }))}
+                />
+              </View>
+            </View>
 
             <View style={styles.divider} />
 

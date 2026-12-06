@@ -26,6 +26,7 @@ import SultanLogo from '../components/SultanLogo';
 import { CancellationPasswordModal, useCancellationGate } from '../components/CancellationPasswordModal';
 import { recordSystemLog } from '../services/auditLogService';
 import { isCancellationPasswordRequired, verifyCancellationPassword } from '../utils/cancellationGuard';
+import { findClosedShiftForInvoice } from '../utils/billingGuards';
 import { usePagination } from '../hooks/usePagination';
 import { broadcastImmediately } from '../services/syncService';
 import { useAuthStore } from '../store/authStore';
@@ -43,6 +44,7 @@ import {
   doesInvoiceBelongToShift,
   downloadHtmlAsPdf,
   getEffectiveBusinessDayStart,
+  getOperationalDayDescriptor,
   printHtmlDocument,
 } from '../utils/shiftReportHelpers';
 
@@ -501,18 +503,23 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
     [shifts, activeShiftId]
   );
 
+  const operationalDayInfo = useMemo(
+    () =>
+      getOperationalDayDescriptor({
+        activeShift: activeOpenShift,
+        shifts,
+        operationalDayStartAt,
+      }),
+    [activeOpenShift, shifts, operationalDayStartAt]
+  );
+
   const dateRanges = useMemo(() => {
     const now = new Date();
 
     const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
-    const effectiveToday = getEffectiveBusinessDayStart({
-      activeShift: activeOpenShift,
-      shifts,
-      operationalDayStartAt,
-      now: now.getTime(),
-    });
-    const startOfYesterday = startOfToday - 24 * 60 * 60 * 1000;
-    const endOfYesterday = startOfToday - 1;
+    const effectiveToday = operationalDayInfo.startAt;
+    const startOfYesterday = operationalDayInfo.yesterdayStart;
+    const endOfYesterday = operationalDayInfo.yesterdayEnd;
     const startOfWeek = startOfToday - 6 * 24 * 60 * 60 * 1000;
     const startOfMonth = startOfToday - 29 * 24 * 60 * 60 * 1000;
 
@@ -523,7 +530,7 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
       week: startOfWeek,
       month: startOfMonth,
     };
-  }, [activeOpenShift, shifts, operationalDayStartAt]);
+  }, [operationalDayInfo]);
 
   // Floor lookup map (tableId / tableName -> Floor name)
   const floorLookup = useMemo(() => {
@@ -859,8 +866,15 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
     });
   };
 
-  // Void Action Trigger
+  // Void Action Trigger (with Phase 1 #3 Closed-Shift Invoice Lock)
   const handleOpenVoidModal = (invoice: Invoice) => {
+    const closedShift = findClosedShiftForInvoice(invoice, shifts);
+    if (closedShift && !isActualAdmin) {
+      const msg = `🔒 Closed Shift Lock:\n\nInvoice #${invoice.dailyInvoiceNumber || invoice.id} band ho chuki Shift (${closedShift.id}) ka hissa hai.\n\nZ-Report aur closing cash record ki integrity ke liye non-Admin staff isay Void nahi kar sakta. Sirf Master Admin hi unlock kar sakte hain.`;
+      if (Platform.OS === 'web') window.alert(msg);
+      else Alert.alert('Closed Shift Locked', msg);
+      return;
+    }
     setInvoiceToVoid(invoice);
     setVoidReason('Wrong order punched');
     setCustomVoidReason('');
@@ -871,6 +885,17 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
 
   const handleConfirmVoid = () => {
     if (!invoiceToVoid) return;
+    const closedShift = findClosedShiftForInvoice(invoiceToVoid, shifts);
+    if (closedShift && !isActualAdmin) {
+      setVoidPinError(`Locked: Shift ${closedShift.id} is already closed. Only Master Admin can void.`);
+      return;
+    }
+    if (closedShift && isActualAdmin && Platform.OS === 'web') {
+      const okUnlock = window.confirm(
+        `🔒 MASTER ADMIN CLOSED-SHIFT OVERRIDE\n\nInvoice #${invoiceToVoid.dailyInvoiceNumber || invoiceToVoid.id} (Rs. ${Math.round(invoiceToVoid.total || 0).toLocaleString()}) CLOSED Shift "${closedShift.id}" ka hai.\n\nIska adjustment aaj ki date (${new Date().toISOString().slice(0, 10)}) ke Security Audit Log mein record hoga. Kya aap waqai unlock kar ke VOID karna chahte hain?`
+      );
+      if (!okUnlock) return;
+    }
     if (isCancellationPasswordRequired(systemSettings)) {
       const check = verifyCancellationPassword(voidPinInput, systemSettings, staff);
       if (!check.ok) {
@@ -921,8 +946,33 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
       }
     }
     const finalReason = voidReason === 'Other' ? (customVoidReason || 'Voided by authorized manager') : voidReason;
+    const closedShiftOverride = closedShift && isActualAdmin
+      ? {
+          authorized: true,
+          by: user?.name ? `${user.name} (Master Admin)` : 'Master Admin',
+          originalShiftId: closedShift.id,
+          adjustmentDate: new Date().toISOString().slice(0, 10),
+        }
+      : undefined;
 
-    voidInvoice(invoiceToVoid.id, finalReason, userRole === 'admin' ? 'Admin' : 'Manager');
+    if (closedShiftOverride) {
+      try {
+        recordSystemLog({
+          module: 'ROLES_SECURITY',
+          action: 'Closed-Shift Invoice Voided (Master Override)',
+          actionType: 'SECURITY',
+          severity: 'warning',
+          summary: `Master Admin (${closedShiftOverride.by}) voided closed-shift invoice ${invoiceToVoid.dailyInvoiceNumber || invoiceToVoid.id} from Shift ${closedShiftOverride.originalShiftId} on ${closedShiftOverride.adjustmentDate}. Reason: ${finalReason}`,
+        });
+      } catch {}
+    }
+
+    voidInvoice(
+      invoiceToVoid.id,
+      closedShiftOverride ? `[Closed Shift ${closedShiftOverride.originalShiftId} Override • Adj ${closedShiftOverride.adjustmentDate}] ${finalReason}` : finalReason,
+      userRole === 'admin' ? 'Admin' : 'Manager',
+      closedShiftOverride
+    );
     broadcastImmediately();
 
     setVoidModalVisible(false);
@@ -1118,8 +1168,15 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
     if (!res.ok) Alert.alert('Print Notice', res.message);
   };
 
-  // Admin Edit Invoice Handlers
+  // Admin Edit Invoice Handlers (with Phase 1 #3 Closed-Shift Invoice Lock)
   const handleOpenEditInvoiceModal = (inv: Invoice) => {
+    const closedShift = findClosedShiftForInvoice(inv, shifts);
+    if (closedShift && !isActualAdmin) {
+      const msg = `🔒 Closed Shift Lock:\n\nInvoice #${inv.dailyInvoiceNumber || inv.id} closed Shift (${closedShift.id}) ka hai. Sirf Master Admin hi isay unlock kar sakta hai.`;
+      if (Platform.OS === 'web') window.alert(msg);
+      else Alert.alert('Closed Shift Locked', msg);
+      return;
+    }
     setEditingInvoice(inv);
     setEditItems((inv.items || []).map((it) => ({ ...it })));
     setEditDiscount(String(inv.discount || 0));
@@ -1176,7 +1233,40 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
       return;
     }
 
+    const closedShiftForEdit = findClosedShiftForInvoice(editingInvoice, shifts);
+    if (closedShiftForEdit && !isActualAdmin) {
+      const msg = `🔒 Closed Shift Lock: Invoice belongs to closed Shift ${closedShiftForEdit.id}. Only Master Admin can modify it.`;
+      if (Platform.OS === 'web') window.alert(msg);
+      else Alert.alert('Closed Shift Locked', msg);
+      return;
+    }
+    if (closedShiftForEdit && !editReason.trim()) {
+      const msg = `This invoice belongs to CLOSED Shift ${closedShiftForEdit.id}. Please enter an explicit Edit Reason for the audit ledger.`;
+      if (Platform.OS === 'web') window.alert(msg);
+      else Alert.alert('Reason Required', msg);
+      return;
+    }
+
     const executeSaveEdit = () => {
+      const closedShiftOverride = closedShiftForEdit && isActualAdmin
+        ? {
+            authorized: true,
+            by: user?.name ? `${user.name} (Master Admin)` : 'Master Admin',
+            originalShiftId: closedShiftForEdit.id,
+            adjustmentDate: new Date().toISOString().slice(0, 10),
+          }
+        : undefined;
+      if (closedShiftOverride) {
+        try {
+          recordSystemLog({
+            module: 'ROLES_SECURITY',
+            action: 'Closed-Shift Invoice Edited (Master Override)',
+            actionType: 'SECURITY',
+            severity: 'warning',
+            summary: `Master Admin (${closedShiftOverride.by}) edited closed-shift invoice ${editingInvoice.dailyInvoiceNumber || editingInvoice.id} (Shift ${closedShiftOverride.originalShiftId}) on ${closedShiftOverride.adjustmentDate}: Rs. ${Math.round(editingInvoice.total || 0)} -> Rs. ${Math.round(editComputedTotal)}. Reason: ${editReason.trim()}`,
+          });
+        } catch {}
+      }
       const nextPayments: Payment[] = [{ type: editPayMode, amount: editComputedTotal }];
       const nextCustomer =
         editCustomerName.trim() || editCustomerPhone.trim()
@@ -1204,7 +1294,10 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
           orderTakenBy: editServer.trim() || editingInvoice.orderTakenBy,
           notes: editNotes.trim(),
           customer: nextCustomer,
-          editReason: editReason.trim() || 'Edited by Admin',
+          editReason: closedShiftOverride
+            ? `[Closed Shift ${closedShiftOverride.originalShiftId} Override • Adj ${closedShiftOverride.adjustmentDate}] ${editReason.trim()}`
+            : (editReason.trim() || 'Edited by Admin'),
+          closedShiftOverride,
         },
         user?.name ? `${user.name} (Admin)` : 'Master Admin'
       );
@@ -2348,8 +2441,8 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
                 label="Period"
                 options={[
                   { label: 'All Time', value: 'all', icon: 'calendar-outline' as const },
-                  { label: 'Today', value: 'today', icon: 'today-outline' as const },
-                  { label: 'Yesterday', value: 'yesterday', icon: 'time-outline' as const },
+                  { label: operationalDayInfo.todayChipLabel, value: 'today', icon: 'today-outline' as const },
+                  { label: operationalDayInfo.spansMidnight ? 'Previous Op. Day' : 'Yesterday', value: 'yesterday', icon: 'time-outline' as const },
                   { label: 'Past 7 Days', value: 'week', icon: 'calendar-clear-outline' as const },
                   { label: 'Past 30 Days', value: 'month', icon: 'calendar-number-outline' as const },
                   { label: 'Custom Date Range', value: 'custom', icon: 'calendar' as const },
@@ -2769,6 +2862,10 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
                 const isRefBill = isInvoiceReference(inv);
                 const isRefPending = isRefBill && inv.referencePaymentStatus !== 'paid' && !isVoided && !isRefunded;
                 const isRefPaid = isRefBill && inv.referencePaymentStatus === 'paid' && !isVoided && !isRefunded;
+                const isClosedShiftLocked = Boolean(findClosedShiftForInvoice(inv, shifts));
+                const highRiskFraudFlags = (Array.isArray(inv.fraudFlags) ? inv.fraudFlags : []).filter(
+                  (f) => f === 'TEMP_BILL_REDUCED' || f === 'HEAVY_DISCOUNT' || f === 'HEAVY_NEGATIVE_ROUNDOFF'
+                );
                 const itemsCount = inv.items?.reduce((sum, it) => sum + (it.qty || 1), 0) || 0;
                 const itemsPreview = (inv.items || [])
                   .slice(0, 3)
@@ -2835,6 +2932,18 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
                           {Boolean(inv.editedAt) && (
                             <View style={{ backgroundColor: '#FEF3C7', borderWidth: 1, borderColor: '#F59E0B', paddingHorizontal: 5, paddingVertical: 1, borderRadius: 5 }}>
                               <Text style={{ fontSize: 9, fontWeight: '900', color: '#92400E' }}>EDITED</Text>
+                            </View>
+                          )}
+                          {isClosedShiftLocked && (
+                            <View style={{ backgroundColor: '#F1F5F9', borderWidth: 1, borderColor: '#94A3B8', paddingHorizontal: 5, paddingVertical: 1, borderRadius: 5 }}>
+                              <Text style={{ fontSize: 8.5, fontWeight: '900', color: '#475569' }}>🔒 CLOSED SHIFT</Text>
+                            </View>
+                          )}
+                          {highRiskFraudFlags.length > 0 && (
+                            <View style={{ backgroundColor: '#FEF2F2', borderWidth: 1, borderColor: '#EF4444', paddingHorizontal: 5, paddingVertical: 1, borderRadius: 5 }}>
+                              <Text style={{ fontSize: 8.5, fontWeight: '900', color: '#B91C1C' }}>
+                                ⚠️ {highRiskFraudFlags.includes('TEMP_BILL_REDUCED') ? 'TEMP DROP' : 'HIGH DISC'}
+                              </Text>
                             </View>
                           )}
 
@@ -3029,6 +3138,18 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
                         {Boolean(inv.editedAt) && (
                           <View style={{ backgroundColor: '#FEF3C7', borderWidth: 1, borderColor: '#F59E0B', paddingHorizontal: 5, paddingVertical: 1, borderRadius: 5 }}>
                             <Text style={{ fontSize: 9, fontWeight: '900', color: '#92400E' }}>EDITED</Text>
+                          </View>
+                        )}
+                        {isClosedShiftLocked && (
+                          <View style={{ backgroundColor: '#F1F5F9', borderWidth: 1, borderColor: '#94A3B8', paddingHorizontal: 5, paddingVertical: 1, borderRadius: 5 }}>
+                            <Text style={{ fontSize: 8.5, fontWeight: '900', color: '#475569' }}>🔒 CLOSED SHIFT</Text>
+                          </View>
+                        )}
+                        {highRiskFraudFlags.length > 0 && (
+                          <View style={{ backgroundColor: '#FEF2F2', borderWidth: 1, borderColor: '#EF4444', paddingHorizontal: 5, paddingVertical: 1, borderRadius: 5 }}>
+                            <Text style={{ fontSize: 8.5, fontWeight: '900', color: '#B91C1C' }}>
+                              ⚠️ {highRiskFraudFlags.includes('TEMP_BILL_REDUCED') ? 'TEMP DROP' : 'HIGH DISC'}
+                            </Text>
                           </View>
                         )}
                       </View>
