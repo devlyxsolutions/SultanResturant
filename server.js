@@ -4828,7 +4828,8 @@ let mirrorBackupRunning = false;
 let lastMirrorBackupAt = 0;
 let lastBackupDate = '';
 const PRIMARY_FLUSH_DEBOUNCE_MS = 180;
-const MIRROR_BACKUP_INTERVAL_MS = 30 * 1000;
+const MIRROR_BACKUP_INTERVAL_MS = 120 * 1000;
+let cachedMilestoneHighwaterScore = -1;
 
 function persistStateImmediateOnly() {
   try {
@@ -4919,27 +4920,30 @@ async function runAsyncMirrorBackups() {
     const curAstsCount = Array.isArray(serverState.assets) ? serverState.assets.length : 0;
     if (curCatsCount > 9 || curRawCount > 0 || curSupsCount > 0 || curPosCount > 0 || curExpsCount > 0 || curAstsCount > 0) {
       const curScore = curCatsCount * 50 + curRawCount * 100 + curSupsCount * 80 + curPosCount * 60 + curExpsCount * 40 + curAstsCount * 60;
-      for (const mDir of [BACKUP_DIR, VAULT_BACKUP_DIR]) {
-        try {
-          await fs.promises.mkdir(mDir, { recursive: true });
-          const milestonePath = path.join(mDir, 'milestone-highwater.json');
-          let prevScore = -1;
-          if (fs.existsSync(milestonePath)) {
-            try {
-              const prevM = JSON.parse(await fs.promises.readFile(milestonePath, 'utf8'));
-              const pCats = Array.isArray(prevM.inventoryCategories) ? prevM.inventoryCategories.length : 0;
-              const pRaw = countNonAutoBeverageInventory(prevM.inventory);
-              const pSups = Array.isArray(prevM.suppliers) ? prevM.suppliers.length : 0;
-              const pPos = Array.isArray(prevM.purchaseOrders) ? prevM.purchaseOrders.length : 0;
-              const pExps = Array.isArray(prevM.expenses) ? prevM.expenses.length : 0;
-              const pAsts = Array.isArray(prevM.assets) ? prevM.assets.length : 0;
-              prevScore = pCats * 50 + pRaw * 100 + pSups * 80 + pPos * 60 + pExps * 40 + pAsts * 60;
-            } catch (_) { }
-          }
-          if (curScore >= prevScore) {
-            await writeJsonFileCrashSafeAsync(milestonePath, payloadStr);
-          }
-        } catch (_) { }
+      if (curScore > cachedMilestoneHighwaterScore) {
+        for (const mDir of [BACKUP_DIR, VAULT_BACKUP_DIR]) {
+          try {
+            await fs.promises.mkdir(mDir, { recursive: true });
+            const milestonePath = path.join(mDir, 'milestone-highwater.json');
+            let prevScore = cachedMilestoneHighwaterScore;
+            if (prevScore < 0 && fs.existsSync(milestonePath)) {
+              try {
+                const prevM = JSON.parse(await fs.promises.readFile(milestonePath, 'utf8'));
+                const pCats = Array.isArray(prevM.inventoryCategories) ? prevM.inventoryCategories.length : 0;
+                const pRaw = countNonAutoBeverageInventory(prevM.inventory);
+                const pSups = Array.isArray(prevM.suppliers) ? prevM.suppliers.length : 0;
+                const pPos = Array.isArray(prevM.purchaseOrders) ? prevM.purchaseOrders.length : 0;
+                const pExps = Array.isArray(prevM.expenses) ? prevM.expenses.length : 0;
+                const pAsts = Array.isArray(prevM.assets) ? prevM.assets.length : 0;
+                prevScore = pCats * 50 + pRaw * 100 + pSups * 80 + pPos * 60 + pExps * 40 + pAsts * 60;
+              } catch (_) { }
+            }
+            if (curScore >= prevScore) {
+              await writeJsonFileCrashSafeAsync(milestonePath, payloadStr);
+            }
+          } catch (_) { }
+        }
+        cachedMilestoneHighwaterScore = curScore;
       }
     }
   } catch (e) {
@@ -5341,7 +5345,7 @@ function readRequestBody(req) {
 // =========================================================================
 // READ-ONLY SERVER HEALTH TELEMETRY (Zero state mutation, ~0.1ms snapshot)
 // =========================================================================
-const SERVER_WEB_VERSION = 94;
+const SERVER_WEB_VERSION = 95;
 const MAX_HEALTH_HISTORY = 180; // 6 minutes @ 2s intervals (~15 KB RAM)
 const serverHealthMetrics = {
   startedAt: Date.now(),
@@ -9951,11 +9955,12 @@ async function handleRequest(req, res) {
       serverState.lastUpdated = now;
       lastStateFingerprint = computeStateFingerprint(serverState);
       persistState();
-      broadcastToClients({
-        type: 'SERVER_BROADCAST',
-        state: serverState,
+      // Peak-hour fast lean broadcast: KOT dispatch never changes historical invoices (~1.5MB saved per KOT!)
+      scheduleCoalescedStateBroadcast({
+        includeInvoices: false,
+        includeTickets: true,
+        includeKitchenConsumption: false,
         senderId: 'POS_SEND_KOT',
-        timestamp: now,
       });
       pushStateToLanPeers();
       pushToFirestoreCloud();
@@ -10045,16 +10050,21 @@ async function handleRequest(req, res) {
       serverState.lastUpdated = now;
       lastStateFingerprint = computeStateFingerprint(serverState);
       persistState();
-      broadcastToClients({
-        type: 'SERVER_BROADCAST',
-        state: serverState,
+      scheduleCoalescedStateBroadcast({
+        includeInvoices: false,
+        includeTickets: true,
+        includeKitchenConsumption: false,
         senderId: 'POS_MARK_BILLED',
-        timestamp: now,
       });
       pushStateToLanPeers();
       pushToFirestoreCloud();
       res.writeHead(200, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ success: true, table: updatedTable, timestamp: now, state: serverState }));
+      res.end(JSON.stringify({
+        success: true,
+        table: updatedTable,
+        timestamp: now,
+        state: buildLeanBroadcastState(serverState, { includeInvoices: false, includeTickets: true, includeKitchenConsumption: false }),
+      }));
     } catch (err) {
       console.error('[Sultan Hub] /api/pos/mark-billed error:', err.message);
       res.writeHead(500, { 'Content-Type': 'application/json' });
@@ -10159,16 +10169,20 @@ async function handleRequest(req, res) {
       serverState.lastUpdated = now;
       lastStateFingerprint = computeStateFingerprint(serverState);
       persistState();
-      broadcastToClients({
-        type: 'SERVER_BROADCAST',
-        state: serverState,
+      scheduleCoalescedStateBroadcast({
+        includeInvoices: false,
+        includeTickets: true,
+        includeKitchenConsumption: false,
         senderId: 'POS_PENDING_TAKEAWAY',
-        timestamp: now,
       });
       pushStateToLanPeers();
       pushToFirestoreCloud();
       res.writeHead(200, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ success: true, timestamp: now, state: serverState }));
+      res.end(JSON.stringify({
+        success: true,
+        timestamp: now,
+        state: buildLeanBroadcastState(serverState, { includeInvoices: false, includeTickets: true, includeKitchenConsumption: false }),
+      }));
     } catch (err) {
       console.error('[Sultan Hub] /api/pos/pending-takeaway error:', err.message);
       res.writeHead(500, { 'Content-Type': 'application/json' });
@@ -10339,17 +10353,26 @@ async function handleRequest(req, res) {
       serverState.lastUpdated = now;
       lastStateFingerprint = computeStateFingerprint(serverState);
       persistState();
-      broadcastToClients({
-        type: 'SERVER_BROADCAST',
-        state: serverState,
+      scheduleCoalescedStateBroadcast({
+        includeInvoices: Boolean(invoice && invoice.id),
+        includeTickets: true,
+        includeKitchenConsumption: false,
         senderId: 'POS_SETTLE_BILL',
-        timestamp: now,
       });
       pushStateToLanPeers();
       pushToFirestoreCloud();
       console.log(`[Sultan Hub] Atomic /api/pos/settle-bill saved ${invoice?.id || 'NO_INV'} table=${tableId || 'N/A'} total=${invoice?.total || 0}`);
       res.writeHead(200, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ success: true, invoiceId: invoice?.id || null, timestamp: now, state: serverState }));
+      res.end(JSON.stringify({
+        success: true,
+        invoiceId: invoice?.id || null,
+        timestamp: now,
+        state: buildLeanBroadcastState(serverState, {
+          includeInvoices: Boolean(invoice && invoice.id),
+          includeTickets: true,
+          includeKitchenConsumption: false,
+        }),
+      }));
     } catch (err) {
       console.error('[Sultan Hub] /api/pos/settle-bill error:', err.message);
       res.writeHead(500, { 'Content-Type': 'application/json' });
@@ -11470,6 +11493,9 @@ if (server80) bindUpgrade(server80);
 // Build lean SERVER_BROADCAST state: omits server-internal bloat (~240KB) and unchanged multi-MB ledgers
 // (invoices ~1.2MB, kitchenConsumption ~816KB, tickets ~640KB) — clients preserve omitted keys untouched!
 // Full state is always delivered on INIT_STATE (connect) and GET /api/sync.
+const LIVE_BROADCAST_MAX_SETTLED_TICKETS = 30;
+const LIVE_BROADCAST_MAX_INVOICES = 260;
+
 function buildLeanBroadcastState(st, opts = {}) {
   const includeInvoices = opts.includeInvoices !== false;
   const includeTickets = opts.includeTickets !== false;
@@ -11484,8 +11510,28 @@ function buildLeanBroadcastState(st, opts = {}) {
     ) {
       continue;
     }
-    if (k === 'invoices' && !includeInvoices) continue;
-    if (k === 'tickets' && !includeTickets) continue;
+    if (k === 'invoices') {
+      if (!includeInvoices) continue;
+      const allInv = Array.isArray(st.invoices) ? st.invoices : [];
+      if (allInv.length > LIVE_BROADCAST_MAX_INVOICES) {
+        out.invoices = allInv.slice(0, LIVE_BROADCAST_MAX_INVOICES);
+        out.isSlimInvoiceWindow = true;
+      } else {
+        out.invoices = allInv;
+      }
+      continue;
+    }
+    if (k === 'tickets') {
+      if (!includeTickets) continue;
+      const allTk = Array.isArray(st.tickets) ? st.tickets : [];
+      const activeTk = allTk.filter((t) => t && !t.isSettled);
+      const settledTk = allTk
+        .filter((t) => t && t.isSettled)
+        .sort((a, b) => Number(b.settledAt || b.timePlaced || 0) - Number(a.settledAt || a.timePlaced || 0))
+        .slice(0, LIVE_BROADCAST_MAX_SETTLED_TICKETS);
+      out.tickets = [...activeTk, ...settledTk];
+      continue;
+    }
     if (k === 'kitchenConsumption' && !includeKitchenConsumption) continue;
     if (k === 'kotSequenceState' && st.kotSequenceState && typeof st.kotSequenceState === 'object') {
       out.kotSequenceState = {

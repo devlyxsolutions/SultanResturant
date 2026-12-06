@@ -2639,7 +2639,7 @@ async function runTests() {
     assert.strictEqual(h47Res.status, 200, '/api/server/health returns 200');
     const h47 = await h47Res.json();
     assert.ok(['HEALTHY', 'WARNING', 'CRITICAL'].includes(h47.status), 'Health status is valid enum');
-    assert.strictEqual(h47.server?.webVersion, 94, 'Health reports live webVersion 94');
+    assert.strictEqual(h47.server?.webVersion, 95, 'Health reports live webVersion 95');
     assert.strictEqual(typeof h47.performance?.cpuPercent, 'number', 'Health reports numeric cpuPercent');
     assert.strictEqual(typeof h47.performance?.ramRssMb, 'number', 'Health reports numeric ramRssMb');
     assert.strictEqual(typeof h47.performance?.broadcastsPerMin, 'number', 'Health reports broadcastsPerMin');
@@ -3213,7 +3213,127 @@ async function runTests() {
     assert.ok(dashSrc59.includes("if (filterScope === 'active') {") && dashSrc59.includes("return activeShift ? doesInvoiceBelongToShift(inv, activeShift) : false;"), 'Admin Dashboard Active Shift scope returns Rs. 0 (never lifetime total) when no shift is open');
     assert.ok(tblScrSrc59.includes('Authorize Clear & Release Table') && flrScrSrc59.includes('Authorize Clear Billed Table'), 'Table Blueprint & Floor Manager gate unbilled table release');
 
-    console.log('ALL 59 MULTI-FLOOR SYNC, DUAL-CASHIER SIMULTANEOUS KOT, SESSION PERSISTENCE, ANTI-LOOP, PAID-GUARD, ANTI-GHOST, SINGLE-PRINT, MENU-MERGE, DUPLICATE-REPRINT, MULTI-CASHIER-SHIFT, INVOICE-EDIT, OUTBOX-HEAL, ANTI-PINGPONG, FOREIGN-MENU-BLOCK, STRICT-SHIFT-PENDING-BILL, ANTI-BROADCAST-STORM, STALE-BILLED-GUARD, KDS-NOTIF-TOGGLE, PRINT-NOTES, SERVER-HEALTH, ADDON-DELTA-KOT, NO-UNPAID-ON-KOT, CASHIER-PRINTED-ACK, FIREBASE-INVOICE-SORT, STALE-CLOUD-HEAL, ORDER-INVARIANT-FINGERPRINT, CROSS-DAY-KOT-COLLISION, MIDNIGHT-SHIFT-CONTINUITY, ROLE-CASHIER-ISOLATION, UNIQUE-ID & MASTER-CANCELLATION-PASSWORD TESTS PASSED!');
+    // =========================================================================
+    // TEST 60 (v95 Peak-Hour Lean Broadcast & Bounded Payload Guard):
+    // Under peak rush with 300+ historical invoices & 60+ settled tickets,
+    // /api/pos/send-kot MUST emit a lean broadcast (NO invoices array, capped <=30 settled tickets)
+    // and /api/pos/settle-bill MUST cap broadcast invoices <=260 while GET /api/sync keeps ALL 300+ intact!
+    // =========================================================================
+    const bulkInv60 = [];
+    const baseInvTs60 = Date.now() - 48 * 3600 * 1000;
+    for (let k = 1; k <= 300; k++) {
+      bulkInv60.push({
+        id: `INV-BULK60-${k}`,
+        invoiceSeq: k,
+        dailyInvoiceNumber: `INV-${k}`,
+        orderType: 'dine-in',
+        tableName: `G-${(k % 10) + 1}`,
+        total: 1500,
+        subTotal: 1500,
+        discount: 0,
+        tax: 0,
+        items: [{ id: 'dish-karahi', name: 'Chicken Karahi', price: 1500, qty: 1 }],
+        payments: [{ type: 'cash', amount: 1500 }],
+        status: 'settled',
+        timePlaced: baseInvTs60 + k * 1000,
+        timeSettled: baseInvTs60 + k * 1000,
+      });
+    }
+    const bulkSettledTk60 = [];
+    for (let k = 1; k <= 60; k++) {
+      bulkSettledTk60.push({
+        id: `KOT-OLD60-${k}`,
+        tableId: 'SETTLED-HISTORY',
+        tableName: `G-${(k % 10) + 1}`,
+        status: 'served',
+        isSettled: true,
+        timePlaced: baseInvTs60 + k * 1000,
+        settledAt: baseInvTs60 + k * 1000 + 500,
+        items: [{ id: 'dish-karahi', name: 'Chicken Karahi', price: 1500, qty: 1, station: 'main', itemStatus: 'served' }],
+      });
+    }
+    await fetch(`${baseUrl}/api/sync`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        senderId: 'BULK_SEED_60',
+        packetId: 'pkt_60_bulk_seed',
+        timestamp: Date.now(),
+        state: { invoices: bulkInv60, tickets: bulkSettledTk60 },
+      }),
+    });
+    await new Promise((r) => setTimeout(r, 150));
+
+    // Attach temporary WS listener to inspect exact SERVER_BROADCAST bytes on send-kot & settle-bill
+    const broadcasts60 = [];
+    const onMsg60 = (raw) => {
+      try {
+        const m = JSON.parse(raw.toString());
+        if (m && m.type === 'SERVER_BROADCAST') broadcasts60.push(m);
+      } catch (_) {}
+    };
+    wsKds.on('message', onMsg60);
+
+    const now60 = Date.now();
+    await fetch(`${baseUrl}/api/pos/send-kot`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        clientRequestId: `kotreq_60_peak_${now60}`,
+        ownerKey: 't-ground-1',
+        tableId: 't-ground-1',
+        cartOrders: [{ id: 'dish-karahi', name: 'Chicken Karahi', price: 1800, qty: 1, station: 'main' }],
+        subTotal: 1800,
+        ticket: {
+          id: `KOT-20261206-60-R1-pk60`,
+          tableId: 't-ground-1',
+          tableName: 'G-01',
+          server: 'Qasim',
+          timePlaced: now60,
+          status: 'pending',
+          roundNumber: 1,
+          items: [{ id: 'dish-karahi', name: 'Chicken Karahi', price: 1800, qty: 1, station: 'main' }],
+        },
+      }),
+    });
+    await new Promise((r) => setTimeout(r, 200));
+    const kotBc60 = broadcasts60.find((b) => b.senderId === 'POS_SEND_KOT');
+    assert.ok(kotBc60, 'POS_SEND_KOT emitted coalesced SERVER_BROADCAST');
+    assert.strictEqual(kotBc60.state?.invoices, undefined, 'Peak-hour KOT broadcast MUST omit 1.5MB historical invoices array!');
+    const kotBcSettledCount = (kotBc60.state?.tickets || []).filter((t) => t && t.isSettled).length;
+    assert.ok(kotBcSettledCount <= 30, `Peak-hour KOT broadcast MUST cap settled ticket history <= 30 (got ${kotBcSettledCount})`);
+
+    const settle60Res = await (await fetch(`${baseUrl}/api/pos/settle-bill`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        tableId: 't-ground-1',
+        invoice: {
+          id: `INV-20261206-60-pk`,
+          invoiceSeq: 60,
+          dailyInvoiceNumber: 'INV-60',
+          orderType: 'dine-in',
+          tableId: 't-ground-1',
+          tableName: 'G-01',
+          total: 1800,
+          subTotal: 1800,
+          discount: 0,
+          tax: 0,
+          items: [{ id: 'dish-karahi', name: 'Chicken Karahi', price: 1800, qty: 1 }],
+          payments: [{ type: 'cash', amount: 1800 }],
+          timePlaced: now60,
+          timeSettled: Date.now(),
+        },
+      }),
+    })).json();
+    wsKds.off('message', onMsg60);
+    assert.ok(settle60Res.success, 'Peak-hour settle-bill succeeds');
+    assert.ok((settle60Res.state?.invoices || []).length <= 260, `Lean settle-bill response MUST cap invoices <= 260 (got ${(settle60Res.state?.invoices || []).length})`);
+    assert.ok((settle60Res.state?.invoices || []).some((i) => i && i.id === 'INV-20261206-60-pk'), 'Lean settle-bill response MUST include the newly settled invoice');
+    const fullSync60 = await (await fetch(`${baseUrl}/api/sync`)).json();
+    assert.ok((fullSync60.invoices || []).length >= 300, `Full GET /api/sync MUST preserve ALL 300+ invoices intact (got ${(fullSync60.invoices || []).length})`);
+
+    console.log('ALL 60 MULTI-FLOOR SYNC, DUAL-CASHIER SIMULTANEOUS KOT, SESSION PERSISTENCE, ANTI-LOOP, PAID-GUARD, ANTI-GHOST, SINGLE-PRINT, MENU-MERGE, DUPLICATE-REPRINT, MULTI-CASHIER-SHIFT, INVOICE-EDIT, OUTBOX-HEAL, ANTI-PINGPONG, FOREIGN-MENU-BLOCK, STRICT-SHIFT-PENDING-BILL, ANTI-BROADCAST-STORM, STALE-BILLED-GUARD, KDS-NOTIF-TOGGLE, PRINT-NOTES, SERVER-HEALTH, ADDON-DELTA-KOT, NO-UNPAID-ON-KOT, CASHIER-PRINTED-ACK, FIREBASE-INVOICE-SORT, STALE-CLOUD-HEAL, ORDER-INVARIANT-FINGERPRINT, CROSS-DAY-KOT-COLLISION, MIDNIGHT-SHIFT-CONTINUITY, ROLE-CASHIER-ISOLATION, UNIQUE-ID, MASTER-CANCELLATION-PASSWORD & PEAK-HOUR-LEAN-BROADCAST TESTS PASSED!');
   } finally {
     try { if (wsKds) wsKds.close(); } catch (_) { }
     try { srvProc.kill('SIGKILL'); } catch (_) { }

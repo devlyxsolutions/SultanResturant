@@ -5706,7 +5706,9 @@ export const useRestaurantStore = create<RestaurantState>()(
                   const ts = getInvTs(i);
                   return ts > 0 ? Math.min(mn, ts) : mn;
                 }, Infinity);
-                const isSlimWindow = remoteList.length >= 250 && Number.isFinite(remoteOldestTs);
+                const isSlimWindow =
+                  (Boolean((remoteState as any).isSlimInvoiceWindow) || remoteList.length >= 250) &&
+                  Number.isFinite(remoteOldestTs);
                 const genuinelyUnsynced = localUnsynced.filter((i) => !isSlimWindow || getInvTs(i) > remoteOldestTs);
                 if (genuinelyUnsynced.length > 0) {
                   notifySyncFromServerThrottled();
