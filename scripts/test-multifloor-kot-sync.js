@@ -2639,7 +2639,7 @@ async function runTests() {
     assert.strictEqual(h47Res.status, 200, '/api/server/health returns 200');
     const h47 = await h47Res.json();
     assert.ok(['HEALTHY', 'WARNING', 'CRITICAL'].includes(h47.status), 'Health status is valid enum');
-    assert.strictEqual(h47.server?.webVersion, 98, 'Health reports live webVersion 98');
+    assert.strictEqual(h47.server?.webVersion, 99, 'Health reports live webVersion 99');
     assert.strictEqual(typeof h47.performance?.cpuPercent, 'number', 'Health reports numeric cpuPercent');
     assert.strictEqual(typeof h47.performance?.ramRssMb, 'number', 'Health reports numeric ramRssMb');
     assert.strictEqual(typeof h47.performance?.broadcastsPerMin, 'number', 'Health reports broadcastsPerMin');
@@ -3731,7 +3731,13 @@ async function runTests() {
     assert.ok(invScreen65.includes('Reference Heads & Owner Accounts Ledger') && invScreen65.includes('markReferenceInvoicePaid') && invScreen65.includes('addReferenceHead'), 'InvoicesScreen has Reference Heads CRUD and Pending/Paid ledger');
     assert.ok(invComp65.includes('Round Off:') && invComp65.includes('REFERENCE ACCOUNT:') && prHelper65.includes('Round Off:') && prHelper65.includes('REFERENCE :'), 'Web & ESC/POS receipt printers render Round Off and Reference Account status');
 
-    console.log('ALL 65 MULTI-FLOOR SYNC, DUAL-CASHIER SIMULTANEOUS KOT, SESSION PERSISTENCE, ANTI-LOOP, PAID-GUARD, ANTI-GHOST, SINGLE-PRINT, MENU-MERGE, DUPLICATE-REPRINT, MULTI-CASHIER-SHIFT, INVOICE-EDIT, OUTBOX-HEAL, ANTI-PINGPONG, FOREIGN-MENU-BLOCK, STRICT-SHIFT-PENDING-BILL, ANTI-BROADCAST-STORM, STALE-BILLED-GUARD, KDS-NOTIF-TOGGLE, PRINT-NOTES, SERVER-HEALTH, ADDON-DELTA-KOT, NO-UNPAID-ON-KOT, CASHIER-PRINTED-ACK, FIREBASE-INVOICE-SORT, STALE-CLOUD-HEAL, ORDER-INVARIANT-FINGERPRINT, CROSS-DAY-KOT-COLLISION, MIDNIGHT-SHIFT-CONTINUITY, ROLE-CASHIER-ISOLATION, UNIQUE-ID, MASTER-CANCELLATION-PASSWORD, PEAK-HOUR-LEAN-BROADCAST, RUSH-HOUR-ADAPTIVE-CLOUD-SYNC, INDEPENDENT-PER-CASHIER-SHIFT & REFERENCE-HEADS-ROUNDOFF-CENTERED-BAR TESTS PASSED!');
+    // =========================================================================
+    // TEST 66 (v99 Dashboard Active Register Shift Banner Cashier-Wise Live Breakdown):
+    // =========================================================================
+    assert.ok(adminDash65.includes('computeCashierWiseShiftReport') && adminDash65.includes('shiftCashiersGrid') && adminDash65.includes('shiftCashierMiniCard'), 'Admin Dashboard Active Register Shift banner renders live cashier-wise cards');
+    assert.ok(mgrDash65.includes('computeCashierWiseShiftReport') && mgrDash65.includes('shiftCashiersGrid') && mgrDash65.includes('shiftCashierMiniCard'), 'Manager Dashboard Active Register Shift banner renders live cashier-wise cards');
+
+    console.log('ALL 66 MULTI-FLOOR SYNC, DUAL-CASHIER SIMULTANEOUS KOT, SESSION PERSISTENCE, ANTI-LOOP, PAID-GUARD, ANTI-GHOST, SINGLE-PRINT, MENU-MERGE, DUPLICATE-REPRINT, MULTI-CASHIER-SHIFT, INVOICE-EDIT, OUTBOX-HEAL, ANTI-PINGPONG, FOREIGN-MENU-BLOCK, STRICT-SHIFT-PENDING-BILL, ANTI-BROADCAST-STORM, STALE-BILLED-GUARD, KDS-NOTIF-TOGGLE, PRINT-NOTES, SERVER-HEALTH, ADDON-DELTA-KOT, NO-UNPAID-ON-KOT, CASHIER-PRINTED-ACK, FIREBASE-INVOICE-SORT, STALE-CLOUD-HEAL, ORDER-INVARIANT-FINGERPRINT, CROSS-DAY-KOT-COLLISION, MIDNIGHT-SHIFT-CONTINUITY, ROLE-CASHIER-ISOLATION, UNIQUE-ID, MASTER-CANCELLATION-PASSWORD, PEAK-HOUR-LEAN-BROADCAST, RUSH-HOUR-ADAPTIVE-CLOUD-SYNC, INDEPENDENT-PER-CASHIER-SHIFT, REFERENCE-HEADS-ROUNDOFF-CENTERED-BAR & DASHBOARD-CASHIER-WISE-SHIFT TESTS PASSED!');
   } finally {
     try { if (wsKds) wsKds.close(); } catch (_) { }
     try { srvProc.kill('SIGKILL'); } catch (_) { }

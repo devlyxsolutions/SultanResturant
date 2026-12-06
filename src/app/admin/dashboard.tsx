@@ -14,7 +14,7 @@ import { useRestaurantStore } from '../../store/restaurantStore';
 import { useShiftStore } from '../../store/shiftStore';
 import { useOpsStore } from '../../store/opsStore';
 import { useRolePermissions } from '../../store/roleStore';
-import { doesInvoiceBelongToShift, getEffectiveBusinessDayStart } from '../../utils/shiftReportHelpers';
+import { computeCashierWiseShiftReport, doesInvoiceBelongToShift, getEffectiveBusinessDayStart } from '../../utils/shiftReportHelpers';
 import SultanLogo from '../../components/SultanLogo';
 import { 
   SvgDonutChart, 
@@ -68,11 +68,23 @@ export default function AdminDashboard() {
   const menuItems = useRestaurantStore(state => state.menuItems);
   const regions = useRestaurantStore(state => state.regions) || [];
   const categories = useRestaurantStore(state => state.categories) || [];
+  const staff = useRestaurantStore(state => state.staff) || [];
   const operationalDayStartAt = useRestaurantStore(state => state.operationalDayStartAt) || 0;
 
   // Shift & Ops Store Integration (from Baithak home.php)
   const shifts = useShiftStore(state => state.shifts);
-  const activeShift = useMemo(() => shifts.find(s => s.status === 'open') || null, [shifts]);
+  const activeShiftId = useShiftStore(state => state.activeShiftId);
+  const activeShift = useMemo(
+    () =>
+      (activeShiftId ? shifts.find(s => s.id === activeShiftId && s.status === 'open') : null) ||
+      shifts.find(s => s.status === 'open') ||
+      null,
+    [shifts, activeShiftId]
+  );
+  const activeShiftCashierReport = useMemo(
+    () => computeCashierWiseShiftReport(activeShift, invoices, staff),
+    [activeShift, invoices, staff]
+  );
   const inventory = useOpsStore(state => state.inventory);
   const lowStockItems = useMemo(() => inventory.filter(it => it.stock <= it.threshold), [inventory]);
 
@@ -135,15 +147,19 @@ export default function AdminDashboard() {
 
   const scopeTitle = useMemo(() => {
     if (filterScope === 'active') {
-      return activeShift
-        ? `Active Shift #${activeShift.id.slice(-2)} (${activeShift.cashierName})`
-        : 'No Active Shift Open';
+      if (!activeShift) return 'No Active Shift Open';
+      const rows = activeShiftCashierReport.rows;
+      const cashierSummary =
+        rows.length > 1
+          ? `${rows.length} Cashiers: ${rows.map(r => r.cashierName).join(', ')}`
+          : rows[0]?.cashierName || activeShift.cashierName;
+      return `Active Shift #${activeShift.id.slice(-2)} (${cashierSummary})`;
     }
     if (filterScope === 'today') {
       return "Today's Full Day (All Shifts)";
     }
     return "All Lifetime Records";
-  }, [filterScope, activeShift]);
+  }, [filterScope, activeShift, activeShiftCashierReport.rows]);
 
   // Key Totals
   const todaysSales = useMemo(() => {
@@ -832,39 +848,163 @@ export default function AdminDashboard() {
         )}
       </View>
 
-      {/* ================= 1.1 ACTIVE SHIFT STATUS CAPSULE (BAITHAK) ================= */}
+      {/* ================= 1.1 ACTIVE SHIFT STATUS CAPSULE (CASHIER-WISE LIVE VIEW) ================= */}
       {activeShift ? (
         <View style={styles.shiftStatusCapsule}>
-          <View style={styles.shiftCapsuleLeft}>
-            <View style={styles.shiftLiveBadge}>
-              <View style={styles.pulseDot} {...({ dataSet: { beacon: 'pulse' } } as any)} />
-              <Text style={styles.shiftLiveText}>ACTIVE REGISTER SHIFT</Text>
+          {/* Top Header Row: Shift Overview + Action Buttons */}
+          <View style={styles.shiftCapsuleTopRow}>
+            <View style={styles.shiftCapsuleLeft}>
+              <View style={styles.shiftLiveBadge}>
+                <View style={styles.pulseDot} {...({ dataSet: { beacon: 'pulse' } } as any)} />
+                <Text style={styles.shiftLiveText}>
+                  ACTIVE REGISTER SHIFT • {activeShiftCashierReport.rows.length || 1} CASHIER{(activeShiftCashierReport.rows.length || 1) > 1 ? 'S' : ''} ({activeShiftCashierReport.openDrawersCount} OPEN{activeShiftCashierReport.closedDrawersCount > 0 ? ` • ${activeShiftCashierReport.closedDrawersCount} CLOSED` : ''})
+                </Text>
+              </View>
+              <Text style={styles.shiftCapsuleHeading}>
+                Shift #{activeShift.id.slice(-4).toUpperCase()} • Cashiers:{' '}
+                <Text style={{ color: BRAND.gold }}>
+                  {activeShiftCashierReport.rows.length > 0
+                    ? activeShiftCashierReport.rows.map(r => r.cashierName).join(', ')
+                    : activeShift.cashierName}
+                </Text>
+              </Text>
+              <Text style={styles.shiftCapsuleDetails}>
+                Started at {new Date(activeShift.openedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                {' • '}Total Float: {canViewRevenue ? `Rs. ${Math.round(activeShiftCashierReport.totalOpeningFloat || activeShift.openingFloat || 0).toLocaleString()}` : '••••••'}
+                {' • '}Total Sales: {canViewRevenue ? `Rs. ${Math.round(activeShiftCashierReport.totalSales || 0).toLocaleString()}` : '••••••'} ({activeShiftCashierReport.totalOrders} bills)
+                {' • '}Expected Cash: {canViewRevenue ? `Rs. ${Math.round((activeShiftCashierReport.totalOpeningFloat || 0) + (activeShiftCashierReport.totalCashSales || 0)).toLocaleString()}` : '••••••'}
+              </Text>
             </View>
-            <Text style={styles.shiftCapsuleHeading}>
-              Shift #{activeShift.id.slice(-4).toUpperCase()} • Cashier: <Text style={{ color: BRAND.gold }}>{activeShift.cashierName}</Text>
-            </Text>
-            <Text style={styles.shiftCapsuleDetails}>
-              Started at {new Date(activeShift.openedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })} • Opening Drawer Float: Rs. {activeShift.openingFloat.toLocaleString()}
-            </Text>
+            <View style={styles.shiftCapsuleActions}>
+              <TouchableOpacity 
+                style={styles.shiftActionBtn} 
+                onPress={() => router.push('/admin/shift')}
+                activeOpacity={0.75}
+              >
+                <Ionicons name="cash-outline" size={15} color="#D4AF37" />
+                <Text style={styles.shiftActionBtnText}>Register Drawer</Text>
+              </TouchableOpacity>
+              <TouchableOpacity 
+                style={[styles.shiftActionBtn, styles.shiftActionBtnGold]} 
+                onPress={() => router.push('/admin/reports')}
+                activeOpacity={0.75}
+              >
+                <Ionicons name="document-text-outline" size={15} color="#24050A" />
+                <Text style={[styles.shiftActionBtnText, { color: '#24050A', fontWeight: '800' }]}>Z-Report</Text>
+              </TouchableOpacity>
+            </View>
           </View>
-          <View style={styles.shiftCapsuleActions}>
-            <TouchableOpacity 
-              style={styles.shiftActionBtn} 
-              onPress={() => router.push('/admin/shift')}
-              activeOpacity={0.75}
-            >
-              <Ionicons name="cash-outline" size={15} color="#D4AF37" />
-              <Text style={styles.shiftActionBtnText}>Register Drawer</Text>
-            </TouchableOpacity>
-            <TouchableOpacity 
-              style={[styles.shiftActionBtn, styles.shiftActionBtnGold]} 
-              onPress={() => router.push('/admin/reports')}
-              activeOpacity={0.75}
-            >
-              <Ionicons name="document-text-outline" size={15} color="#24050A" />
-              <Text style={[styles.shiftActionBtnText, { color: '#24050A', fontWeight: '800' }]}>Z-Report</Text>
-            </TouchableOpacity>
-          </View>
+
+          {/* Cashier-Wise Live Breakdown Cards */}
+          {activeShiftCashierReport.rows.length > 0 && (
+            <View style={styles.shiftCashiersGrid}>
+              {activeShiftCashierReport.rows.map((row) => {
+                const isClosed = row.drawerStatus === 'closed';
+                const hasVar = typeof row.cashVariance === 'number';
+                const cardOnline = row.cardSales + row.onlineSales;
+                return (
+                  <TouchableOpacity
+                    key={row.cashierKey}
+                    style={[
+                      styles.shiftCashierMiniCard,
+                      isClosed && styles.shiftCashierMiniCardClosed,
+                    ]}
+                    onPress={() => router.push('/admin/shift')}
+                    activeOpacity={0.82}
+                  >
+                    <View style={styles.shiftCashierCardHead}>
+                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flex: 1 }}>
+                        <View
+                          style={[
+                            styles.shiftCashierDot,
+                            { backgroundColor: isClosed ? '#F59E0B' : '#10B981' },
+                          ]}
+                        />
+                        <Text style={styles.shiftCashierName} numberOfLines={1}>
+                          {row.cashierName}
+                        </Text>
+                      </View>
+                      <View
+                        style={[
+                          styles.shiftCashierStatusPill,
+                          {
+                            backgroundColor: isClosed ? 'rgba(245, 158, 11, 0.22)' : 'rgba(16, 185, 129, 0.22)',
+                            borderColor: isClosed ? 'rgba(245, 158, 11, 0.55)' : 'rgba(16, 185, 129, 0.55)',
+                          },
+                        ]}
+                      >
+                        <Text
+                          style={[
+                            styles.shiftCashierStatusText,
+                            { color: isClosed ? '#FDE68A' : '#6EE7B7' },
+                          ]}
+                        >
+                          {isClosed ? 'CLOSED' : 'OPEN'}
+                        </Text>
+                      </View>
+                    </View>
+
+                    <Text style={styles.shiftCashierMeta} numberOfLines={1}>
+                      {row.assignedFloors.length > 0 ? row.assignedFloors.join(', ') : 'All Floors'}
+                      {row.openedAt
+                        ? ` • ${new Date(row.openedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`
+                        : ''}
+                      {` • ${row.ordersCount} ${row.ordersCount === 1 ? 'bill' : 'bills'}`}
+                    </Text>
+
+                    <View style={styles.shiftCashierStatsRow}>
+                      <View style={styles.shiftCashierStatBox}>
+                        <Text style={styles.shiftCashierStatLbl}>FLOAT</Text>
+                        <Text style={styles.shiftCashierStatVal}>
+                          {canViewRevenue ? `Rs. ${Math.round(row.openingFloat).toLocaleString()}` : '••••'}
+                        </Text>
+                      </View>
+                      <View style={styles.shiftCashierStatBox}>
+                        <Text style={styles.shiftCashierStatLbl}>CASH SALE</Text>
+                        <Text style={[styles.shiftCashierStatVal, { color: '#6EE7B7' }]}>
+                          {canViewRevenue ? `Rs. ${Math.round(row.cashSales).toLocaleString()}` : '••••'}
+                        </Text>
+                      </View>
+                      <View style={styles.shiftCashierStatBox}>
+                        <Text style={styles.shiftCashierStatLbl}>CARD/ONL</Text>
+                        <Text style={[styles.shiftCashierStatVal, { color: '#93C5FD' }]}>
+                          {canViewRevenue ? `Rs. ${Math.round(cardOnline).toLocaleString()}` : '••••'}
+                        </Text>
+                      </View>
+                      <View style={styles.shiftCashierStatBox}>
+                        <Text style={styles.shiftCashierStatLbl}>EXPECTED</Text>
+                        <Text style={[styles.shiftCashierStatVal, { color: BRAND.goldLight }]}>
+                          {canViewRevenue ? `Rs. ${Math.round(row.expectedCash).toLocaleString()}` : '••••'}
+                        </Text>
+                      </View>
+                    </View>
+
+                    {(row.referenceSales > 0 || typeof row.actualCountedCash === 'number') && (
+                      <View style={styles.shiftCashierFooterRow}>
+                        {row.referenceSales > 0 && (
+                          <Text style={{ fontSize: 10.5, fontWeight: '800', color: '#FDE68A' }}>
+                            Ref: {canViewRevenue ? `Rs. ${Math.round(row.referenceSales).toLocaleString()}` : '••••'}
+                          </Text>
+                        )}
+                        {typeof row.actualCountedCash === 'number' && (
+                          <Text style={{ fontSize: 10.5, fontWeight: '800', color: '#E2E8F0' }}>
+                            Counted: {canViewRevenue ? `Rs. ${Math.round(row.actualCountedCash).toLocaleString()}` : '••••'}
+                            {canViewRevenue && hasVar
+                              ? row.cashVariance === 0
+                                ? ' • OK'
+                                : row.cashVariance! < 0
+                                  ? ` • Short Rs. ${Math.abs(Math.round(row.cashVariance!)).toLocaleString()}`
+                                  : ` • Over +Rs. ${Math.round(row.cashVariance!).toLocaleString()}`
+                              : ''}
+                          </Text>
+                        )}
+                      </View>
+                    )}
+                  </TouchableOpacity>
+                );
+              })}
+            </View>
+          )}
         </View>
       ) : (
         <View style={styles.shiftAlertBanner}>
@@ -2120,12 +2260,9 @@ const styles = StyleSheet.create({
     letterSpacing: 0.3,
   },
 
-  // 1.1 Shift Status Capsule & Alert Banner (from Baithak home.php)
+  // 1.1 Shift Status Capsule & Alert Banner (Cashier-Wise Live View)
   shiftStatusCapsule: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    flexWrap: 'wrap',
+    flexDirection: 'column',
     gap: 12,
     paddingHorizontal: 18,
     paddingVertical: 14,
@@ -2146,6 +2283,104 @@ const styles = StyleSheet.create({
     shadowOpacity: 0.25,
     shadowRadius: 10,
     elevation: 4,
+  },
+  shiftCapsuleTopRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    flexWrap: 'wrap',
+    gap: 12,
+  },
+  shiftCashiersGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 10,
+    paddingTop: 12,
+    borderTopWidth: 1,
+    borderTopColor: 'rgba(212, 175, 55, 0.22)',
+  },
+  shiftCashierMiniCard: {
+    flex: 1,
+    minWidth: 250,
+    backgroundColor: 'rgba(255, 255, 255, 0.06)',
+    borderRadius: 11,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    borderWidth: 1,
+    borderColor: 'rgba(212, 175, 55, 0.26)',
+    gap: 6,
+  },
+  shiftCashierMiniCardClosed: {
+    backgroundColor: 'rgba(245, 158, 11, 0.08)',
+    borderColor: 'rgba(245, 158, 11, 0.38)',
+  },
+  shiftCashierCardHead: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  shiftCashierDot: {
+    width: 8,
+    height: 8,
+    borderRadius: 4,
+  },
+  shiftCashierName: {
+    fontSize: 13.5,
+    fontWeight: '900',
+    color: '#FFFFFF',
+    flex: 1,
+  },
+  shiftCashierStatusPill: {
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    borderRadius: 999,
+    borderWidth: 1,
+  },
+  shiftCashierStatusText: {
+    fontSize: 9.5,
+    fontWeight: '900',
+    letterSpacing: 0.4,
+  },
+  shiftCashierMeta: {
+    fontSize: 11,
+    fontWeight: '600',
+    color: 'rgba(255, 255, 255, 0.68)',
+  },
+  shiftCashierStatsRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 6,
+    marginTop: 2,
+  },
+  shiftCashierStatBox: {
+    flex: 1,
+    minWidth: 62,
+    backgroundColor: 'rgba(0, 0, 0, 0.24)',
+    borderRadius: 7,
+    paddingHorizontal: 7,
+    paddingVertical: 5,
+  },
+  shiftCashierStatLbl: {
+    fontSize: 8.5,
+    fontWeight: '800',
+    color: 'rgba(255, 255, 255, 0.56)',
+    letterSpacing: 0.3,
+  },
+  shiftCashierStatVal: {
+    fontSize: 11.5,
+    fontWeight: '900',
+    color: '#FFFFFF',
+    marginTop: 1,
+  },
+  shiftCashierFooterRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    justifyContent: 'space-between',
+    gap: 8,
+    paddingTop: 5,
+    borderTopWidth: 1,
+    borderTopColor: 'rgba(255, 255, 255, 0.1)',
   },
   shiftCapsuleLeft: {
     flex: 1,
