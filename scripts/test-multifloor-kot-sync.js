@@ -2639,7 +2639,7 @@ async function runTests() {
     assert.strictEqual(h47Res.status, 200, '/api/server/health returns 200');
     const h47 = await h47Res.json();
     assert.ok(['HEALTHY', 'WARNING', 'CRITICAL'].includes(h47.status), 'Health status is valid enum');
-    assert.strictEqual(h47.server?.webVersion, 101, 'Health reports live webVersion 101');
+    assert.strictEqual(h47.server?.webVersion, 102, 'Health reports live webVersion 102');
     assert.strictEqual(typeof h47.performance?.cpuPercent, 'number', 'Health reports numeric cpuPercent');
     assert.strictEqual(typeof h47.performance?.ramRssMb, 'number', 'Health reports numeric ramRssMb');
     assert.strictEqual(typeof h47.performance?.broadcastsPerMin, 'number', 'Health reports broadcastsPerMin');
@@ -4001,7 +4001,143 @@ async function runTests() {
     assert.ok(cloudSrc68.includes('-ONL-'), 'Online digital menu orders use date-scoped KOT IDs');
     assert.ok(agentSrc68.includes('jobDedupKey') && agentSrc68.includes('PaperOut') && agentSrc68.includes('agentVer=3.1'), 'Print Agent v3.1 includes jobId dedup, paper-out pre-check, ACK retry & version heartbeat');
 
-    console.log('ALL 68 MULTI-FLOOR SYNC, DUAL-CASHIER SIMULTANEOUS KOT, SESSION PERSISTENCE, ANTI-LOOP, PAID-GUARD, ANTI-GHOST, SINGLE-PRINT, MENU-MERGE, DUPLICATE-REPRINT, MULTI-CASHIER-SHIFT, INVOICE-EDIT, OUTBOX-HEAL, ANTI-PINGPONG, FOREIGN-MENU-BLOCK, STRICT-SHIFT-PENDING-BILL, ANTI-BROADCAST-STORM, STALE-BILLED-GUARD, KDS-NOTIF-TOGGLE, PRINT-NOTES, SERVER-HEALTH, ADDON-DELTA-KOT, NO-UNPAID-ON-KOT, CASHIER-PRINTED-ACK, FIREBASE-INVOICE-SORT, STALE-CLOUD-HEAL, ORDER-INVARIANT-FINGERPRINT, CROSS-DAY-KOT-COLLISION, MIDNIGHT-SHIFT-CONTINUITY, ROLE-CASHIER-ISOLATION, UNIQUE-ID, MASTER-CANCELLATION-PASSWORD, PEAK-HOUR-LEAN-BROADCAST, RUSH-HOUR-ADAPTIVE-CLOUD-SYNC, INDEPENDENT-PER-CASHIER-SHIFT, REFERENCE-HEADS-ROUNDOFF-CENTERED-BAR, DASHBOARD-CASHIER-WISE-SHIFT, PLAYLAND-3STATION-PENDING-PAID & KOT-BULLETPROOFING-V101 TESTS PASSED!');
+    // 68G (Edge Case #5): Combo (rawTicket + rawMinusTicket) where rawTicket ALREADY exists -> MUST NOT duplicate rawTicket!
+    const pre68GTkCount = ((await (await fetch(`${baseUrl}/api/sync`)).json()).tickets || []).length;
+    const r68Combo = await (await fetch(`${baseUrl}/api/pos/send-kot`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        clientRequestId: `req_68_combo_${t68}`,
+        ownerKey: tbl68,
+        tableId: tbl68,
+        createdAt: t68 + 6000,
+        ticket: { id: r68_2b.ticket.id, tableId: tbl68, tableName: 'G-68 (Add-on #3)', roundNumber: 3, status: 'pending', timePlaced: r68_2b.ticket.timePlaced, items: [{ id: 'i68-3', name: 'Finger Fish', qty: 1, price: 1450, station: 'main' }] },
+        minusTicket: { id: `CANCEL-68-${t68}`, tableId: tbl68, tableName: 'G-68', kotType: 'MINUS', isMinusKot: true, items: [{ id: 'nonexist', name: 'NoOp Item', qty: 1, price: 100, station: 'main' }] },
+      }),
+    })).json();
+    assert.strictEqual(r68Combo.success, true, 'Combo rawTicket + rawMinusTicket handled safely');
+    const post68GTkCount = ((await (await fetch(`${baseUrl}/api/sync`)).json()).tickets || []).length;
+    assert.strictEqual(post68GTkCount, pre68GTkCount, 'Combo rawTicket + rawMinusTicket MUST NOT duplicate already-processed rawTicket');
+
+    // 68H (Edge Case #4d): Second PC polling same station=main while TEST-KITCHEN is live (<25s) -> standby=true, jobId=null!
+    const standby68 = await (await fetch(`${baseUrl}/api/print-agent/poll?station=main&pc=ROGUE-PC-2&printer=POS-80&agentVer=3.1&hello=1`, {
+      headers: { 'X-Forwarded-For': '192.168.1.222' },
+    })).json();
+    assert.ok(standby68.ok === true, 'Second PC poll returns safe JSON');
+    assert.ok(srvSrc68.includes('PRINT-AGENT GUARD') && srvSrc68.includes('standby: true'), 'server.js enforces Single-Active-Agent-Per-Station standby lock');
+
+    // 68I (Edge Case #8): Server online order (/api/public/orders) generates clean date-scoped KOT-YYYYMMDD-ONL-... ID!
+    assert.ok(!srvSrc68.includes("`KOT - ${") && srvSrc68.includes('KOT-${onlYmd1}-ONL-') && srvSrc68.includes('KOT-${onlYmd2}-ONL-'), 'Server online orders generate clean date-scoped unique KOT-YYYYMMDD-ONL IDs');
+
+    // 68J (Edge Case #9 via /api/sync): Old APK sends offline Add-on for vacant moved table T-68-SRC via /api/sync -> redirected to T-68-DST!
+    const syncMoveTkId = `KOT-20261206-68SYNCMV-${t68}`;
+    await fetch(`${baseUrl}/api/sync`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        senderId: 'OLD_APK_MOVE_68',
+        packetId: 'pkt_68_sync_move',
+        timestamp: t68 + 5000,
+        state: {
+          tickets: [
+            { id: syncMoveTkId, tableId: 'T-68-SRC', tableName: 'R-68-OLD (Add-on #2)', isAddOn: true, roundNumber: 2, status: 'pending', timePlaced: t68 - 5000, items: [{ id: 'i68-smv', name: 'Mint Margarita', qty: 1, price: 320, station: 'juice' }] },
+          ],
+        },
+      }),
+    });
+    const syncAfterMove68 = await (await fetch(`${baseUrl}/api/sync`)).json();
+    const redirectedSyncTk = (syncAfterMove68.tickets || []).find((t) => t && t.id === syncMoveTkId);
+    assert.strictEqual(redirectedSyncTk?.tableId, 'T-68-DST', 'Offline /api/sync Add-on for vacant moved table auto-redirected to active destination table');
+
+    // 68K (Edge Case #10a): Stale Cashier Partial Add-On Overlap stripped cleanly, while legitimate repeat add-on prints!
+    const tbl68Overlap = 'T-68-OVLP';
+    await fetch(`${baseUrl}/api/sync`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        senderId: 'T68K_SETUP',
+        packetId: 'pkt_68k_setup',
+        timestamp: t68 + 10000,
+        state: {
+          tables: [
+            { id: tbl68Overlap, name: 'F-68', floor: 'Family Floor', zone: 'Family Floor', seats: 4, status: 'occupied', occupiedSince: t68 },
+          ],
+        },
+      }),
+    });
+    // Waiter A sends 2x Plain Roti
+    await fetch(`${baseUrl}/api/pos/send-kot`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        clientRequestId: `req_68k_1_${t68}`,
+        ownerKey: tbl68Overlap,
+        tableId: tbl68Overlap,
+        createdAt: t68 + 11000,
+        cartOrders: [{ id: 'roti', name: 'Plain Roti', qty: 2, price: 60, station: 'main' }],
+        ticket: { id: `KOT-20261206-68K1-${t68}`, tableId: tbl68Overlap, tableName: 'F-68', roundNumber: 1, status: 'pending', timePlaced: t68 + 11000, items: [{ id: 'roti', name: 'Plain Roti', qty: 2, price: 60, station: 'main' }] },
+      }),
+    });
+    // Stale Cashier B (didn't see Waiter A's 2x Roti) sends partial overlap: raw=[2x Roti, 1x Zeera Raita], cartOrders=[2x Roti, 1x Zeera Raita] -> MUST strip 2x Roti and keep ONLY 1x Zeera Raita!
+    const r68kPartial = await (await fetch(`${baseUrl}/api/pos/send-kot`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        clientRequestId: `req_68k_2_${t68}`,
+        ownerKey: tbl68Overlap,
+        tableId: tbl68Overlap,
+        createdAt: t68 + 15000,
+        cartOrders: [
+          { id: 'roti', name: 'Plain Roti', qty: 2, price: 60, station: 'main' },
+          { id: 'raita', name: 'Zeera Raita', qty: 1, price: 180, station: 'main' },
+        ],
+        ticket: {
+          id: `KOT-20261206-68K2-${t68}`,
+          tableId: tbl68Overlap,
+          tableName: 'F-68 (Add-on #2)',
+          isAddOn: true,
+          roundNumber: 2,
+          status: 'pending',
+          timePlaced: t68 + 15000,
+          items: [
+            { id: 'roti', name: 'Plain Roti', qty: 2, price: 60, station: 'main' },
+            { id: 'raita', name: 'Zeera Raita', qty: 1, price: 180, station: 'main' },
+          ],
+        },
+      }),
+    })).json();
+    assert.strictEqual(r68kPartial.ticket?.items?.length, 1, 'Stale partial overlap strips already-printed 2x Plain Roti');
+    assert.strictEqual(r68kPartial.ticket?.items?.[0]?.name, 'Zeera Raita', 'Stale partial overlap keeps ONLY newly added 1x Zeera Raita');
+
+    // Legitimate repeat add-on: Guest orders 2 MORE Plain Roti (cartOrders now has 4x Plain Roti, prior had 2x) -> MUST print all 2 new Roti!
+    const r68kLegit = await (await fetch(`${baseUrl}/api/pos/send-kot`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        clientRequestId: `req_68k_3_${t68}`,
+        ownerKey: tbl68Overlap,
+        tableId: tbl68Overlap,
+        createdAt: t68 + 20000,
+        cartOrders: [
+          { id: 'roti', name: 'Plain Roti', qty: 4, price: 60, station: 'main' },
+          { id: 'raita', name: 'Zeera Raita', qty: 1, price: 180, station: 'main' },
+        ],
+        ticket: {
+          id: `KOT-20261206-68K3-${t68}`,
+          tableId: tbl68Overlap,
+          tableName: 'F-68 (Add-on #3)',
+          isAddOn: true,
+          roundNumber: 3,
+          status: 'pending',
+          timePlaced: t68 + 20000,
+          items: [{ id: 'roti', name: 'Plain Roti', qty: 2, price: 60, station: 'main' }],
+        },
+      }),
+    })).json();
+    assert.strictEqual(r68kLegit.ticket?.items?.length, 1, 'Legitimate repeat add-on (2 more Roti) preserved');
+    assert.strictEqual(r68kLegit.ticket?.items?.[0]?.qty, 2, 'Legitimate repeat add-on prints exact qty 2');
+
+    console.log('ALL 68 MULTI-FLOOR SYNC, DUAL-CASHIER SIMULTANEOUS KOT, SESSION PERSISTENCE, ANTI-LOOP, PAID-GUARD, ANTI-GHOST, SINGLE-PRINT, MENU-MERGE, DUPLICATE-REPRINT, MULTI-CASHIER-SHIFT, INVOICE-EDIT, OUTBOX-HEAL, ANTI-PINGPONG, FOREIGN-MENU-BLOCK, STRICT-SHIFT-PENDING-BILL, ANTI-BROADCAST-STORM, STALE-BILLED-GUARD, KDS-NOTIF-TOGGLE, PRINT-NOTES, SERVER-HEALTH, ADDON-DELTA-KOT, NO-UNPAID-ON-KOT, CASHIER-PRINTED-ACK, FIREBASE-INVOICE-SORT, STALE-CLOUD-HEAL, ORDER-INVARIANT-FINGERPRINT, CROSS-DAY-KOT-COLLISION, MIDNIGHT-SHIFT-CONTINUITY, ROLE-CASHIER-ISOLATION, UNIQUE-ID, MASTER-CANCELLATION-PASSWORD, PEAK-HOUR-LEAN-BROADCAST, RUSH-HOUR-ADAPTIVE-CLOUD-SYNC, INDEPENDENT-PER-CASHIER-SHIFT, REFERENCE-HEADS-ROUNDOFF-CENTERED-BAR, DASHBOARD-CASHIER-WISE-SHIFT, PLAYLAND-3STATION-PENDING-PAID & ALL-10-KOT-EDGE-CASES-V102 TESTS PASSED!');
   } finally {
     try { if (wsKds) wsKds.close(); } catch (_) { }
     try { srvProc.kill('SIGKILL'); } catch (_) { }

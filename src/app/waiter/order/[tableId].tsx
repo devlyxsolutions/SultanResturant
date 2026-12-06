@@ -52,14 +52,21 @@ interface WaiterKotOutboxJob {
   createdAt: number;
 }
 
+let nativeMemoryWaiterOutbox: WaiterKotOutboxJob[] = [];
+
 function readWaiterKotOutbox(): WaiterKotOutboxJob[] {
-  if (Platform.OS !== 'web' || typeof window === 'undefined' || !window.localStorage) return [];
+  const now = Date.now();
+  if (Platform.OS !== 'web' || typeof window === 'undefined' || !window.localStorage) {
+    nativeMemoryWaiterOutbox = nativeMemoryWaiterOutbox.filter(
+      (j) => j && j.clientRequestId && j.ticket && now - Number(j.createdAt || 0) < WAITER_KOT_OUTBOX_TTL_MS
+    );
+    return nativeMemoryWaiterOutbox;
+  }
   try {
     const raw = window.localStorage.getItem(WAITER_KOT_OUTBOX_KEY);
     if (!raw) return [];
     const arr = JSON.parse(raw);
     if (!Array.isArray(arr)) return [];
-    const now = Date.now();
     return arr.filter(
       (j) => j && j.clientRequestId && j.ticket && now - Number(j.createdAt || 0) < WAITER_KOT_OUTBOX_TTL_MS
     );
@@ -69,9 +76,13 @@ function readWaiterKotOutbox(): WaiterKotOutboxJob[] {
 }
 
 function writeWaiterKotOutbox(jobs: WaiterKotOutboxJob[]) {
-  if (Platform.OS !== 'web' || typeof window === 'undefined' || !window.localStorage) return;
+  const trimmed = jobs.slice(-30);
+  if (Platform.OS !== 'web' || typeof window === 'undefined' || !window.localStorage) {
+    nativeMemoryWaiterOutbox = trimmed;
+    return;
+  }
   try {
-    window.localStorage.setItem(WAITER_KOT_OUTBOX_KEY, JSON.stringify(jobs.slice(-30)));
+    window.localStorage.setItem(WAITER_KOT_OUTBOX_KEY, JSON.stringify(trimmed));
   } catch { }
 }
 
@@ -727,10 +738,9 @@ export default function TableOrderScreen() {
         }
       }
 
-      // On native (no localStorage outbox), fall back to broadcastImmediately if atomic didn't ACK;
-      // on web, the durable outbox retries safely with the SAME clientRequestId every 6s (zero duplicate!)
-      if (!atomicAcked && Platform.OS !== 'web') {
-        broadcastImmediately();
+      // Both web (localStorage) & native (in-memory) outbox retry safely with the SAME clientRequestId every 6s (zero duplicate!)
+      if (!atomicAcked) {
+        flushWaiterKotOutbox().catch(() => { });
       }
 
       const hasMain = cart.some((c) => (c.item.station || 'main') !== 'juice');

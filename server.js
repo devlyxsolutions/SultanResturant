@@ -5290,7 +5290,7 @@ function readRequestBody(req) {
 // =========================================================================
 // READ-ONLY SERVER HEALTH TELEMETRY (Zero state mutation, ~0.1ms snapshot)
 // =========================================================================
-const SERVER_WEB_VERSION = 101;
+const SERVER_WEB_VERSION = 102;
 const MAX_HEALTH_HISTORY = 180; // 6 minutes @ 2s intervals (~15 KB RAM)
 const serverHealthMetrics = {
   startedAt: Date.now(),
@@ -5469,6 +5469,7 @@ function buildServerHealthSnapshot() {
       activePrinter: ag.activePrinter || cfg.printerName || 'AUTO',
       printEngine: ag.printEngine || cfg.mode,
       agentVersion: ag.agentVersion || null,
+      agentOutdated: Boolean(online && cfg.mode === 'agent' && !ag.agentVersion),
       pendingJobs,
       lastSeenAgoSec,
     };
@@ -8366,9 +8367,14 @@ async function handleRequest(req, res) {
         };
         serverState.pendingFloorOrderAlert = floorAlert;
       } else {
-        // Takeaway / Delivery generates KOT immediately
+        // Takeaway / Delivery generates date-scoped unique KOT immediately (zero cross-day collision)
+        const onlNow1 = Date.now();
+        const onlD1 = new Date(onlNow1);
+        const onlYmd1 = `${onlD1.getFullYear()}${String(onlD1.getMonth() + 1).padStart(2, '0')}${String(onlD1.getDate()).padStart(2, '0')}`;
+        const onlNum1 = String(newOrder.orderNumber || newOrder.id || '').replace(/\D/g, '') || onlNow1.toString().slice(-4);
+        const onlUid1 = Math.random().toString(36).slice(2, 6).toUpperCase();
         const kotTicket = {
-          id: `KOT-${Math.floor(1000 + Math.random() * 9000)}`,
+          id: `KOT-${onlYmd1}-ONL-${onlNum1}-${onlUid1}`,
           orderId: newOrder.id,
           orderNumber: newOrder.orderNumber,
           tableId: targetTableId,
@@ -8600,8 +8606,13 @@ async function handleRequest(req, res) {
       let ticket = (serverState.tickets || []).find(t => t.orderId === order.id || (order.orderNumber && t.orderNumber === order.orderNumber));
       if (status === 'CONFIRMED') {
         if (!ticket) {
+          const onlNow2 = Date.now();
+          const onlD2 = new Date(onlNow2);
+          const onlYmd2 = `${onlD2.getFullYear()}${String(onlD2.getMonth() + 1).padStart(2, '0')}${String(onlD2.getDate()).padStart(2, '0')}`;
+          const onlNum2 = String(order.orderNumber || order.id || '').replace(/\D/g, '') || onlNow2.toString().slice(-4);
+          const onlUid2 = Math.random().toString(36).slice(2, 6).toUpperCase();
           ticket = {
-            id: `KOT - ${(order.orderNumber || order.id).replace(/\D/g, '') || Math.floor(1000 + Math.random() * 9000)} `,
+            id: `KOT-${onlYmd2}-ONL-${onlNum2}-${onlUid2}`,
             orderId: order.id,
             orderNumber: order.orderNumber,
             tableId: order.tableId || 'DINE-IN-APP',
@@ -9801,37 +9812,53 @@ async function handleRequest(req, res) {
                 priorMap.set(k, (priorMap.get(k) || 0) + Number(it.qty || 1));
               }
             }
-            const rawMatchesFullCart =
-              rawMap.size === cartMap.size &&
-              Array.from(cartMap.entries()).every(([k, q]) => rawMap.get(k) === q);
             const overlapsPrior = Array.from(priorMap.keys()).some((k) => rawMap.has(k));
-            if (rawMatchesFullCart && overlapsPrior) {
-              const remainingPrior = new Map(priorMap);
-              const deltaOnlyItems = [];
-              for (const it of rawTicket.items) {
-                const k = normNm(it.name) || String(it.id || '');
-                const sentQty = remainingPrior.get(k) || 0;
-                const curQty = Number(it.qty || 1);
-                if (sentQty >= curQty) {
-                  remainingPrior.set(k, sentQty - curQty);
+            if (overlapsPrior) {
+              // Exact surplus delta math: handles BOTH full-cart resends AND partial stale-cashier overlaps!
+              // For any item k where cartOrders has clientCartQty >= rawQty and server already printed priorQty:
+              //   surplus = max(0, clientCartQty - priorQty)
+              //   allowed = min(rawQty, surplus)
+              // Legitimate repeat add-on (prior=2, client added +2 so cart=4, raw=2) -> surplus=2 -> prints all 2!
+              // Stale overlap (prior=2, stale client didn't see prior so cart=2, raw=2) -> surplus=0 -> stripped!
+              const remainingAllowedByKey = new Map();
+              let anyItemAdjusted = false;
+              for (const [k, rawQty] of rawMap.entries()) {
+                const priorQty = priorMap.get(k) || 0;
+                const cartQty = cartMap.get(k);
+                if (priorQty > 0 && cartQty !== undefined && cartQty >= rawQty) {
+                  const surplus = Math.max(0, cartQty - priorQty);
+                  const allowed = Math.min(rawQty, surplus);
+                  remainingAllowedByKey.set(k, allowed);
+                  if (allowed < rawQty) anyItemAdjusted = true;
                 } else {
-                  if (sentQty > 0) remainingPrior.set(k, 0);
-                  deltaOnlyItems.push({ ...it, qty: curQty - sentQty });
+                  remainingAllowedByKey.set(k, rawQty);
                 }
               }
-              if (deltaOnlyItems.length === 0) {
-                strippedAllAlreadySent = true;
-              } else {
-                roundNum = Math.max(roundNum, priorActiveTableTickets.length + 1);
-                const cleanBaseTblName = String(rawTicket.tableName || '').replace(/\s*\(Add-on\s*#\d+\)\s*/i, '').trim() || tblId;
-                effectiveRawTicket = {
-                  ...rawTicket,
-                  isAddOn: true,
-                  kotType: 'ADD',
-                  roundNumber: roundNum,
-                  tableName: `${cleanBaseTblName} (Add-on #${roundNum})`,
-                  items: deltaOnlyItems,
-                };
+              if (anyItemAdjusted) {
+                const deltaOnlyItems = [];
+                for (const it of rawTicket.items) {
+                  const k = normNm(it.name) || String(it.id || '');
+                  const curQty = Number(it.qty || 1);
+                  const allowedLeft = remainingAllowedByKey.has(k) ? remainingAllowedByKey.get(k) : curQty;
+                  if (allowedLeft <= 0) continue;
+                  const takeQty = Math.min(curQty, allowedLeft);
+                  remainingAllowedByKey.set(k, allowedLeft - takeQty);
+                  deltaOnlyItems.push({ ...it, qty: takeQty });
+                }
+                if (deltaOnlyItems.length === 0) {
+                  strippedAllAlreadySent = true;
+                } else {
+                  roundNum = Math.max(roundNum, priorActiveTableTickets.length + 1);
+                  const cleanBaseTblName = String(rawTicket.tableName || '').replace(/\s*\(Add-on\s*#\d+\)\s*/i, '').trim() || tblId;
+                  effectiveRawTicket = {
+                    ...rawTicket,
+                    isAddOn: true,
+                    kotType: 'ADD',
+                    roundNumber: roundNum,
+                    tableName: `${cleanBaseTblName} (Add-on #${roundNum})`,
+                    items: deltaOnlyItems,
+                  };
+                }
               }
             }
           }
@@ -10916,8 +10943,34 @@ async function handleRequest(req, res) {
     const printersRaw = url.searchParams.get('printers') || '';
     const printEngine = url.searchParams.get('engine') || '';
     const agentVersion = url.searchParams.get('agentVer') || '';
+    const takeoverRequested = url.searchParams.get('takeover') === '1';
     const availablePrinters = printersRaw ? printersRaw.split('||').map((s) => s.trim()).filter(Boolean) : [];
     const prevAgent = connectedPrintAgents[station];
+    const nowPollTs = Date.now();
+    // Single-Active-Agent-Per-Station Guard (Edge Case #4d):
+    // If another PC is actively polling this exact station (seen within last 25s), put the 2nd PC in standby
+    // so two PCs NEVER race or steal KOT print jobs from the primary station printer!
+    if (
+      !takeoverRequested &&
+      prevAgent &&
+      prevAgent.lastSeen &&
+      nowPollTs - prevAgent.lastSeen < 25000 &&
+      prevAgent.pcName &&
+      prevAgent.pcName !== pcName &&
+      normalizeLanIp(prevAgent.ip) !== normalizeLanIp(clientIp)
+    ) {
+      const cfgStandby = getStationPrinterConfig(station);
+      console.warn(`🛡️ [PRINT-AGENT GUARD] Standby: ${pcName} (${clientIp}) tried polling ${station.toUpperCase()} while primary ${prevAgent.pcName} (${prevAgent.ip}) is active.`);
+      res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+      res.end(JSON.stringify({
+        ok: true,
+        standby: true,
+        activeOwner: prevAgent.pcName,
+        configuredPrinter: cfgStandby.printerName || 'AUTO',
+        jobId: null,
+      }));
+      return;
+    }
     const wasOnline = isPrintAgentOnline(station);
     const prevPrintersKey = prevAgent && Array.isArray(prevAgent.availablePrinters) ? prevAgent.availablePrinters.join('||') : '';
     const changed = !wasOnline
@@ -12641,25 +12694,41 @@ function applyStateUpdate(partialState, senderId, originWs = null, options = {})
           }
         }
 
-        // Enforce recent table moves (within last 5 mins) so stale clients cannot snap moved KOTs back to their old table
-        const recentMoveWindowMs = 5 * 60 * 1000;
+        // Enforce recent table moves (within last 15 mins) so stale clients cannot snap moved KOTs back to their old table,
+        // AND redirect brand-new offline Add-on KOTs arriving via /api/sync from a vacant moved table to the active destination table!
+        const recentMoveWindowMs = 15 * 60 * 1000;
         const nowMoveCheck = Date.now();
         const recentMoveLogs = (Array.isArray(serverState.tableMoveLogs) ? serverState.tableMoveLogs : [])
           .filter(l => l && l.timestamp && nowMoveCheck - l.timestamp <= recentMoveWindowMs)
           .sort((a, b) => (a.timestamp || 0) - (b.timestamp || 0));
         if (recentMoveLogs.length > 0) {
+          const tblByIdMove = new Map((Array.isArray(serverState.tables) ? serverState.tables : []).filter(t => t && t.id).map(t => [t.id, t]));
           for (const tk of deduplicatedMerged) {
-            if (!tk || !tk.id) continue;
+            if (!tk || !tk.id || tk.isSettled) continue;
+            const isBrandNewSyncTk = !existingMap.has(tk.id);
             for (const mLog of recentMoveLogs) {
               const listedTicket = Array.isArray(mLog.ticketIds) && mLog.ticketIds.includes(tk.id);
-              const matchesOldTable = tk.tableId === mLog.fromTableId && (mLog.timestamp || 0) >= (tk.lastMovedAt || tk.timePlaced || 0);
               if (listedTicket && tk.tableId === mLog.fromTableId && (mLog.timestamp || 0) > (tk.lastMovedAt || 0)) {
                 tk.tableId = mLog.toTableId;
                 tk.tableName = `${mLog.toTableName} (from ${mLog.fromTableName})`;
                 tk.lastMovedAt = mLog.timestamp;
                 tk.movedFromTableId = mLog.fromTableId;
-              } else if (!listedTicket && matchesOldTable && Array.isArray(mLog.ticketIds) && mLog.ticketIds.length === 0) {
-                // No ticketIds recorded on legacy move log: do not blindly reassign unless explicitly listed
+              } else if (
+                !listedTicket &&
+                isBrandNewSyncTk &&
+                tk.isAddOn &&
+                tk.tableId === mLog.fromTableId &&
+                (mLog.timestamp || 0) >= Number(tk.timePlaced || 0) - 120000
+              ) {
+                const srcTbl = tblByIdMove.get(mLog.fromTableId);
+                const dstTbl = tblByIdMove.get(mLog.toTableId);
+                if (srcTbl && srcTbl.status === 'available' && dstTbl && (dstTbl.status === 'occupied' || dstTbl.status === 'billed')) {
+                  tk.tableId = mLog.toTableId;
+                  tk.tableName = `${dstTbl.name || mLog.toTableName} (Add-on)`;
+                  tk.lastMovedAt = mLog.timestamp;
+                  tk.movedFromTableId = mLog.fromTableId;
+                  console.log(`🔀 [SYNC MOVE-REDIRECT] Redirected offline /api/sync Add-on KOT from vacant ${mLog.fromTableName} -> active ${dstTbl.name || mLog.toTableName}`);
+                }
               }
             }
           }
