@@ -14,6 +14,7 @@ import { useRestaurantStore } from '../../store/restaurantStore';
 import { useShiftStore } from '../../store/shiftStore';
 import { useOpsStore } from '../../store/opsStore';
 import { useRolePermissions } from '../../store/roleStore';
+import { doesInvoiceBelongToShift, getEffectiveBusinessDayStart } from '../../utils/shiftReportHelpers';
 import SultanLogo from '../../components/SultanLogo';
 import { 
   SvgDonutChart, 
@@ -107,18 +108,26 @@ export default function AdminDashboard() {
     });
   }, []);
 
-  const effectiveTodayStart = Math.max(todayTimestamp, operationalDayStartAt);
+  const effectiveTodayStart = useMemo(
+    () =>
+      getEffectiveBusinessDayStart({
+        activeShift,
+        shifts,
+        operationalDayStartAt,
+      }),
+    [activeShift, shifts, operationalDayStartAt]
+  );
 
   // Filter settled invoices based on active shift / today / lifetime scope
   const todaysInvoices = useMemo(() => {
     return invoices.filter(inv => {
-      if (inv.status === 'voided') return false;
+      if (!inv || inv.status === 'voided' || inv.isUnpaidBill || inv.status === 'unpaid') return false;
       const t = inv.timeSettled || inv.timePlaced;
       if (filterScope === 'active' && activeShift) {
-        return t >= activeShift.openedAt;
+        return doesInvoiceBelongToShift(inv, activeShift);
       }
       if (filterScope === 'today') {
-        return t >= effectiveTodayStart;
+        return activeShift ? doesInvoiceBelongToShift(inv, activeShift) : t >= effectiveTodayStart;
       }
       return true;
     });

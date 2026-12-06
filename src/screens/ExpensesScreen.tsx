@@ -23,6 +23,8 @@ import {
 import { BRAND } from '../constants/brand';
 import { money, formatTime, startOfDay } from '../utils/format';
 import { useRolePermissions } from '../store/roleStore';
+import { useShiftStore } from '../store/shiftStore';
+import { getEffectiveBusinessDayStart } from '../utils/shiftReportHelpers';
 import PermissionDeniedScreen from '../components/PermissionDeniedScreen';
 import RoyalDropdown from '../components/RoyalDropdown';
 import PaginationControl from '../components/PaginationControl';
@@ -44,6 +46,8 @@ export default function ExpensesScreen({ backRoute = '/manager/dashboard' }: { b
 
   const invoices = useRestaurantStore((s) => s.invoices);
   const operationalDayStartAt = useRestaurantStore((s) => s.operationalDayStartAt) || 0;
+  const shifts = useShiftStore((s) => s.shifts) || [];
+  const activeShift = useMemo(() => shifts.find((sh) => sh && sh.status === 'open') || null, [shifts]);
   const expenses = useOpsStore((s) => s.expenses);
   const expenseCategories = useOpsStore((s) => (s.expenseCategories && s.expenseCategories.length > 0 ? s.expenseCategories : [...EXPENSE_CATEGORIES]));
   const addExpense = useOpsStore((s) => s.addExpense);
@@ -80,7 +84,12 @@ export default function ExpensesScreen({ backRoute = '/manager/dashboard' }: { b
   } = useMemo(() => {
     const invList = invoices || [];
     const expList = expenses || [];
-    const effectiveTodayStart = Math.max(todayStart, operationalDayStartAt);
+    const effectiveTodayStart = getEffectiveBusinessDayStart({
+      activeShift,
+      shifts,
+      operationalDayStartAt,
+      now: Date.now(),
+    });
     let periodExpenses = filterPeriod === 'today'
       ? expList.filter((e) => e.at >= effectiveTodayStart)
       : expList;
@@ -108,7 +117,7 @@ export default function ExpensesScreen({ backRoute = '/manager/dashboard' }: { b
       capexTotal: capex,
       netProfitToday: profit,
     };
-  }, [filterPeriod, filterHeadType, expenses, invoices, todayStart, operationalDayStartAt]);
+  }, [filterPeriod, filterHeadType, expenses, invoices, todayStart, operationalDayStartAt, activeShift, shifts]);
 
   // Pagination for Expenses List
   const expensePagination = usePagination({

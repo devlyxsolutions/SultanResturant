@@ -14,6 +14,7 @@ import { useRestaurantStore } from '../../store/restaurantStore';
 import { useShiftStore } from '../../store/shiftStore';
 import { useAuthStore } from '../../store/authStore';
 import { useRoleStore, useRolePermissions } from '../../store/roleStore';
+import { doesInvoiceBelongToShift, getEffectiveBusinessDayStart } from '../../utils/shiftReportHelpers';
 import { broadcastImmediately } from '../../services/syncService';
 import SultanLogo from '../../components/SultanLogo';
 
@@ -91,12 +92,24 @@ export default function ManagerDashboard() {
     });
   }, []);
 
-  const effectiveTodayStart = Math.max(todayTimestamp, operationalDayStartAt);
+  const effectiveTodayStart = useMemo(
+    () =>
+      getEffectiveBusinessDayStart({
+        activeShift,
+        shifts,
+        operationalDayStartAt,
+      }),
+    [activeShift, shifts, operationalDayStartAt]
+  );
 
-  // Filter settled invoices for today
+  // Filter settled invoices for active shift / today (never leaks closed post-midnight shift bills into a new day!)
   const todaysInvoices = useMemo(() => {
-    return invoices.filter(inv => inv.status !== 'voided' && (inv.timeSettled || inv.timePlaced) >= effectiveTodayStart);
-  }, [invoices, effectiveTodayStart]);
+    return invoices.filter(inv => {
+      if (!inv || inv.status === 'voided' || inv.isUnpaidBill || inv.status === 'unpaid') return false;
+      if (activeShift) return doesInvoiceBelongToShift(inv, activeShift);
+      return (inv.timeSettled || inv.timePlaced) >= effectiveTodayStart;
+    });
+  }, [invoices, activeShift, effectiveTodayStart]);
 
   const shiftSales = useMemo(() => {
     return todaysInvoices.reduce((sum, inv) => sum + (inv.total || 0), 0);

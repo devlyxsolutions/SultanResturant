@@ -37,7 +37,9 @@ import {
 } from '../utils/pendingBillsHelper';
 import {
   buildInvoicesLedgerPrintHtml,
+  doesInvoiceBelongToShift,
   downloadHtmlAsPdf,
+  getEffectiveBusinessDayStart,
   printHtmlDocument,
 } from '../utils/shiftReportHelpers';
 
@@ -209,12 +211,22 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
   const [voidPinInput, setVoidPinInput] = useState('');
   const [voidPinError, setVoidPinError] = useState('');
 
-  // Date Boundaries
+  // Date Boundaries (Midnight Cross-Over Safe: stays inside open shift after 12 AM, resets to Rs. 0 once shift closes!)
+  const activeOpenShift = useMemo(
+    () => shifts.find((s) => s && s.id === activeShiftId && s.status === 'open') || shifts.find((s) => s && s.status === 'open') || null,
+    [shifts, activeShiftId]
+  );
+
   const dateRanges = useMemo(() => {
     const now = new Date();
 
     const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
-    const effectiveToday = Math.max(startOfToday, operationalDayStartAt);
+    const effectiveToday = getEffectiveBusinessDayStart({
+      activeShift: activeOpenShift,
+      shifts,
+      operationalDayStartAt,
+      now: now.getTime(),
+    });
     const startOfYesterday = startOfToday - 24 * 60 * 60 * 1000;
     const endOfYesterday = startOfToday - 1;
     const startOfWeek = startOfToday - 6 * 24 * 60 * 60 * 1000;
@@ -227,7 +239,7 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
       week: startOfWeek,
       month: startOfMonth,
     };
-  }, [operationalDayStartAt]);
+  }, [activeOpenShift, shifts, operationalDayStartAt]);
 
   // Floor lookup map (tableId / tableName -> Floor name)
   const floorLookup = useMemo(() => {
@@ -264,8 +276,10 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
       let cashSales = 0;
       let digitalSales = 0;
       for (const inv of invoices) {
+        if (!inv) continue;
         const ts = Number(inv.timeSettled || inv.timePlaced || 0);
-        if (ts < startAt || ts > endAt) continue;
+        const matchesShift = inv.shiftId ? inv.shiftId === sh.id : (ts >= startAt && ts <= endAt);
+        if (!matchesShift) continue;
         if (inv.status === 'voided') {
           voidedCount += 1;
           continue;
@@ -308,6 +322,7 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
       const sStart = Number(activeSelectedShift.openedAt || 0);
       const sEnd = Number(activeSelectedShift.closedAt || Number.MAX_SAFE_INTEGER);
       result = result.filter((inv) => {
+        if (inv.shiftId) return inv.shiftId === activeSelectedShift.id;
         const t = Number(inv.timeSettled || inv.timePlaced || 0);
         return t >= sStart && t <= sEnd;
       });
@@ -327,7 +342,11 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
         return true;
       });
     } else if (dateFilter === 'today') {
-      result = result.filter((inv) => (inv.timeSettled || inv.timePlaced) >= dateRanges.today);
+      result = result.filter((inv) =>
+        activeOpenShift
+          ? (inv.shiftId ? inv.shiftId === activeOpenShift.id : doesInvoiceBelongToShift(inv, activeOpenShift) || (inv.status === 'voided' && Number(inv.timeSettled || inv.timePlaced || 0) >= Number(activeOpenShift.openedAt || 0)))
+          : (inv.timeSettled || inv.timePlaced) >= dateRanges.today
+      );
     } else if (dateFilter === 'yesterday') {
       result = result.filter((inv) => {
         const t = inv.timeSettled || inv.timePlaced;

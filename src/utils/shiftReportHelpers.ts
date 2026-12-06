@@ -115,9 +115,131 @@ export interface FullShiftDetailedReport {
 export function normalizeCashierPersonKey(val?: string | null): string {
   if (!val) return '';
   return String(val)
-    .replace(/\s*\((order taker|waiter|pos|staff|cashier|manager|floor manager|admin|duty manager)\)\s*/gi, '')
+    .replace(/\s*\((order taker|waiter|pos|staff|cashier|manager|floor manager|admin|administration|duty manager|kitchen|juice bar)\)\s*/gi, '')
     .trim()
     .toLowerCase();
+}
+
+/**
+ * Strictly identifies a dedicated Cashier staff member / account.
+ * NEVER matches Admin, Administration, Manager, Floor Manager, Order Taker, Kitchen, or Juice Bar.
+ */
+export function isDedicatedCashierStaff(
+  member?: Partial<StaffMember> | null,
+  user?: { role?: string | null; customRoleId?: string | null } | null,
+  roles?: { id?: string; name?: string; baseRole?: string }[]
+): boolean {
+  const customRoleId = String(member?.customRoleId || user?.customRoleId || '').trim().toLowerCase();
+  if (customRoleId === 'role-cashier') return true;
+  if (customRoleId && customRoleId !== 'role-cashier') {
+    const matchedRole = Array.isArray(roles)
+      ? roles.find((r) => r && String(r.id || '').trim().toLowerCase() === customRoleId)
+      : undefined;
+    if (matchedRole) {
+      const rName = String(matchedRole.name || '').trim().toLowerCase();
+      return rName === 'cashier' || rName.includes('cashier');
+    }
+    // Custom role explicitly assigned (e.g. role-mwrhvpux-354 "Administration", role-admin, role-manager, role-waiter):
+    // NEVER treat non-cashier custom roles as Cashier!
+    return false;
+  }
+
+  const mRole = String(member?.role || '').trim().toLowerCase();
+  const uRole = String(user?.role || '').trim().toLowerCase();
+  const desig = String(member?.designation || '').trim().toLowerCase();
+
+  if (
+    mRole.includes('admin') ||
+    uRole === 'admin' ||
+    mRole === 'manager' ||
+    mRole.includes('floor') ||
+    mRole.includes('waiter') ||
+    mRole.includes('order') ||
+    mRole.includes('kitchen') ||
+    mRole.includes('juice') ||
+    mRole.includes('playland')
+  ) {
+    return false;
+  }
+
+  return mRole === 'cashier' || uRole === 'cashier' || desig === 'cashier' || desig.includes('cashier');
+}
+
+/**
+ * Returns ONLY Active staff members whose assigned role is strictly Cashier.
+ * Prevents Administration (e.g. Mubashir), Admin, Kitchen, Waiters, or Inactive staff from appearing in Cashier lists.
+ */
+export function filterCashierStaffList(
+  staff: StaffMember[] = [],
+  roles?: { id?: string; name?: string; baseRole?: string }[]
+): StaffMember[] {
+  const active = (Array.isArray(staff) ? staff : []).filter(
+    (s) => s && s.id && s.status !== 'Inactive' && s.hasSystemAccess !== false
+  );
+  const dedicatedCashiers = active.filter((s) => isDedicatedCashierStaff(s, null, roles));
+  if (dedicatedCashiers.length > 0) return dedicatedCashiers;
+  return active.filter((s) => {
+    const r = String(s.role || '').toLowerCase();
+    return r === 'cashier' || r === 'manager';
+  });
+}
+
+/**
+ * Unified Operational Business-Day Boundary (Midnight Cross-Over Safe):
+ * - While a shift is OPEN (even past 12:00 AM midnight), the business day stays anchored at activeShift.openedAt
+ *   so post-midnight bills continue seamlessly inside that shift and NEVER reset at 12:00 AM.
+ * - Once a shift closes (even at 1:30 AM after midnight), operationalDayStartAt / lastClosedAt + 1 starts the
+ *   new day at strictly Rs. 0 sales so yesterday's late-night bills never bleed into Today!
+ */
+export function getEffectiveBusinessDayStart(params: {
+  activeShift?: ShiftRecord | null;
+  shifts?: ShiftRecord[] | null;
+  operationalDayStartAt?: number;
+  now?: number;
+}): number {
+  const now = Number(params.now || Date.now());
+  const d = new Date(now);
+  const calendarMidnight = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+  const explicitReset = Number(params.operationalDayStartAt || 0);
+
+  const openShift =
+    (params.activeShift && params.activeShift.status === 'open' ? params.activeShift : null) ||
+    (Array.isArray(params.shifts) ? params.shifts.find((s) => s && s.status === 'open') || null : null);
+  if (openShift && Number(openShift.openedAt || 0) > 0) {
+    return Number(openShift.openedAt);
+  }
+
+  let latestClosedAfterMidnight = 0;
+  if (Array.isArray(params.shifts)) {
+    for (const s of params.shifts) {
+      if (!s || s.status === 'open') continue;
+      const closedAt = Number(s.closedAt || 0);
+      if (closedAt >= calendarMidnight && closedAt > latestClosedAfterMidnight) {
+        latestClosedAfterMidnight = closedAt + 1;
+      }
+    }
+  }
+
+  return Math.max(calendarMidnight, explicitReset, latestClosedAfterMidnight);
+}
+
+/**
+ * Matches whether a paid invoice belongs to a given ShiftRecord.
+ * Uses explicit invoice.shiftId when tagged (v91+), falling back cleanly to [openedAt, closedAt] for legacy invoices.
+ */
+export function doesInvoiceBelongToShift(
+  inv: Invoice | null | undefined,
+  shift: ShiftRecord | null | undefined
+): boolean {
+  if (!inv || !shift) return false;
+  if (inv.status === 'voided' || inv.isUnpaidBill || inv.status === 'unpaid') return false;
+  if (inv.shiftId) {
+    return inv.shiftId === shift.id;
+  }
+  const startT = Number(shift.openedAt || 0);
+  const endT = shift.status === 'open' || !shift.closedAt ? Number.MAX_SAFE_INTEGER : Number(shift.closedAt);
+  const t = Number(inv.timeSettled || inv.timePlaced || 0);
+  return t >= startT && t <= endT;
 }
 
 export function getEffectiveShiftDrawers(shift: ShiftRecord | null | undefined): CashierDrawerEntry[] {
@@ -216,8 +338,6 @@ export function computeCashierWiseShiftReport(
     };
   }
 
-  const startT = Number(shift.openedAt || 0);
-  const endT = Number(shift.closedAt || Date.now());
   const byKey = new Map<string, CashierShiftSummaryRow>();
 
   const findStaffForCashier = (id?: string, name?: string, username?: string): StaffMember | undefined => {
@@ -232,10 +352,18 @@ export function computeCashierWiseShiftReport(
     }
     const n = normalizeCashierPersonKey(name);
     if (n) {
-      const byN = staff.find(
+      const candidates = staff.filter(
         (s) => s && (normalizeCashierPersonKey(s.name) === n || (s.username && s.username.trim().toLowerCase() === n))
       );
-      if (byN) return byN;
+      if (candidates.length > 0) {
+        // Strictly prefer Active Cashiers over Inactive / Kitchen homonyms (e.g. Ahsan Cashier vs Ahsan Inactive Kitchen)
+        return (
+          candidates.find((s) => s.status !== 'Inactive' && isDedicatedCashierStaff(s)) ||
+          candidates.find((s) => s.status !== 'Inactive' && s.hasSystemAccess !== false) ||
+          candidates.find((s) => s.status !== 'Inactive') ||
+          candidates[0]
+        );
+      }
     }
     return undefined;
   };
@@ -243,6 +371,10 @@ export function computeCashierWiseShiftReport(
   const drawers = getEffectiveShiftDrawers(shift);
   for (const d of drawers) {
     const matched = findStaffForCashier(d.cashierId, d.cashierName, d.username);
+    // Skip accidental 0-float drawers attached to non-cashier administrative roles (e.g. Administration Mubashir)
+    if (matched && !isDedicatedCashierStaff(matched) && Number(d.openingFloat || 0) === 0 && d.cashierId !== shift.cashierId) {
+      continue;
+    }
     const key = normalizeCashierPersonKey(matched?.name || d.cashierName) || d.cashierId || 'cashier';
     const floors =
       Array.isArray(d.assignedFloors) && d.assignedFloors.length > 0
@@ -267,11 +399,7 @@ export function computeCashierWiseShiftReport(
     });
   }
 
-  const shiftInvoices = (invoices || []).filter((inv) => {
-    if (!inv || inv.status === 'voided' || inv.isUnpaidBill || inv.status === 'unpaid') return false;
-    const t = Number(inv.timeSettled || inv.timePlaced || 0);
-    return t >= startT && t <= endT;
-  });
+  const shiftInvoices = (invoices || []).filter((inv) => doesInvoiceBelongToShift(inv, shift));
 
   for (const inv of shiftInvoices) {
     const rawCashier = inv.cashier || inv.server || shift.cashierName || 'Cashier';

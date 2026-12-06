@@ -1209,13 +1209,40 @@ export function useRolePermissions(targetRoleOverride?: string) {
   })();
 
   // Fill in any permission keys missing from older persisted roles using the
-  // matching system default (so newly added permissions don't silently become `false`).
+  // matching system default (custom roles strictly start from explicit FALSE defaults — never Cashier!).
   const baseDefaults: RolePermissions = (() => {
     if (!resolvedRole) return DEFAULT_ROLES[3].permissions;
     if (resolvedRole.id === 'role-admin') return ADMIN_PERMISSIONS;
+    if (resolvedRole.baseRole === 'custom') {
+      return {
+        canViewRevenue: false,
+        canViewCostPrice: false,
+        canViewCustomerContacts: false,
+        canExportReports: false,
+        canAccessPOS: false,
+        canAccessInvoices: false,
+        canAccessReports: false,
+        canAccessInventory: false,
+        canAccessKitchenHandover: false,
+        canAccessRecipes: false,
+        canAccessDiscounts: false,
+        canAccessStaff: false,
+        canAccessExpenses: false,
+        canAccessFloorPlan: false,
+        canAccessDamages: false,
+        canAccessAssets: false,
+        canApplyCustomDiscount: false,
+        canVoidInvoice: false,
+        canProcessReturns: false,
+        canStartCloseShift: false,
+        canModifyMenuPrices: false,
+        ...POS_DEFAULT_FALSE,
+        ...EMPTY_CRUD_PERMISSIONS,
+      };
+    }
     const sysDefault =
       DEFAULT_ROLES.find((r) => r.id === resolvedRole.id) ||
-      DEFAULT_ROLES.find((r) => r.baseRole === resolvedRole.baseRole && r.isSystem);
+      DEFAULT_ROLES.find((d) => d.baseRole === resolvedRole.baseRole && d.isSystem);
     return sysDefault ? sysDefault.permissions : DEFAULT_ROLES[3].permissions;
   })();
   const staffOverrides = !resolvedTargetOverride ? activeStaff?.permissionOverrides || {} : {};

@@ -130,13 +130,28 @@ export function formatStaffWithExactRole(
 
   try {
     const staffList = useRestaurantStore.getState().staff || [];
-    const matched = staffList.find(
+    const fallbackLower = String(fallbackRoleLabel || '').toLowerCase();
+    const candidates = staffList.filter(
       (s) =>
         s &&
-        (String(s.name || '').trim().toLowerCase() === lowerBase ||
+        (String(s.id || '').trim().toLowerCase() === lowerBase ||
           String(s.username || '').trim().toLowerCase() === lowerBase ||
-          String(s.id || '').trim().toLowerCase() === lowerBase)
+          String(s.name || '').trim().toLowerCase() === lowerBase)
     );
+    // Strict priority: exact id/username > Active matching role > Active system-access > Active > fallback
+    // Prevents Inactive homonyms (e.g. Inactive "Ahsan" in Kitchen) from hijacking Active Cashier/Order Taker "Ahsan"!
+    const matched =
+      candidates.find((s) => String(s.id || '').trim().toLowerCase() === lowerBase) ||
+      candidates.find((s) => String(s.username || '').trim().toLowerCase() === lowerBase) ||
+      candidates.find(
+        (s) =>
+          s.status !== 'Inactive' &&
+          ((fallbackLower.includes('cashier') && (s.customRoleId === 'role-cashier' || String(s.role || '').toLowerCase() === 'cashier')) ||
+            (fallbackLower.includes('order') && (s.customRoleId === 'role-waiter' || String(s.role || '').toLowerCase().includes('order') || String(s.role || '').toLowerCase() === 'waiter')))
+      ) ||
+      candidates.find((s) => s.status !== 'Inactive' && s.hasSystemAccess !== false) ||
+      candidates.find((s) => s.status !== 'Inactive') ||
+      candidates[0];
 
     if (matched) {
       const cRole = String(matched.customRoleId || '').toLowerCase();

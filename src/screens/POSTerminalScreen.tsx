@@ -54,14 +54,14 @@ import {
   useRestaurantStore,
 } from '../store';
 import { useOpsStore } from '../store/opsStore';
-import { useRolePermissions, type RolePermissions } from '../store/roleStore';
+import { useRolePermissions, useRoleStore, type RolePermissions } from '../store/roleStore';
 import { useSettingsStore } from '../store/settingsStore';
 import { useShiftStore } from '../store/shiftStore';
 import { calculateOrderDiscount } from '../utils/discountCalculator';
 import { resolveMenuImageUri } from '../utils/menuImage';
 import { findActiveStaffMember } from '../utils/orderTakerScope';
 import { findTableReservation, getReservationTableCount, isGroupReservation } from '../utils/reservationHelpers';
-import { getStaffAssignedFloors, hasCashierOpenedDrawerInShift } from '../utils/shiftReportHelpers';
+import { filterCashierStaffList, getStaffAssignedFloors, hasCashierOpenedDrawerInShift, isDedicatedCashierStaff } from '../utils/shiftReportHelpers';
 
 function createInvoicePayload(
   data: Omit<Invoice, 'id' | 'timePlaced' | 'timeSettled'> & { ownerKey?: string }
@@ -72,9 +72,11 @@ function createInvoicePayload(
     tableId: ownerKey || rest.tableId,
     isPendingBill: false,
   });
+  const openShiftObj = (useShiftStore.getState().shifts || []).find((s) => s && s.status === 'open');
   return {
     ...rest,
     id: allocated.id,
+    shiftId: rest.shiftId || openShiftObj?.id,
     invoiceSeq: allocated.seq,
     dailyInvoiceNumber: allocated.dailyInvoiceNumber,
     timePlaced: now,
@@ -384,22 +386,19 @@ export default function POSTerminalScreen({
   const openShift = useShiftStore((state) => state.openShift);
   const upsertCashierDrawer = useShiftStore((state) => state.upsertCashierDrawer);
   const activeShift = shifts.find((s) => s.id === activeShiftId && s.status === 'open');
+  const allRoles = useRoleStore((s) => s.roles) || [];
   const activeStaffRecord = useMemo(() => findActiveStaffMember(user, staff), [user, staff]);
+  const eligibleCashierStaff = useMemo(() => filterCashierStaffList(staff, allRoles), [staff, allRoles]);
+  const isDedicatedCashierRole = useMemo(
+    () => isDedicatedCashierStaff(activeStaffRecord, user, allRoles),
+    [activeStaffRecord, user, allRoles]
+  );
   // Strict Cashier-only KOT Print Status visibility:
-  // Live "Printing... -> PRINTED ✓" status is ONLY shown to Cashiers (NEVER Waiters, Order Takers, Floor Managers, etc.)
+  // Live "Printing... -> PRINTED ✓" status is ONLY shown to Cashiers (NEVER Waiters, Order Takers, Administration, Floor Managers, etc.)
   const isCashierOnlyPrintStatus = useMemo(() => {
     if (isOrderTakerRole || hidePrices) return false;
-    const uRole = String(user?.role || '').toLowerCase().trim();
-    const cRole = String(user?.customRoleId || '').toLowerCase().trim();
-    const staffRole = String(activeStaffRecord?.role || '').toLowerCase().trim();
-    const staffDesig = String(activeStaffRecord?.designation || '').toLowerCase().trim();
-    return (
-      cRole === 'role-cashier' ||
-      uRole === 'cashier' ||
-      staffRole === 'cashier' ||
-      staffDesig.includes('cashier')
-    );
-  }, [isOrderTakerRole, hidePrices, user?.role, user?.customRoleId, activeStaffRecord]);
+    return isDedicatedCashierRole;
+  }, [isOrderTakerRole, hidePrices, isDedicatedCashierRole]);
   const assignedCashierFloors = useMemo(() => {
     if (role === 'admin') return [];
     return getStaffAssignedFloors(activeStaffRecord);
@@ -616,10 +615,10 @@ export default function POSTerminalScreen({
   const [isSavingCashierDrawer, setIsSavingCashierDrawer] = useState(false);
   const promptedCashierDrawerShiftRef = useRef<string | null>(null);
 
-  // Auto-prompt secondary/floor Cashier to enter their own Opening Balance when main shift is already open
+  // Auto-prompt ONLY dedicated Cashiers (NEVER Administration / Admin / Manager / Order Taker) to enter their own Opening Balance when main shift is already open
   useEffect(() => {
     if (!activeShift || !user) return;
-    if (!isCashierOrManagement || role === 'admin' || isOrderTakerRole) return;
+    if (!isDedicatedCashierRole || role === 'admin' || isOrderTakerRole) return;
     if (hasMyDrawerInActiveShift) {
       promptedCashierDrawerShiftRef.current = activeShift.id;
       return;
@@ -647,7 +646,7 @@ export default function POSTerminalScreen({
       setCashierDrawerModalVisible(true);
     }, 950);
     return () => clearTimeout(timer);
-  }, [activeShift, user, isCashierOrManagement, role, isOrderTakerRole, hasMyDrawerInActiveShift, activeStaffRecord]);
+  }, [activeShift, user, isDedicatedCashierRole, role, isOrderTakerRole, hasMyDrawerInActiveShift, activeStaffRecord]);
 
   const handleConfirmCashierDrawerFloat = () => {
     if (!activeShift || !user) return;
@@ -684,7 +683,7 @@ export default function POSTerminalScreen({
   // Auto-prompt Cashier once on POS boot when no shift is open yet so they set Opening Drawer Balance & start KOT #1 / SOT #1
   useEffect(() => {
     if (hasAutoPromptedShiftRef.current) return;
-    if (!isCashierOrManagement || isOrderTakerRole) return;
+    if ((!isDedicatedCashierRole && !can('canStartCloseShift')) || isOrderTakerRole) return;
     if (activeShift) {
       hasAutoPromptedShiftRef.current = true;
       return;
@@ -701,12 +700,19 @@ export default function POSTerminalScreen({
         return;
       }
       hasAutoPromptedShiftRef.current = true;
-      if (user?.staffId) setShiftCashierId(user.staffId);
-      if (user?.name) setShiftCashierName(user.name);
+      const defaultCashier =
+        (isDedicatedCashierRole ? activeStaffRecord : undefined) || eligibleCashierStaff[0];
+      if (defaultCashier) {
+        setShiftCashierId(defaultCashier.id);
+        setShiftCashierName(defaultCashier.name);
+      } else if (user?.staffId) {
+        setShiftCashierId(user.staffId);
+        if (user?.name) setShiftCashierName(user.name);
+      }
       setShiftStartModalVisible(true);
     }, 850);
     return () => clearTimeout(timer);
-  }, [activeShift, isCashierOrManagement, isOrderTakerRole, user?.staffId, user?.name]);
+  }, [activeShift, isDedicatedCashierRole, can, isOrderTakerRole, activeStaffRecord, eligibleCashierStaff, user?.staffId, user?.name]);
 
   const handleConfirmPosStartShift = async () => {
     // STRICT RULE: Never start a new shift while a previous shift is still open!
@@ -2355,8 +2361,10 @@ export default function POSTerminalScreen({
         );
       }
       if (canSendKds) {
+        const nowC = new Date();
+        const cYmd = `${nowC.getFullYear()}${String(nowC.getMonth() + 1).padStart(2, '0')}${String(nowC.getDate()).padStart(2, '0')}`;
         cancelTicketPayload = {
-          id: `CANCEL-${unifiedOrderSeq || Math.floor(Math.random() * 9000) + 1000}-${Date.now().toString().slice(-4)}`,
+          id: `CANCEL-${cYmd}-${unifiedOrderSeq || Math.floor(Math.random() * 9000) + 1000}-${Math.random().toString(36).slice(2, 6)}`,
           tableId: targetId,
           tableName: targetName,
           server: serverLabel,
@@ -7351,13 +7359,8 @@ export default function POSTerminalScreen({
                 Cashier on Duty / کیشیئر
               </Text>
               <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8 }}>
-                {staff
-                  .filter((st) => {
-                    const r = (st.role || '').toLowerCase();
-                    return r.includes('cashier') || r.includes('manager') || r.includes('admin') || st.id === user?.staffId;
-                  })
-                  .map((st) => {
-                    const sel = (shiftCashierId || user?.staffId) === st.id;
+                {eligibleCashierStaff.map((st) => {
+                    const sel = (shiftCashierId || eligibleCashierStaff[0]?.id) === st.id;
                     return (
                       <TouchableOpacity
                         key={st.id}

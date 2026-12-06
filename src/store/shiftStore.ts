@@ -233,9 +233,22 @@ export const useShiftStore = create<ShiftState>()(
 
         const now = Date.now();
         const pktDateStr = new Date(now + 5 * 60 * 60 * 1000).toISOString().slice(0, 10).replace(/-/g, '');
-        const id = `SH-${pktDateStr}-${String(
-          get().shifts.length + 1
-        ).padStart(2, '0')}`;
+        const existingShifts = get().shifts || [];
+        const existingShiftIds = new Set(existingShifts.map((s) => s?.id).filter(Boolean));
+        let maxSeqNum = existingShifts.length;
+        for (const s of existingShifts) {
+          const m = s?.id ? /-(\d+)$/.exec(String(s.id)) : null;
+          if (m) {
+            const n = Number(m[1]);
+            if (Number.isFinite(n) && n > maxSeqNum) maxSeqNum = n;
+          }
+        }
+        let nextSeq = maxSeqNum + 1;
+        let id = `SH-${pktDateStr}-${String(nextSeq).padStart(2, '0')}`;
+        while (existingShiftIds.has(id)) {
+          nextSeq += 1;
+          id = `SH-${pktDateStr}-${String(nextSeq).padStart(2, '0')}`;
+        }
 
         const newShift: ShiftRecord = {
           id,

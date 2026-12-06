@@ -36,6 +36,7 @@ import { useRestaurantStore } from '../../store/restaurantStore';
 import { useRolePermissions } from '../../store/roleStore';
 import { useSettingsStore } from '../../store/settingsStore';
 import { useShiftStore } from '../../store/shiftStore';
+import { getEffectiveBusinessDayStart } from '../../utils/shiftReportHelpers';
 import {
   DEFAULT_PDF_OPTIONS,
   downloadExecutivePdf,
@@ -229,6 +230,7 @@ export default function ReportsScreen() {
 
   // Stores
   const invoices = useRestaurantStore((s) => s.invoices || []);
+  const operationalDayStartAt = useRestaurantStore((s) => s.operationalDayStartAt) || 0;
   const staff = useRestaurantStore((s) => s.staff || []);
   const tableMoveLogs = useRestaurantStore((s) => s.tableMoveLogs || []);
   const cancelledOrderLogs = useRestaurantStore((s) => s.cancelledOrderLogs || []);
@@ -292,9 +294,16 @@ export default function ReportsScreen() {
   // Time Window Boundaries (+ Equivalent Previous Window for Delta Comparisons)
   const timeWindow = useMemo(() => {
     const now = nowTs;
-    const todayStart = startOfDay(now);
+    const calendarTodayStart = startOfDay(now);
+    const effectiveBusinessTodayStart = getEffectiveBusinessDayStart({
+      activeShift,
+      shifts,
+      operationalDayStartAt,
+      now,
+    });
+    const todayStart = calendarTodayStart;
     const dayMs = 86400000;
-    const todayEnd = todayStart + dayMs - 1;
+    const todayEnd = Math.max(now + 60000, calendarTodayStart + dayMs - 1);
 
     switch (timeFilter) {
       case 'shift': {
@@ -354,14 +363,14 @@ export default function ReportsScreen() {
       }
       case 'today':
         return {
-          start: todayStart,
+          start: effectiveBusinessTodayStart,
           end: todayEnd,
           prevStart: todayStart - dayMs,
           prevEnd: todayStart,
           prevLabel: 'vs yesterday',
           daysCount: 1,
           label: "Today's Financial Audit",
-          shortRange: formatDay(todayStart),
+          shortRange: formatDay(effectiveBusinessTodayStart),
         };
       case 'yesterday':
         return {
@@ -409,7 +418,7 @@ export default function ReportsScreen() {
           shortRange: `Up to ${shortDayLabel(now)}`,
         };
     }
-  }, [timeFilter, nowTs, shifts, selectedShiftId, activeShift]);
+  }, [timeFilter, nowTs, shifts, selectedShiftId, activeShift, operationalDayStartAt]);
 
   // Shift-Wise Financial Breakdown for all shifts overlapping the selected time window
   const shiftBreakdownRows = useMemo(() => {

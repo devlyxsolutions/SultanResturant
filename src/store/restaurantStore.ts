@@ -457,6 +457,7 @@ export * from '../types/returns';
 
 export type Invoice = {
   id: string;
+  shiftId?: string;
   invoiceSeq?: number;
   dailyInvoiceNumber?: string;
   kotNumbers?: string[];
@@ -1813,21 +1814,26 @@ export const useRestaurantStore = create<RestaurantState>()(
             ...(state.tickets || []).map(t => t.id),
             ...(state.deletedTicketIds || []),
           ]);
+          const nowKt = new Date();
+          const kotYmd = `${nowKt.getFullYear()}${String(nowKt.getMonth() + 1).padStart(2, '0')}${String(nowKt.getDate()).padStart(2, '0')}`;
+          const mkUid4 = () => Math.random().toString(36).slice(2, 6);
           const uSeq = Number(options?.unifiedOrderSeq || 0);
+          // Globally unique date-scoped Ticket ID prevents cross-day collisions (e.g. Dec 3 KOT-124 vs Dec 5 KOT-124),
+          // while thermal slips & KDS continue displaying clean #124 via unifiedOrderSeq / kitchenKotSeq!
           let newTicketId = options?.explicitTicketId && !existingIdSet.has(options.explicitTicketId)
             ? options.explicitTicketId
             : uSeq > 0
-              ? (roundNumber > 1 ? `KOT-${uSeq}-R${roundNumber}` : `KOT-${uSeq}`)
-              : `KOT-${Math.floor(Math.random() * 9000) + 1000}`;
+              ? `KOT-${kotYmd}-${uSeq}-R${roundNumber}-${mkUid4()}`
+              : `KOT-${kotYmd}-${Date.now().toString(36).slice(-4)}-${mkUid4()}`;
           let attempts = 0;
           while (existingIdSet.has(newTicketId) && attempts < 50) {
             attempts++;
             newTicketId = uSeq > 0
-              ? `KOT-${uSeq}-R${roundNumber}-${attempts}`
-              : `KOT-${Math.floor(Math.random() * 9000) + 1000}`;
+              ? `KOT-${kotYmd}-${uSeq}-R${roundNumber}-${mkUid4()}`
+              : `KOT-${kotYmd}-${Date.now().toString(36).slice(-4)}-${mkUid4()}`;
           }
           if (existingIdSet.has(newTicketId)) {
-            newTicketId = `KOT-${Date.now().toString().slice(-5)}`;
+            newTicketId = `KOT-${kotYmd}-${Date.now().toString(36)}-${mkUid4()}`;
           }
           const itemsTotal = orderItems.reduce((sum, i) => sum + (i.item.price * i.qty), 0);
 
@@ -4060,7 +4066,19 @@ export const useRestaurantStore = create<RestaurantState>()(
         const now = Date.now();
         const d = new Date(now);
         const startOfToday = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
-        const dayStartAt = Math.max(startOfToday, state.operationalDayStartAt || 0);
+        // Midnight Cross-Over Continuity: while a shift is OPEN (even past 12:00 AM), stay anchored to that
+        // shift's openedAt so KOT/Invoice numbering NEVER resets mid-shift at midnight!
+        let openShiftStart = 0;
+        try {
+          // eslint-disable-next-line @typescript-eslint/no-require-imports
+          const { useShiftStore } = require('./shiftStore');
+          const shiftsArr = useShiftStore?.getState?.()?.shifts || [];
+          const openSh = Array.isArray(shiftsArr) ? shiftsArr.find((s: any) => s && s.status === 'open') : null;
+          if (openSh && Number(openSh.openedAt || 0) > 0) {
+            openShiftStart = Number(openSh.openedAt);
+          }
+        } catch { }
+        const dayStartAt = openShiftStart > 0 ? openShiftStart : Math.max(startOfToday, state.operationalDayStartAt || 0);
         const curSeqState = state.invoiceSequenceState;
         const isSameCycle = curSeqState && Math.abs(Number(curSeqState.dayStartAt || 0) - dayStartAt) <= 600000;
         const baseLastPaidSeq = isSameCycle ? Number(curSeqState.lastSeq || 0) : 0;
@@ -4183,7 +4201,14 @@ export const useRestaurantStore = create<RestaurantState>()(
           return { seq, dailyInvoiceNumber, id: dailyInvoiceNumber };
         }
         const ymd = `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}`;
-        const uniqueId = existingIds.has(dailyInvoiceNumber) ? `INV-${ymd}-${seq}` : dailyInvoiceNumber;
+        let uniqueId = `INV-${ymd}-${seq}`;
+        if (existingIds.has(uniqueId)) {
+          let guard = 0;
+          do {
+            guard += 1;
+            uniqueId = `INV-${ymd}-${seq}-${Math.random().toString(36).slice(2, 5)}`;
+          } while (existingIds.has(uniqueId) && guard < 20);
+        }
         return { seq, dailyInvoiceNumber, id: uniqueId };
       },
 
@@ -4984,15 +5009,27 @@ export const useRestaurantStore = create<RestaurantState>()(
       addStaff: (newStaff) => {
         set((state) => {
           const existingList = state.staff || [];
+          const existingStaffIds = new Set(existingList.map((s) => s?.id).filter(Boolean));
           const now = Date.now();
-          const uniqueId = `st_${now.toString(36)}_${Math.random().toString(36).substring(2, 6)}`;
+          let uniqueId = `st_${now.toString(36)}_${Math.random().toString(36).substring(2, 7)}`;
+          while (existingStaffIds.has(uniqueId)) {
+            uniqueId = `st_${now.toString(36)}_${Math.random().toString(36).substring(2, 8)}`;
+          }
           let autoUsername = (newStaff.username || '').trim().toLowerCase().replace(/\s+/g, '');
+          if (autoUsername && existingList.some((s) => (s.username || '').trim().toLowerCase() === autoUsername)) {
+            let suffix = 2;
+            const baseU = autoUsername;
+            while (existingList.some((s) => (s.username || '').trim().toLowerCase() === `${baseU}${suffix}`)) {
+              suffix++;
+            }
+            autoUsername = `${baseU}${suffix}`;
+          }
           if (!autoUsername && newStaff.hasSystemAccess !== false && newStaff.name) {
             const baseSlug = newStaff.name.trim().toLowerCase().replace(/[^a-z0-9]+/g, '');
             if (baseSlug) {
               let candidate = baseSlug;
               let n = 2;
-              while (existingList.some((s) => (s.username || '').toLowerCase() === candidate)) {
+              while (existingList.some((s) => (s.username || '').trim().toLowerCase() === candidate)) {
                 candidate = `${baseSlug}${n++}`;
               }
               autoUsername = candidate;

@@ -22,7 +22,7 @@ import { useAuthStore } from '../store/authStore';
 import { useKitchenStore } from '../store/kitchenStore';
 import { useOpsStore } from '../store/opsStore';
 import { useRestaurantStore } from '../store/restaurantStore';
-import { useRolePermissions } from '../store/roleStore';
+import { useRolePermissions, useRoleStore } from '../store/roleStore';
 import {
   CashDenominations,
   INITIAL_DENOMINATIONS,
@@ -41,10 +41,13 @@ import {
   buildFullShiftDetailedReport,
   buildFullShiftReportPrintHtml,
   computeCashierWiseShiftReport,
+  doesInvoiceBelongToShift,
   downloadHtmlAsPdf,
+  filterCashierStaffList,
   getStaffAssignedFloors,
   getTotalShiftOpeningFloat,
   hasCashierOpenedDrawerInShift,
+  isDedicatedCashierStaff,
   printHtmlDocument,
 } from '../utils/shiftReportHelpers';
 
@@ -117,16 +120,23 @@ export default function ShiftManagementScreen() {
   const openShift = useShiftStore((s) => s.openShift);
 
   const { can, canViewRevenue } = useRolePermissions();
+  const allRoles = useRoleStore((s) => s.roles) || [];
   const [adminPrivacyPreview, setAdminPrivacyPreview] = useState(false);
 
-  // Cashier Privacy is strictly enforced for Cashier, Manager, and Staff (Blind Cash Audit)
-  const isCashierPrivacy = user?.role !== 'admin' || !canViewRevenue || adminPrivacyPreview;
-  const isAdminUser = user?.role === 'admin';
+  const activeStaffRecord = useMemo(() => findActiveStaffMember(user, staff), [user, staff]);
+  const eligibleCashierStaff = useMemo(() => filterCashierStaffList(staff, allRoles), [staff, allRoles]);
+  const isDedicatedCashier = useMemo(
+    () => isDedicatedCashierStaff(activeStaffRecord, user, allRoles),
+    [activeStaffRecord, user, allRoles]
+  );
+
+  // Strict Cashier Blind Audit for actual Cashiers; Administration/Management honor their configured canViewRevenue permission!
+  const isCashierPrivacy = isDedicatedCashier || !canViewRevenue || adminPrivacyPreview;
+  const isAdminUser = user?.role === 'admin' || (!isDedicatedCashier && can('canViewRevenue') && can('canStartCloseShift'));
   const closeShiftBlind = useShiftStore((s) => s.closeShiftBlind);
   const auditShift = useShiftStore((s) => s.auditShift);
   const updateShiftOpeningFloat = useShiftStore((s) => s.updateShiftOpeningFloat);
   const upsertCashierDrawer = useShiftStore((s) => s.upsertCashierDrawer);
-  const activeStaffRecord = useMemo(() => findActiveStaffMember(user, staff), [user, staff]);
 
   // Cashier Drawer Opening Float Modal State (for secondary cashiers or Admin editing per-cashier float)
   const [drawerModalTarget, setDrawerModalTarget] = useState<{
@@ -200,12 +210,25 @@ export default function ShiftManagementScreen() {
   const [showReportModal, setShowReportModal] = useState(false);
   const [reportModalType, setReportModalType] = useState<'X-Report' | 'Z-Report'>('Z-Report');
 
-  // Form State: Open New Shift
+  // Form State: Open New Shift (strictly default to an Active Cashier — NEVER Administration / Master Admin!)
+  const defaultCashierRec =
+    (isDedicatedCashier && activeStaffRecord ? activeStaffRecord : undefined) || eligibleCashierStaff[0];
   const [newShiftType, setNewShiftType] = useState<ShiftType>(() => getAutoShiftType());
   const [newRegisterId, setNewRegisterId] = useState(REGISTER_OPTIONS[0]);
-  const [newCashierId, setNewCashierId] = useState(user?.staffId || staff[0]?.id || 'st1');
-  const [newCashierName, setNewCashierName] = useState(user?.name || staff[0]?.name || 'Cashier');
+  const [newCashierId, setNewCashierId] = useState(defaultCashierRec?.id || user?.staffId || 'st-emp-f16');
+  const [newCashierName, setNewCashierName] = useState(defaultCashierRec?.name || user?.name || 'Cashier');
   const [newOpeningFloat, setNewOpeningFloat] = useState('5000');
+
+  useEffect(() => {
+    if (eligibleCashierStaff.length === 0) return;
+    if (!eligibleCashierStaff.some((s) => s.id === newCashierId)) {
+      const pick = (isDedicatedCashier && activeStaffRecord ? activeStaffRecord : undefined) || eligibleCashierStaff[0];
+      if (pick) {
+        setNewCashierId(pick.id);
+        setNewCashierName(pick.name);
+      }
+    }
+  }, [eligibleCashierStaff, newCashierId, isDedicatedCashier, activeStaffRecord]);
 
   // Form State: Close Shift
   const [countedCashInput, setCountedCashInput] = useState('');
@@ -251,27 +274,43 @@ export default function ShiftManagementScreen() {
     }
 
     const startT = activeShift.openedAt;
-    const endT = activeShift.closedAt || Date.now();
+    const endT = activeShift.closedAt || Number.MAX_SAFE_INTEGER;
 
-    const shiftInvoices = (invoices || []).filter((inv) => {
-      if (inv.status === 'voided') return false;
-      const t = inv.timeSettled || inv.timePlaced;
-      return t >= startT && t <= endT;
-    });
+    const shiftInvoices = (invoices || []).filter((inv) => doesInvoiceBelongToShift(inv, activeShift));
 
     let cashSales = 0;
     let cardSales = 0;
     let onlineSales = 0;
+    let totalNetSales = 0;
 
     shiftInvoices.forEach((inv) => {
+      const invNet = Number(inv.total || 0);
+      totalNetSales += invNet;
       if (inv.payments && inv.payments.length > 0) {
+        let pSum = 0;
+        let invCash = 0;
+        let invCard = 0;
+        let invOnline = 0;
         inv.payments.forEach((p) => {
-          if (p.type === 'cash') cashSales += p.amount;
-          else if (p.type === 'card') cardSales += p.amount;
-          else if (p.type === 'online') onlineSales += p.amount;
+          const amt = Number(p.amount || 0);
+          pSum += amt;
+          if (p.type === 'card') invCard += amt;
+          else if (p.type === 'online') invOnline += amt;
+          else invCash += amt;
         });
+        // Guard against any minor payment-array rounding discrepancy vs authoritative inv.total
+        if (Math.abs(pSum - invNet) > 0.5 && inv.payments.length === 1) {
+          const singleType = inv.payments[0]?.type;
+          if (singleType === 'card') cardSales += invNet;
+          else if (singleType === 'online') onlineSales += invNet;
+          else cashSales += invNet;
+        } else {
+          cashSales += invCash;
+          cardSales += invCard;
+          onlineSales += invOnline;
+        }
       } else if (inv.status === 'settled' || !inv.status) {
-        cashSales += inv.total || 0;
+        cashSales += invNet;
       }
     });
 
@@ -286,7 +325,7 @@ export default function ShiftManagementScreen() {
       cashSales,
       cardSales,
       onlineSales,
-      totalSales: cashSales + cardSales + onlineSales,
+      totalSales: totalNetSales,
       ordersCount: shiftInvoices.length,
       cashPayouts,
       totalOpeningFloat,
@@ -399,6 +438,12 @@ export default function ShiftManagementScreen() {
 
   // Handlers
   const handleStartShift = () => {
+    if (!can('canStartCloseShift')) {
+      const msg = 'Permission Denied: Aap ke role ko Shift Start/Close karne ki ijazat nahi hai.';
+      if (Platform.OS === 'web') window.alert(msg);
+      else Alert.alert('Permission Denied', msg);
+      return;
+    }
     // STRICT RULE: Previous open shift must NEVER auto-close; user must close it first.
     const existingOpen = (useShiftStore.getState().shifts || []).find((s) => s && s.status === 'open');
     if (existingOpen) {
@@ -573,6 +618,22 @@ export default function ShiftManagementScreen() {
 
   const handleCloseShift = async () => {
     if (!activeShift || isCheckingCloseShift) return;
+    if (!can('canStartCloseShift')) {
+      const msg = 'Permission Denied: Aap ke role ko Shift Close karne ki ijazat nahi hai.';
+      if (Platform.OS === 'web') window.alert(msg);
+      else Alert.alert('Permission Denied', msg);
+      return;
+    }
+
+    // Multi-cashier safety confirmation: prevent a single floor counter (e.g. Rooftop) from accidentally
+    // closing the ENTIRE restaurant's shift with only one counter's cash!
+    if (activeCashierReport.rows.length > 1 && Platform.OS === 'web') {
+      const names = activeCashierReport.rows.map((r) => r.cashierName).join(', ');
+      const ok = window.confirm(
+        `Multi-Counter Shift Close Check\n\nIs shift mein ${activeCashierReport.rows.length} cashiers (${names}) active hain.\nAap ne Rs. ${countedNum.toLocaleString()} darj kiya hai.\n\nKya ye TAMAM counters ka COMBINED total physical cash hai?\n(Sirf ek counter ka cash daalne se shortage aa jayegi!)`
+      );
+      if (!ok) return;
+    }
 
     // STRICT RULE 1: Block closing shift if ANY pending bill / open table / pending takeaway exists locally
     if (pendingBills.length > 0) {
@@ -645,8 +706,8 @@ export default function ShiftManagementScreen() {
         countedCash: countedNum,
         denominations: showDenominations ? denominations : undefined,
         cashierNotes: cashierNotes.trim() || undefined,
-        closedBy: user?.name ? `${user.name} (${user.role || 'Cashier'})` : activeShift.cashierName,
-        closedRole: user?.role || 'Cashier',
+        closedBy: user?.name ? `${user.name} (${isDedicatedCashier ? 'Cashier' : (user.role || 'Staff')})` : activeShift.cashierName,
+        closedRole: isDedicatedCashier ? 'Cashier' : (user?.role || 'Cashier'),
         systemCashSales: shiftFinancials.cashSales,
         systemCardSales: shiftFinancials.cardSales,
         systemOnlineSales: shiftFinancials.onlineSales,
@@ -655,6 +716,11 @@ export default function ShiftManagementScreen() {
       });
 
       if (closed) {
+        // Midnight Cross-Over / New Day = 0 Sale Guarantee:
+        // Advance operationalDayStartAt to closedAt + 1 so even if shift ran past 12:00 AM (e.g. 1:23 AM),
+        // ALL its bills stay strictly in this closed shift and the new day starts at Rs. 0 and KOT #1 / INV #1!
+        const nextDayAnchor = Number(closed.closedAt || Date.now()) + 1;
+        startNewDayReset(nextDayAnchor);
         broadcastImmediately();
         setSelectedShiftForDetail(closed);
         setReportModalType('Z-Report');
@@ -984,10 +1050,10 @@ export default function ShiftManagementScreen() {
                   })}
                 </View>
 
-                {/* 2. Cashier Selector */}
+                {/* 2. Cashier Selector (Strictly Active Cashiers only — excludes Administration / Kitchen / Waiters / Inactive) */}
                 <Text style={styles.fieldLabel}>Cashier on Duty / کیشیئر</Text>
                 <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8, paddingVertical: 4 }}>
-                  {staff.map((st) => {
+                  {eligibleCashierStaff.map((st) => {
                     const isSel = newCashierId === st.id;
                     return (
                       <TouchableOpacity

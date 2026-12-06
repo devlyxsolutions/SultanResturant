@@ -2639,7 +2639,7 @@ async function runTests() {
     assert.strictEqual(h47Res.status, 200, '/api/server/health returns 200');
     const h47 = await h47Res.json();
     assert.ok(['HEALTHY', 'WARNING', 'CRITICAL'].includes(h47.status), 'Health status is valid enum');
-    assert.strictEqual(h47.server?.webVersion, 90, 'Health reports live webVersion 90');
+    assert.strictEqual(h47.server?.webVersion, 91, 'Health reports live webVersion 91');
     assert.strictEqual(typeof h47.performance?.cpuPercent, 'number', 'Health reports numeric cpuPercent');
     assert.strictEqual(typeof h47.performance?.ramRssMb, 'number', 'Health reports numeric ramRssMb');
     assert.strictEqual(typeof h47.performance?.broadcastsPerMin, 'number', 'Health reports broadcastsPerMin');
@@ -2930,7 +2930,218 @@ async function runTests() {
     assert.strictEqual(fp53After, fp53Before, 'Reversed ticket array order MUST produce identical fingerprint (prevents 100/m broadcast storms!)');
     assert.strictEqual(stateB53After, stateB53Before, 'Reversed ticket array order MUST NOT emit a duplicate SERVER_BROADCAST');
 
-    console.log('ALL 53 MULTI-FLOOR SYNC, DUAL-CASHIER SIMULTANEOUS KOT, SESSION PERSISTENCE, ANTI-LOOP, PAID-GUARD, ANTI-GHOST, SINGLE-PRINT, MENU-MERGE, DUPLICATE-REPRINT, MULTI-CASHIER-SHIFT, INVOICE-EDIT, OUTBOX-HEAL, ANTI-PINGPONG, FOREIGN-MENU-BLOCK, STRICT-SHIFT-PENDING-BILL, ANTI-BROADCAST-STORM, STALE-BILLED-GUARD, KDS-NOTIF-TOGGLE, PRINT-NOTES, SERVER-HEALTH, ADDON-DELTA-KOT, NO-UNPAID-ON-KOT, CASHIER-PRINTED-ACK, FIREBASE-INVOICE-SORT, STALE-CLOUD-HEAL & ORDER-INVARIANT-FINGERPRINT TESTS PASSED!');
+    // =========================================================================
+    // TEST 54 (v91 Cross-Day KOT ID Collision Guard):
+    // Even if an old settled ticket "KOT-124" from 2 days ago exists in SETTLED-HISTORY,
+    // a brand-new KOT sent with bare ID "KOT-124" MUST get a globally unique dated ID,
+    // stay active on the table (NEVER swallowed by SETTLED-HISTORY!), and NEVER re-print old items on Add-on!
+    // =========================================================================
+    const twoDaysAgo54 = Date.now() - 48 * 3600 * 1000;
+    await fetch(`${baseUrl}/api/sync`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        senderId: 'SEED_OLD_KOT124',
+        packetId: 'pkt_54_old_kot124',
+        timestamp: Date.now(),
+        state: {
+          tickets: [{
+            id: 'KOT-124',
+            tableId: 'SETTLED-HISTORY',
+            settledTableId: 't-old-table-54',
+            tableName: 'P-01',
+            status: 'served',
+            isSettled: true,
+            timePlaced: twoDaysAgo54,
+            settledAt: twoDaysAgo54 + 3600000,
+            items: [{ id: 'old1', name: 'Old Dish', price: 999, qty: 1, station: 'main', itemStatus: 'served' }],
+          }],
+        },
+      }),
+    });
+    const tbl54 = 't-p01-collision-54';
+    const now54 = Date.now();
+    const r54 = await (await fetch(`${baseUrl}/api/pos/send-kot`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        clientRequestId: `kotreq_54_live_${now54}`,
+        ownerKey: tbl54,
+        tableId: tbl54,
+        cartOrders: [{ id: 'i54-1', name: 'Mutton Shanwari (Full)', price: 4299, qty: 1, station: 'main' }],
+        subTotal: 4299,
+        ticket: {
+          id: 'KOT-124', // Deliberate legacy bare ID collision!
+          tableId: tbl54,
+          tableName: 'P-01',
+          server: 'Ahsan',
+          timePlaced: now54,
+          status: 'pending',
+          roundNumber: 1,
+          items: [{ id: 'i54-1', name: 'Mutton Shanwari (Full)', price: 4299, qty: 1, station: 'main' }],
+        },
+        createdAt: now54,
+      }),
+    })).json();
+    assert.strictEqual(r54.success, true, 'New KOT-124 accepted despite historical KOT-124');
+    assert.notStrictEqual(r54.ticket?.id, 'KOT-124', 'Colliding legacy KOT-124 MUST be re-minted to unique dated ID');
+    assert.ok(/^KOT-\d{8}-/.test(String(r54.ticket?.id || '')), `Re-minted ticket ID MUST include YYYYMMDD date (got ${r54.ticket?.id})`);
+    assert.strictEqual(Boolean(r54.ticket?.isSettled), false, 'Re-minted live ticket MUST stay unsettled & active on P-01');
+    const sync54 = await (await fetch(`${baseUrl}/api/sync`)).json();
+    assert.ok((sync54.tickets || []).some((t) => t && t.id === r54.ticket.id && !t.isSettled && t.tableId === tbl54), 'Live re-minted ticket stays active on table (NOT swallowed into SETTLED-HISTORY)');
+
+    // =========================================================================
+    // TEST 55 (v91 Shift Midnight Continuity + Auto New-Day 0-Sale Reset on Shift Close):
+    // 1) While a shift opened BEFORE midnight is still OPEN, allocating invoice/order seq
+    //    stays anchored to openShift.openedAt (NEVER resets mid-shift at 12:00 AM!).
+    // 2) Settling a bill stamps invoice.shiftId AND globally unique dated INV-YYYYMMDD-SEQ ID.
+    // 3) Closing that shift (even past midnight) automatically advances operationalDayStartAt = closedAt + 1
+    //    and resets invoiceSequenceState to lastSeq=0 so the new day starts strictly at Rs. 0 & #1!
+    // =========================================================================
+    // Close any earlier test-fixture open shifts so Test 55 simulates a clean real-world single active shift
+    const pre55State = await (await fetch(`${baseUrl}/api/sync`)).json();
+    const priorOpen55 = (pre55State.shifts || []).filter((s) => s && s.status === 'open');
+    if (priorOpen55.length > 0) {
+      const maxPrevTs55 = priorOpen55.reduce((m, s) => Math.max(m, Number(s.updatedAt || 0), Number(s.openedAt || 0)), Date.now());
+      const cleanupTs55 = maxPrevTs55 + 5000;
+      await fetch(`${baseUrl}/api/sync`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          senderId: 'SHIFT_55_PRECLEAN',
+          packetId: 'pkt_55_preclean',
+          timestamp: cleanupTs55,
+          state: {
+            shifts: priorOpen55.map((s) => ({
+              ...s,
+              status: 'closed',
+              closedBy: 'TestCleanup',
+              closedAt: cleanupTs55,
+              updatedAt: cleanupTs55,
+            })),
+            activeShiftId: null,
+          },
+        }),
+      });
+    }
+    const preMidnightOpened55 = Date.now() - 8 * 3600 * 1000;
+    const shift55Id = `SH-20261205-55`;
+    await fetch(`${baseUrl}/api/sync`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        senderId: 'SHIFT_55_OPENER',
+        packetId: 'pkt_55_open_shift',
+        timestamp: Date.now(),
+        state: {
+          shifts: [{
+            id: shift55Id,
+            status: 'open',
+            shiftType: 'Evening',
+            registerId: 'Counter-01',
+            cashierId: 'st-emp-f16',
+            cashierName: 'Sharjeel',
+            openedBy: 'Sharjeel (Cashier)',
+            openedAt: preMidnightOpened55,
+            openingFloat: 20000,
+            updatedAt: Date.now(),
+          }],
+          activeShiftId: shift55Id,
+        },
+      }),
+    });
+    const settle55Ts = Date.now();
+    const settle55 = await (await fetch(`${baseUrl}/api/pos/settle-bill`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        tableId: tbl54,
+        invoice: {
+          id: `INV-20261206-99`,
+          invoiceSeq: 99,
+          dailyInvoiceNumber: 'INV-99',
+          orderType: 'dine-in',
+          tableId: tbl54,
+          tableName: 'P-01',
+          server: 'Ahsan',
+          cashier: 'Sharjeel (Cashier)',
+          total: 4299,
+          subTotal: 4299,
+          discount: 0,
+          tax: 0,
+          items: [{ id: 'i54-1', name: 'Mutton Shanwari (Full)', price: 4299, qty: 1 }],
+          payments: [{ type: 'cash', amount: 4299 }],
+          timePlaced: now54,
+          timeSettled: settle55Ts,
+        },
+      }),
+    })).json();
+    assert.strictEqual(settle55.success, true, 'Post-midnight settle-bill succeeds inside open shift');
+    const savedInv55 = (settle55.state?.invoices || []).find((i) => i && i.id === settle55.invoiceId);
+    assert.strictEqual(savedInv55?.shiftId, shift55Id, 'Settled invoice MUST be tagged with active open shiftId');
+    assert.strictEqual(Number(settle55.state?.invoiceSequenceState?.dayStartAt), preMidnightOpened55, 'Open shift keeps invoiceSequenceState anchored to openedAt across midnight!');
+
+    // Now close shift55 -> server MUST automatically advance operationalDayStartAt = closedAt + 1 and reset sequence to 0!
+    const close55Ts = Date.now() + 2000;
+    await fetch(`${baseUrl}/api/sync`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        senderId: 'SHIFT_55_CLOSER',
+        packetId: 'pkt_55_close_shift',
+        timestamp: close55Ts,
+        state: {
+          shifts: [{
+            id: shift55Id,
+            status: 'closed',
+            shiftType: 'Evening',
+            registerId: 'Counter-01',
+            cashierId: 'st-emp-f16',
+            cashierName: 'Sharjeel',
+            openedBy: 'Sharjeel (Cashier)',
+            openedAt: preMidnightOpened55,
+            closedBy: 'Sharjeel (Cashier)',
+            closedAt: close55Ts,
+            openingFloat: 20000,
+            actualCountedCash: 24299,
+            updatedAt: close55Ts,
+          }],
+          activeShiftId: null,
+        },
+      }),
+    });
+    const sync55AfterClose = await (await fetch(`${baseUrl}/api/sync`)).json();
+    assert.strictEqual(sync55AfterClose.activeShiftId, null, 'activeShiftId becomes null after shift close');
+    assert.ok(Number(sync55AfterClose.operationalDayStartAt || 0) >= close55Ts + 1, 'Closing shift MUST advance operationalDayStartAt past closedAt so new day starts at Rs. 0!');
+    assert.strictEqual(Number(sync55AfterClose.invoiceSequenceState?.lastSeq || 0), 0, 'Closing shift MUST reset invoiceSequenceState.lastSeq to 0 for new day!');
+
+    // =========================================================================
+    // TEST 56 (v91 Strict Role & Cashier Isolation — Administration Mubashir NEVER in Cashier!):
+    // Verify source contracts in shiftReportHelpers, roleStore, POSTerminalScreen, and ShiftManagementScreen.
+    // =========================================================================
+    const helperSrc56 = fs.readFileSync(path.join(__dirname, '..', 'src', 'utils', 'shiftReportHelpers.ts'), 'utf8');
+    const roleStoreSrc56 = fs.readFileSync(path.join(__dirname, '..', 'src', 'store', 'roleStore.ts'), 'utf8');
+    const shiftScrSrc56 = fs.readFileSync(path.join(__dirname, '..', 'src', 'screens', 'ShiftManagementScreen.tsx'), 'utf8');
+    const posScrSrc56 = fs.readFileSync(path.join(__dirname, '..', 'src', 'screens', 'POSTerminalScreen.tsx'), 'utf8');
+    assert.ok(helperSrc56.includes('export function isDedicatedCashierStaff(') && helperSrc56.includes('export function filterCashierStaffList('), 'shiftReportHelpers exports strict cashier isolation helpers');
+    assert.ok(helperSrc56.includes("mRole.includes('admin')") && helperSrc56.includes('export function getEffectiveBusinessDayStart('), 'isDedicatedCashierStaff excludes admin/Administration and exports midnight-safe business day helper');
+    assert.ok(roleStoreSrc56.includes("if (resolvedRole.baseRole === 'custom')"), 'roleStore custom roles start from explicit false defaults (never Cashier defaults)');
+    assert.ok(posScrSrc56.includes('if (!isDedicatedCashierRole || role === \'admin\' || isOrderTakerRole) return;'), 'POS secondary drawer prompt strictly gated to dedicated Cashiers (never Mubashir/Administration)');
+    assert.ok(posScrSrc56.includes('eligibleCashierStaff.map((st)'), 'POS Start Shift modal strictly lists eligibleCashierStaff');
+    assert.ok(shiftScrSrc56.includes('{eligibleCashierStaff.map((st) =>') && shiftScrSrc56.includes('startNewDayReset(nextDayAnchor)'), 'ShiftManagementScreen strictly lists eligibleCashierStaff and auto-resets new day to Rs. 0 on shift close');
+
+    // =========================================================================
+    // TEST 57 (v91 Globally Unique IDs + Cloud Quota Safety):
+    // Verify unique dated KOT/Invoice/Shift/Staff IDs + Firestore write cap & health telemetry.
+    // =========================================================================
+    const restStoreSrc57 = fs.readFileSync(path.join(__dirname, '..', 'src', 'store', 'restaurantStore.ts'), 'utf8');
+    const shiftStoreSrc57 = fs.readFileSync(path.join(__dirname, '..', 'src', 'store', 'shiftStore.ts'), 'utf8');
+    assert.ok(restStoreSrc57.includes('KOT-${kotYmd}-${uSeq}-R${roundNumber}-${mkUid4()}') && restStoreSrc57.includes('let uniqueId = `INV-${ymd}-${seq}`;'), 'restaurantStore mints globally unique dated KOT & Invoice IDs');
+    assert.ok(shiftStoreSrc57.includes('while (existingShiftIds.has(id))'), 'shiftStore guarantees collision-free Shift IDs');
+    const h57 = await (await fetch(`${baseUrl}/api/server/health`)).json();
+    assert.ok(h57.cloudSync && Number(h57.cloudSync.dailyLimit) === 360, 'Health API exposes Firestore daily write safety cap (360/day)');
+
+    console.log('ALL 57 MULTI-FLOOR SYNC, DUAL-CASHIER SIMULTANEOUS KOT, SESSION PERSISTENCE, ANTI-LOOP, PAID-GUARD, ANTI-GHOST, SINGLE-PRINT, MENU-MERGE, DUPLICATE-REPRINT, MULTI-CASHIER-SHIFT, INVOICE-EDIT, OUTBOX-HEAL, ANTI-PINGPONG, FOREIGN-MENU-BLOCK, STRICT-SHIFT-PENDING-BILL, ANTI-BROADCAST-STORM, STALE-BILLED-GUARD, KDS-NOTIF-TOGGLE, PRINT-NOTES, SERVER-HEALTH, ADDON-DELTA-KOT, NO-UNPAID-ON-KOT, CASHIER-PRINTED-ACK, FIREBASE-INVOICE-SORT, STALE-CLOUD-HEAL, ORDER-INVARIANT-FINGERPRINT, CROSS-DAY-KOT-COLLISION, MIDNIGHT-SHIFT-CONTINUITY, ROLE-CASHIER-ISOLATION & UNIQUE-ID TESTS PASSED!');
   } finally {
     try { if (wsKds) wsKds.close(); } catch (_) { }
     try { srvProc.kill('SIGKILL'); } catch (_) { }

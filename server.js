@@ -3764,7 +3764,7 @@ if (!connectedPrintAgents.main && initJuiceAgent && String(initJuiceAgent.pcName
 }
 
 const REMOTE_JOB_TTL_MS = 2 * 60 * 60 * 1000; // 2 hours durable queue retention across router outages
-const REMOTE_JOB_LEASE_MS = 60 * 1000; // 60s in-flight lease (covers USB spooler wake + WMI scan without premature retry)
+const REMOTE_JOB_LEASE_MS = 90 * 1000; // 90s in-flight lease (prevents premature 2nd paper copy on slow USB/Wi-Fi ACK)
 const AGENT_ONLINE_TIMEOUT_MS = 180 * 1000; // 3 minutes tolerance for long-poll + WMI printer scan + network jitter
 
 const remotePrintQueues = { main: [], juice: [] };
@@ -4440,7 +4440,26 @@ function getEffectiveOperationalDayStartAt() {
   const d = new Date(now);
   const startOfToday = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
   const explicitDay = Number(serverState.operationalDayStartAt || 0);
-  return Math.max(startOfToday, explicitDay);
+  // Midnight Cross-Over Continuity: while a shift is OPEN (even past 12:00 AM), stay anchored to that
+  // shift's openedAt so invoice/KOT sequences NEVER reset to #1 mid-shift!
+  const openShift = Array.isArray(serverState.shifts)
+    ? (serverState.shifts.find((s) => s && s.id === serverState.activeShiftId && s.status === 'open' && Number(s.openedAt || 0) > 0) ||
+       serverState.shifts.find((s) => s && s.status === 'open' && Number(s.openedAt || 0) > 0))
+    : null;
+  if (openShift) {
+    return Number(openShift.openedAt);
+  }
+  let latestClosedAfterMidnight = 0;
+  if (Array.isArray(serverState.shifts)) {
+    for (const s of serverState.shifts) {
+      if (!s || s.status === 'open') continue;
+      const closedAt = Number(s.closedAt || 0);
+      if (closedAt >= startOfToday && closedAt > latestClosedAfterMidnight) {
+        latestClosedAfterMidnight = closedAt + 1;
+      }
+    }
+  }
+  return Math.max(startOfToday, explicitDay, latestClosedAfterMidnight);
 }
 
 const recentPendingAllocations = new Map(); // ownerKey -> { seq, at }
@@ -4605,7 +4624,14 @@ function allocateServerUnifiedOrderSeq(opts = {}) {
   const dailyInvoiceNumber = `INV-${chosenSeq}`;
   const d = new Date();
   const ymd = `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}`;
-  const uniqueId = existingInvIds.has(dailyInvoiceNumber) ? `INV-${ymd}-${chosenSeq}` : dailyInvoiceNumber;
+  let uniqueId = `INV-${ymd}-${chosenSeq}`;
+  if (existingInvIds.has(uniqueId)) {
+    let guard = 0;
+    do {
+      guard++;
+      uniqueId = `INV-${ymd}-${chosenSeq}-${Math.random().toString(36).slice(2, 5)}`;
+    } while (existingInvIds.has(uniqueId) && guard < 20);
+  }
 
   return {
     seq: chosenSeq,
@@ -5315,7 +5341,7 @@ function readRequestBody(req) {
 // =========================================================================
 // READ-ONLY SERVER HEALTH TELEMETRY (Zero state mutation, ~0.1ms snapshot)
 // =========================================================================
-const SERVER_WEB_VERSION = 90;
+const SERVER_WEB_VERSION = 91;
 const MAX_HEALTH_HISTORY = 180; // 6 minutes @ 2s intervals (~15 KB RAM)
 const serverHealthMetrics = {
   startedAt: Date.now(),
@@ -5618,6 +5644,13 @@ function buildServerHealthSnapshot() {
       activeStaffSessions: freshSessions,
     },
     storage: getStorageHealthCached(now),
+    cloudSync: {
+      enabled: IS_CLOUD_SYNC_ENABLED,
+      dailyWrites: firestoreDailyWritesCount,
+      dailyLimit: MAX_DAILY_FIRESTORE_WRITES,
+      backoffRemainingSec: firestoreBackoffUntil > now ? Math.ceil((firestoreBackoffUntil - now) / 1000) : 0,
+      lastPushAgoSec: lastFirestorePushTime > 0 ? Math.max(0, Math.round((now - lastFirestorePushTime) / 1000)) : null,
+    },
   };
 }
 
@@ -7990,7 +8023,7 @@ async function handleRequest(req, res) {
       const ua = String(req.headers['user-agent'] || '');
       const isAndroidClient = /android|okhttp|dalvik/i.test(ua);
       const clientWebVer = Number(url.searchParams.get('webVer') || '0');
-      const targetWebVer = 90;
+      const targetWebVer = SERVER_WEB_VERSION;
       const targetApkVer = 47;
       const reportedApkVersion = !isAndroidClient && clientWebVer < targetWebVer ? targetWebVer : targetApkVer;
 
@@ -9696,22 +9729,42 @@ async function handleRequest(req, res) {
             queueAutoPrintTicket(finalTicket, 'auto');
           }
         } else {
-          const idTakenByOther = serverState.tickets.some((t) => t && t.id === effectiveRawTicket.id) ||
-            (Array.isArray(serverState.deletedTicketIds) && serverState.deletedTicketIds.includes(effectiveRawTicket.id));
-          let resolvedTicketId = String(effectiveRawTicket.id);
-          if (idTakenByOther || (Number(effectiveRawTicket.unifiedOrderSeq || 0) > 0 && Number(effectiveRawTicket.unifiedOrderSeq) !== orderSeq)) {
-            resolvedTicketId = roundNum > 1 ? `KOT-${orderSeq}-R${roundNum}` : `KOT-${orderSeq}`;
-            let bump = 1;
+          const settledIdSetSend = new Set(Array.isArray(serverState.settledTicketIds) ? serverState.settledTicketIds : []);
+          const rawIdStr = String(effectiveRawTicket.id);
+          const idTakenByOther =
+            serverState.tickets.some((t) => t && t.id === rawIdStr) ||
+            (Array.isArray(serverState.deletedTicketIds) && serverState.deletedTicketIds.includes(rawIdStr)) ||
+            settledIdSetSend.has(rawIdStr) ||
+            serverAutoPrintedTicketIds.has(`main:${rawIdStr}`) ||
+            serverAutoPrintedTicketIds.has(`juice:${rawIdStr}`);
+          const nowDtK = new Date(now);
+          const kotYmd = `${nowDtK.getFullYear()}${String(nowDtK.getMonth() + 1).padStart(2, '0')}${String(nowDtK.getDate()).padStart(2, '0')}`;
+          const mkUid4 = () => Math.random().toString(36).slice(2, 6);
+          let resolvedTicketId = rawIdStr;
+          let wasReMinted = false;
+          if (
+            idTakenByOther ||
+            (Number(effectiveRawTicket.unifiedOrderSeq || 0) > 0 && Number(effectiveRawTicket.unifiedOrderSeq) !== orderSeq)
+          ) {
+            wasReMinted = true;
+            resolvedTicketId = `KOT-${kotYmd}-${orderSeq}-R${roundNum}-${mkUid4()}`;
+            let bump = 0;
             while (
-              serverState.tickets.some((t) => t && t.id === resolvedTicketId) ||
-              (Array.isArray(serverState.deletedTicketIds) && serverState.deletedTicketIds.includes(resolvedTicketId))
+              (
+                serverState.tickets.some((t) => t && t.id === resolvedTicketId) ||
+                (Array.isArray(serverState.deletedTicketIds) && serverState.deletedTicketIds.includes(resolvedTicketId)) ||
+                settledIdSetSend.has(resolvedTicketId)
+              ) &&
+              bump < 30
             ) {
-              resolvedTicketId = `KOT-${orderSeq}-R${roundNum}-${bump++}`;
+              bump++;
+              resolvedTicketId = `KOT-${kotYmd}-${orderSeq}-R${roundNum}-${mkUid4()}`;
             }
           }
           finalTicket = {
             ...effectiveRawTicket,
             id: resolvedTicketId,
+            ...(wasReMinted ? { originalClientTicketId: rawIdStr } : {}),
             unifiedOrderSeq: orderSeq,
             kitchenKotSeq: undefined,
             juiceKotSeq: undefined,
@@ -9977,8 +10030,8 @@ async function handleRequest(req, res) {
         res.end(JSON.stringify({ success: false, error: 'Table not found on Master server' }));
         return;
       }
-      const dayStart = Number(serverState.operationalDayStartAt || 0);
-      if (!serverState.invoiceSequenceState || Number(serverState.invoiceSequenceState.dayStartAt || 0) !== dayStart) {
+      const dayStart = getEffectiveOperationalDayStartAt();
+      if (!serverState.invoiceSequenceState || Math.abs(Number(serverState.invoiceSequenceState.dayStartAt || 0) - dayStart) > 600000) {
         serverState.invoiceSequenceState = { dayStartAt: dayStart, lastSeq: 0, lastPendingSeq: 0, pendingByTableId: {} };
       }
       if (body.invoiceId && Number(body.seq || 0) > 0) {
@@ -10090,8 +10143,8 @@ async function handleRequest(req, res) {
         serverState.pendingTakeaways = [...active, ...archived];
 
         if (entry.pendingBillId && Number(entry.pendingSeq || 0) > 0) {
-          const dayStart = Number(serverState.operationalDayStartAt || 0);
-          if (!serverState.invoiceSequenceState || Number(serverState.invoiceSequenceState.dayStartAt || 0) !== dayStart) {
+          const dayStart = getEffectiveOperationalDayStartAt();
+          if (!serverState.invoiceSequenceState || Math.abs(Number(serverState.invoiceSequenceState.dayStartAt || 0) - dayStart) > 600000) {
             serverState.invoiceSequenceState = { dayStartAt: dayStart, lastSeq: 0, lastPendingSeq: 0, pendingByTableId: {} };
           }
           if (!serverState.invoiceSequenceState.pendingByTableId) serverState.invoiceSequenceState.pendingByTableId = {};
@@ -10139,24 +10192,45 @@ async function handleRequest(req, res) {
         const rawPlaced = Number(invoice.timePlaced || 0);
         const safeSettled = !rawSettled || Math.abs(rawSettled - now) > 120000 ? now : rawSettled;
         const safePlaced = !rawPlaced || Math.abs(rawPlaced - now) > 12 * 3600 * 1000 ? safeSettled : Math.min(rawPlaced, safeSettled);
+        const openShiftForInv = Array.isArray(serverState.shifts)
+          ? (serverState.shifts.find((s) => s && s.id === serverState.activeShiftId && s.status === 'open') ||
+             serverState.shifts.find((s) => s && s.status === 'open'))
+          : null;
+        let resolvedInvId = String(invoice.id);
+        const existingIdx = serverState.invoices.findIndex((i) => i && i.id === resolvedInvId);
+        // Never allow a colliding bare invoice ID to overwrite an invoice from an earlier shift/day!
+        let isSameInvoiceUpdate = false;
+        if (existingIdx >= 0) {
+          const prevInv = serverState.invoices[existingIdx];
+          const prevTs = Number(prevInv?.timeSettled || prevInv?.timePlaced || 0);
+          if (prevTs > 0 && Math.abs(safeSettled - prevTs) > 6 * 3600 * 1000) {
+            const dInv = new Date(safeSettled);
+            const ymdInv = `${dInv.getFullYear()}${String(dInv.getMonth() + 1).padStart(2, '0')}${String(dInv.getDate()).padStart(2, '0')}`;
+            resolvedInvId = `INV-${ymdInv}-${Number(invoice.invoiceSeq || 0) || 'X'}-${Math.random().toString(36).slice(2, 5)}`;
+          } else {
+            isSameInvoiceUpdate = true;
+          }
+        }
         const timeCheckedInvoice = {
           ...invoice,
+          id: resolvedInvId,
+          shiftId: invoice.shiftId || openShiftForInv?.id || undefined,
           timePlaced: safePlaced,
           timeSettled: safeSettled,
         };
-        const existingIdx = serverState.invoices.findIndex((i) => i && i.id === timeCheckedInvoice.id);
         const cleanInvoice = sanitizeInvoicesCashierRoleLabels([timeCheckedInvoice])[0] || timeCheckedInvoice;
-        if (existingIdx >= 0) {
+        if (isSameInvoiceUpdate && existingIdx >= 0) {
           serverState.invoices[existingIdx] = { ...serverState.invoices[existingIdx], ...cleanInvoice };
         } else {
           serverState.invoices.unshift(cleanInvoice);
         }
-        if (Array.isArray(serverState.deletedRecordIds) && serverState.deletedRecordIds.includes(invoice.id)) {
-          serverState.deletedRecordIds = serverState.deletedRecordIds.filter((id) => id !== invoice.id);
+        sortInvoicesNewestFirst(serverState.invoices);
+        if (Array.isArray(serverState.deletedRecordIds) && serverState.deletedRecordIds.includes(resolvedInvId)) {
+          serverState.deletedRecordIds = serverState.deletedRecordIds.filter((id) => id !== resolvedInvId);
         }
-        const dayStart = Number(serverState.operationalDayStartAt || 0);
-        if (!serverState.invoiceSequenceState || Number(serverState.invoiceSequenceState.dayStartAt || 0) !== dayStart) {
-          serverState.invoiceSequenceState = { dayStartAt: dayStart, lastSeq: 0, pendingByTableId: {} };
+        const dayStart = getEffectiveOperationalDayStartAt();
+        if (!serverState.invoiceSequenceState || Math.abs(Number(serverState.invoiceSequenceState.dayStartAt || 0) - dayStart) > 600000) {
+          serverState.invoiceSequenceState = { dayStartAt: dayStart, lastSeq: 0, lastPendingSeq: 0, pendingByTableId: {} };
         }
         const invSeq = Number(invoice.invoiceSeq || 0);
         const idNumMatch = /^INV-(\d+)$/i.exec(String(invoice.id || ''));
@@ -12113,6 +12187,37 @@ function applyStateUpdate(partialState, senderId, originWs = null, options = {})
           }
 
           if (inc && ext) {
+            // CROSS-DAY KOT ID COLLISION GUARD (Prevents Dec 3 KOT-124 in SETTLED-HISTORY from swallowing Dec 5 KOT-124!):
+            // If existing ticket was settled > 60s BEFORE the incoming brand-new active ticket was placed, they are
+            // two completely different orders from different days/sittings — preserve old history AND keep new ticket active with unique ID!
+            const extSettledTs = Number(ext.settledAt || ext.timePlaced || 0);
+            const incPlacedTs = Number(inc.timePlaced || 0);
+            if (
+              ext.isSettled &&
+              !inc.isSettled &&
+              incPlacedTs > 0 &&
+              extSettledTs > 0 &&
+              incPlacedTs > extSettledTs + 60000
+            ) {
+              mergedList.push(ext);
+              const alreadyRemintedLive = (Array.isArray(serverState.tickets) ? serverState.tickets : []).some(
+                (t) =>
+                  t &&
+                  !t.isSettled &&
+                  String(t.tableId || '') === String(inc.tableId || '') &&
+                  (t.originalClientTicketId === tId ||
+                    (Number(t.roundNumber || 1) === Number(inc.roundNumber || 1) &&
+                      Math.abs(Number(t.timePlaced || 0) - incPlacedTs) < 60000))
+              );
+              if (!alreadyRemintedLive) {
+                const dCol = new Date(incPlacedTs);
+                const ymdCol = `${dCol.getFullYear()}${String(dCol.getMonth() + 1).padStart(2, '0')}${String(dCol.getDate()).padStart(2, '0')}`;
+                const reMintedId = `KOT-${ymdCol}-${Number(inc.unifiedOrderSeq || 0) || tId.replace(/^KOT-/i, '')}-R${Number(inc.roundNumber || 1)}-${Math.random().toString(36).slice(2, 6)}`;
+                console.warn(`🛡️ [KOT COLLISION GUARD] Re-minted live ${tId} -> ${reMintedId} so old settled history (${new Date(extSettledTs).toISOString()}) cannot swallow active table order!`);
+                mergedList.push({ ...inc, id: reMintedId, originalClientTicketId: tId });
+              }
+              continue;
+            }
             const extRank = STATUS_RANK[ext.status] ?? 0;
             const incRank = STATUS_RANK[inc.status] ?? 0;
             let chosen = extRank > incRank ? { ...ext } : { ...inc };
@@ -13104,6 +13209,7 @@ function applyStateUpdate(partialState, senderId, originWs = null, options = {})
             }
             // Pass 1: Merge existing shifts first — STRICTLY block unattributed auto-close (missing closedBy)
             let blockedUnattributedAutoClose = false;
+            let latestNewlyClosedShiftTs = 0;
             const pendingNewShifts = [];
             for (const inc of incShifts) {
               if (!inc || !inc.id) continue;
@@ -13125,6 +13231,9 @@ function applyStateUpdate(partialState, senderId, originWs = null, options = {})
                   });
                 } else {
                   const chosen = getShiftVerTs(inc) >= getShiftVerTs(prev) ? inc : prev;
+                  if (prev.status === 'open' && chosen.status !== 'open' && Number(chosen.closedAt || 0) > 0) {
+                    latestNewlyClosedShiftTs = Math.max(latestNewlyClosedShiftTs, Number(chosen.closedAt));
+                  }
                   sMap.set(inc.id, {
                     ...chosen,
                     ...(mergedDrawers ? { cashierDrawers: mergedDrawers } : {}),
@@ -13148,6 +13257,20 @@ function applyStateUpdate(partialState, senderId, originWs = null, options = {})
             if (!currentActiveObj) {
               const anyOpenShift = serverState.shifts.find((s) => s && s.status === 'open');
               serverState.activeShiftId = anyOpenShift ? anyOpenShift.id : null;
+            }
+            // Midnight Cross-Over -> New Day = 0 Sale Guarantee:
+            // When a shift closes (even after 12:00 AM, e.g. 1:23 AM) and no other shift is open, automatically
+            // advance operationalDayStartAt to closedAt + 1 and reset daily sequence to 0 so new day starts at Rs. 0!
+            if (latestNewlyClosedShiftTs > 0 && !serverState.activeShiftId) {
+              const nextOpStart = Math.max(Number(serverState.operationalDayStartAt || 0), latestNewlyClosedShiftTs + 1);
+              serverState.operationalDayStartAt = nextOpStart;
+              serverState.invoiceSequenceState = {
+                dayStartAt: nextOpStart,
+                lastSeq: 0,
+                lastPendingSeq: 0,
+                pendingByTableId: {},
+              };
+              console.log(`🌅 [SHIFT CLOSE NEW-DAY RESET] Advanced operationalDayStartAt=${new Date(nextOpStart).toISOString()} so new business day begins cleanly at Rs. 0 & #1.`);
             }
           }
         } else if (key === 'staff') {
@@ -13541,6 +13664,24 @@ let lastPushedPublicMenuHash = '';
 const FIRESTORE_PUSH_INTERVAL = 5 * 60 * 1000; // 5-minute batch interval (~288 writes/day max, <1.5% of free quota!)
 let firestorePollInterval = 5 * 60 * 1000; // 5-minute poll interval (~288 reads/day max, <0.6% of free quota!)
 let firestoreBackoffUntil = 0;
+const MAX_DAILY_FIRESTORE_WRITES = 360; // Hard safety budget (< 2% of Spark 20,000/day free quota!)
+const FIRESTORE_AUTO_HEAL_COOLDOWN_MS = 10 * 60 * 1000; // Max 1 stale-client heal per 10 min (prevents v62 ping-pong quota burn!)
+let firestoreDailyWritesDay = new Date().toISOString().slice(0, 10);
+let firestoreDailyWritesCount = 0;
+let lastFirestoreAutoHealAt = 0;
+
+function consumeFirestoreDailyWriteBudget() {
+  const todayUtc = new Date().toISOString().slice(0, 10);
+  if (todayUtc !== firestoreDailyWritesDay) {
+    firestoreDailyWritesDay = todayUtc;
+    firestoreDailyWritesCount = 0;
+  }
+  if (firestoreDailyWritesCount >= MAX_DAILY_FIRESTORE_WRITES) {
+    return false;
+  }
+  firestoreDailyWritesCount += 1;
+  return true;
+}
 
 function decodeFirestoreValue(val) {
   if (!val || typeof val !== 'object') return val;
@@ -13674,6 +13815,10 @@ function pushToFirestoreCloud(forceImmediate = false) {
 
   firestorePushTimer = setTimeout(async () => {
     if (isPushingToFirestore || Date.now() < firestoreBackoffUntil) return;
+    if (!consumeFirestoreDailyWriteBudget()) {
+      console.warn(`[Sultan Hub Cloud] Reached daily Firestore write safety cap (${MAX_DAILY_FIRESTORE_WRITES}) — pausing cloud pushes until UTC reset (LAN unaffected).`);
+      return;
+    }
     isPushingToFirestore = true;
     lastFirestorePushTime = Date.now();
     try {
@@ -13793,8 +13938,11 @@ async function pollFirestoreCloud() {
           console.warn(`[Sultan Hub Cloud] Rejected stale cloud overwrite from ${senderId} (cloudNewest=${cloudNewestTs} < localNewest=${localNewestTs}, count=${cloudInvs.length}) — auto-healing Firestore live_state.`);
           lastProcessedCloudTimestamp = timestamp || Date.now();
           if (doc.updateTime) lastProcessedCloudUpdateTime = doc.updateTime;
-          lastPushedCloudFingerprint = '';
-          setTimeout(() => pushToFirestoreCloud(true), 500);
+          if (Date.now() - lastFirestoreAutoHealAt >= FIRESTORE_AUTO_HEAL_COOLDOWN_MS) {
+            lastFirestoreAutoHealAt = Date.now();
+            lastPushedCloudFingerprint = '';
+            setTimeout(() => pushToFirestoreCloud(true), 500);
+          }
           return;
         }
 
