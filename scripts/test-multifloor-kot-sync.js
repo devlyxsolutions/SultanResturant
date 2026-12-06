@@ -2639,7 +2639,7 @@ async function runTests() {
     assert.strictEqual(h47Res.status, 200, '/api/server/health returns 200');
     const h47 = await h47Res.json();
     assert.ok(['HEALTHY', 'WARNING', 'CRITICAL'].includes(h47.status), 'Health status is valid enum');
-    assert.strictEqual(h47.server?.webVersion, 95, 'Health reports live webVersion 95');
+    assert.strictEqual(h47.server?.webVersion, 96, 'Health reports live webVersion 96');
     assert.strictEqual(typeof h47.performance?.cpuPercent, 'number', 'Health reports numeric cpuPercent');
     assert.strictEqual(typeof h47.performance?.ramRssMb, 'number', 'Health reports numeric ramRssMb');
     assert.strictEqual(typeof h47.performance?.broadcastsPerMin, 'number', 'Health reports broadcastsPerMin');
@@ -3333,7 +3333,59 @@ async function runTests() {
     const fullSync60 = await (await fetch(`${baseUrl}/api/sync`)).json();
     assert.ok((fullSync60.invoices || []).length >= 300, `Full GET /api/sync MUST preserve ALL 300+ invoices intact (got ${(fullSync60.invoices || []).length})`);
 
-    console.log('ALL 60 MULTI-FLOOR SYNC, DUAL-CASHIER SIMULTANEOUS KOT, SESSION PERSISTENCE, ANTI-LOOP, PAID-GUARD, ANTI-GHOST, SINGLE-PRINT, MENU-MERGE, DUPLICATE-REPRINT, MULTI-CASHIER-SHIFT, INVOICE-EDIT, OUTBOX-HEAL, ANTI-PINGPONG, FOREIGN-MENU-BLOCK, STRICT-SHIFT-PENDING-BILL, ANTI-BROADCAST-STORM, STALE-BILLED-GUARD, KDS-NOTIF-TOGGLE, PRINT-NOTES, SERVER-HEALTH, ADDON-DELTA-KOT, NO-UNPAID-ON-KOT, CASHIER-PRINTED-ACK, FIREBASE-INVOICE-SORT, STALE-CLOUD-HEAL, ORDER-INVARIANT-FINGERPRINT, CROSS-DAY-KOT-COLLISION, MIDNIGHT-SHIFT-CONTINUITY, ROLE-CASHIER-ISOLATION, UNIQUE-ID, MASTER-CANCELLATION-PASSWORD & PEAK-HOUR-LEAN-BROADCAST TESTS PASSED!');
+    // =========================================================================
+    // TEST 61 (v96 Automatic Rush-Hour Adaptive Live Cloud Sync):
+    // When >= 12 tables are simultaneously occupied, server automatically enters
+    // rushMode (deferring heavy Cloud sync to prioritize LAN POS & KOT Printers)
+    // and exits rushMode cleanly as soon as tables release / rush calms down!
+    // =========================================================================
+    const rushTables61 = [];
+    const now61 = Date.now();
+    for (let i = 1; i <= 14; i++) {
+      rushTables61.push({
+        id: `t-rush61-${i}`,
+        name: `RUSH-${i}`,
+        floor: 'Ground Floor',
+        zone: 'Ground Floor',
+        seats: 4,
+        status: 'occupied',
+        occupiedSince: now61,
+        billTotal: 2500,
+      });
+    }
+    await fetch(`${baseUrl}/api/sync`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        senderId: 'RUSH_SIM_61',
+        packetId: 'pkt_61_rush_on',
+        timestamp: now61,
+        state: { tables: rushTables61 },
+      }),
+    });
+    const h61Rush = await (await fetch(`${baseUrl}/api/server/health`)).json();
+    assert.strictEqual(h61Rush.cloudSync?.rushMode, true, 'Server automatically activates Rush Mode at >= 12 occupied tables');
+    assert.strictEqual(Number(h61Rush.cloudSync?.maxDeferSec), 600, 'Rush Mode enforces 10-minute (600s) cloud sync safety ceiling');
+    assert.ok(
+      (h61Rush.cloudSync?.rushReasons || []).some((r) => String(r).includes('occupied tables')),
+      `Health API reports occupied-table rush reason (got ${JSON.stringify(h61Rush.cloudSync?.rushReasons)})`
+    );
+
+    // Clear those simulated rush tables -> occupiedCount drops below 12!
+    for (const rt of rushTables61) {
+      await fetch(`${baseUrl}/api/pos/settle-bill`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ tableId: rt.id, settleBeforeMs: Date.now() + 1000 }),
+      });
+    }
+    const h61Calm = await (await fetch(`${baseUrl}/api/server/health`)).json();
+    assert.ok(
+      !(h61Calm.cloudSync?.rushReasons || []).some((r) => String(r).includes('occupied tables')),
+      'Occupied-table rush trigger clears cleanly once tables are settled'
+    );
+
+    console.log('ALL 61 MULTI-FLOOR SYNC, DUAL-CASHIER SIMULTANEOUS KOT, SESSION PERSISTENCE, ANTI-LOOP, PAID-GUARD, ANTI-GHOST, SINGLE-PRINT, MENU-MERGE, DUPLICATE-REPRINT, MULTI-CASHIER-SHIFT, INVOICE-EDIT, OUTBOX-HEAL, ANTI-PINGPONG, FOREIGN-MENU-BLOCK, STRICT-SHIFT-PENDING-BILL, ANTI-BROADCAST-STORM, STALE-BILLED-GUARD, KDS-NOTIF-TOGGLE, PRINT-NOTES, SERVER-HEALTH, ADDON-DELTA-KOT, NO-UNPAID-ON-KOT, CASHIER-PRINTED-ACK, FIREBASE-INVOICE-SORT, STALE-CLOUD-HEAL, ORDER-INVARIANT-FINGERPRINT, CROSS-DAY-KOT-COLLISION, MIDNIGHT-SHIFT-CONTINUITY, ROLE-CASHIER-ISOLATION, UNIQUE-ID, MASTER-CANCELLATION-PASSWORD, PEAK-HOUR-LEAN-BROADCAST & RUSH-HOUR-ADAPTIVE-CLOUD-SYNC TESTS PASSED!');
   } finally {
     try { if (wsKds) wsKds.close(); } catch (_) { }
     try { srvProc.kill('SIGKILL'); } catch (_) { }

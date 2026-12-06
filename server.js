@@ -5345,7 +5345,7 @@ function readRequestBody(req) {
 // =========================================================================
 // READ-ONLY SERVER HEALTH TELEMETRY (Zero state mutation, ~0.1ms snapshot)
 // =========================================================================
-const SERVER_WEB_VERSION = 95;
+const SERVER_WEB_VERSION = 96;
 const MAX_HEALTH_HISTORY = 180; // 6 minutes @ 2s intervals (~15 KB RAM)
 const serverHealthMetrics = {
   startedAt: Date.now(),
@@ -5648,13 +5648,20 @@ function buildServerHealthSnapshot() {
       activeStaffSessions: freshSessions,
     },
     storage: getStorageHealthCached(now),
-    cloudSync: {
-      enabled: IS_CLOUD_SYNC_ENABLED,
-      dailyWrites: firestoreDailyWritesCount,
-      dailyLimit: MAX_DAILY_FIRESTORE_WRITES,
-      backoffRemainingSec: firestoreBackoffUntil > now ? Math.ceil((firestoreBackoffUntil - now) / 1000) : 0,
-      lastPushAgoSec: lastFirestorePushTime > 0 ? Math.max(0, Math.round((now - lastFirestorePushTime) / 1000)) : null,
-    },
+    cloudSync: (() => {
+      const rush = getRushHourStatus(now);
+      return {
+        enabled: IS_CLOUD_SYNC_ENABLED,
+        dailyWrites: firestoreDailyWritesCount,
+        dailyLimit: MAX_DAILY_FIRESTORE_WRITES,
+        backoffRemainingSec: firestoreBackoffUntil > now ? Math.ceil((firestoreBackoffUntil - now) / 1000) : 0,
+        lastPushAgoSec: lastFirestorePushTime > 0 ? Math.max(0, Math.round((now - lastFirestorePushTime) / 1000)) : null,
+        rushMode: rush.isRush,
+        rushReasons: rush.reasons,
+        deferredPending: deferredCloudSyncPending,
+        maxDeferSec: Math.round(RUSH_CLOUD_MAX_DEFER_MS / 1000),
+      };
+    })(),
   };
 }
 
@@ -6177,10 +6184,19 @@ function buildServerHealthDashboardHtml() {
       const kdsTag = data.operations.kdsNotificationsEnabled
         ? '<span class="tag tag-on">ON</span>'
         : '<span class="tag tag-muted">OFF (LOCKED)</span>';
+      const cloudTag = data.cloudSync && data.cloudSync.rushMode
+        ? '<span class="tag" style="background:#78350F;color:#FDE68A;">RUSH DEFERRED (LAN PRIORITY)</span>'
+        : (data.cloudSync && data.cloudSync.deferredPending
+          ? '<span class="tag" style="background:#1E3A8A;color:#BFDBFE;">FLUSHING TO CLOUD...</span>'
+          : '<span class="tag tag-on">NORMAL LIVE</span>');
+      const cloudSub = data.cloudSync
+        ? (' • ' + (data.cloudSync.dailyWrites || 0) + '/' + (data.cloudSync.dailyLimit || 360) + ' writes' + (data.cloudSync.rushReasons && data.cloudSync.rushReasons.length ? ' (' + esc(data.cloudSync.rushReasons.join(', ')) + ')' : ''))
+        : '';
       document.getElementById('opsBody').innerHTML =
         '<div class="row"><span class="k">Active Shift</span><span class="v">' + esc(data.operations.activeShiftId || 'None') + ' (' + esc(data.operations.activeShiftStatus) + ')</span></div>' +
         '<div class="row"><span class="k">Total Invoices / Tickets in DB</span><span class="v">' + data.operations.totalInvoices + ' invoices &bull; ' + data.operations.totalTickets + ' tickets</span></div>' +
         '<div class="row"><span class="k">KDS Ready / Cooking Notifications</span><span class="v">' + kdsTag + '</span></div>' +
+        '<div class="row"><span class="k">Cloud Live Sync Mode</span><span class="v">' + cloudTag + '<span style="color:#94A3B8;font-size:11px;">' + cloudSub + '</span></span></div>' +
         '<div class="row"><span class="k">Database File Size</span><span class="v">' + data.storage.dbFileSizeMb + ' MB (saved ' + fmtAgo(data.storage.lastPersistAgoSec) + ')</span></div>' +
         '<div class="row"><span class="k">Latest Backup</span><span class="v">' + (data.storage.lastBackupName ? esc(data.storage.lastBackupName) + ' (' + fmtAgo(data.storage.lastBackupAgoSec) + ')' : 'None') + '</span></div>';
 
@@ -13717,14 +13733,94 @@ let firestorePushTimer = null;
 let lastFirestorePushTime = 0;
 let lastPushedCloudFingerprint = '';
 let lastPushedPublicMenuHash = '';
-const FIRESTORE_PUSH_INTERVAL = 5 * 60 * 1000; // 5-minute batch interval (~288 writes/day max, <1.5% of free quota!)
+const FIRESTORE_PUSH_INTERVAL = 2 * 60 * 1000; // 2-minute normal live batch interval (capped <= 360 writes/day!)
 let firestorePollInterval = 5 * 60 * 1000; // 5-minute poll interval (~288 reads/day max, <0.6% of free quota!)
 let firestoreBackoffUntil = 0;
 const MAX_DAILY_FIRESTORE_WRITES = 360; // Hard safety budget (< 2% of Spark 20,000/day free quota!)
 const FIRESTORE_AUTO_HEAL_COOLDOWN_MS = 10 * 60 * 1000; // Max 1 stale-client heal per 10 min (prevents v62 ping-pong quota burn!)
+const RUSH_KOTS_PER_MIN_THRESHOLD = 4;
+const RUSH_POSTS_PER_MIN_THRESHOLD = 12;
+const RUSH_ACTIVE_TABLES_THRESHOLD = 12;
+const RUSH_CPU_THRESHOLD = 35;
+const RUSH_LAG_THRESHOLD_MS = 40;
+const RUSH_COOLDOWN_QUIET_MS = 20 * 1000;
+const RUSH_CLOUD_MAX_DEFER_MS = 10 * 60 * 1000; // Even during nonstop 2-hour rush, sync cloud at least once every 10 min
+const RUSH_PEER_MIN_INTERVAL_MS = 60 * 1000;
 let firestoreDailyWritesDay = new Date().toISOString().slice(0, 10);
 let firestoreDailyWritesCount = 0;
 let lastFirestoreAutoHealAt = 0;
+let deferredCloudSyncPending = false;
+let deferredCloudSyncCheckTimer = null;
+
+/**
+ * Automatic Rush-Hour Detector (zero manual toggling):
+ * Detects high order velocity, busy dinner floor (>= 12 occupied tables), active print burst,
+ * or elevated CPU/event-loop lag so Cloud Sync automatically yields 100% resources to LAN POS & KOT Printers,
+ * then automatically flushes the complete state to Firebase Cloud as soon as the rush calms down!
+ */
+function getRushHourStatus(now = Date.now()) {
+  const kotsPerMin = countLastMinute(serverHealthMetrics.kotSendTimestamps, now);
+  const postsPerMin = countLastMinute(serverHealthMetrics.syncPostTimestamps, now);
+  const cpu10s = Number(serverHealthMetrics.cpuPercent || 0);
+  const lagMs = Number(serverHealthMetrics.eventLoopLagMs || 0);
+  const occupiedCount = (Array.isArray(serverState.tables) ? serverState.tables : []).filter(
+    (t) => t && (t.status === 'occupied' || t.status === 'billed')
+  ).length;
+  const pendingPrintJobs =
+    (Array.isArray(remotePrintQueues?.main) ? remotePrintQueues.main.length : 0) +
+    (Array.isArray(remotePrintQueues?.juice) ? remotePrintQueues.juice.length : 0);
+
+  const reasons = [];
+  if (kotsPerMin >= RUSH_KOTS_PER_MIN_THRESHOLD) reasons.push(`${kotsPerMin} KOTs/m`);
+  if (postsPerMin >= RUSH_POSTS_PER_MIN_THRESHOLD) reasons.push(`${postsPerMin} POSTs/m`);
+  if (occupiedCount >= RUSH_ACTIVE_TABLES_THRESHOLD) reasons.push(`${occupiedCount} occupied tables`);
+  if (cpu10s >= RUSH_CPU_THRESHOLD) reasons.push(`CPU ${cpu10s}%`);
+  if (lagMs >= RUSH_LAG_THRESHOLD_MS) reasons.push(`lag ${lagMs}ms`);
+  if (pendingPrintJobs > 0) reasons.push(`${pendingPrintJobs} KOT printing`);
+
+  const kotArr = Array.isArray(serverHealthMetrics.kotSendTimestamps) ? serverHealthMetrics.kotSendTimestamps : [];
+  const lastKotAt = kotArr.length > 0 ? Number(kotArr[kotArr.length - 1] || 0) : 0;
+  const quietSinceKotMs = lastKotAt > 0 ? Math.max(0, now - lastKotAt) : RUSH_COOLDOWN_QUIET_MS + 1;
+
+  return {
+    isRush: reasons.length > 0,
+    reasons,
+    kotsPerMin,
+    postsPerMin,
+    occupiedCount,
+    cpu10s,
+    lagMs,
+    pendingPrintJobs,
+    quietSinceKotMs,
+  };
+}
+
+function scheduleDeferredCloudFlushCheck() {
+  if (deferredCloudSyncCheckTimer) return;
+  deferredCloudSyncCheckTimer = setTimeout(() => {
+    deferredCloudSyncCheckTimer = null;
+    if (!deferredCloudSyncPending || !IS_CLOUD_SYNC_ENABLED) return;
+    const now = Date.now();
+    if (now < firestoreBackoffUntil) {
+      scheduleDeferredCloudFlushCheck();
+      return;
+    }
+    const rush = getRushHourStatus(now);
+    const exceededMaxDefer = lastFirestorePushTime > 0 && (now - lastFirestorePushTime) >= RUSH_CLOUD_MAX_DEFER_MS;
+    const isCalmEnough = !rush.isRush && rush.quietSinceKotMs >= RUSH_COOLDOWN_QUIET_MS;
+    if (isCalmEnough || exceededMaxDefer) {
+      deferredCloudSyncPending = false;
+      console.log(
+        exceededMaxDefer
+          ? '[Sultan Hub Cloud] Rush safety window (10m) reached — performing clean background Cloud snapshot push.'
+          : '[Sultan Hub Cloud] Rush calmed down — auto-flushing deferred live sync to Firebase Cloud now!'
+      );
+      pushToFirestoreCloud(true);
+    } else {
+      scheduleDeferredCloudFlushCheck();
+    }
+  }, 15 * 1000);
+}
 
 function consumeFirestoreDailyWriteBudget() {
   const todayUtc = new Date().toISOString().slice(0, 10);
@@ -13850,7 +13946,23 @@ function pushToFirestoreCloud(forceImmediate = false) {
   if (now < firestoreBackoffUntil) return;
   const currentFp = lastStateFingerprint || computeStateFingerprint(serverState);
   if (!forceImmediate && lastPushedCloudFingerprint && currentFp === lastPushedCloudFingerprint) {
+    deferredCloudSyncPending = false;
     return; // State unchanged since last cloud push — save Firestore write quota!
+  }
+  // Smart Rush-Hour Cloud Deferral: during peak dinner/lunch rush, give 100% CPU & Wi-Fi priority
+  // to local POS, Waiters, KDS, and KOT Printers — defer Cloud Firestore push until rush calms down
+  // (with a 10-minute safety ceiling so remote portal never goes stale for long).
+  if (!forceImmediate) {
+    const rush = getRushHourStatus(now);
+    const sinceLastCloud = lastFirestorePushTime > 0 ? (now - lastFirestorePushTime) : 0;
+    if (rush.isRush && (lastFirestorePushTime === 0 || sinceLastCloud < RUSH_CLOUD_MAX_DEFER_MS)) {
+      if (!deferredCloudSyncPending) {
+        console.log(`[Sultan Hub Cloud] Rush hour detected (${rush.reasons.join(', ')}) — deferring Cloud Live Sync to prioritize local POS & KOT printers.`);
+      }
+      deferredCloudSyncPending = true;
+      scheduleDeferredCloudFlushCheck();
+      return;
+    }
   }
   // If not forced and recently pushed within the interval, debounce to the next interval window
   if (!forceImmediate && now - lastFirestorePushTime < FIRESTORE_PUSH_INTERVAL) {
@@ -13903,6 +14015,7 @@ function pushToFirestoreCloud(forceImmediate = false) {
       }
       if (patchRes.ok) {
         lastPushedCloudFingerprint = fpAtPush;
+        deferredCloudSyncPending = false;
       } else {
         const errBody = await patchRes.text().catch(() => '');
         console.warn(`[Sultan Hub Cloud] Firestore live_state push HTTP ${patchRes.status}: ${errBody.slice(0, 180)}`);
@@ -13960,6 +14073,9 @@ let hasInitialFirestorePollCompleted = false;
 async function pollFirestoreCloud() {
   if (!IS_CLOUD_SYNC_ENABLED || isPushingToFirestore) return;
   if (Date.now() < firestoreBackoffUntil) return;
+  if (hasInitialFirestorePollCompleted && getRushHourStatus().isRush) {
+    return; // Pause background cloud polling during active rush hour so LAN POS & Printers get 100% priority
+  }
   try {
     const res = await fetch(FIRESTORE_DOC_URL);
     if (res.status === 429) {
@@ -14215,7 +14331,9 @@ function pushStateToLanPeers() {
     // Never push multi-MB state to legacy peer instances lacking instanceId (they lack loop guards and cause ping-pong storms!)
     if (!info.hasInstanceId) continue;
     if (inFlightPeerPushes.has(peerUrl)) continue;
-    if (now - (lastPeerPushAt.get(peerUrl) || 0) < 15000) continue;
+    const rushForPeer = getRushHourStatus(now);
+    const minPeerGap = rushForPeer.isRush ? RUSH_PEER_MIN_INTERVAL_MS : 15000;
+    if (now - (lastPeerPushAt.get(peerUrl) || 0) < minPeerGap) continue;
     if (!cachedBody) {
       const packetId = `${SERVER_INSTANCE_ID}_${now}_${Math.random().toString(36).substring(2, 6)}`;
       cachedBody = JSON.stringify({
@@ -14224,7 +14342,7 @@ function pushStateToLanPeers() {
         packetId,
         isPeerServer: true,
         timestamp: now,
-        state: serverState,
+        state: buildLeanBroadcastState(serverState, { includeInvoices: true, includeTickets: true, includeKitchenConsumption: false }),
       });
     }
     inFlightPeerPushes.add(peerUrl);
