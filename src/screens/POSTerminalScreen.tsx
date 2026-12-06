@@ -1696,12 +1696,101 @@ export default function POSTerminalScreen({
     setVariantModalItem(null);
   };
 
+  /**
+   * Returns how many units of `itemId` have ALREADY been sent in a KOT (or printed provisional bill)
+   * for the current active order.
+   * Before KOT is sent -> 0 (draft cart +/- and remove work freely with ZERO password popup).
+   * After KOT is sent (or bill printed) -> reducing below sent qty or removing requires Cancellation Password.
+   */
+  const getKotSentQtyForItem = (itemId: string): number => {
+    const loadedQty = loadedCart
+      .filter((lc) => lc && lc.id === itemId)
+      .reduce((sum, lc) => sum + Number(lc.qty || 0), 0);
+
+    const activeOwnerKey =
+      orderType === 'dine-in'
+        ? selectedTableId
+        : orderType === 'takeaway'
+          ? activeTakeawayPendingId || ''
+          : activeDeliverySessionId || '';
+
+    let activeTicketQty = 0;
+    if (activeOwnerKey) {
+      for (const tk of tickets || []) {
+        if (
+          !tk ||
+          tk.isSettled ||
+          tk.isMinusKot ||
+          tk.kotType === 'MINUS' ||
+          String(tk.id || '').toUpperCase().startsWith('MINUS') ||
+          String(tk.id || '').toUpperCase().startsWith('CANCEL-')
+        ) {
+          continue;
+        }
+        if (tk.tableId === activeOwnerKey) {
+          for (const it of tk.items || []) {
+            if (it && it.id === itemId) {
+              activeTicketQty += Number(it.qty || 0);
+            }
+          }
+        }
+      }
+    }
+
+    const tblObj = selectedTableId ? tables.find((t) => t.id === selectedTableId) : undefined;
+    const tblBilled = Boolean(tblObj?.status === 'billed');
+    const twBilled = Boolean(activePendingTakeawayObj?.isBillPrinted);
+    if (tblBilled || twBilled) {
+      const billedQty = tblBilled
+        ? (tblObj?.orders || [])
+            .filter((o) => o && o.id === itemId)
+            .reduce((s, o) => s + Number(o.qty || 0), 0)
+        : (activePendingTakeawayObj?.items || [])
+            .filter((o) => o && o.id === itemId)
+            .reduce((s, o) => s + Number(o.qty || 0), 0);
+      return Math.max(loadedQty, activeTicketQty, billedQty);
+    }
+
+    return Math.max(loadedQty, activeTicketQty);
+  };
+
+  const hasAnySentKotOrPrintedBill = (): boolean => {
+    if (loadedCart.length > 0) return true;
+    const activeOwnerKey =
+      orderType === 'dine-in'
+        ? selectedTableId
+        : orderType === 'takeaway'
+          ? activeTakeawayPendingId || ''
+          : activeDeliverySessionId || '';
+    if (
+      activeOwnerKey &&
+      (tickets || []).some(
+        (tk) =>
+          tk &&
+          !tk.isSettled &&
+          !tk.isMinusKot &&
+          tk.kotType !== 'MINUS' &&
+          !String(tk.id || '').toUpperCase().startsWith('MINUS') &&
+          !String(tk.id || '').toUpperCase().startsWith('CANCEL-') &&
+          tk.tableId === activeOwnerKey
+      )
+    ) {
+      return true;
+    }
+    if (selectedTableId && tables.find((t) => t.id === selectedTableId)?.status === 'billed') return true;
+    if (activePendingTakeawayObj?.hasKotSent || activePendingTakeawayObj?.isBillPrinted) return true;
+    return false;
+  };
+
   const updateQty = (id: string, delta: number) => {
     if (delta < 0) {
       const target = cart.find((i) => i.id === id);
       if (!target) return;
       const cancelQty = Math.min(target.qty, Math.abs(delta));
-      const isFromLoaded = loadedCart.some((lc) => lc.id === id);
+      const nextQty = target.qty + delta;
+      const sentQty = getKotSentQtyForItem(id);
+      const isCancellingSentKotItem = sentQty > 0 && nextQty < sentQty;
+      const isFromLoaded = sentQty > 0;
       const actorName = user?.name || 'Cashier';
       const tblObj = tables.find((t) => t.id === selectedTableId);
       const tblLabel = tblObj?.name || (orderType === 'delivery' ? 'POS Delivery' : 'POS Counter');
@@ -1716,7 +1805,7 @@ export default function POSTerminalScreen({
           cancelledBy: actorName,
           cancelledByRole: String(user?.role || role || 'Cashier'),
           reason:
-            target.qty + delta <= 0
+            nextQty <= 0
               ? isFromLoaded
                 ? 'Punched item cancelled at POS billing'
                 : 'Item cancelled from POS cart'
@@ -1745,14 +1834,18 @@ export default function POSTerminalScreen({
             .filter((i) => i.qty > 0)
         );
       };
-      requestCancellationAuth(
-        {
-          title: 'Authorize Item Cancellation',
-          actionSummary: `${target.qty + delta <= 0 ? 'Cancel' : 'Reduce'} ${cancelQty}x ${target.name} (Rs. ${Math.round((target.price || 0) * cancelQty).toLocaleString()}) — ${tblLabel}`,
-          confirmLabel: 'Verify & Update Item',
-        },
-        applyDecrement
-      );
+      if (isCancellingSentKotItem) {
+        requestCancellationAuth(
+          {
+            title: 'Authorize KOT Item Cancellation',
+            actionSummary: `${nextQty <= 0 ? 'Cancel' : 'Reduce'} ${cancelQty}x ${target.name} (already sent to Kitchen — Rs. ${Math.round((target.price || 0) * cancelQty).toLocaleString()}) on ${tblLabel}`,
+            confirmLabel: 'Verify & Update Item',
+          },
+          applyDecrement
+        );
+      } else {
+        applyDecrement();
+      }
       return;
     }
     setCart((prev) =>
@@ -1768,7 +1861,8 @@ export default function POSTerminalScreen({
       setCart((prev) => prev.filter((i) => i.id !== id));
       return;
     }
-    const isFromLoaded = loadedCart.some((lc) => lc.id === id);
+    const sentQty = getKotSentQtyForItem(id);
+    const isFromLoaded = sentQty > 0;
     const actorName = user?.name || 'Cashier';
     const tblObj = tables.find((t) => t.id === selectedTableId);
     const tblLabel = tblObj?.name || (orderType === 'delivery' ? 'POS Delivery' : 'POS Counter');
@@ -1801,14 +1895,18 @@ export default function POSTerminalScreen({
       });
       setCart((prev) => prev.filter((i) => i.id !== id));
     };
-    requestCancellationAuth(
-      {
-        title: 'Authorize Item Removal',
-        actionSummary: `Remove ${target.qty}x ${target.name} (Rs. ${Math.round((target.price || 0) * target.qty).toLocaleString()}) from ${tblLabel}`,
-        confirmLabel: 'Verify & Remove Item',
-      },
-      executeRemove
-    );
+    if (isFromLoaded) {
+      requestCancellationAuth(
+        {
+          title: 'Authorize KOT Item Removal',
+          actionSummary: `Remove ${target.qty}x ${target.name} (already sent to Kitchen — Rs. ${Math.round((target.price || 0) * target.qty).toLocaleString()}) from ${tblLabel}`,
+          confirmLabel: 'Verify & Remove Item',
+        },
+        executeRemove
+      );
+    } else {
+      executeRemove();
+    }
   };
 
   const clearCart = () => {
@@ -1833,7 +1931,7 @@ export default function POSTerminalScreen({
       resetCartUi();
       return;
     }
-    const isFromLoaded = loadedCart.length > 0;
+    const isFromLoaded = hasAnySentKotOrPrintedBill();
     const actorName = user?.name || 'Cashier';
     const tblObj = tables.find((t) => t.id === selectedTableId);
     const tblLabel = tblObj?.name || (orderType === 'delivery' ? 'POS Delivery' : 'POS Counter');
@@ -1867,14 +1965,18 @@ export default function POSTerminalScreen({
       });
       resetCartUi();
     };
-    requestCancellationAuth(
-      {
-        title: 'Authorize Clear All Cart Items',
-        actionSummary: `Clear ${totalQty} item(s) worth Rs. ${Math.round(totalAmt).toLocaleString()} from ${tblLabel}`,
-        confirmLabel: 'Verify & Clear Cart',
-      },
-      executeClear
-    );
+    if (isFromLoaded) {
+      requestCancellationAuth(
+        {
+          title: 'Authorize Clear Sent Order',
+          actionSummary: `Clear ${totalQty} item(s) worth Rs. ${Math.round(totalAmt).toLocaleString()} (KOT already sent) from ${tblLabel}`,
+          confirmLabel: 'Verify & Clear Order',
+        },
+        executeClear
+      );
+    } else {
+      executeClear();
+    }
   };
 
   const handleSaveNewCustomer = () => {
@@ -3396,11 +3498,12 @@ export default function POSTerminalScreen({
       updateHeldBills((prev) => prev.filter((b) => b.id !== held.id));
       showKdsToast(`Removed held bill: ${held.label}`);
     };
-    if (isCancellationPasswordRequired(systemSettings)) {
+    const heldHasSentKot = Boolean((held.loadedCart && held.loadedCart.length > 0) || held.loadedTicketId);
+    if (heldHasSentKot && isCancellationPasswordRequired(systemSettings)) {
       requestCancellationAuth(
         {
           title: 'Authorize Held Bill Removal',
-          actionSummary: confirmMsg,
+          actionSummary: `${confirmMsg} (contains KOT-sent items)`,
           confirmLabel: 'Verify & Remove Bill',
         },
         doRemove

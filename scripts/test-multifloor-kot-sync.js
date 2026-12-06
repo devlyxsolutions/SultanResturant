@@ -2639,7 +2639,7 @@ async function runTests() {
     assert.strictEqual(h47Res.status, 200, '/api/server/health returns 200');
     const h47 = await h47Res.json();
     assert.ok(['HEALTHY', 'WARNING', 'CRITICAL'].includes(h47.status), 'Health status is valid enum');
-    assert.strictEqual(h47.server?.webVersion, 92, 'Health reports live webVersion 92');
+    assert.strictEqual(h47.server?.webVersion, 93, 'Health reports live webVersion 93');
     assert.strictEqual(typeof h47.performance?.cpuPercent, 'number', 'Health reports numeric cpuPercent');
     assert.strictEqual(typeof h47.performance?.ramRssMb, 'number', 'Health reports numeric ramRssMb');
     assert.strictEqual(typeof h47.performance?.broadcastsPerMin, 'number', 'Health reports broadcastsPerMin');
@@ -3206,7 +3206,7 @@ async function runTests() {
     assert.ok(guardSrc59.includes('validateNewCancellationPassword') && guardSrc59.includes('verifyCancellationPassword') && guardSrc59.includes("Master Admin's login PIN"), 'cancellationGuard strictly forbids using Master Admin login PIN');
     assert.ok(modalSrc59.includes('export function useCancellationGate(') && modalSrc59.includes('CancellationPasswordModal'), 'Reusable CancellationPasswordModal and hook exist');
     assert.ok(settingsSrc59.includes('handleSaveCancellationPassword') && settingsSrc59.includes('isMasterAdmin') && settingsSrc59.includes('Cancellation Security Password (Items & Invoices)'), 'Master Settings exposes Master-only Cancellation Password management');
-    assert.ok(posScrSrc56.includes('Authorize Item Cancellation') && posScrSrc56.includes('Authorize Item Removal') && posScrSrc56.includes('Authorize Clear All Cart Items') && posScrSrc56.includes('Authorize KOT Cancellation') && posScrSrc56.includes('Authorize Takeaway Cancellation') && posScrSrc56.includes('Authorize Table Release / Cancel'), 'POSTerminalScreen gates ALL item, cart, KOT, takeaway, held-bill, and table cancellations');
+    assert.ok(posScrSrc56.includes('getKotSentQtyForItem') && posScrSrc56.includes('hasAnySentKotOrPrintedBill') && posScrSrc56.includes('if (isCancellingSentKotItem)') && posScrSrc56.includes('Authorize KOT Item Cancellation') && posScrSrc56.includes('Authorize KOT Item Removal') && posScrSrc56.includes('Authorize Clear Sent Order') && posScrSrc56.includes('Authorize KOT Cancellation') && posScrSrc56.includes('Authorize Takeaway Cancellation') && posScrSrc56.includes('Authorize Table Release / Cancel'), 'POSTerminalScreen allows free pre-KOT draft +/- edits and strictly gates ALL post-KOT item, order, takeaway & table cancellations');
     assert.ok(invScrSrc59.includes('verifyCancellationPassword(voidPinInput') && invScrSrc59.includes('Authorize Invoice Item Cancellation / Reduction'), 'InvoicesScreen gates both Invoice Voids and Invoice Item Reduction edits');
     assert.ok(retScrSrc59.includes('Authorize Sales Return / Refund'), 'SalesReturnsScreen gates Sales Returns / Refunds');
     assert.ok(tblScrSrc59.includes('Authorize Clear & Release Table') && flrScrSrc59.includes('Authorize Clear Billed Table'), 'Table Blueprint & Floor Manager gate unbilled table release');

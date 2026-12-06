@@ -2990,7 +2990,7 @@ export default function AdminSettingsScreen() {
                       Cancellation Security Password (Items & Invoices)
                     </Text>
                     <Text style={{ fontSize: 12, color: '#64748B', marginTop: 2 }}>
-                      Dedicated password (different from Master Admin login PIN) required for EVERY item removal, KOT/takeaway/table cancel, invoice void, invoice item reduction, and sales return.
+                      Dedicated password (different from Master Admin login PIN) required AFTER KOT is sent / bill printed — protects cancelling/reducing KOT-sent items, KOT/takeaway/table cancellations, invoice voids, invoice item reductions, and sales returns. Draft items before KOT can be adjusted freely.
                     </Text>
                   </View>
                 </View>
