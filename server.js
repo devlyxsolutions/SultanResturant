@@ -5562,7 +5562,7 @@ function readRequestBody(req) {
 // =========================================================================
 // READ-ONLY SERVER HEALTH TELEMETRY (Zero state mutation, ~0.1ms snapshot)
 // =========================================================================
-const SERVER_WEB_VERSION = 109;
+const SERVER_WEB_VERSION = 110;
 const MAX_HEALTH_HISTORY = 180; // 6 minutes @ 2s intervals (~15 KB RAM)
 const serverHealthMetrics = {
   startedAt: Date.now(),
@@ -12974,9 +12974,14 @@ function applyStateUpdate(partialState, senderId, originWs = null, options = {})
       return out;
     };
     const effectiveDay = curDay || incDay || getEffectiveOperationalDayStartAt();
+    const curHigh = Math.max(Number(curSeq.lastSeq || 0), Number(curSeq.lastPendingSeq || 0));
+    const filteredIncPending = {};
+    for (const [pk, pv] of Object.entries(normalizePendingMap(incSeq.pendingByTableId))) {
+      if (pv <= curHigh + 5) filteredIncPending[pk] = pv;
+    }
     const mergedPending = sanitizeServerPendingByTableMap({
+      ...filteredIncPending,
       ...normalizePendingMap(curSeq.pendingByTableId),
-      ...normalizePendingMap(incSeq.pendingByTableId),
     }, effectiveDay);
     if (incDay > curDay + 600000) {
       serverState.invoiceSequenceState = {
@@ -12987,7 +12992,6 @@ function applyStateUpdate(partialState, senderId, originWs = null, options = {})
       };
       modified = true;
     } else if (incDay === curDay || (curDay > 0 && Math.abs(incDay - curDay) <= 600000)) {
-      const curHigh = Math.max(Number(curSeq.lastSeq || 0), Number(curSeq.lastPendingSeq || 0));
       const cappedIncLast = safeIncLast <= curHigh + 5 ? safeIncLast : curHigh;
       const cappedIncPend = safeIncPend <= curHigh + 5 ? safeIncPend : curHigh;
       const nextHigh = Math.max(curHigh, cappedIncLast, cappedIncPend);
