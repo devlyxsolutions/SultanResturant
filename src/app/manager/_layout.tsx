@@ -40,6 +40,7 @@ const MANAGER_MENU_ITEMS: NavItem[] = [
   { label: 'Supplier Ledger', route: '/manager/supplier-ledger', icon: 'book-outline', badge: 'Khata' },
   { label: 'Live Expenses', route: '/manager/expenses', icon: 'wallet-outline' },
   { label: 'Financial Reports', route: '/manager/reports', icon: 'bar-chart-outline' },
+  { label: 'Accounts & COA', route: '/manager/accounts', icon: 'journal-outline', badge: 'Ledger' },
   { label: 'Damage Control', route: '/manager/damages', icon: 'shield-outline' },
   { label: 'Assets & Capex', route: '/manager/assets', icon: 'diamond-outline' },
   { label: 'Floor Command', route: '/manager/floors', icon: 'layers-outline' },

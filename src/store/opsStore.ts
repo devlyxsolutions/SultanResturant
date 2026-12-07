@@ -349,9 +349,58 @@ export type Expense = {
   at: number;
   sourcePaymentId?: string;
   sourcePOId?: string;
+  sourceSalaryId?: string;
+  sourceStaffLedgerId?: string;
+  sourceJournalId?: string;
   isCapEx?: boolean;
   headType?: 'opex' | 'capex';
   assetId?: string;
+};
+
+export type AccountClass = 'asset' | 'liability' | 'equity' | 'revenue' | 'expense';
+
+export type ChartAccount = {
+  id: string;
+  code: string;
+  name: string;
+  urduName?: string;
+  accountClass: AccountClass;
+  subGroup?: string;
+  normalSide: 'debit' | 'credit';
+  openingBalance?: number;
+  description?: string;
+  isSystem?: boolean;
+  isActive?: boolean;
+  createdAt: number;
+  updatedAt?: number;
+};
+
+export type JournalEntryKind =
+  | 'cash_to_bank'
+  | 'bank_to_cash'
+  | 'owner_capital'
+  | 'owner_drawing'
+  | 'manual_journal'
+  | 'opening_balance'
+  | 'adjustment';
+
+export type JournalEntry = {
+  id: string;
+  voucherNo: string;
+  entryDate: string; // YYYY-MM-DD
+  entryTime?: string; // HH:mm
+  at: number;
+  entryKind: JournalEntryKind;
+  debitAccountCode: string;
+  debitAccountName: string;
+  creditAccountCode: string;
+  creditAccountName: string;
+  amount: number;
+  description: string;
+  reference?: string;
+  createdBy: string;
+  createdAt: number;
+  updatedAt?: number;
 };
 
 export type GuestFeedback = {
@@ -699,6 +748,8 @@ export type OpsData = {
   supplierPayments: SupplierPayment[];
   assets: Asset[];
   damageRecords: DamageRecord[];
+  journalEntries: JournalEntry[];
+  customChartAccounts: ChartAccount[];
 };
 
 /** Keys exchanged with the LAN sync hub (kept in sync with server.js allowedKeys). */
@@ -724,6 +775,8 @@ export const OPS_SYNC_KEYS: (keyof OpsData)[] = [
   'supplierPayments',
   'assets',
   'damageRecords',
+  'journalEntries',
+  'customChartAccounts',
 ];
 
 type NewServiceRequest = {
@@ -831,12 +884,21 @@ type OpsState = OpsData & {
   syncMenuBeveragesToInventory: (menuItems?: { id: string; name: string; category?: string; price: number; urduName?: string; station?: string; beverageHandling?: string }[]) => { added: number; updated: number; removedPrepared?: number };
 
   // Expenses
-  addExpense: (expense: Omit<Expense, 'id' | 'at'> & { at?: number }) => void;
+  addExpense: (expense: Omit<Expense, 'id' | 'at'> & { at?: number }) => Expense;
   updateExpense: (id: string, patch: Partial<Omit<Expense, 'id'>>) => void;
   deleteExpense: (id: string) => void;
+  removeExpensesBySource: (match: { sourceSalaryId?: string; sourceStaffLedgerId?: string; sourceJournalId?: string }) => void;
+  markRecordsDeleted: (ids: string[]) => void;
   addExpenseCategory: (category: string) => void;
   renameExpenseCategory: (oldName: string, newName: string) => void;
   deleteExpenseCategory: (category: string) => void;
+
+  // Accounting: Chart of Accounts & General Journal
+  addJournalEntry: (entry: Omit<JournalEntry, 'id' | 'voucherNo' | 'createdAt' | 'updatedAt'> & { voucherNo?: string }) => JournalEntry;
+  deleteJournalEntry: (id: string) => void;
+  addChartAccount: (acc: Omit<ChartAccount, 'id' | 'createdAt' | 'updatedAt'>) => ChartAccount;
+  updateChartAccount: (id: string, patch: Partial<Omit<ChartAccount, 'id' | 'createdAt'>>) => void;
+  deleteChartAccount: (id: string) => void;
 
   // Sold-out list
   setItemAvailability: (menuItemId: string, available: boolean) => void;
@@ -1016,6 +1078,8 @@ export const useOpsStore = create<OpsState>()(
       supplierPayments: INITIAL_SUPPLIER_PAYMENTS,
       assets: INITIAL_ASSETS,
       damageRecords: INITIAL_DAMAGES,
+      journalEntries: [],
+      customChartAccounts: [],
       dummyPurgeVersion: 3,
       catalogSeedVersion: 2,
 
@@ -1889,7 +1953,18 @@ export const useOpsStore = create<OpsState>()(
 
       addExpense: (expense) => {
         const cat = (expense.category || '').trim();
+        const created: Expense = { ...expense, id: uid('ex'), at: expense.at ?? Date.now() };
         set((state) => {
+          // Idempotency guard for linked payroll / ledger / journal expenses
+          if (created.sourceSalaryId && state.expenses.some((e) => e.sourceSalaryId === created.sourceSalaryId)) {
+            return state;
+          }
+          if (created.sourceStaffLedgerId && state.expenses.some((e) => e.sourceStaffLedgerId === created.sourceStaffLedgerId)) {
+            return state;
+          }
+          if (created.sourceJournalId && state.expenses.some((e) => e.sourceJournalId === created.sourceJournalId)) {
+            return state;
+          }
           const currentCats = Array.isArray(state.expenseCategories) && state.expenseCategories.length > 0
             ? state.expenseCategories
             : [...EXPENSE_CATEGORIES];
@@ -1897,11 +1972,12 @@ export const useOpsStore = create<OpsState>()(
             ? [...currentCats, cat]
             : currentCats;
           return {
-            expenses: [{ ...expense, id: uid('ex'), at: expense.at ?? Date.now() }, ...state.expenses],
+            expenses: [created, ...state.expenses],
             expenseCategories: nextCats,
           };
         });
         notifySync();
+        return created;
       },
 
       updateExpense: (id, patch) => {
@@ -1924,6 +2000,96 @@ export const useOpsStore = create<OpsState>()(
       deleteExpense: (id) => {
         set((state) => ({
           expenses: state.expenses.filter((e) => e.id !== id),
+          deletedRecordIds: Array.from(new Set([...(state.deletedRecordIds || []), id])).slice(-800),
+        }));
+        notifySync();
+      },
+
+      removeExpensesBySource: (match) => {
+        set((state) => {
+          const removedIds: string[] = [];
+          const kept = (state.expenses || []).filter((e) => {
+            if (!e) return false;
+            const hit =
+              (match.sourceSalaryId && e.sourceSalaryId === match.sourceSalaryId) ||
+              (match.sourceStaffLedgerId && e.sourceStaffLedgerId === match.sourceStaffLedgerId) ||
+              (match.sourceJournalId && e.sourceJournalId === match.sourceJournalId);
+            if (hit) {
+              removedIds.push(e.id);
+              return false;
+            }
+            return true;
+          });
+          if (removedIds.length === 0) return state;
+          return {
+            expenses: kept,
+            deletedRecordIds: Array.from(new Set([...(state.deletedRecordIds || []), ...removedIds])).slice(-800),
+          };
+        });
+        notifySync();
+      },
+
+      markRecordsDeleted: (ids) => {
+        if (!Array.isArray(ids) || ids.length === 0) return;
+        set((state) => ({
+          deletedRecordIds: Array.from(new Set([...(state.deletedRecordIds || []), ...ids.filter(Boolean)])).slice(-800),
+        }));
+        notifySync();
+      },
+
+      addJournalEntry: (entry) => {
+        const now = Date.now();
+        const created: JournalEntry = {
+          ...entry,
+          id: uid('jrn'),
+          voucherNo: entry.voucherNo || `JV-${new Date(now).getFullYear()}-${String(Math.floor(1000 + Math.random() * 9000))}`,
+          amount: Math.max(0, Math.round(Number(entry.amount || 0))),
+          createdAt: now,
+          updatedAt: now,
+        };
+        set((state) => ({
+          journalEntries: [created, ...(state.journalEntries || [])],
+        }));
+        notifySync();
+        return created;
+      },
+
+      deleteJournalEntry: (id) => {
+        set((state) => ({
+          journalEntries: (state.journalEntries || []).filter((j) => j.id !== id),
+          deletedRecordIds: Array.from(new Set([...(state.deletedRecordIds || []), id])).slice(-800),
+        }));
+        notifySync();
+      },
+
+      addChartAccount: (acc) => {
+        const now = Date.now();
+        const created: ChartAccount = {
+          ...acc,
+          id: uid('coa'),
+          isActive: acc.isActive !== false,
+          createdAt: now,
+          updatedAt: now,
+        };
+        set((state) => ({
+          customChartAccounts: [...(state.customChartAccounts || []), created],
+        }));
+        notifySync();
+        return created;
+      },
+
+      updateChartAccount: (id, patch) => {
+        set((state) => ({
+          customChartAccounts: (state.customChartAccounts || []).map((a) =>
+            a.id === id ? { ...a, ...patch, updatedAt: Date.now() } : a
+          ),
+        }));
+        notifySync();
+      },
+
+      deleteChartAccount: (id) => {
+        set((state) => ({
+          customChartAccounts: (state.customChartAccounts || []).filter((a) => a.id !== id),
           deletedRecordIds: Array.from(new Set([...(state.deletedRecordIds || []), id])).slice(-800),
         }));
         notifySync();
@@ -2974,6 +3140,16 @@ export const useOpsStore = create<OpsState>()(
               Number(x.resolvedAt || x.createdAt || x.incidentDate || 0)
             );
           }
+          if (Array.isArray(remote.journalEntries)) {
+            next.journalEntries = mergeLedgerById(state.journalEntries || [], remote.journalEntries, (x) =>
+              Number(x.updatedAt || x.createdAt || x.at || 0)
+            ).sort((a, b) => (b.at || b.createdAt || 0) - (a.at || a.createdAt || 0));
+          }
+          if (Array.isArray(remote.customChartAccounts)) {
+            next.customChartAccounts = mergeLedgerById(state.customChartAccounts || [], remote.customChartAccounts, (x) =>
+              Number(x.updatedAt || x.createdAt || 0)
+            );
+          }
 
           return { ...state, ...next };
         }),
@@ -3058,5 +3234,7 @@ export function getOpsSyncState(): OpsData {
     supplierPayments: s.supplierPayments,
     assets: s.assets,
     damageRecords: s.damageRecords,
+    journalEntries: s.journalEntries || [],
+    customChartAccounts: s.customChartAccounts || [],
   };
 }

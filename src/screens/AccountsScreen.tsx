@@ -1,0 +1,1270 @@
+import React, { useMemo, useState } from 'react';
+import {
+  Alert,
+  Modal,
+  Platform,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TextInput,
+  TouchableOpacity,
+  useWindowDimensions,
+  View,
+} from 'react-native';
+import { Ionicons } from '@expo/vector-icons';
+import { useRouter } from 'expo-router';
+import { BRAND } from '../constants/brand';
+import PermissionDeniedScreen from '../components/PermissionDeniedScreen';
+import RoyalDropdown from '../components/RoyalDropdown';
+import { broadcastImmediately } from '../services/syncService';
+import { useAuthStore } from '../store/authStore';
+import {
+  AccountClass,
+  ChartAccount,
+  JournalEntry,
+  JournalEntryKind,
+  useOpsStore,
+} from '../store/opsStore';
+import { usePlaylandStore } from '../store/playlandStore';
+import { useRestaurantStore } from '../store/restaurantStore';
+import { useRolePermissions } from '../store/roleStore';
+import { useShiftStore } from '../store/shiftStore';
+import {
+  computeAccountingSnapshot,
+  ComputedChartAccountRow,
+} from '../utils/accountingEngine';
+import { computeEmployeeKhata } from '../utils/payrollLedgerHelpers';
+import { getEffectiveBusinessDayStart, printHtmlDocument } from '../utils/shiftReportHelpers';
+
+type AccountsTab = 'coa' | 'cashbook' | 'statements' | 'subledgers';
+type PeriodPreset = 'all' | 'today' | 'month';
+
+const CLASS_META: Record<
+  AccountClass,
+  { title: string; urdu: string; codeRange: string; accent: string; bg: string }
+> = {
+  asset: { title: 'Assets', urdu: 'اثاثہ جات', codeRange: '1000–1999', accent: '#047857', bg: '#ECFDF5' },
+  liability: { title: 'Liabilities', urdu: 'واجب الادا قرضے', codeRange: '2000–2999', accent: '#B45309', bg: '#FFFBEB' },
+  equity: { title: 'Owner Equity', urdu: 'مالک کا سرمایہ و بچت', codeRange: '3000–3999', accent: '#4338CA', bg: '#EEF2FF' },
+  revenue: { title: 'Revenue & Income', urdu: 'آمدنی / سیلز', codeRange: '4000–4999', accent: '#0369A1', bg: '#F0F9FF' },
+  expense: { title: 'COGS & Operating Expenses', urdu: 'اخراجات اور لاگت', codeRange: '5000–5999', accent: '#BE123C', bg: '#FFF1F2' },
+};
+
+export default function AccountsScreen({ backRoute = '/admin/dashboard' }: { backRoute?: string }) {
+  const router = useRouter();
+  const { width } = useWindowDimensions();
+  const isMobile = width < 820;
+
+  const user = useAuthStore((s) => s.user);
+  const { can, canViewRevenue } = useRolePermissions();
+
+  // Stores
+  const invoices = useRestaurantStore((s) => s.invoices) || [];
+  const salesReturns = useRestaurantStore((s) => s.salesReturns) || [];
+  const referenceHeads = useRestaurantStore((s) => s.referenceHeads) || [];
+  const salaryPayments = useRestaurantStore((s) => s.salaryPayments) || [];
+  const staffLedgerEntries = useRestaurantStore((s) => s.staffLedgerEntries) || [];
+  const staff = useRestaurantStore((s) => s.staff) || [];
+  const operationalDayStartAt = useRestaurantStore((s) => s.operationalDayStartAt) || 0;
+
+  const playlandTickets = usePlaylandStore((s) => s.tickets) || [];
+  const shifts = useShiftStore((s) => s.shifts) || [];
+  const activeShift = useMemo(() => shifts.find((sh) => sh && sh.status === 'open') || null, [shifts]);
+
+  const expenses = useOpsStore((s) => s.expenses) || [];
+  const expenseCategories = useOpsStore((s) => s.expenseCategories) || [];
+  const suppliers = useOpsStore((s) => s.suppliers) || [];
+  const purchaseOrders = useOpsStore((s) => s.purchaseOrders) || [];
+  const supplierPayments = useOpsStore((s) => s.supplierPayments) || [];
+  const inventory = useOpsStore((s) => s.inventory) || [];
+  const assets = useOpsStore((s) => s.assets) || [];
+  const damageRecords = useOpsStore((s) => s.damageRecords) || [];
+  const journalEntries = useOpsStore((s) => s.journalEntries) || [];
+  const customChartAccounts = useOpsStore((s) => s.customChartAccounts) || [];
+
+  const addJournalEntry = useOpsStore((s) => s.addJournalEntry);
+  const deleteJournalEntry = useOpsStore((s) => s.deleteJournalEntry);
+  const addChartAccount = useOpsStore((s) => s.addChartAccount);
+  const deleteChartAccount = useOpsStore((s) => s.deleteChartAccount);
+
+  // UI State
+  const [activeTab, setActiveTab] = useState<AccountsTab>('coa');
+  const [period, setPeriod] = useState<PeriodPreset>('all');
+  const [coaSearch, setCoaSearch] = useState('');
+  const [cashbookFilter, setCashbookFilter] = useState<'all' | '1010' | '1020'>('all');
+  const [cashbookSearch, setCashbookSearch] = useState('');
+
+  // Journal Voucher Modal
+  const [jvModalOpen, setJvModalOpen] = useState(false);
+  const [jvKind, setJvKind] = useState<JournalEntryKind>('cash_to_bank');
+  const [jvDebitCode, setJvDebitCode] = useState('1020');
+  const [jvCreditCode, setJvCreditCode] = useState('1010');
+  const [jvAmount, setJvAmount] = useState('');
+  const [jvDate, setJvDate] = useState(() => new Date().toISOString().split('T')[0]);
+  const [jvTime, setJvTime] = useState(() => new Date().toTimeString().slice(0, 5));
+  const [jvDesc, setJvDesc] = useState('');
+  const [jvRef, setJvRef] = useState('');
+  const [jvError, setJvError] = useState('');
+
+  // New Custom COA Account Modal
+  const [coaModalOpen, setCoaModalOpen] = useState(false);
+  const [coaCode, setCoaCode] = useState('');
+  const [coaName, setCoaName] = useState('');
+  const [coaUrdu, setCoaUrdu] = useState('');
+  const [coaClass, setCoaClass] = useState<AccountClass>('asset');
+  const [coaOpening, setCoaOpening] = useState('0');
+  const [coaDesc, setCoaDesc] = useState('');
+  const [coaError, setCoaError] = useState('');
+
+  const { fromTs, toTs } = useMemo(() => {
+    const now = Date.now();
+    if (period === 'today') {
+      const start = getEffectiveBusinessDayStart({
+        activeShift,
+        shifts,
+        operationalDayStartAt,
+        now,
+      });
+      return { fromTs: start, toTs: now + 60000 };
+    }
+    if (period === 'month') {
+      const d = new Date(now);
+      const start = new Date(d.getFullYear(), d.getMonth(), 1, 0, 0, 0, 0).getTime();
+      return { fromTs: start, toTs: now + 60000 };
+    }
+    return { fromTs: 0, toTs: Number.MAX_SAFE_INTEGER };
+  }, [period, activeShift, shifts, operationalDayStartAt]);
+
+  const snapshot = useMemo(
+    () =>
+      computeAccountingSnapshot({
+        invoices,
+        salesReturns,
+        playlandTickets,
+        shifts,
+        expenses,
+        expenseCategories,
+        suppliers,
+        purchaseOrders,
+        supplierPayments,
+        salaryPayments,
+        staffLedgerEntries,
+        staff,
+        referenceHeads,
+        inventory,
+        assets,
+        damageRecords,
+        journalEntries,
+        customChartAccounts,
+        fromTs,
+        toTs,
+      }),
+    [
+      invoices,
+      salesReturns,
+      playlandTickets,
+      shifts,
+      expenses,
+      expenseCategories,
+      suppliers,
+      purchaseOrders,
+      supplierPayments,
+      salaryPayments,
+      staffLedgerEntries,
+      staff,
+      referenceHeads,
+      inventory,
+      assets,
+      damageRecords,
+      journalEntries,
+      customChartAccounts,
+      fromTs,
+      toTs,
+    ]
+  );
+
+  const staffAdvanceRows = useMemo(() => {
+    return staff
+      .map((st) => ({
+        staff: st,
+        khata: computeEmployeeKhata(st.id, staffLedgerEntries, undefined, st.name),
+      }))
+      .filter((x) => x.khata.outstandingAdvanceBalance > 0 || x.khata.entriesNewestFirst.length > 0)
+      .sort((a, b) => b.khata.outstandingAdvanceBalance - a.khata.outstandingAdvanceBalance);
+  }, [staff, staffLedgerEntries]);
+
+  const referenceAccountRows = useMemo(() => {
+    const map = new Map<string, { name: string; pending: number; paid: number; count: number }>();
+    for (const h of referenceHeads) {
+      if (h?.id) map.set(h.id, { name: h.name, pending: 0, paid: 0, count: 0 });
+    }
+    for (const inv of invoices) {
+      if (!inv || inv.status === 'voided' || inv.status === 'refunded') continue;
+      const isRef = Boolean(inv.referenceHeadId || inv.referenceHeadName || inv.payments?.some((p) => p?.type === 'reference'));
+      if (!isRef) continue;
+      const key = inv.referenceHeadId || `name:${(inv.referenceHeadName || 'Reference').trim().toLowerCase()}`;
+      const row = map.get(key) || { name: inv.referenceHeadName || 'Reference Account', pending: 0, paid: 0, count: 0 };
+      row.count += 1;
+      if (inv.referencePaymentStatus === 'paid') row.paid += Number(inv.total || 0);
+      else row.pending += Number(inv.total || 0);
+      map.set(key, row);
+    }
+    return Array.from(map.entries())
+      .map(([id, v]) => ({ id, ...v }))
+      .sort((a, b) => b.pending - a.pending);
+  }, [referenceHeads, invoices]);
+
+  const filteredCashBook = useMemo(() => {
+    let rows = snapshot.cashBankLedger;
+    if (cashbookFilter !== 'all') {
+      rows = rows.filter((r) => r.accountCode === cashbookFilter);
+    }
+    const q = cashbookSearch.trim().toLowerCase();
+    if (q) {
+      rows = rows.filter(
+        (r) =>
+          r.description.toLowerCase().includes(q) ||
+          r.category.toLowerCase().includes(q) ||
+          (r.voucherRef || '').toLowerCase().includes(q) ||
+          (r.by || '').toLowerCase().includes(q)
+      );
+    }
+    return rows.slice(0, 150);
+  }, [snapshot.cashBankLedger, cashbookFilter, cashbookSearch]);
+
+  const accountDropdownOptions = useMemo(
+    () =>
+      snapshot.coaRows.map((a) => ({
+        label: `${a.code} • ${a.name}`,
+        value: a.code,
+      })),
+    [snapshot.coaRows]
+  );
+
+  const applyJournalPreset = (kind: JournalEntryKind) => {
+    setJvKind(kind);
+    if (kind === 'cash_to_bank') {
+      setJvDebitCode('1020');
+      setJvCreditCode('1010');
+      setJvDesc('Cash deposited into Bank Account');
+    } else if (kind === 'bank_to_cash') {
+      setJvDebitCode('1010');
+      setJvCreditCode('1020');
+      setJvDesc('Cash withdrawn from Bank for Counter Float');
+    } else if (kind === 'owner_capital') {
+      setJvDebitCode('1010');
+      setJvCreditCode('3010');
+      setJvDesc('Owner Capital Investment into Business');
+    } else if (kind === 'owner_drawing') {
+      setJvDebitCode('3010');
+      setJvCreditCode('1010');
+      setJvDesc('Owner Drawing / Personal Withdrawal');
+    } else {
+      setJvDesc('');
+    }
+  };
+
+  const handleSaveJournal = () => {
+    const amt = Math.round(parseFloat(jvAmount) || 0);
+    if (amt <= 0) {
+      setJvError('Please enter an amount greater than 0.');
+      return;
+    }
+    if (!jvDebitCode || !jvCreditCode || jvDebitCode === jvCreditCode) {
+      setJvError('Debit and Credit accounts must be different.');
+      return;
+    }
+    const drAcc = snapshot.coaRows.find((a) => a.code === jvDebitCode);
+    const crAcc = snapshot.coaRows.find((a) => a.code === jvCreditCode);
+    if (!drAcc || !crAcc) {
+      setJvError('Please select valid Debit and Credit COA accounts.');
+      return;
+    }
+    const dm = /^(\d{4})-(\d{2})-(\d{2})$/.exec(jvDate.trim());
+    const tm = /^(\d{1,2}):(\d{2})$/.exec(jvTime.trim());
+    const at = dm
+      ? new Date(Number(dm[1]), Number(dm[2]) - 1, Number(dm[3]), tm ? Number(tm[1]) : 12, tm ? Number(tm[2]) : 0, 0).getTime()
+      : Date.now();
+
+    addJournalEntry({
+      entryDate: jvDate.trim() || new Date().toISOString().split('T')[0],
+      entryTime: jvTime.trim() || new Date().toTimeString().slice(0, 5),
+      at: Number.isFinite(at) ? at : Date.now(),
+      entryKind: jvKind,
+      debitAccountCode: drAcc.code,
+      debitAccountName: drAcc.name,
+      creditAccountCode: crAcc.code,
+      creditAccountName: crAcc.name,
+      amount: amt,
+      description: jvDesc.trim() || `${drAcc.name} / ${crAcc.name}`,
+      reference: jvRef.trim() || undefined,
+      createdBy: user?.name || 'Admin',
+    });
+    broadcastImmediately();
+    setJvModalOpen(false);
+    setJvAmount('');
+    setJvRef('');
+    setJvError('');
+  };
+
+  const handleSaveCustomCoa = () => {
+    const code = coaCode.trim();
+    const name = coaName.trim();
+    if (!/^\d{4,6}$/.test(code)) {
+      setCoaError('Account Code must be 4–6 digits (e.g. 1030, 2050, 5150).');
+      return;
+    }
+    if (!name) {
+      setCoaError('Account Name is required.');
+      return;
+    }
+    if (snapshot.coaRows.some((r) => r.code === code)) {
+      setCoaError(`Account code ${code} already exists.`);
+      return;
+    }
+    const normalSide: 'debit' | 'credit' =
+      coaClass === 'asset' || coaClass === 'expense' ? 'debit' : 'credit';
+
+    addChartAccount({
+      code,
+      name,
+      urduName: coaUrdu.trim() || undefined,
+      accountClass: coaClass,
+      normalSide,
+      openingBalance: Math.round(parseFloat(coaOpening) || 0),
+      description: coaDesc.trim() || undefined,
+      isSystem: false,
+      isActive: true,
+    });
+    broadcastImmediately();
+    setCoaModalOpen(false);
+    setCoaCode('');
+    setCoaName('');
+    setCoaUrdu('');
+    setCoaOpening('0');
+    setCoaDesc('');
+    setCoaError('');
+  };
+
+  const handlePrintStatements = () => {
+    const fmt = (n: number) => `Rs. ${Math.round(n || 0).toLocaleString()}`;
+    const coaTrs = snapshot.coaRows
+      .map(
+        (r) => `<tr>
+          <td><strong>${r.code}</strong></td>
+          <td>${r.name}<div style="font-size:10px;color:#64748B;">${r.urduName}</div></td>
+          <td>${r.accountClass.toUpperCase()}</td>
+          <td style="text-align:right;">${fmt(r.debitActivity)}</td>
+          <td style="text-align:right;">${fmt(r.creditActivity)}</td>
+          <td style="text-align:right;font-weight:900;">${fmt(r.balance)} (${r.normalSide === 'debit' ? 'Dr' : 'Cr'})</td>
+        </tr>`
+      )
+      .join('');
+
+    const html = `<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>Sultan Chart of Accounts & P&L</title>
+<style>
+  * { box-sizing: border-box; font-family: Arial, sans-serif; color: #0F172A; }
+  body { padding: 24px; max-width: 980px; margin: 0 auto; }
+  h1 { color: #52141C; margin: 0 0 4px; font-size: 20px; }
+  .sub { color: #475569; font-size: 12px; margin-bottom: 16px; }
+  .grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin-bottom: 18px; }
+  .card { border: 1px solid #CBD5E1; border-radius: 8px; padding: 10px; background: #F8FAFC; }
+  .lbl { font-size: 10px; font-weight: 800; color: #64748B; text-transform: uppercase; }
+  .val { font-size: 16px; font-weight: 900; color: #52141C; margin-top: 4px; }
+  table { width: 100%; border-collapse: collapse; font-size: 11.5px; }
+  th { background: #52141C; color: #F3D179; text-align: left; padding: 8px; }
+  td { border-bottom: 1px solid #E2E8F0; padding: 7px 8px; }
+</style></head><body>
+  <h1>SULTAN RESTAURANT — CHART OF ACCOUNTS & FINANCIAL STATEMENT</h1>
+  <div class="sub">Period Scope: ${period.toUpperCase()} • Generated ${new Date().toLocaleString()}</div>
+  <div class="grid">
+    <div class="card"><div class="lbl">Cash + Bank Balance</div><div class="val">${fmt(snapshot.balances.liquidFunds)}</div></div>
+    <div class="card"><div class="lbl">Net Operating Profit</div><div class="val">${fmt(snapshot.pnl.netOperatingProfit)}</div></div>
+    <div class="card"><div class="lbl">Receivables (Ref + Staff)</div><div class="val">${fmt(snapshot.balances.accountsReceivableRef + snapshot.balances.staffAdvancesReceivable)}</div></div>
+    <div class="card"><div class="lbl">Supplier Payables</div><div class="val">${fmt(snapshot.balances.supplierPayables)}</div></div>
+  </div>
+  <table>
+    <thead><tr><th>Code</th><th>Account Head</th><th>Class</th><th style="text-align:right;">Debit</th><th style="text-align:right;">Credit</th><th style="text-align:right;">Closing Balance</th></tr></thead>
+    <tbody>${coaTrs}</tbody>
+  </table>
+</body></html>`;
+    printHtmlDocument(html, `Sultan_COA_${period}`);
+  };
+
+  if (user?.role !== 'admin' && (!can('canAccessExpenses') && !can('canAccessReports'))) {
+    return (
+      <PermissionDeniedScreen
+        moduleName="Accounts & Chart of Accounts"
+        urduModuleName="اکاؤنٹس اور چارٹ آف اکاؤنٹس"
+        requiredPermission="canAccessExpenses"
+        backRoute={backRoute}
+      />
+    );
+  }
+
+  return (
+    <ScrollView
+      style={styles.container}
+      contentContainerStyle={[styles.content, isMobile && { padding: 12 }]}
+      showsVerticalScrollIndicator={false}
+    >
+      {/* Top Executive Header */}
+      <View style={styles.header}>
+        <TouchableOpacity
+          style={styles.backBtn}
+          onPress={() => (router.canGoBack() ? router.back() : router.replace(backRoute as any))}
+        >
+          <Ionicons name="arrow-back" size={20} color={BRAND.ink} />
+        </TouchableOpacity>
+        <View style={{ flex: 1 }}>
+          <Text style={styles.title}>Accounts & Chart of Accounts • اکاؤنٹس کھاتہ</Text>
+          <Text style={styles.sub}>
+            Full Double-Entry COA, Cash/Bank Ledger, Employee Advances, Reference Receivables & Supplier Payables
+          </Text>
+        </View>
+        <View style={styles.headerBtns}>
+          <TouchableOpacity
+            style={styles.primaryGoldBtn}
+            onPress={() => {
+              applyJournalPreset('cash_to_bank');
+              setJvError('');
+              setJvModalOpen(true);
+            }}
+          >
+            <Ionicons name="swap-horizontal" size={16} color="#24050A" />
+            <Text style={styles.primaryGoldBtnText}>+ Journal / Transfer</Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            style={styles.secondaryBurgundyBtn}
+            onPress={() => {
+              setCoaError('');
+              setCoaModalOpen(true);
+            }}
+          >
+            <Ionicons name="add-circle-outline" size={16} color="#F3D179" />
+            <Text style={styles.secondaryBurgundyBtnText}>+ Account Head</Text>
+          </TouchableOpacity>
+          <TouchableOpacity style={styles.printBtn} onPress={handlePrintStatements}>
+            <Ionicons name="print-outline" size={16} color="#52141C" />
+            <Text style={styles.printBtnText}>Print COA</Text>
+          </TouchableOpacity>
+        </View>
+      </View>
+
+      {/* Period Selector */}
+      <View style={styles.periodBar}>
+        <View style={{ flexDirection: 'row', gap: 8, flexWrap: 'wrap' }}>
+          {[
+            { id: 'all', label: 'Cumulative / Balance Sheet (All Time)' },
+            { id: 'month', label: 'Current Month' },
+            { id: 'today', label: 'Active Business Day / Shift' },
+          ].map((p) => {
+            const active = period === p.id;
+            return (
+              <TouchableOpacity
+                key={p.id}
+                onPress={() => setPeriod(p.id as PeriodPreset)}
+                style={[styles.periodPill, active && styles.periodPillActive]}
+              >
+                <Text style={[styles.periodPillText, active && styles.periodPillTextActive]}>{p.label}</Text>
+              </TouchableOpacity>
+            );
+          })}
+        </View>
+      </View>
+
+      {/* 4 Financial Position KPIs */}
+      <View style={styles.kpiGrid}>
+        <View style={[styles.kpiCard, { borderLeftColor: '#059669' }]}>
+          <Text style={styles.kpiLbl}>CASH IN HAND + DRAWERS (1010)</Text>
+          <Text style={[styles.kpiVal, { color: '#047857' }]}>
+            {canViewRevenue ? `Rs. ${snapshot.balances.cashInHand.toLocaleString()}` : '••••••'}
+          </Text>
+          <Text style={styles.kpiHint}>
+            Bank / Card / Online (1020): {canViewRevenue ? `Rs. ${snapshot.balances.bankAndDigital.toLocaleString()}` : '••••••'}
+          </Text>
+        </View>
+
+        <View style={[styles.kpiCard, { borderLeftColor: '#0369A1' }]}>
+          <Text style={styles.kpiLbl}>RECEIVABLES (REF + STAFF KHATA)</Text>
+          <Text style={[styles.kpiVal, { color: '#0369A1' }]}>
+            {canViewRevenue
+              ? `Rs. ${(snapshot.balances.accountsReceivableRef + snapshot.balances.staffAdvancesReceivable).toLocaleString()}`
+              : '••••••'}
+          </Text>
+          <Text style={styles.kpiHint}>
+            Ref: Rs. {snapshot.balances.accountsReceivableRef.toLocaleString()} • Staff Adv: Rs. {snapshot.balances.staffAdvancesReceivable.toLocaleString()}
+          </Text>
+        </View>
+
+        <View style={[styles.kpiCard, { borderLeftColor: '#D97706' }]}>
+          <Text style={styles.kpiLbl}>SUPPLIERS PAYABLE (2010)</Text>
+          <Text style={[styles.kpiVal, { color: '#B45309' }]}>
+            {canViewRevenue ? `Rs. ${snapshot.balances.supplierPayables.toLocaleString()}` : '••••••'}
+          </Text>
+          <Text style={styles.kpiHint}>
+            Inventory Valuation: Rs. {snapshot.balances.inventoryValuation.toLocaleString()}
+          </Text>
+        </View>
+
+        <View style={[styles.kpiCard, { borderLeftColor: snapshot.pnl.netOperatingProfit >= 0 ? '#52141C' : '#DC2626' }]}>
+          <Text style={styles.kpiLbl}>NET OPERATING PROFIT (P&L)</Text>
+          <Text style={[styles.kpiVal, { color: snapshot.pnl.netOperatingProfit >= 0 ? '#52141C' : '#DC2626' }]}>
+            {canViewRevenue ? `Rs. ${snapshot.pnl.netOperatingProfit.toLocaleString()}` : '••••••'}
+          </Text>
+          <Text style={styles.kpiHint}>
+            Rev: Rs. {snapshot.pnl.netRevenue.toLocaleString()} • OpEx+Pay: Rs. {snapshot.pnl.opexTotal.toLocaleString()}
+          </Text>
+        </View>
+      </View>
+
+      {/* Main Module Tabs */}
+      <View style={styles.tabBar}>
+        {[
+          { key: 'coa', label: '1. Chart of Accounts (COA)', icon: 'list-outline' },
+          { key: 'cashbook', label: `2. Cash & Bank Book (${filteredCashBook.length})`, icon: 'book-outline' },
+          { key: 'statements', label: '3. P&L & Balance Sheet', icon: 'stats-chart-outline' },
+          { key: 'subledgers', label: '4. Receivables & Payables', icon: 'people-outline' },
+        ].map((t) => {
+          const active = activeTab === t.key;
+          return (
+            <TouchableOpacity
+              key={t.key}
+              onPress={() => setActiveTab(t.key as AccountsTab)}
+              style={[styles.tabBtn, active && styles.tabBtnActive]}
+            >
+              <Ionicons name={t.icon as any} size={16} color={active ? '#F3D179' : '#475569'} />
+              <Text style={[styles.tabBtnText, active && styles.tabBtnTextActive]}>{t.label}</Text>
+            </TouchableOpacity>
+          );
+        })}
+      </View>
+
+      {/* ================================================================ */}
+      {/* TAB 1: CHART OF ACCOUNTS (5-CLASS TREE) */}
+      {/* ================================================================ */}
+      {activeTab === 'coa' && (
+        <View style={{ gap: 14 }}>
+          <View style={styles.searchBox}>
+            <Ionicons name="search" size={17} color="#64748B" />
+            <TextInput
+              style={{ flex: 1, fontSize: 13, fontWeight: '600', color: '#0F172A' }}
+              value={coaSearch}
+              onChangeText={setCoaSearch}
+              placeholder="Search COA code (1010, 5101) or Account Head name..."
+              placeholderTextColor="#94A3B8"
+            />
+          </View>
+
+          {(['asset', 'liability', 'equity', 'revenue', 'expense'] as AccountClass[]).map((cls) => {
+            const meta = CLASS_META[cls];
+            const q = coaSearch.trim().toLowerCase();
+            const rows = snapshot.byClass[cls].filter(
+              (r) =>
+                !q ||
+                r.code.toLowerCase().includes(q) ||
+                r.name.toLowerCase().includes(q) ||
+                r.subGroup.toLowerCase().includes(q)
+            );
+            if (rows.length === 0) return null;
+
+            return (
+              <View key={cls} style={styles.card}>
+                <View style={[styles.coaClassHeader, { backgroundColor: meta.bg }]}>
+                  <View>
+                    <Text style={[styles.coaClassTitle, { color: meta.accent }]}>
+                      {meta.codeRange} • {meta.title} ({meta.urdu})
+                    </Text>
+                  </View>
+                  <Text style={{ fontSize: 11.5, fontWeight: '800', color: meta.accent }}>
+                    {rows.length} Accounts
+                  </Text>
+                </View>
+
+                {rows.map((r: ComputedChartAccountRow) => (
+                  <View key={r.code} style={styles.coaRow}>
+                    <View style={[styles.codeBadge, { borderColor: meta.accent }]}>
+                      <Text style={[styles.codeBadgeText, { color: meta.accent }]}>{r.code}</Text>
+                    </View>
+                    <View style={{ flex: 2, minWidth: 160 }}>
+                      <Text style={styles.coaAccName}>{r.name}</Text>
+                      <Text style={styles.coaAccSub}>
+                        {r.urduName} • {r.subGroup}{r.description ? ` — ${r.description}` : ''}
+                      </Text>
+                    </View>
+                    {!isMobile && (
+                      <View style={{ flex: 1, alignItems: 'flex-end' }}>
+                        <Text style={styles.coaActLbl}>Dr: {canViewRevenue ? r.debitActivity.toLocaleString() : '••••'}</Text>
+                        <Text style={styles.coaActLbl}>Cr: {canViewRevenue ? r.creditActivity.toLocaleString() : '••••'}</Text>
+                      </View>
+                    )}
+                    <View style={{ minWidth: 130, alignItems: 'flex-end' }}>
+                      <Text style={[styles.coaBalVal, { color: r.balance < 0 ? '#DC2626' : '#0F172A' }]}>
+                        {canViewRevenue ? `Rs. ${r.balance.toLocaleString()}` : '••••••'}
+                      </Text>
+                      <Text style={{ fontSize: 10, fontWeight: '800', color: meta.accent }}>
+                        {r.normalSide.toUpperCase()} BALANCE
+                      </Text>
+                    </View>
+                    {!r.isSystem && r.customId && (
+                      <TouchableOpacity
+                        onPress={() => {
+                          const msg = `Delete custom account "${r.code} - ${r.name}"?`;
+                          if (Platform.OS === 'web' ? window.confirm(msg) : true) {
+                            deleteChartAccount(r.customId!);
+                            broadcastImmediately();
+                          }
+                        }}
+                        style={{ padding: 6 }}
+                      >
+                        <Ionicons name="trash-outline" size={16} color="#EF4444" />
+                      </TouchableOpacity>
+                    )}
+                  </View>
+                ))}
+              </View>
+            );
+          })}
+        </View>
+      )}
+
+      {/* ================================================================ */}
+      {/* TAB 2: CASH & BANK BOOK + JOURNAL VOUCHERS */}
+      {/* ================================================================ */}
+      {activeTab === 'cashbook' && (
+        <View style={{ gap: 14 }}>
+          {/* Journal Vouchers Registered */}
+          {journalEntries.length > 0 && (
+            <View style={styles.card}>
+              <View style={styles.cardHeader}>
+                <Text style={styles.cardTitle}>Posted Journal & Fund Transfer Vouchers ({journalEntries.length})</Text>
+              </View>
+              {journalEntries.slice(0, 25).map((je: JournalEntry) => (
+                <View key={je.id} style={styles.ledgerRow}>
+                  <View style={{ flex: 1 }}>
+                    <Text style={{ fontSize: 12.5, fontWeight: '900', color: '#52141C' }}>
+                      {je.voucherNo} • {je.entryDate}{je.entryTime ? ` ${je.entryTime}` : ''}
+                    </Text>
+                    <Text style={{ fontSize: 12, fontWeight: '700', color: '#0F172A', marginTop: 2 }}>
+                      Dr {je.debitAccountCode} ({je.debitAccountName}) → Cr {je.creditAccountCode} ({je.creditAccountName})
+                    </Text>
+                    <Text style={{ fontSize: 11, color: '#64748B', marginTop: 1 }}>{je.description}</Text>
+                  </View>
+                  <Text style={{ fontSize: 14, fontWeight: '900', color: '#047857' }}>
+                    Rs. {je.amount.toLocaleString()}
+                  </Text>
+                  <TouchableOpacity
+                    onPress={() => {
+                      const msg = `Void journal voucher ${je.voucherNo}?`;
+                      if (Platform.OS === 'web') {
+                        if (window.confirm(msg)) {
+                          deleteJournalEntry(je.id);
+                          broadcastImmediately();
+                        }
+                      } else {
+                        Alert.alert('Delete Voucher', msg, [
+                          { text: 'Cancel', style: 'cancel' },
+                          { text: 'Delete', style: 'destructive', onPress: () => { deleteJournalEntry(je.id); broadcastImmediately(); } },
+                        ]);
+                      }
+                    }}
+                    style={{ padding: 6 }}
+                  >
+                    <Ionicons name="trash-outline" size={16} color="#EF4444" />
+                  </TouchableOpacity>
+                </View>
+              ))}
+            </View>
+          )}
+
+          {/* Unified Cash & Bank Register */}
+          <View style={styles.card}>
+            <View style={[styles.cardHeader, { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: 10 }]}>
+              <View>
+                <Text style={styles.cardTitle}>Cash In Hand (1010) & Bank Register (1020)</Text>
+                <Text style={{ fontSize: 11, color: '#64748B' }}>Chronological money inflows & outflows (latest 150 entries shown)</Text>
+              </View>
+              <View style={{ flexDirection: 'row', gap: 6 }}>
+                {[
+                  { id: 'all', label: 'All Funds' },
+                  { id: '1010', label: 'Cash (1010)' },
+                  { id: '1020', label: 'Bank/Card (1020)' },
+                ].map((f) => (
+                  <TouchableOpacity
+                    key={f.id}
+                    onPress={() => setCashbookFilter(f.id as any)}
+                    style={[styles.filterChip, cashbookFilter === f.id && styles.filterChipActive]}
+                  >
+                    <Text style={[styles.filterChipText, cashbookFilter === f.id && styles.filterChipTextActive]}>
+                      {f.label}
+                    </Text>
+                  </TouchableOpacity>
+                ))}
+              </View>
+            </View>
+
+            <View style={{ padding: 12, borderBottomWidth: 1, borderBottomColor: '#E2E8F0' }}>
+              <TextInput
+                style={{ borderWidth: 1, borderColor: '#CBD5E1', borderRadius: 8, paddingHorizontal: 10, paddingVertical: 7, fontSize: 12.5, backgroundColor: '#F8FAFC' }}
+                value={cashbookSearch}
+                onChangeText={setCashbookSearch}
+                placeholder="Search by Invoice #, Supplier, Staff, Category, or Voucher..."
+                placeholderTextColor="#94A3B8"
+              />
+            </View>
+
+            {filteredCashBook.map((row) => (
+              <View key={row.id} style={styles.ledgerRow}>
+                <View
+                  style={{
+                    paddingHorizontal: 8,
+                    paddingVertical: 3,
+                    borderRadius: 6,
+                    backgroundColor: row.direction === 'in' ? '#ECFDF5' : '#FEF2F2',
+                    borderWidth: 1,
+                    borderColor: row.direction === 'in' ? '#A7F3D0' : '#FECACA',
+                  }}
+                >
+                  <Text style={{ fontSize: 10, fontWeight: '900', color: row.direction === 'in' ? '#047857' : '#DC2626' }}>
+                    {row.direction === 'in' ? 'INFLOW ▲' : 'OUTFLOW ▼'}
+                  </Text>
+                </View>
+
+                <View style={{ flex: 1, minWidth: 170 }}>
+                  <Text style={{ fontSize: 12.5, fontWeight: '800', color: '#0F172A' }}>{row.description}</Text>
+                  <Text style={{ fontSize: 11, color: '#64748B', marginTop: 1 }}>
+                    {row.dateStr} • {row.accountLabel} ({row.accountCode}) • {row.category}
+                    {row.by ? ` • By: ${row.by}` : ''}
+                  </Text>
+                </View>
+
+                <Text
+                  style={{
+                    fontSize: 13.5,
+                    fontWeight: '900',
+                    color: row.direction === 'in' ? '#047857' : '#DC2626',
+                  }}
+                >
+                  {canViewRevenue ? `${row.direction === 'in' ? '+' : '-'}Rs. ${row.amount.toLocaleString()}` : '••••••'}
+                </Text>
+              </View>
+            ))}
+          </View>
+        </View>
+      )}
+
+      {/* ================================================================ */}
+      {/* TAB 3: INCOME STATEMENT (P&L) & BALANCE SHEET */}
+      {/* ================================================================ */}
+      {activeTab === 'statements' && (
+        <View style={{ flexDirection: isMobile ? 'column' : 'row', gap: 14 }}>
+          {/* P&L Statement */}
+          <View style={[styles.card, { flex: 1 }]}>
+            <View style={[styles.coaClassHeader, { backgroundColor: '#52141C' }]}>
+              <Text style={{ fontSize: 14, fontWeight: '900', color: '#F3D179' }}>
+                PROFIT & LOSS STATEMENT (INCOME STATEMENT)
+              </Text>
+            </View>
+            <View style={{ padding: 14, gap: 8 }}>
+              <View style={styles.stmtRow}><Text style={styles.stmtLbl}>4010 • Restaurant Food Sales</Text><Text style={styles.stmtVal}>Rs. {snapshot.pnl.foodRevenue.toLocaleString()}</Text></View>
+              <View style={styles.stmtRow}><Text style={styles.stmtLbl}>4020 • Playland & Massage Revenue</Text><Text style={styles.stmtVal}>Rs. {snapshot.pnl.playlandRevenue.toLocaleString()}</Text></View>
+              <View style={styles.stmtRow}><Text style={styles.stmtLbl}>4910 • Less: Returns & Refunds</Text><Text style={[styles.stmtVal, { color: '#DC2626' }]}>-Rs. {snapshot.pnl.returnsAndVoidAdjustments.toLocaleString()}</Text></View>
+              <View style={styles.stmtTotalRow}><Text style={styles.stmtTotalLbl}>Net Operating Revenue</Text><Text style={styles.stmtTotalVal}>Rs. {snapshot.pnl.netRevenue.toLocaleString()}</Text></View>
+
+              <View style={styles.stmtRow}><Text style={styles.stmtLbl}>5010 • Less: Procurement COGS</Text><Text style={[styles.stmtVal, { color: '#B45309' }]}>-Rs. {snapshot.pnl.cogs.toLocaleString()}</Text></View>
+              <View style={styles.stmtTotalRow}><Text style={styles.stmtTotalLbl}>Gross Profit</Text><Text style={[styles.stmtTotalVal, { color: '#047857' }]}>Rs. {snapshot.pnl.grossProfit.toLocaleString()}</Text></View>
+
+              {snapshot.pnl.opexByCategory.filter((c) => c.amount > 0).map((cat) => (
+                <View key={cat.category} style={styles.stmtRow}>
+                  <Text style={styles.stmtLbl}>  • {cat.category}</Text>
+                  <Text style={styles.stmtVal}>Rs. {cat.amount.toLocaleString()}</Text>
+                </View>
+              ))}
+              <View style={styles.stmtRow}><Text style={styles.stmtLbl}>5200 • Damage & Breakage Losses</Text><Text style={styles.stmtVal}>Rs. {snapshot.pnl.breakageLoss.toLocaleString()}</Text></View>
+
+              <View style={[styles.stmtTotalRow, { backgroundColor: '#FFFBEB', padding: 10, borderRadius: 8 }]}>
+                <Text style={[styles.stmtTotalLbl, { color: '#52141C' }]}>NET OPERATING PROFIT</Text>
+                <Text style={[styles.stmtTotalVal, { fontSize: 17, color: snapshot.pnl.netOperatingProfit >= 0 ? '#047857' : '#DC2626' }]}>
+                  Rs. {snapshot.pnl.netOperatingProfit.toLocaleString()}
+                </Text>
+              </View>
+              <Text style={{ fontSize: 11, color: '#64748B' }}>
+                Note: CapEx Asset Purchases (Rs. {snapshot.pnl.capexOutflow.toLocaleString()}) are capitalized on the Balance Sheet (1310) rather than OpEx.
+              </Text>
+            </View>
+          </View>
+
+          {/* Balance Sheet Snapshot */}
+          <View style={[styles.card, { flex: 1 }]}>
+            <View style={[styles.coaClassHeader, { backgroundColor: '#1E293B' }]}>
+              <Text style={{ fontSize: 14, fontWeight: '900', color: '#F3D179' }}>
+                BALANCE SHEET POSITION (ASSETS / LIABILITIES / EQUITY)
+              </Text>
+            </View>
+            <View style={{ padding: 14, gap: 8 }}>
+              <Text style={{ fontSize: 11, fontWeight: '900', color: '#047857' }}>ASSETS (اثاثہ جات)</Text>
+              <View style={styles.stmtRow}><Text style={styles.stmtLbl}>1010 • Cash In Hand & Counter Drawers</Text><Text style={styles.stmtVal}>Rs. {snapshot.balances.cashInHand.toLocaleString()}</Text></View>
+              <View style={styles.stmtRow}><Text style={styles.stmtLbl}>1020 • Bank, Card & Digital Wallets</Text><Text style={styles.stmtVal}>Rs. {snapshot.balances.bankAndDigital.toLocaleString()}</Text></View>
+              <View style={styles.stmtRow}><Text style={styles.stmtLbl}>1110 • Reference Heads Receivable</Text><Text style={styles.stmtVal}>Rs. {snapshot.balances.accountsReceivableRef.toLocaleString()}</Text></View>
+              <View style={styles.stmtRow}><Text style={styles.stmtLbl}>1120 • Staff Advances Receivable</Text><Text style={styles.stmtVal}>Rs. {snapshot.balances.staffAdvancesReceivable.toLocaleString()}</Text></View>
+              <View style={styles.stmtRow}><Text style={styles.stmtLbl}>1210 • Store Inventory Valuation</Text><Text style={styles.stmtVal}>Rs. {snapshot.balances.inventoryValuation.toLocaleString()}</Text></View>
+              <View style={styles.stmtRow}><Text style={styles.stmtLbl}>1310 • Equipment & CapEx Assets</Text><Text style={styles.stmtVal}>Rs. {snapshot.balances.fixedAndCapexAssets.toLocaleString()}</Text></View>
+              <View style={styles.stmtTotalRow}><Text style={styles.stmtTotalLbl}>TOTAL ASSETS</Text><Text style={[styles.stmtTotalVal, { color: '#047857' }]}>Rs. {snapshot.balances.totalAssets.toLocaleString()}</Text></View>
+
+              <Text style={{ fontSize: 11, fontWeight: '900', color: '#B45309', marginTop: 8 }}>LIABILITIES & EQUITY</Text>
+              <View style={styles.stmtRow}><Text style={styles.stmtLbl}>2010 • Suppliers Accounts Payable</Text><Text style={styles.stmtVal}>Rs. {snapshot.balances.supplierPayables.toLocaleString()}</Text></View>
+              <View style={styles.stmtRow}><Text style={styles.stmtLbl}>3010 • Owner Capital & Counter Floats</Text><Text style={styles.stmtVal}>Rs. {snapshot.balances.ownerCapitalNet.toLocaleString()}</Text></View>
+              <View style={styles.stmtRow}><Text style={styles.stmtLbl}>3020 • Net Operating Profit (Period)</Text><Text style={styles.stmtVal}>Rs. {snapshot.balances.netProfit.toLocaleString()}</Text></View>
+              <View style={styles.stmtTotalRow}><Text style={styles.stmtTotalLbl}>TOTAL LIABILITIES + EQUITY</Text><Text style={styles.stmtTotalVal}>Rs. {(snapshot.balances.totalLiabilities + snapshot.balances.totalEquity).toLocaleString()}</Text></View>
+            </View>
+          </View>
+        </View>
+      )}
+
+      {/* ================================================================ */}
+      {/* TAB 4: SUB-LEDGERS (REFERENCE RECEIVABLES, STAFF ADVANCES, SUPPLIERS) */}
+      {/* ================================================================ */}
+      {activeTab === 'subledgers' && (
+        <View style={{ gap: 14 }}>
+          <View style={styles.card}>
+            <View style={styles.cardHeader}>
+              <Text style={styles.cardTitle}>Reference Accounts Receivable (1110) — Credit Heads</Text>
+            </View>
+            {referenceAccountRows.length === 0 ? (
+              <Text style={{ padding: 14, color: '#64748B', fontSize: 12.5 }}>No Reference Heads configured yet.</Text>
+            ) : (
+              referenceAccountRows.map((ref) => (
+                <View key={ref.id} style={styles.ledgerRow}>
+                  <View style={{ flex: 1 }}>
+                    <Text style={{ fontSize: 13, fontWeight: '900', color: '#0F172A' }}>{ref.name}</Text>
+                    <Text style={{ fontSize: 11, color: '#64748B' }}>{ref.count} bills • Recovered: Rs. {ref.paid.toLocaleString()}</Text>
+                  </View>
+                  <Text style={{ fontSize: 13.5, fontWeight: '900', color: ref.pending > 0 ? '#B45309' : '#047857' }}>
+                    Pending: Rs. {ref.pending.toLocaleString()}
+                  </Text>
+                </View>
+              ))
+            )}
+          </View>
+
+          <View style={styles.card}>
+            <View style={styles.cardHeader}>
+              <Text style={styles.cardTitle}>Employee Advance Khata Balances (1120)</Text>
+            </View>
+            {staffAdvanceRows.length === 0 ? (
+              <Text style={{ padding: 14, color: '#64748B', fontSize: 12.5 }}>No employee advances active right now.</Text>
+            ) : (
+              staffAdvanceRows.map((item) => (
+                <View key={item.staff.id} style={styles.ledgerRow}>
+                  <View style={{ flex: 1 }}>
+                    <Text style={{ fontSize: 13, fontWeight: '900', color: '#0F172A' }}>{item.staff.name}</Text>
+                    <Text style={{ fontSize: 11, color: '#64748B' }}>
+                      Advances Taken: Rs. {item.khata.totalAdvancesAllTime.toLocaleString()} • Deducted/Repaid: Rs. {item.khata.totalRecoveredAllTime.toLocaleString()}
+                    </Text>
+                  </View>
+                  <Text style={{ fontSize: 13.5, fontWeight: '900', color: item.khata.outstandingAdvanceBalance > 0 ? '#B45309' : '#047857' }}>
+                    Due: Rs. {item.khata.outstandingAdvanceBalance.toLocaleString()}
+                  </Text>
+                </View>
+              ))
+            )}
+          </View>
+
+          <View style={styles.card}>
+            <View style={styles.cardHeader}>
+              <Text style={styles.cardTitle}>Supplier Accounts Payable (2010)</Text>
+            </View>
+            {suppliers.length === 0 ? (
+              <Text style={{ padding: 14, color: '#64748B', fontSize: 12.5 }}>No suppliers registered.</Text>
+            ) : (
+              suppliers.map((sup) => (
+                <View key={sup.id} style={styles.ledgerRow}>
+                  <View style={{ flex: 1 }}>
+                    <Text style={{ fontSize: 13, fontWeight: '900', color: '#0F172A' }}>{sup.name}</Text>
+                    <Text style={{ fontSize: 11, color: '#64748B' }}>{sup.category} • {sup.phone}</Text>
+                  </View>
+                  <Text style={{ fontSize: 13.5, fontWeight: '900', color: (sup.currentBalance || 0) > 0 ? '#DC2626' : '#047857' }}>
+                    Payable: Rs. {(sup.currentBalance || 0).toLocaleString()}
+                  </Text>
+                </View>
+              ))
+            )}
+          </View>
+        </View>
+      )}
+
+      {/* ================================================================ */}
+      {/* MODAL: NEW JOURNAL / CASH↔BANK TRANSFER / OWNER CAPITAL VOUCHER */}
+      {/* ================================================================ */}
+      <Modal visible={jvModalOpen} transparent animationType="fade" onRequestClose={() => setJvModalOpen(false)}>
+        <View style={styles.modalOverlay}>
+          <View style={[styles.modalCard, isMobile && { width: '95%' }]}>
+            <View style={styles.modalHdr}>
+              <Text style={styles.modalTitle}>Post Journal / Fund Transfer Voucher</Text>
+              <TouchableOpacity onPress={() => setJvModalOpen(false)}>
+                <Ionicons name="close" size={22} color="#64748B" />
+              </TouchableOpacity>
+            </View>
+
+            {jvError ? <Text style={styles.errTxt}>{jvError}</Text> : null}
+
+            <Text style={styles.fieldLbl}>Quick Transaction Type</Text>
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginBottom: 12 }}>
+              {[
+                { k: 'cash_to_bank', l: 'Cash → Bank Deposit' },
+                { k: 'bank_to_cash', l: 'Bank → Cash Withdrawal' },
+                { k: 'owner_capital', l: 'Owner Capital (+)' },
+                { k: 'owner_drawing', l: 'Owner Drawing (-)' },
+                { k: 'manual_journal', l: 'Custom Journal (Dr/Cr)' },
+              ].map((t) => (
+                <TouchableOpacity
+                  key={t.k}
+                  onPress={() => applyJournalPreset(t.k as JournalEntryKind)}
+                  style={[styles.filterChip, jvKind === t.k && styles.filterChipActive]}
+                >
+                  <Text style={[styles.filterChipText, jvKind === t.k && styles.filterChipTextActive]}>{t.l}</Text>
+                </TouchableOpacity>
+              ))}
+            </View>
+
+            <View style={{ gap: 10 }}>
+              <RoyalDropdown
+                label="Debit Account (Receiving / Increase Asset or Expense)"
+                options={accountDropdownOptions}
+                value={jvDebitCode}
+                onSelect={(v) => setJvDebitCode(String(v))}
+              />
+              <RoyalDropdown
+                label="Credit Account (Source / Capital / Income)"
+                options={accountDropdownOptions}
+                value={jvCreditCode}
+                onSelect={(v) => setJvCreditCode(String(v))}
+              />
+            </View>
+
+            <View style={{ flexDirection: 'row', gap: 8, marginTop: 10 }}>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.fieldLbl}>Amount (Rs.) *</Text>
+                <TextInput
+                  style={[styles.input, { fontSize: 16, fontWeight: '900' }]}
+                  keyboardType="numeric"
+                  value={jvAmount}
+                  onChangeText={(t) => setJvAmount(t.replace(/[^0-9]/g, ''))}
+                  placeholder="0"
+                />
+              </View>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.fieldLbl}>Date</Text>
+                <TextInput style={styles.input} value={jvDate} onChangeText={setJvDate} placeholder="YYYY-MM-DD" />
+              </View>
+              <View style={{ flex: 0.7 }}>
+                <Text style={styles.fieldLbl}>Time</Text>
+                <TextInput style={styles.input} value={jvTime} onChangeText={setJvTime} placeholder="HH:MM" />
+              </View>
+            </View>
+
+            <Text style={[styles.fieldLbl, { marginTop: 10 }]}>Description / Remarks</Text>
+            <TextInput style={styles.input} value={jvDesc} onChangeText={setJvDesc} placeholder="e.g. Cash deposited into Meezan Bank" />
+
+            <Text style={[styles.fieldLbl, { marginTop: 10 }]}>Slip / Cheque Ref (Optional)</Text>
+            <TextInput style={styles.input} value={jvRef} onChangeText={setJvRef} placeholder="e.g. SLIP-4410" />
+
+            <View style={{ flexDirection: 'row', justifyContent: 'flex-end', gap: 10, marginTop: 16 }}>
+              <TouchableOpacity style={styles.cancelBtn} onPress={() => setJvModalOpen(false)}>
+                <Text style={{ fontWeight: '700', color: '#475569' }}>Cancel</Text>
+              </TouchableOpacity>
+              <TouchableOpacity style={styles.saveBtn} onPress={handleSaveJournal}>
+                <Text style={{ fontWeight: '900', color: '#F3D179' }}>Post Voucher</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      </Modal>
+
+      {/* ================================================================ */}
+      {/* MODAL: ADD CUSTOM CHART OF ACCOUNT HEAD */}
+      {/* ================================================================ */}
+      <Modal visible={coaModalOpen} transparent animationType="fade" onRequestClose={() => setCoaModalOpen(false)}>
+        <View style={styles.modalOverlay}>
+          <View style={[styles.modalCard, isMobile && { width: '95%' }]}>
+            <View style={styles.modalHdr}>
+              <Text style={styles.modalTitle}>Create New COA Account Head</Text>
+              <TouchableOpacity onPress={() => setCoaModalOpen(false)}>
+                <Ionicons name="close" size={22} color="#64748B" />
+              </TouchableOpacity>
+            </View>
+            {coaError ? <Text style={styles.errTxt}>{coaError}</Text> : null}
+
+            <Text style={styles.fieldLbl}>Account Class</Text>
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginBottom: 10 }}>
+              {(['asset', 'liability', 'equity', 'revenue', 'expense'] as AccountClass[]).map((c) => (
+                <TouchableOpacity
+                  key={c}
+                  onPress={() => setCoaClass(c)}
+                  style={[styles.filterChip, coaClass === c && styles.filterChipActive]}
+                >
+                  <Text style={[styles.filterChipText, coaClass === c && styles.filterChipTextActive]}>
+                    {CLASS_META[c].title}
+                  </Text>
+                </TouchableOpacity>
+              ))}
+            </View>
+
+            <View style={{ flexDirection: 'row', gap: 8 }}>
+              <View style={{ flex: 0.8 }}>
+                <Text style={styles.fieldLbl}>Code (4–6 digits) *</Text>
+                <TextInput style={styles.input} keyboardType="numeric" value={coaCode} onChangeText={setCoaCode} placeholder="1030" />
+              </View>
+              <View style={{ flex: 1.5 }}>
+                <Text style={styles.fieldLbl}>Account Name *</Text>
+                <TextInput style={styles.input} value={coaName} onChangeText={setCoaName} placeholder="e.g. Meezan Bank Main A/C" />
+              </View>
+            </View>
+
+            <View style={{ flexDirection: 'row', gap: 8, marginTop: 10 }}>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.fieldLbl}>Urdu Title (Optional)</Text>
+                <TextInput style={styles.input} value={coaUrdu} onChangeText={setCoaUrdu} placeholder="میزان بینک" />
+              </View>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.fieldLbl}>Opening Balance (Rs.)</Text>
+                <TextInput style={styles.input} keyboardType="numeric" value={coaOpening} onChangeText={setCoaOpening} placeholder="0" />
+              </View>
+            </View>
+
+            <Text style={[styles.fieldLbl, { marginTop: 10 }]}>Description</Text>
+            <TextInput style={styles.input} value={coaDesc} onChangeText={setCoaDesc} placeholder="Purpose / account details" />
+
+            <View style={{ flexDirection: 'row', justifyContent: 'flex-end', gap: 10, marginTop: 16 }}>
+              <TouchableOpacity style={styles.cancelBtn} onPress={() => setCoaModalOpen(false)}>
+                <Text style={{ fontWeight: '700', color: '#475569' }}>Cancel</Text>
+              </TouchableOpacity>
+              <TouchableOpacity style={styles.saveBtn} onPress={handleSaveCustomCoa}>
+                <Text style={{ fontWeight: '900', color: '#F3D179' }}>Add Account</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      </Modal>
+    </ScrollView>
+  );
+}
+
+const styles = StyleSheet.create({
+  container: { flex: 1, backgroundColor: '#F8FAFC' },
+  content: { padding: 20, gap: 14, paddingBottom: 44 },
+  header: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 12 },
+  backBtn: {
+    width: 38,
+    height: 38,
+    borderRadius: 10,
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  title: { fontSize: 20, fontWeight: '900', color: '#52141C' },
+  sub: { fontSize: 12, color: '#64748B', fontWeight: '600', marginTop: 2 },
+  headerBtns: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  primaryGoldBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: '#D4AF37',
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: 9,
+  },
+  primaryGoldBtnText: { fontSize: 12, fontWeight: '900', color: '#24050A' },
+  secondaryBurgundyBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: '#52141C',
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: 9,
+  },
+  secondaryBurgundyBtnText: { fontSize: 12, fontWeight: '800', color: '#F3D179' },
+  printBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: '#FFF7ED',
+    borderWidth: 1,
+    borderColor: '#FED7AA',
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: 9,
+  },
+  printBtnText: { fontSize: 12, fontWeight: '800', color: '#52141C' },
+  periodBar: {
+    backgroundColor: '#FFFFFF',
+    padding: 10,
+    borderRadius: 11,
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+  },
+  periodPill: {
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 8,
+    backgroundColor: '#F1F5F9',
+  },
+  periodPillActive: { backgroundColor: '#52141C' },
+  periodPillText: { fontSize: 12, fontWeight: '800', color: '#475569' },
+  periodPillTextActive: { color: '#F3D179' },
+  kpiGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 10 },
+  kpiCard: {
+    flex: 1,
+    minWidth: 210,
+    backgroundColor: '#FFFFFF',
+    borderRadius: 11,
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    borderLeftWidth: 4,
+    padding: 13,
+    gap: 3,
+  },
+  kpiLbl: { fontSize: 10.5, fontWeight: '800', color: '#64748B' },
+  kpiVal: { fontSize: 19, fontWeight: '900' },
+  kpiHint: { fontSize: 11, color: '#475569', fontWeight: '600' },
+  tabBar: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  tabBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 13,
+    paddingVertical: 9,
+    borderRadius: 9,
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1,
+    borderColor: '#CBD5E1',
+  },
+  tabBtnActive: { backgroundColor: '#52141C', borderColor: '#D4AF37' },
+  tabBtnText: { fontSize: 12.5, fontWeight: '800', color: '#475569' },
+  tabBtnTextActive: { color: '#F3D179' },
+  searchBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    backgroundColor: '#FFFFFF',
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: '#CBD5E1',
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+  },
+  card: {
+    backgroundColor: '#FFFFFF',
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    overflow: 'hidden',
+  },
+  cardHeader: { padding: 13, borderBottomWidth: 1, borderBottomColor: '#E2E8F0', backgroundColor: '#F8FAFC' },
+  cardTitle: { fontSize: 13.5, fontWeight: '900', color: '#0F172A' },
+  coaClassHeader: {
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    borderBottomWidth: 1,
+    borderBottomColor: '#E2E8F0',
+  },
+  coaClassTitle: { fontSize: 13, fontWeight: '900' },
+  coaRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    gap: 10,
+    paddingHorizontal: 14,
+    paddingVertical: 11,
+    borderBottomWidth: 1,
+    borderBottomColor: '#F1F5F9',
+  },
+  codeBadge: {
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: 6,
+    borderWidth: 1.5,
+    backgroundColor: '#FAFAFA',
+  },
+  codeBadgeText: { fontSize: 12, fontWeight: '900' },
+  coaAccName: { fontSize: 13.5, fontWeight: '800', color: '#0F172A' },
+  coaAccSub: { fontSize: 11, color: '#64748B', marginTop: 1 },
+  coaActLbl: { fontSize: 11, color: '#475569', fontWeight: '600' },
+  coaBalVal: { fontSize: 14, fontWeight: '900' },
+  ledgerRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    gap: 10,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    borderBottomWidth: 1,
+    borderBottomColor: '#F1F5F9',
+  },
+  filterChip: {
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 7,
+    backgroundColor: '#F1F5F9',
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+  },
+  filterChipActive: { backgroundColor: '#52141C', borderColor: '#D4AF37' },
+  filterChipText: { fontSize: 11.5, fontWeight: '800', color: '#475569' },
+  filterChipTextActive: { color: '#F3D179' },
+  stmtRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    paddingVertical: 5,
+    borderBottomWidth: 1,
+    borderBottomColor: '#F1F5F9',
+  },
+  stmtLbl: { fontSize: 12.5, color: '#334155', fontWeight: '600' },
+  stmtVal: { fontSize: 12.5, color: '#0F172A', fontWeight: '800' },
+  stmtTotalRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    paddingVertical: 7,
+    borderBottomWidth: 1.5,
+    borderBottomColor: '#CBD5E1',
+  },
+  stmtTotalLbl: { fontSize: 13.5, fontWeight: '900', color: '#0F172A' },
+  stmtTotalVal: { fontSize: 14, fontWeight: '900', color: '#0F172A' },
+  modalOverlay: {
+    flex: 1,
+    backgroundColor: 'rgba(0,0,0,0.55)',
+    justifyContent: 'center',
+    alignItems: 'center',
+    padding: 16,
+  },
+  modalCard: {
+    width: '100%',
+    maxWidth: 520,
+    backgroundColor: '#FFFFFF',
+    borderRadius: 14,
+    padding: 18,
+  },
+  modalHdr: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 },
+  modalTitle: { fontSize: 16, fontWeight: '900', color: '#52141C' },
+  errTxt: { color: '#DC2626', fontSize: 12, fontWeight: '800', marginBottom: 8 },
+  fieldLbl: { fontSize: 11.5, fontWeight: '800', color: '#334155', marginBottom: 4 },
+  input: {
+    borderWidth: 1,
+    borderColor: '#CBD5E1',
+    borderRadius: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    fontSize: 13,
+    color: '#0F172A',
+    backgroundColor: '#F8FAFC',
+  },
+  cancelBtn: { paddingHorizontal: 14, paddingVertical: 9, borderRadius: 8, backgroundColor: '#F1F5F9' },
+  saveBtn: { paddingHorizontal: 16, paddingVertical: 9, borderRadius: 8, backgroundColor: '#52141C' },
+});

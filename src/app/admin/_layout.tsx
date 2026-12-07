@@ -39,6 +39,7 @@ const ADMIN_MENU_ITEMS: NavItem[] = [
   { label: 'Menu Catalog', route: '/admin/menu', icon: 'restaurant-outline' },
   { label: 'Staff & Roles', route: '/admin/staff', icon: 'people-outline' },
   { label: 'Financial Reports', route: '/admin/reports', icon: 'bar-chart-outline' },
+  { label: 'Accounts & COA', route: '/admin/accounts', icon: 'journal-outline', badge: 'Ledger' },
   { label: 'Inventory & Stock', route: '/admin/inventory', icon: 'cube-outline' },
   { label: 'Suppliers & Vendors', route: '/admin/suppliers', icon: 'bus-outline' },
   { label: 'Supplier Ledger & Pays', route: '/admin/supplier-ledger', icon: 'book-outline', badge: 'Khata' },

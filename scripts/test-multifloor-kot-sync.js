@@ -2639,7 +2639,7 @@ async function runTests() {
     assert.strictEqual(h47Res.status, 200, '/api/server/health returns 200');
     const h47 = await h47Res.json();
     assert.ok(['HEALTHY', 'WARNING', 'CRITICAL'].includes(h47.status), 'Health status is valid enum');
-    assert.strictEqual(h47.server?.webVersion, 106, 'Health reports live webVersion 106');
+    assert.strictEqual(h47.server?.webVersion, 107, 'Health reports live webVersion 107');
     assert.strictEqual(typeof h47.performance?.cpuPercent, 'number', 'Health reports numeric cpuPercent');
     assert.strictEqual(typeof h47.performance?.ramRssMb, 'number', 'Health reports numeric ramRssMb');
     assert.strictEqual(typeof h47.performance?.broadcastsPerMin, 'number', 'Health reports broadcastsPerMin');
@@ -4233,7 +4233,36 @@ async function runTests() {
     assert.deepStrictEqual(dr69Tanveer?.denominations, tanveerDenoms, 'Tanveer closed drawer PKR currency notes MUST survive sync merge');
     assert.strictEqual(dr69Sharjeel?.status, 'open', 'Other cashier drawer remains open & unaffected');
 
-    console.log('ALL 69 MULTI-FLOOR SYNC, DUAL-CASHIER SIMULTANEOUS KOT, SESSION PERSISTENCE, ANTI-LOOP, PAID-GUARD, ANTI-GHOST, SINGLE-PRINT, MENU-MERGE, DUPLICATE-REPRINT, MULTI-CASHIER-SHIFT, INVOICE-EDIT, OUTBOX-HEAL, ANTI-PINGPONG, FOREIGN-MENU-BLOCK, STRICT-SHIFT-PENDING-BILL, ANTI-BROADCAST-STORM, STALE-BILLED-GUARD, KDS-NOTIF-TOGGLE, PRINT-NOTES, SERVER-HEALTH, ADDON-DELTA-KOT, NO-UNPAID-ON-KOT, CASHIER-PRINTED-ACK, FIREBASE-INVOICE-SORT, STALE-CLOUD-HEAL, ORDER-INVARIANT-FINGERPRINT, CROSS-DAY-KOT-COLLISION, MIDNIGHT-SHIFT-CONTINUITY, ROLE-CASHIER-ISOLATION, UNIQUE-ID, MASTER-CANCELLATION-PASSWORD, PEAK-HOUR-LEAN-BROADCAST, RUSH-HOUR-ADAPTIVE-CLOUD-SYNC, INDEPENDENT-PER-CASHIER-SHIFT, REFERENCE-HEADS-ROUNDOFF-CENTERED-BAR, DASHBOARD-CASHIER-WISE-SHIFT, PLAYLAND-3STATION-PENDING-PAID, ALL-10-KOT-EDGE-CASES-V102 & PER-CASHIER-DENOMINATIONS-V105 TESTS PASSED!');
+    // =========================================================================
+    // TEST 70 (v107): Staff Khata, Journal Entries & Custom COA Sync Persistence
+    // =========================================================================
+    const t70 = Date.now();
+    await fetch(`${baseUrl}/api/sync`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        senderId: 'ADMIN_ACCOUNTS_70',
+        packetId: `pkt_70_${t70}`,
+        timestamp: t70,
+        state: {
+          staffLedgerEntries: [
+            { id: 'sled-70-1', staffId: 'st-emp-f22', staffName: 'Qasim', entryType: 'advance', amount: 5000, paymentMethod: 'cash', entryDate: '2026-12-07', entryTime: '14:10', month: '2026-12', createdAt: t70 },
+          ],
+          journalEntries: [
+            { id: 'jrn-70-1', voucherNo: 'JV-2026-7001', entryDate: '2026-12-07', at: t70, entryKind: 'cash_to_bank', debitAccountCode: '1020', debitAccountName: 'Bank', creditAccountCode: '1010', creditAccountName: 'Cash', amount: 25000, description: 'Bank Deposit', createdBy: 'Admin', createdAt: t70 },
+          ],
+          customChartAccounts: [
+            { id: 'coa-70-1', code: '1030', name: 'Meezan Bank Current', accountClass: 'asset', normalSide: 'debit', openingBalance: 100000, createdAt: t70 },
+          ],
+        },
+      }),
+    });
+    const sync70After = await (await fetch(`${baseUrl}/api/sync`)).json();
+    assert.ok((sync70After.staffLedgerEntries || []).some((e) => e && e.id === 'sled-70-1' && e.amount === 5000), 'Employee Advance Khata entry synced and persisted on server');
+    assert.ok((sync70After.journalEntries || []).some((j) => j && j.id === 'jrn-70-1' && j.amount === 25000), 'Journal Voucher entry synced and persisted on server');
+    assert.ok((sync70After.customChartAccounts || []).some((c) => c && c.id === 'coa-70-1' && c.code === '1030'), 'Custom Chart of Account synced and persisted on server');
+
+    console.log('ALL 70 MULTI-FLOOR SYNC, DUAL-CASHIER SIMULTANEOUS KOT, SESSION PERSISTENCE, ANTI-LOOP, PAID-GUARD, ANTI-GHOST, SINGLE-PRINT, MENU-MERGE, DUPLICATE-REPRINT, MULTI-CASHIER-SHIFT, INVOICE-EDIT, OUTBOX-HEAL, ANTI-PINGPONG, FOREIGN-MENU-BLOCK, STRICT-SHIFT-PENDING-BILL, ANTI-BROADCAST-STORM, STALE-BILLED-GUARD, KDS-NOTIF-TOGGLE, PRINT-NOTES, SERVER-HEALTH, ADDON-DELTA-KOT, NO-UNPAID-ON-KOT, CASHIER-PRINTED-ACK, FIREBASE-INVOICE-SORT, STALE-CLOUD-HEAL, ORDER-INVARIANT-FINGERPRINT, CROSS-DAY-KOT-COLLISION, MIDNIGHT-SHIFT-CONTINUITY, ROLE-CASHIER-ISOLATION, UNIQUE-ID, MASTER-CANCELLATION-PASSWORD, PEAK-HOUR-LEAN-BROADCAST, RUSH-HOUR-ADAPTIVE-CLOUD-SYNC, INDEPENDENT-PER-CASHIER-SHIFT, REFERENCE-HEADS-ROUNDOFF-CENTERED-BAR, DASHBOARD-CASHIER-WISE-SHIFT, PLAYLAND-3STATION-PENDING-PAID, ALL-10-KOT-EDGE-CASES-V102, PER-CASHIER-DENOMINATIONS-V105 & ACCOUNTS-KHATA-V107 TESTS PASSED!');
   } finally {
     try { if (wsKds) wsKds.close(); } catch (_) { }
     try { srvProc.kill('SIGKILL'); } catch (_) { }

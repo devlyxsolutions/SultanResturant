@@ -2652,9 +2652,12 @@ const INITIAL_STATE = {
   activeShiftId: null,
   attendance: [],
   salaryPayments: [],
+  staffLedgerEntries: [],
   salesReturns: [],
   assets: [],
   damageRecords: [],
+  journalEntries: [],
+  customChartAccounts: [],
   activeStaffSessions: [],
   revokedSessions: {},
   revokedDeviceIds: {},
@@ -2820,6 +2823,9 @@ function mergeMissingOpsFromBackup(targetState, backupState) {
     'customers',
     'attendance',
     'salaryPayments',
+    'staffLedgerEntries',
+    'journalEntries',
+    'customChartAccounts',
   ];
   for (const k of opsArrayKeys) {
     const cur = Array.isArray(targetState[k]) ? targetState[k] : [];
@@ -5497,7 +5503,7 @@ function readRequestBody(req) {
 // =========================================================================
 // READ-ONLY SERVER HEALTH TELEMETRY (Zero state mutation, ~0.1ms snapshot)
 // =========================================================================
-const SERVER_WEB_VERSION = 106;
+const SERVER_WEB_VERSION = 107;
 const MAX_HEALTH_HISTORY = 180; // 6 minutes @ 2s intervals (~15 KB RAM)
 const serverHealthMetrics = {
   startedAt: Date.now(),
@@ -12636,6 +12642,14 @@ function computeStateFingerprint(st) {
       suppliersLen: Array.isArray(st.suppliers) ? st.suppliers.length : 0,
       recipesLen: Array.isArray(st.recipes) ? st.recipes.length : 0,
       expensesLen: Array.isArray(st.expenses) ? st.expenses.length : 0,
+      salaryPaymentsLen: Array.isArray(st.salaryPayments) ? st.salaryPayments.length : 0,
+      staffLedgerLen: Array.isArray(st.staffLedgerEntries)
+        ? `${st.staffLedgerEntries.length}:${st.staffLedgerEntries[0]?.id || ''}`
+        : '0',
+      journalEntriesLen: Array.isArray(st.journalEntries)
+        ? `${st.journalEntries.length}:${st.journalEntries[0]?.id || ''}`
+        : '0',
+      customCoaLen: Array.isArray(st.customChartAccounts) ? st.customChartAccounts.length : 0,
       assetsLen: Array.isArray(st.assets) ? st.assets.length : 0,
       damagesLen: Array.isArray(st.damageRecords) ? st.damageRecords.length : 0,
       rolesState: Array.isArray(st.roles)
@@ -12814,7 +12828,7 @@ function applyStateUpdate(partialState, senderId, originWs = null, options = {})
   // so they MUST NOT appear in allowedKeys (otherwise the generic else-branch clobbers lastSeq backwards!).
   let modified = false;
   let hasNewSessionRevocation = false;
-  const allowedKeys = ['systemSettings', 'deletedTicketIds', 'deletedTableIds', 'deletedFloorIds', 'floors', 'inventoryResetEpoch', 'deletedInventoryIds', 'deletedStorageZoneIds', 'deletedInventoryCategories', 'deletedRecordIds', 'shifts', 'activeShiftId', 'tableMoveLogs', 'lastTableMoveAlert', 'tickets', 'pendingTakeaways', 'tables', 'onlineOrders', 'pendingFloorOrderAlert', 'appUsers', 'appUserLogs', 'invoices', 'menuItems', 'categories', 'regions', 'zones', 'staff', 'attendance', 'salaryPayments', 'feedbacks', 'salesReturns', 'customers', 'referenceHeads', 'reservations', 'lastBillPaidAlert', 'lastFoodReadyAlert', 'cancelledOrderLogs', 'lastOrderCancelledAlert', 'serviceRequests', 'playlandTickets', 'playlandRides', 'inventory', 'storageZones', 'inventoryCategories', 'assetCategories', 'expenseCategories', 'stockMovements', 'chillerHandovers', 'expenses', 'feedback', 'unavailableItemIds', 'suppliers', 'purchaseOrders', 'supplierPayments', 'recipes', 'kitchenSessions', 'kitchenConsumption', 'kitchenManualUsage', 'kitchenCash', 'kitchenSettings', 'assets', 'damageRecords', 'roles', 'activeStaffSessions', 'revokedDeviceIds'];
+  const allowedKeys = ['systemSettings', 'deletedTicketIds', 'deletedTableIds', 'deletedFloorIds', 'floors', 'inventoryResetEpoch', 'deletedInventoryIds', 'deletedStorageZoneIds', 'deletedInventoryCategories', 'deletedRecordIds', 'shifts', 'activeShiftId', 'tableMoveLogs', 'lastTableMoveAlert', 'tickets', 'pendingTakeaways', 'tables', 'onlineOrders', 'pendingFloorOrderAlert', 'appUsers', 'appUserLogs', 'invoices', 'menuItems', 'categories', 'regions', 'zones', 'staff', 'attendance', 'salaryPayments', 'staffLedgerEntries', 'feedbacks', 'salesReturns', 'customers', 'referenceHeads', 'reservations', 'lastBillPaidAlert', 'lastFoodReadyAlert', 'cancelledOrderLogs', 'lastOrderCancelledAlert', 'serviceRequests', 'playlandTickets', 'playlandRides', 'inventory', 'storageZones', 'inventoryCategories', 'assetCategories', 'expenseCategories', 'stockMovements', 'chillerHandovers', 'expenses', 'journalEntries', 'customChartAccounts', 'feedback', 'unavailableItemIds', 'suppliers', 'purchaseOrders', 'supplierPayments', 'recipes', 'kitchenSessions', 'kitchenConsumption', 'kitchenManualUsage', 'kitchenCash', 'kitchenSettings', 'assets', 'damageRecords', 'roles', 'activeStaffSessions', 'revokedDeviceIds'];
   if (partialState.operationalDayStartAt !== undefined) {
     const incDayStart = Number(partialState.operationalDayStartAt || 0);
     const curDayStart = Number(serverState.operationalDayStartAt || 0);
@@ -14350,7 +14364,7 @@ function applyStateUpdate(partialState, senderId, originWs = null, options = {})
           // Already merged into serverState sets above
         } else if (isStaleInventoryClient && (key === 'inventory' || key === 'inventoryCategories' || key === 'stockMovements' || key === 'chillerHandovers')) {
           // Ignore stale pre-reset inventory/categories/movements from older devices!
-        } else if (['suppliers', 'purchaseOrders', 'supplierPayments', 'expenses', 'assets', 'damageRecords', 'recipes', 'invoices', 'customers', 'referenceHeads'].includes(key)) {
+        } else if (['suppliers', 'purchaseOrders', 'supplierPayments', 'expenses', 'journalEntries', 'customChartAccounts', 'salaryPayments', 'staffLedgerEntries', 'assets', 'damageRecords', 'recipes', 'invoices', 'customers', 'referenceHeads'].includes(key)) {
           const incArr = Array.isArray(sanitized) ? sanitized : [];
           const currArr = Array.isArray(serverState[key]) ? serverState[key] : [];
           if (incArr.length === 0 && currArr.length > 0 && !currArr.every((r) => r && deletedRecSet.has(r.id))) {
@@ -14640,7 +14654,7 @@ function applyStateUpdate(partialState, senderId, originWs = null, options = {})
           sanitized.length === 0 &&
           Array.isArray(serverState[key]) &&
           serverState[key].length > 0 &&
-          ['suppliers', 'purchaseOrders', 'supplierPayments', 'expenses', 'assets', 'damageRecords', 'recipes', 'shifts', 'invoices', 'customers', 'kitchenSessions', 'kitchenConsumption', 'attendance', 'salaryPayments'].includes(key)
+          ['suppliers', 'purchaseOrders', 'supplierPayments', 'expenses', 'journalEntries', 'customChartAccounts', 'assets', 'damageRecords', 'recipes', 'shifts', 'invoices', 'customers', 'kitchenSessions', 'kitchenConsumption', 'attendance', 'salaryPayments', 'staffLedgerEntries'].includes(key)
         ) {
           // Guard: NEVER allow an unhydrated client sending [] to wipe non-empty operational ledgers!
         } else {
@@ -14952,6 +14966,7 @@ function buildSlimCloudState() {
     reservations: (serverState.reservations || []).slice(0, 80),
     attendance: (serverState.attendance || []).slice(0, 150),
     salaryPayments: (serverState.salaryPayments || []).slice(0, 100),
+    staffLedgerEntries: (serverState.staffLedgerEntries || []).slice(0, 400),
     feedbacks: (serverState.feedbacks || []).slice(0, 100),
     salesReturns: (serverState.salesReturns || []).slice(0, 80),
     serviceRequests: (serverState.serviceRequests || []).slice(0, 50),
@@ -14967,7 +14982,9 @@ function buildSlimCloudState() {
     expenseCategories: serverState.expenseCategories || [],
     stockMovements: (serverState.stockMovements || []).slice(0, 100),
     chillerHandovers: (serverState.chillerHandovers || []).slice(0, 80),
-    expenses: (serverState.expenses || []).slice(0, 150),
+    expenses: (serverState.expenses || []).slice(0, 250),
+    journalEntries: (serverState.journalEntries || []).slice(0, 250),
+    customChartAccounts: serverState.customChartAccounts || [],
     suppliers: serverState.suppliers || [],
     purchaseOrders: (serverState.purchaseOrders || []).slice(0, 100),
     supplierPayments: (serverState.supplierPayments || []).slice(0, 100),

@@ -594,6 +594,33 @@ export type SalaryPayment = {
   paidAt: number;
 };
 
+export type StaffLedgerEntryType =
+  | 'advance'
+  | 'bonus'
+  | 'fine_deduction'
+  | 'advance_repayment'
+  | 'salary_paid'
+  | 'salary_advance_adjusted';
+
+export type StaffLedgerEntry = {
+  id: string;
+  staffId: string;
+  staffName: string;
+  entryType: StaffLedgerEntryType;
+  amount: number;
+  paymentMethod: 'cash' | 'bank' | 'online';
+  entryDate: string; // YYYY-MM-DD
+  entryTime?: string; // HH:mm
+  month: string; // YYYY-MM
+  note?: string;
+  recordedBy?: string;
+  voucherNumber?: string;
+  linkedSalaryId?: string;
+  linkedExpenseId?: string;
+  createdAt: number;
+  updatedAt?: number;
+};
+
 export type StaffMember = {
   id: string;
   /** Timestamp of latest profile edit so newer name/username/PIN/role edits always win over stale client syncs */
@@ -873,10 +900,19 @@ type RestaurantState = {
   // Attendance & Payroll
   attendance: AttendanceRecord[];
   salaryPayments: SalaryPayment[];
+  staffLedgerEntries: StaffLedgerEntry[];
   markAttendance: (recordOrList: Omit<AttendanceRecord, 'id' | 'recordedAt'> | Omit<AttendanceRecord, 'id' | 'recordedAt'>[]) => void;
   deleteAttendanceRecord: (id: string) => void;
   recordSalaryPayment: (payment: Omit<SalaryPayment, 'id' | 'paidAt' | 'voucherNumber'>) => SalaryPayment;
   deleteSalaryPayment: (id: string) => void;
+  recordStaffLedgerEntry: (
+    entry: Omit<StaffLedgerEntry, 'id' | 'createdAt' | 'updatedAt' | 'month' | 'voucherNumber'> & {
+      month?: string;
+      voucherNumber?: string;
+      skipAutoExpense?: boolean;
+    }
+  ) => StaffLedgerEntry;
+  deleteStaffLedgerEntry: (id: string) => void;
   onlineFeedbackUrl?: string;
   setOnlineFeedbackUrl: (url: string) => void;
   activeStaffSessions: StaffSession[];
@@ -1580,6 +1616,7 @@ export const useRestaurantStore = create<RestaurantState>()(
       invoiceSequenceState: { dayStartAt: 0, lastSeq: 0, pendingByTableId: {} },
       attendance: INITIAL_ATTENDANCE,
       salaryPayments: INITIAL_SALARY_PAYMENTS,
+      staffLedgerEntries: [],
       reservations: INITIAL_RESERVATIONS,
       onlineOrders: [],
       pendingFloorOrderAlert: null,
@@ -5565,29 +5602,192 @@ export const useRestaurantStore = create<RestaurantState>()(
       }),
 
       recordSalaryPayment: (payment) => {
-        let createdPayment: SalaryPayment;
-        set((state) => {
-          const voucherNumber = `VCH-${new Date().getFullYear()}-${Math.floor(1000 + Math.random() * 9000)}`;
-          createdPayment = {
-            ...payment,
-            id: `sal_${Date.now()}_${Math.floor(Math.random() * 1000)}`,
+        const now = Date.now();
+        const salId = `sal_${now}_${Math.floor(Math.random() * 1000)}`;
+        const voucherNumber = `VCH-${new Date(now).getFullYear()}-${Math.floor(1000 + Math.random() * 9000)}`;
+        const createdPayment: SalaryPayment = {
+          ...payment,
+          id: salId,
+          voucherNumber,
+          paidAt: now,
+        };
+        const timeNow = new Date(now).toTimeString().slice(0, 5);
+        const autoLedgerEntries: StaffLedgerEntry[] = [];
+        let linkedExpId: string | undefined;
+
+        try {
+          if (createdPayment.netPaid > 0) {
+            // eslint-disable-next-line @typescript-eslint/no-require-imports
+            const { useOpsStore } = require('./opsStore');
+            const opsState = useOpsStore.getState();
+            if (typeof opsState?.addExpense === 'function') {
+              const exp = opsState.addExpense({
+                category: 'Staff Salary / Advance',
+                amount: Math.round(createdPayment.netPaid),
+                note: `Salary Paid to ${createdPayment.staffName} (${createdPayment.month}) • ${voucherNumber}`,
+                method: createdPayment.paymentMethod === 'cash' ? 'cash' : 'online',
+                paidBy: 'Admin Payroll',
+                at: now,
+                sourceSalaryId: salId,
+                isCapEx: false,
+                headType: 'opex',
+              });
+              linkedExpId = exp?.id;
+            }
+          }
+        } catch { }
+
+        if (createdPayment.netPaid > 0) {
+          autoLedgerEntries.push({
+            id: `sled_${now}_${Math.floor(Math.random() * 1000)}a`,
+            staffId: createdPayment.staffId,
+            staffName: createdPayment.staffName,
+            entryType: 'salary_paid',
+            amount: Math.round(createdPayment.netPaid),
+            paymentMethod: createdPayment.paymentMethod,
+            entryDate: createdPayment.paymentDate || new Date(now).toISOString().split('T')[0],
+            entryTime: timeNow,
+            month: createdPayment.month,
+            note: createdPayment.notes || `Monthly salary disbursed (${createdPayment.month})`,
+            recordedBy: 'Admin Payroll',
             voucherNumber,
-            paidAt: Date.now(),
-          };
+            linkedSalaryId: salId,
+            linkedExpenseId: linkedExpId,
+            createdAt: now,
+            updatedAt: now,
+          });
+        }
+        if ((createdPayment.advanceDeduction || 0) > 0) {
+          autoLedgerEntries.push({
+            id: `sled_${now}_${Math.floor(Math.random() * 1000)}b`,
+            staffId: createdPayment.staffId,
+            staffName: createdPayment.staffName,
+            entryType: 'salary_advance_adjusted',
+            amount: Math.round(createdPayment.advanceDeduction),
+            paymentMethod: createdPayment.paymentMethod,
+            entryDate: createdPayment.paymentDate || new Date(now).toISOString().split('T')[0],
+            entryTime: timeNow,
+            month: createdPayment.month,
+            note: `Advance deducted from ${createdPayment.month} salary (${voucherNumber})`,
+            recordedBy: 'Admin Payroll',
+            voucherNumber,
+            linkedSalaryId: salId,
+            createdAt: now + 1,
+            updatedAt: now + 1,
+          });
+        }
+
+        set((state) => {
           notifySync();
           return {
             salaryPayments: [createdPayment, ...(state.salaryPayments || [])],
+            staffLedgerEntries: [...autoLedgerEntries, ...(state.staffLedgerEntries || [])],
           };
         });
-        return createdPayment!;
+        return createdPayment;
       },
 
-      deleteSalaryPayment: (id) => set((state) => {
-        notifySync();
-        return {
-          salaryPayments: (state.salaryPayments || []).filter((p) => p.id !== id),
+      deleteSalaryPayment: (id) => {
+        const currEntries = useRestaurantStore.getState().staffLedgerEntries || [];
+        const linkedLedgerIds = currEntries.filter((e) => e && e.linkedSalaryId === id).map((e) => e.id);
+        try {
+          // eslint-disable-next-line @typescript-eslint/no-require-imports
+          const { useOpsStore } = require('./opsStore');
+          const opsState = useOpsStore.getState();
+          opsState?.removeExpensesBySource?.({ sourceSalaryId: id });
+          opsState?.markRecordsDeleted?.([id, ...linkedLedgerIds]);
+        } catch { }
+        set((state) => {
+          notifySync();
+          return {
+            salaryPayments: (state.salaryPayments || []).filter((p) => p.id !== id),
+            staffLedgerEntries: (state.staffLedgerEntries || []).filter((e) => e.linkedSalaryId !== id),
+          };
+        });
+      },
+
+      recordStaffLedgerEntry: (entry) => {
+        const now = Date.now();
+        const id = `sled_${now}_${Math.floor(Math.random() * 1000)}`;
+        const entryDate = entry.entryDate || new Date(now).toISOString().split('T')[0];
+        const entryTime = entry.entryTime || new Date(now).toTimeString().slice(0, 5);
+        const month = entry.month || entryDate.slice(0, 7);
+        const prefix = entry.entryType === 'advance' ? 'ADV' : entry.entryType === 'bonus' ? 'BNS' : 'KHT';
+        const voucherNumber = entry.voucherNumber || `${prefix}-${new Date(now).getFullYear()}-${Math.floor(1000 + Math.random() * 9000)}`;
+        const safeAmt = Math.max(0, Math.round(Number(entry.amount || 0)));
+
+        let linkedExpenseId: string | undefined;
+        // Post cash/bank cashflow for Advances & Bonuses into Expenses ('Staff Salary / Advance') so Cash Drawer & Accounts stay synchronized
+        const postsExpense =
+          !entry.skipAutoExpense &&
+          safeAmt > 0 &&
+          (entry.entryType === 'advance' || entry.entryType === 'bonus');
+        if (postsExpense) {
+          try {
+            // eslint-disable-next-line @typescript-eslint/no-require-imports
+            const { useOpsStore } = require('./opsStore');
+            const opsState = useOpsStore.getState();
+            if (typeof opsState?.addExpense === 'function') {
+              const label = entry.entryType === 'advance' ? 'Staff Advance' : 'Staff Bonus';
+              const exp = opsState.addExpense({
+                category: 'Staff Salary / Advance',
+                amount: safeAmt,
+                note: `${label}: ${entry.staffName} (${entryDate}${entryTime ? ` ${entryTime}` : ''})${entry.note ? ` • ${entry.note}` : ''}`,
+                method: entry.paymentMethod === 'cash' ? 'cash' : 'online',
+                paidBy: entry.recordedBy || 'Admin',
+                at: now,
+                sourceStaffLedgerId: id,
+                isCapEx: false,
+                headType: 'opex',
+              });
+              linkedExpenseId = exp?.id;
+            }
+          } catch { }
+        }
+
+        const created: StaffLedgerEntry = {
+          id,
+          staffId: entry.staffId,
+          staffName: entry.staffName,
+          entryType: entry.entryType,
+          amount: safeAmt,
+          paymentMethod: entry.paymentMethod || 'cash',
+          entryDate,
+          entryTime,
+          month,
+          note: entry.note?.trim() || undefined,
+          recordedBy: entry.recordedBy || 'Admin',
+          voucherNumber,
+          linkedSalaryId: entry.linkedSalaryId,
+          linkedExpenseId,
+          createdAt: now,
+          updatedAt: now,
         };
-      }),
+
+        set((state) => {
+          notifySync();
+          return {
+            staffLedgerEntries: [created, ...(state.staffLedgerEntries || [])],
+          };
+        });
+        return created;
+      },
+
+      deleteStaffLedgerEntry: (id) => {
+        try {
+          // eslint-disable-next-line @typescript-eslint/no-require-imports
+          const { useOpsStore } = require('./opsStore');
+          const opsState = useOpsStore.getState();
+          opsState?.removeExpensesBySource?.({ sourceStaffLedgerId: id });
+          opsState?.markRecordsDeleted?.([id]);
+        } catch { }
+        set((state) => {
+          notifySync();
+          return {
+            staffLedgerEntries: (state.staffLedgerEntries || []).filter((e) => e.id !== id),
+          };
+        });
+      },
 
       syncFromServer: (remoteState) => {
         try {
@@ -6077,7 +6277,62 @@ export const useRestaurantStore = create<RestaurantState>()(
               })()
             } : {}),
             ...(remoteState.attendance ? { attendance: remoteState.attendance } : {}),
-            ...(remoteState.salaryPayments ? { salaryPayments: remoteState.salaryPayments } : {}),
+            ...(Array.isArray(remoteState.salaryPayments) ? {
+              salaryPayments: (() => {
+                let localDelIds: string[] = [];
+                try {
+                  // eslint-disable-next-line @typescript-eslint/no-require-imports
+                  const { useOpsStore } = require('./opsStore');
+                  localDelIds = Array.isArray(useOpsStore?.getState?.()?.deletedRecordIds)
+                    ? useOpsStore.getState().deletedRecordIds
+                    : [];
+                } catch { }
+                const deletedRecSet = new Set<string>([
+                  ...localDelIds,
+                  ...(Array.isArray((remoteState as any).deletedRecordIds) ? (remoteState as any).deletedRecordIds : []),
+                ]);
+                const pMap = new Map<string, SalaryPayment>();
+                for (const loc of (state.salaryPayments || [])) {
+                  if (loc && loc.id && !deletedRecSet.has(loc.id)) pMap.set(loc.id, loc);
+                }
+                for (const rem of remoteState.salaryPayments) {
+                  if (!rem || !rem.id || deletedRecSet.has(rem.id)) continue;
+                  const prev = pMap.get(rem.id);
+                  if (!prev || Number(rem.paidAt || 0) >= Number(prev.paidAt || 0)) {
+                    pMap.set(rem.id, rem);
+                  }
+                }
+                return Array.from(pMap.values()).sort((a, b) => (b.paidAt || 0) - (a.paidAt || 0));
+              })(),
+            } : {}),
+            ...(Array.isArray((remoteState as any).staffLedgerEntries) ? {
+              staffLedgerEntries: (() => {
+                let localDelIds: string[] = [];
+                try {
+                  // eslint-disable-next-line @typescript-eslint/no-require-imports
+                  const { useOpsStore } = require('./opsStore');
+                  localDelIds = Array.isArray(useOpsStore?.getState?.()?.deletedRecordIds)
+                    ? useOpsStore.getState().deletedRecordIds
+                    : [];
+                } catch { }
+                const deletedRecSet = new Set<string>([
+                  ...localDelIds,
+                  ...(Array.isArray((remoteState as any).deletedRecordIds) ? (remoteState as any).deletedRecordIds : []),
+                ]);
+                const lMap = new Map<string, StaffLedgerEntry>();
+                for (const loc of (state.staffLedgerEntries || [])) {
+                  if (loc && loc.id && !deletedRecSet.has(loc.id)) lMap.set(loc.id, loc);
+                }
+                for (const rem of (remoteState as any).staffLedgerEntries) {
+                  if (!rem || !rem.id || deletedRecSet.has(rem.id)) continue;
+                  const prev = lMap.get(rem.id);
+                  if (!prev || Number(rem.updatedAt || rem.createdAt || 0) >= Number(prev.updatedAt || prev.createdAt || 0)) {
+                    lMap.set(rem.id, rem);
+                  }
+                }
+                return Array.from(lMap.values()).sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+              })(),
+            } : {}),
             ...(remoteState.customers ? { customers: remoteState.customers } : {}),
             ...(Array.isArray(remoteState.referenceHeads) ? {
               referenceHeads: (() => {
@@ -6490,6 +6745,9 @@ export const useRestaurantStore = create<RestaurantState>()(
           }
           if (!Array.isArray(state.salaryPayments)) {
             state.salaryPayments = [];
+          }
+          if (!Array.isArray(state.staffLedgerEntries)) {
+            state.staffLedgerEntries = [];
           }
           if ((state.dummyPurgeVersion || 0) < 1) {
             state.customers = (state.customers || []).filter((c) => c && !LEGACY_DUMMY_CUSTOMER_IDS.has(c.id));

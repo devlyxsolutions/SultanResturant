@@ -47,6 +47,7 @@ import {
   getOperationalDayDescriptor,
   printHtmlDocument,
 } from '../utils/shiftReportHelpers';
+import { matchesDateAndTimeBounds } from '../utils/invoiceFilterHelpers';
 
 interface InvoicesScreenProps {
   userRole: 'admin' | 'manager';
@@ -114,7 +115,9 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
   const [searchQuery, setSearchQuery] = useState('');
   const [dateFilter, setDateFilter] = useState<'all' | 'today' | 'yesterday' | 'week' | 'month' | 'custom'>('all');
   const [customFromDate, setCustomFromDate] = useState('');
+  const [customFromTime, setCustomFromTime] = useState('');
   const [customToDate, setCustomToDate] = useState('');
+  const [customToTime, setCustomToTime] = useState('');
   const [selectedShiftId, setSelectedShiftId] = useState<string>('');
   const [floorFilter, setFloorFilter] = useState<string>('all');
   const [orderTypeFilter, setOrderTypeFilter] = useState<'all' | 'dine-in' | 'takeaway' | 'delivery'>('all');
@@ -617,20 +620,15 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
         const t = Number(inv.timeSettled || inv.timePlaced || 0);
         return t >= sStart && t <= sEnd;
       });
-    } else if (dateFilter === 'custom' && (customFromDate.trim() || customToDate.trim())) {
-      const parseLocalDate = (ymd: string, endOfDay: boolean): number | null => {
-        const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(ymd.trim());
-        if (!m) return null;
-        const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]), endOfDay ? 23 : 0, endOfDay ? 59 : 0, endOfDay ? 59 : 0, endOfDay ? 999 : 0);
-        return Number.isFinite(d.getTime()) ? d.getTime() : null;
-      };
-      const fromTs = customFromDate.trim() ? parseLocalDate(customFromDate, false) : null;
-      const toTs = customToDate.trim() ? parseLocalDate(customToDate, true) : null;
+    } else if (dateFilter === 'custom' && (customFromDate.trim() || customToDate.trim() || customFromTime.trim() || customToTime.trim())) {
       result = result.filter((inv) => {
         const t = Number(inv.timeSettled || inv.timePlaced || 0);
-        if (fromTs !== null && t < fromTs) return false;
-        if (toTs !== null && t > toTs) return false;
-        return true;
+        return matchesDateAndTimeBounds(t, {
+          fromDate: customFromDate,
+          fromTime: customFromTime,
+          toDate: customToDate,
+          toTime: customToTime,
+        });
       });
     } else if (dateFilter === 'today') {
       result = result.filter((inv) =>
@@ -647,6 +645,17 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
       result = result.filter((inv) => (inv.timeSettled || inv.timePlaced) >= dateRanges.week);
     } else if (dateFilter === 'month') {
       result = result.filter((inv) => (inv.timeSettled || inv.timePlaced) >= dateRanges.month);
+    }
+
+    // Optional Time-of-Day Filter (combines seamlessly with Today / Shift / Week / All Time!)
+    if ((customFromTime.trim() || customToTime.trim()) && dateFilter !== 'custom') {
+      result = result.filter((inv) => {
+        const t = Number(inv.timeSettled || inv.timePlaced || 0);
+        return matchesDateAndTimeBounds(t, {
+          fromTime: customFromTime,
+          toTime: customToTime,
+        });
+      });
     }
 
     // Floor Filter
@@ -705,7 +714,9 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
     activeSelectedShift,
     dateFilter,
     customFromDate,
+    customFromTime,
     customToDate,
+    customToTime,
     floorFilter,
     floorLookup,
     orderTypeFilter,
@@ -2520,7 +2531,7 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
             </View>
           </View>
 
-          {/* Direct Date-Wise Range Inputs (Always 1-click accessible) */}
+          {/* Direct Date & Time Range Filter Bar */}
           <View
             style={{
               flexDirection: 'row',
@@ -2528,124 +2539,246 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
               alignItems: 'center',
               gap: 10,
               marginTop: 10,
-              paddingTop: 10,
-              borderTopWidth: 1,
-              borderTopColor: '#F1F5F9',
+              padding: 10,
+              borderRadius: 10,
+              backgroundColor: '#F8FAFC',
+              borderWidth: 1,
+              borderColor: '#E2E8F0',
             }}
           >
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>
-              <Ionicons name="calendar" size={14} color="#52141C" />
-              <Text style={{ fontSize: 12, fontWeight: '800', color: '#334155' }}>Date Range:</Text>
+              <Ionicons name="time" size={15} color="#52141C" />
+              <Text style={{ fontSize: 12, fontWeight: '900', color: '#52141C' }}>Date & Time Window:</Text>
             </View>
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-              <Text style={{ fontSize: 11.5, fontWeight: '700', color: '#64748B' }}>From</Text>
+
+            {/* From Date + From Time */}
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+              <Text style={{ fontSize: 11.5, fontWeight: '800', color: '#475569' }}>From</Text>
               {Platform.OS === 'web' ? (
-                <input
-                  type="date"
-                  value={customFromDate}
-                  onChange={(e: any) => {
-                    const v = e?.target?.value || '';
-                    setSelectedShiftId('');
-                    setCustomFromDate(v);
-                    if (v || customToDate) setDateFilter('custom');
-                  }}
-                  style={{
-                    border: '1px solid #CBD5E1',
-                    borderRadius: 8,
-                    padding: '5px 9px',
-                    fontSize: 12,
-                    fontWeight: 700,
-                    color: '#0F172A',
-                    backgroundColor: '#F8FAFC',
-                  }}
-                />
+                <>
+                  <input
+                    type="date"
+                    value={customFromDate}
+                    onChange={(e: any) => {
+                      const v = e?.target?.value || '';
+                      setSelectedShiftId('');
+                      setCustomFromDate(v);
+                      if (v || customToDate) setDateFilter('custom');
+                    }}
+                    style={{
+                      border: '1px solid #CBD5E1',
+                      borderRadius: 8,
+                      padding: '5px 8px',
+                      fontSize: 12,
+                      fontWeight: 700,
+                      color: '#0F172A',
+                      backgroundColor: '#FFFFFF',
+                    }}
+                  />
+                  <input
+                    type="time"
+                    value={customFromTime}
+                    onChange={(e: any) => {
+                      setCustomFromTime(e?.target?.value || '');
+                    }}
+                    style={{
+                      border: '1px solid #CBD5E1',
+                      borderRadius: 8,
+                      padding: '5px 8px',
+                      fontSize: 12,
+                      fontWeight: 700,
+                      color: '#52141C',
+                      backgroundColor: '#FFFFFF',
+                    }}
+                  />
+                </>
               ) : (
-                <TextInput
-                  style={{
-                    borderWidth: 1,
-                    borderColor: '#CBD5E1',
-                    borderRadius: 8,
-                    paddingHorizontal: 9,
-                    paddingVertical: 5,
-                    fontSize: 12,
-                    minWidth: 112,
-                    color: '#0F172A',
-                  }}
-                  value={customFromDate}
-                  onChangeText={(v) => {
-                    setSelectedShiftId('');
-                    setCustomFromDate(v);
-                    if (v || customToDate) setDateFilter('custom');
-                  }}
-                  placeholder="YYYY-MM-DD"
-                  placeholderTextColor="#94A3B8"
-                />
+                <>
+                  <TextInput
+                    style={{
+                      borderWidth: 1,
+                      borderColor: '#CBD5E1',
+                      borderRadius: 8,
+                      paddingHorizontal: 8,
+                      paddingVertical: 5,
+                      fontSize: 12,
+                      minWidth: 104,
+                      backgroundColor: '#FFFFFF',
+                      color: '#0F172A',
+                    }}
+                    value={customFromDate}
+                    onChangeText={(v) => {
+                      setSelectedShiftId('');
+                      setCustomFromDate(v);
+                      if (v || customToDate) setDateFilter('custom');
+                    }}
+                    placeholder="YYYY-MM-DD"
+                    placeholderTextColor="#94A3B8"
+                  />
+                  <TextInput
+                    style={{
+                      borderWidth: 1,
+                      borderColor: '#CBD5E1',
+                      borderRadius: 8,
+                      paddingHorizontal: 8,
+                      paddingVertical: 5,
+                      fontSize: 12,
+                      minWidth: 68,
+                      backgroundColor: '#FFFFFF',
+                      color: '#52141C',
+                    }}
+                    value={customFromTime}
+                    onChangeText={setCustomFromTime}
+                    placeholder="HH:MM"
+                    placeholderTextColor="#94A3B8"
+                  />
+                </>
               )}
             </View>
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-              <Text style={{ fontSize: 11.5, fontWeight: '700', color: '#64748B' }}>To</Text>
+
+            {/* To Date + To Time */}
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+              <Text style={{ fontSize: 11.5, fontWeight: '800', color: '#475569' }}>To</Text>
               {Platform.OS === 'web' ? (
-                <input
-                  type="date"
-                  value={customToDate}
-                  onChange={(e: any) => {
-                    const v = e?.target?.value || '';
-                    setSelectedShiftId('');
-                    setCustomToDate(v);
-                    if (v || customFromDate) setDateFilter('custom');
-                  }}
-                  style={{
-                    border: '1px solid #CBD5E1',
-                    borderRadius: 8,
-                    padding: '5px 9px',
-                    fontSize: 12,
-                    fontWeight: 700,
-                    color: '#0F172A',
-                    backgroundColor: '#F8FAFC',
-                  }}
-                />
+                <>
+                  <input
+                    type="date"
+                    value={customToDate}
+                    onChange={(e: any) => {
+                      const v = e?.target?.value || '';
+                      setSelectedShiftId('');
+                      setCustomToDate(v);
+                      if (v || customFromDate) setDateFilter('custom');
+                    }}
+                    style={{
+                      border: '1px solid #CBD5E1',
+                      borderRadius: 8,
+                      padding: '5px 8px',
+                      fontSize: 12,
+                      fontWeight: 700,
+                      color: '#0F172A',
+                      backgroundColor: '#FFFFFF',
+                    }}
+                  />
+                  <input
+                    type="time"
+                    value={customToTime}
+                    onChange={(e: any) => {
+                      setCustomToTime(e?.target?.value || '');
+                    }}
+                    style={{
+                      border: '1px solid #CBD5E1',
+                      borderRadius: 8,
+                      padding: '5px 8px',
+                      fontSize: 12,
+                      fontWeight: 700,
+                      color: '#52141C',
+                      backgroundColor: '#FFFFFF',
+                    }}
+                  />
+                </>
               ) : (
-                <TextInput
-                  style={{
-                    borderWidth: 1,
-                    borderColor: '#CBD5E1',
-                    borderRadius: 8,
-                    paddingHorizontal: 9,
-                    paddingVertical: 5,
-                    fontSize: 12,
-                    minWidth: 112,
-                    color: '#0F172A',
-                  }}
-                  value={customToDate}
-                  onChangeText={(v) => {
-                    setSelectedShiftId('');
-                    setCustomToDate(v);
-                    if (v || customFromDate) setDateFilter('custom');
-                  }}
-                  placeholder="YYYY-MM-DD"
-                  placeholderTextColor="#94A3B8"
-                />
+                <>
+                  <TextInput
+                    style={{
+                      borderWidth: 1,
+                      borderColor: '#CBD5E1',
+                      borderRadius: 8,
+                      paddingHorizontal: 8,
+                      paddingVertical: 5,
+                      fontSize: 12,
+                      minWidth: 104,
+                      backgroundColor: '#FFFFFF',
+                      color: '#0F172A',
+                    }}
+                    value={customToDate}
+                    onChangeText={(v) => {
+                      setSelectedShiftId('');
+                      setCustomToDate(v);
+                      if (v || customFromDate) setDateFilter('custom');
+                    }}
+                    placeholder="YYYY-MM-DD"
+                    placeholderTextColor="#94A3B8"
+                  />
+                  <TextInput
+                    style={{
+                      borderWidth: 1,
+                      borderColor: '#CBD5E1',
+                      borderRadius: 8,
+                      paddingHorizontal: 8,
+                      paddingVertical: 5,
+                      fontSize: 12,
+                      minWidth: 68,
+                      backgroundColor: '#FFFFFF',
+                      color: '#52141C',
+                    }}
+                    value={customToTime}
+                    onChangeText={setCustomToTime}
+                    placeholder="HH:MM"
+                    placeholderTextColor="#94A3B8"
+                  />
+                </>
               )}
             </View>
-            {(customFromDate || customToDate) && (
-              <TouchableOpacity
-                onPress={() => {
-                  setCustomFromDate('');
-                  setCustomToDate('');
-                  if (dateFilter === 'custom') setDateFilter('all');
-                }}
-                style={{
-                  paddingHorizontal: 8,
-                  paddingVertical: 4,
-                  borderRadius: 6,
-                  backgroundColor: '#FEF2F2',
-                  borderWidth: 1,
-                  borderColor: '#FECACA',
-                }}
-              >
-                <Text style={{ fontSize: 11, fontWeight: '800', color: '#DC2626' }}>Clear Dates</Text>
-              </TouchableOpacity>
-            )}
+
+            {/* Quick Shift Time Presets */}
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5, flexWrap: 'wrap' }}>
+              {[
+                { label: 'Afternoon (12–18)', from: '12:00', to: '18:00' },
+                { label: 'Dinner (18–00)', from: '18:00', to: '23:59' },
+                { label: 'Late Night (00–03)', from: '00:00', to: '03:00' },
+              ].map((tp) => {
+                const isActive = customFromTime === tp.from && customToTime === tp.to;
+                return (
+                  <TouchableOpacity
+                    key={tp.label}
+                    onPress={() => {
+                      if (isActive) {
+                        setCustomFromTime('');
+                        setCustomToTime('');
+                      } else {
+                        setCustomFromTime(tp.from);
+                        setCustomToTime(tp.to);
+                      }
+                    }}
+                    style={{
+                      paddingHorizontal: 8,
+                      paddingVertical: 4,
+                      borderRadius: 6,
+                      backgroundColor: isActive ? '#52141C' : '#FFFFFF',
+                      borderWidth: 1,
+                      borderColor: isActive ? '#D4AF37' : '#CBD5E1',
+                    }}
+                  >
+                    <Text style={{ fontSize: 10.5, fontWeight: '800', color: isActive ? '#F3D179' : '#475569' }}>
+                      {tp.label}
+                    </Text>
+                  </TouchableOpacity>
+                );
+              })}
+
+              {(customFromDate || customToDate || customFromTime || customToTime) && (
+                <TouchableOpacity
+                  onPress={() => {
+                    setCustomFromDate('');
+                    setCustomFromTime('');
+                    setCustomToDate('');
+                    setCustomToTime('');
+                    if (dateFilter === 'custom') setDateFilter('all');
+                  }}
+                  style={{
+                    paddingHorizontal: 8,
+                    paddingVertical: 4,
+                    borderRadius: 6,
+                    backgroundColor: '#FEF2F2',
+                    borderWidth: 1,
+                    borderColor: '#FECACA',
+                  }}
+                >
+                  <Text style={{ fontSize: 11, fontWeight: '800', color: '#DC2626' }}>Clear Date/Time</Text>
+                </TouchableOpacity>
+              )}
+            </View>
           </View>
 
           {/* Multi-Select Cashier / User Filter Bar */}
@@ -2779,9 +2912,9 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
                 {' '}• Shift: {activeSelectedShift.id} ({activeSelectedShift.shiftType})
               </Text>
             )}
-            {!activeSelectedShift && dateFilter === 'custom' && (customFromDate || customToDate) && (
+            {!activeSelectedShift && (customFromDate || customToDate || customFromTime || customToTime) && (
               <Text style={{ fontWeight: '800', color: '#1D4ED8' }}>
-                {' '}• Dates: {customFromDate || 'Start'} → {customToDate || 'Now'}
+                {' '}• Window: {customFromDate || 'Any Date'} {customFromTime || '00:00'} → {customToDate || 'Now'} {customToTime || '23:59'}
               </Text>
             )}
             {floorFilter !== 'all' && (
@@ -2795,13 +2928,15 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
               </Text>
             )}
           </Text>
-          {(searchQuery || dateFilter !== 'all' || customFromDate || customToDate || selectedShiftId || floorFilter !== 'all' || orderTypeFilter !== 'all' || paymentFilter !== 'all' || statusFilter !== 'all' || selectedCashiers.length > 0) && (
+          {(searchQuery || dateFilter !== 'all' || customFromDate || customFromTime || customToDate || customToTime || selectedShiftId || floorFilter !== 'all' || orderTypeFilter !== 'all' || paymentFilter !== 'all' || statusFilter !== 'all' || selectedCashiers.length > 0) && (
             <TouchableOpacity
               onPress={() => {
                 setSearchQuery('');
                 setDateFilter('all');
                 setCustomFromDate('');
+                setCustomFromTime('');
                 setCustomToDate('');
+                setCustomToTime('');
                 setSelectedShiftId('');
                 setFloorFilter('all');
                 setOrderTypeFilter('all');
@@ -5404,43 +5539,43 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 10,
-    backgroundColor: '#F1F5F9',
+    backgroundColor: '#52141C',
     paddingHorizontal: 14,
-    paddingVertical: 10,
-    borderRadius: 8,
+    paddingVertical: 11,
+    borderRadius: 10,
     marginBottom: 8,
     borderWidth: 1,
-    borderColor: '#E2E8F0',
+    borderColor: '#D4AF37',
   },
   thCol: {
     justifyContent: 'center',
     flexShrink: 1,
   },
   thText: {
-    fontSize: 11,
-    fontWeight: '800',
-    color: '#64748B',
-    letterSpacing: 0.5,
+    fontSize: 10.5,
+    fontWeight: '900',
+    color: '#F3D179',
+    letterSpacing: 0.6,
   },
   invoicesList: {
-    gap: 8,
+    gap: 9,
   },
   invoiceRowCard: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 10,
     backgroundColor: '#FFFFFF',
-    borderRadius: 10,
+    borderRadius: 12,
     paddingHorizontal: 14,
-    paddingVertical: 10,
+    paddingVertical: 12,
     borderWidth: 1,
     borderColor: '#E2E8F0',
     borderLeftWidth: 4,
     borderLeftColor: '#10B981',
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 1 },
-    shadowOpacity: 0.04,
-    shadowRadius: 2,
+    shadowColor: '#0F172A',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.05,
+    shadowRadius: 4,
     elevation: 1,
     ...Platform.select({
       web: {

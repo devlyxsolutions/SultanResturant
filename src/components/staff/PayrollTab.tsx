@@ -16,9 +16,18 @@ import {
   useRestaurantStore,
   StaffMember,
   SalaryPayment,
+  StaffLedgerEntry,
+  StaffLedgerEntryType,
 } from '../../store/restaurantStore';
+import { useAuthStore } from '../../store/authStore';
 import { useSettingsStore } from '../../store/settingsStore';
 import { broadcastImmediately } from '../../services/syncService';
+import {
+  buildEmployeeKhataPrintHtml,
+  computeEmployeeKhata,
+  getEntryTypeDisplay,
+} from '../../utils/payrollLedgerHelpers';
+import { printHtmlDocument } from '../../utils/shiftReportHelpers';
 import SalaryVoucherModal from './SalaryVoucherModal';
 
 interface PayrollTabProps {
@@ -30,11 +39,16 @@ export default function PayrollTab({ canViewSalaries = true }: PayrollTabProps) 
   const isMobile = width < 768;
 
   const systemSettings = useSettingsStore((state) => state.settings);
+  const currentUser = useAuthStore((state) => state.user);
   const staff = useRestaurantStore((state) => state.staff) || [];
   const attendance = useRestaurantStore((state) => state.attendance) || [];
   const salaryPayments = useRestaurantStore((state) => state.salaryPayments) || [];
+  const staffLedgerEntries = useRestaurantStore((state) => state.staffLedgerEntries) || [];
   const recordSalaryPayment = useRestaurantStore((state) => state.recordSalaryPayment);
   const deleteSalaryPayment = useRestaurantStore((state) => state.deleteSalaryPayment);
+  const recordStaffLedgerEntry = useRestaurantStore((state) => state.recordStaffLedgerEntry);
+  const deleteStaffLedgerEntry = useRestaurantStore((state) => state.deleteStaffLedgerEntry);
+  const [staffSearch, setStaffSearch] = useState('');
 
   // Month state in YYYY-MM format
   const [selectedMonth, setSelectedMonth] = useState(() => {
@@ -60,6 +74,21 @@ export default function PayrollTab({ canViewSalaries = true }: PayrollTabProps) 
   // Voucher Viewer State
   const [activeVoucher, setActiveVoucher] = useState<SalaryPayment | null>(null);
   const [voucherModalVisible, setVoucherModalVisible] = useState(false);
+
+  // Employee Khata / Advance Entry Modal State
+  const [khataEntryModalOpen, setKhataEntryModalOpen] = useState(false);
+  const [khataTargetStaff, setKhataTargetStaff] = useState<StaffMember | null>(null);
+  const [khataEntryType, setKhataEntryType] = useState<Extract<StaffLedgerEntryType, 'advance' | 'advance_repayment' | 'bonus' | 'fine_deduction'>>('advance');
+  const [khataAmount, setKhataAmount] = useState('');
+  const [khataMethod, setKhataMethod] = useState<'cash' | 'bank' | 'online'>('cash');
+  const [khataDate, setKhataDate] = useState(() => new Date().toISOString().split('T')[0]);
+  const [khataTime, setKhataTime] = useState(() => new Date().toTimeString().slice(0, 5));
+  const [khataNote, setKhataNote] = useState('');
+  const [khataError, setKhataError] = useState('');
+
+  // Individual Employee Ledger (Khata Viewer Modal)
+  const [viewingKhataStaff, setViewingKhataStaff] = useState<StaffMember | null>(null);
+  const [khataMonthScope, setKhataMonthScope] = useState<'all' | 'month'>('all');
 
   // Change Month
   const changeMonth = (delta: number) => {
@@ -130,6 +159,9 @@ export default function PayrollTab({ canViewSalaries = true }: PayrollTabProps) 
         (p) => p.staffId === member.id && p.month === selectedMonth
       );
 
+      // Compute Employee Khata / Advance Balance
+      const khata = computeEmployeeKhata(member.id, staffLedgerEntries, selectedMonth, member.name);
+
       return {
         member,
         baseSalary,
@@ -141,21 +173,37 @@ export default function PayrollTab({ canViewSalaries = true }: PayrollTabProps) 
         totalOvertimeHours,
         absentDeduction,
         overtimeAmount,
-        estimatedNet,
+        estimatedNet: Math.max(0, baseSalary + overtimeAmount - absentDeduction - Math.min(khata.outstandingAdvanceBalance, baseSalary + overtimeAmount - absentDeduction)),
+        grossBeforeAdvance: estimatedNet,
+        khata,
         existingPayment,
         isPaid: !!existingPayment,
       };
     });
-  }, [staff, attendance, salaryPayments, selectedMonth]);
+  }, [staff, attendance, salaryPayments, staffLedgerEntries, selectedMonth, systemSettings.standardShiftHours]);
+
+  const visiblePayrollRows = useMemo(() => {
+    const q = staffSearch.trim().toLowerCase();
+    if (!q) return staffPayrollRows;
+    return staffPayrollRows.filter((r) =>
+      r.member.name.toLowerCase().includes(q) ||
+      String(r.member.designation || r.member.role || '').toLowerCase().includes(q) ||
+      String(r.member.phone || '').toLowerCase().includes(q)
+    );
+  }, [staffPayrollRows, staffSearch]);
 
   // KPI Totals
   const payrollKPIs = useMemo(() => {
     let totalBudget = 0;
     let totalDisbursed = 0;
     let paidCount = 0;
+    let totalOutstandingAdvances = 0;
+    let monthAdvancesTotal = 0;
 
     staffPayrollRows.forEach((row) => {
       totalBudget += row.baseSalary;
+      totalOutstandingAdvances += row.khata.outstandingAdvanceBalance;
+      monthAdvancesTotal += row.khata.monthAdvancesTotal;
       if (row.existingPayment) {
         totalDisbursed += row.existingPayment.netPaid || 0;
         paidCount++;
@@ -169,20 +217,85 @@ export default function PayrollTab({ canViewSalaries = true }: PayrollTabProps) 
       totalPending,
       paidCount,
       totalStaff: staff.length,
+      totalOutstandingAdvances,
+      monthAdvancesTotal,
     };
   }, [staffPayrollRows, staff.length]);
 
-  // Open Pay Modal
+  const openKhataEntryModal = (
+    member: StaffMember,
+    defaultType: Extract<StaffLedgerEntryType, 'advance' | 'advance_repayment' | 'bonus' | 'fine_deduction'> = 'advance'
+  ) => {
+    setKhataTargetStaff(member);
+    setKhataEntryType(defaultType);
+    setKhataAmount('');
+    setKhataMethod('cash');
+    const nowD = new Date();
+    setKhataDate(nowD.toISOString().split('T')[0]);
+    setKhataTime(nowD.toTimeString().slice(0, 5));
+    setKhataNote('');
+    setKhataError('');
+    setKhataEntryModalOpen(true);
+  };
+
+  const handleSaveKhataEntry = () => {
+    if (!khataTargetStaff) return;
+    const num = Math.round(parseFloat(khataAmount) || 0);
+    if (num <= 0) {
+      setKhataError('Please enter a valid amount greater than 0.');
+      return;
+    }
+    recordStaffLedgerEntry({
+      staffId: khataTargetStaff.id,
+      staffName: khataTargetStaff.name,
+      entryType: khataEntryType,
+      amount: num,
+      paymentMethod: khataMethod,
+      entryDate: khataDate.trim() || new Date().toISOString().split('T')[0],
+      entryTime: khataTime.trim() || new Date().toTimeString().slice(0, 5),
+      note: khataNote.trim(),
+      recordedBy: currentUser?.name || 'Admin',
+    });
+    broadcastImmediately();
+    setKhataEntryModalOpen(false);
+  };
+
+  const handleDeleteKhataEntry = (entry: StaffLedgerEntry) => {
+    const meta = getEntryTypeDisplay(entry.entryType);
+    const msg = `Remove "${meta.label}" entry of Rs. ${entry.amount.toLocaleString()} for ${entry.staffName}?`;
+    if (Platform.OS === 'web') {
+      if (typeof window !== 'undefined' && window.confirm(msg)) {
+        deleteStaffLedgerEntry(entry.id);
+        broadcastImmediately();
+      }
+    } else {
+      Alert.alert('Remove Khata Entry', msg, [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Delete',
+          style: 'destructive',
+          onPress: () => {
+            deleteStaffLedgerEntry(entry.id);
+            broadcastImmediately();
+          },
+        },
+      ]);
+    }
+  };
+
+  // Open Pay Modal (auto-applies employee's outstanding Advance Balance!)
   const openPaySalaryModal = (row: (typeof staffPayrollRows)[0]) => {
+    const gross = row.grossBeforeAdvance;
+    const advDue = Math.min(row.khata.outstandingAdvanceBalance, gross);
     setTargetStaff(row.member);
     setPayBase(row.baseSalary.toString());
-    setPayBonus('0');
+    setPayBonus(row.khata.monthBonusTotal > 0 ? String(row.khata.monthBonusTotal) : '0');
     setPayOvertime(row.overtimeAmount.toString());
-    setPayDeductions(row.absentDeduction.toString());
-    setPayAdvance('0');
+    setPayDeductions(String(row.absentDeduction + row.khata.monthFinesTotal));
+    setPayAdvance(String(advDue));
     setPayMethod('cash');
     setPayDate(new Date().toISOString().split('T')[0]);
-    setPayNotes(`Monthly salary for ${formattedMonthTitle}`);
+    setPayNotes(`Monthly salary for ${formattedMonthTitle}${advDue > 0 ? ` (Advance Rs. ${advDue.toLocaleString()} settled)` : ''}`);
     setFormError('');
     setPayModalVisible(true);
   };
@@ -332,17 +445,34 @@ export default function PayrollTab({ canViewSalaries = true }: PayrollTabProps) 
           </View>
         </View>
 
-        <View style={[styles.kpiCard, { backgroundColor: '#FEF2F2', borderColor: '#FECACA' }]}>
-          <View style={[styles.kpiIconOrb, { backgroundColor: '#FEE2E2' }]}>
-            <Ionicons name="people-outline" size={20} color="#DC2626" />
+        <View style={[styles.kpiCard, { backgroundColor: '#FFFBEB', borderColor: '#FCD34D' }]}>
+          <View style={[styles.kpiIconOrb, { backgroundColor: '#FDE68A' }]}>
+            <Ionicons name="wallet-outline" size={20} color="#B45309" />
           </View>
           <View>
-            <Text style={[styles.kpiValue, { color: '#991B1B' }]}>
-              {payrollKPIs.totalStaff - payrollKPIs.paidCount} Staff
+            <Text style={[styles.kpiValue, { color: '#92400E' }]}>
+              {canViewSalaries ? `Rs. ${payrollKPIs.totalOutstandingAdvances.toLocaleString()}` : '••••••'}
             </Text>
-            <Text style={styles.kpiLabel}>Unpaid This Month</Text>
+            <Text style={styles.kpiLabel}>Active Advances Khata ({formattedMonthTitle}: Rs. {payrollKPIs.monthAdvancesTotal.toLocaleString()})</Text>
           </View>
         </View>
+      </View>
+
+      {/* Employee Search Filter */}
+      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, backgroundColor: '#FFFFFF', borderRadius: 10, borderWidth: 1, borderColor: '#E2E8F0', paddingHorizontal: 12, paddingVertical: 8, marginBottom: 12 }}>
+        <Ionicons name="search" size={16} color="#64748B" />
+        <TextInput
+          style={{ flex: 1, fontSize: 13, fontWeight: '600', color: '#0F172A', paddingVertical: 2 }}
+          value={staffSearch}
+          onChangeText={setStaffSearch}
+          placeholder="Search employee by name, role or phone for Payroll / Advance Khata..."
+          placeholderTextColor="#94A3B8"
+        />
+        {staffSearch.length > 0 && (
+          <TouchableOpacity onPress={() => setStaffSearch('')}>
+            <Ionicons name="close-circle" size={16} color="#94A3B8" />
+          </TouchableOpacity>
+        )}
       </View>
 
       {/* Employee Payroll Table (Desktop) / Cards (Mobile) */}
@@ -358,10 +488,10 @@ export default function PayrollTab({ canViewSalaries = true }: PayrollTabProps) 
 
         {isMobile ? (
           <View style={{ padding: 12, gap: 12 }}>
-            {staffPayrollRows.map((row) => (
+            {visiblePayrollRows.map((row) => (
               <View key={row.member.id} style={styles.mobileRowCard}>
                 <View style={styles.mobileRowTop}>
-                  <View>
+                  <View style={{ flex: 1 }}>
                     <Text style={styles.staffName}>{row.member.name}</Text>
                     <Text style={styles.staffRole}>
                       {row.member.designation || row.member.role} • {row.member.cnic || 'No CNIC'}
@@ -390,13 +520,13 @@ export default function PayrollTab({ canViewSalaries = true }: PayrollTabProps) 
                     </Text>
                   </View>
                   <View style={styles.finCol}>
-                    <Text style={styles.finLabel}>Attendance:</Text>
-                    <Text style={styles.finVal}>
-                      {row.presentDays}P • {row.absentDays}A • {row.totalOvertimeHours}h OT
+                    <Text style={styles.finLabel}>Advance Due (کھاتہ):</Text>
+                    <Text style={[styles.finVal, { color: row.khata.outstandingAdvanceBalance > 0 ? '#B45309' : '#047857' }]}>
+                      {canViewSalaries ? `Rs. ${row.khata.outstandingAdvanceBalance.toLocaleString()}` : '••••••'}
                     </Text>
                   </View>
                   <View style={styles.finCol}>
-                    <Text style={styles.finLabel}>Net Amount:</Text>
+                    <Text style={styles.finLabel}>Net Payable:</Text>
                     <Text style={[styles.finVal, { color: '#52171B', fontWeight: '900' }]}>
                       {canViewSalaries
                         ? `Rs. ${(row.existingPayment ? row.existingPayment.netPaid : row.estimatedNet).toLocaleString()}`
@@ -405,25 +535,39 @@ export default function PayrollTab({ canViewSalaries = true }: PayrollTabProps) 
                   </View>
                 </View>
 
-                {/* Card Action */}
-                <View style={styles.mobileActionBox}>
+                {/* Card Actions: Khata + Give Advance + Pay Salary */}
+                <View style={[styles.mobileActionBox, { flexDirection: 'row', flexWrap: 'wrap', gap: 6 }]}>
+                  <TouchableOpacity
+                    style={[styles.khataMiniBtn, { flex: 1, minWidth: 95, justifyContent: 'center' }]}
+                    onPress={() => openKhataEntryModal(row.member, 'advance')}
+                  >
+                    <Ionicons name="add-circle-outline" size={14} color="#92400E" />
+                    <Text style={styles.khataMiniBtnText}>+ Advance</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    style={[styles.khataViewBtn, { flex: 1, minWidth: 95, justifyContent: 'center' }]}
+                    onPress={() => setViewingKhataStaff(row.member)}
+                  >
+                    <Ionicons name="book-outline" size={14} color="#1E40AF" />
+                    <Text style={styles.khataViewBtnText}>Khata ({row.khata.entriesNewestFirst.length})</Text>
+                  </TouchableOpacity>
                   {row.isPaid ? (
                     <TouchableOpacity
-                      style={styles.viewVoucherBtn}
+                      style={[styles.viewVoucherBtn, { flex: 1.3, minWidth: 130, justifyContent: 'center' }]}
                       onPress={() => openVoucher(row.existingPayment!, row.member)}
                     >
                       <Ionicons name="receipt-outline" size={14} color="#52171B" />
                       <Text style={styles.viewVoucherText}>
-                        View Voucher ({row.existingPayment?.voucherNumber})
+                        Slip ({row.existingPayment?.voucherNumber})
                       </Text>
                     </TouchableOpacity>
                   ) : (
                     <TouchableOpacity
-                      style={styles.paySalaryBtn}
+                      style={[styles.paySalaryBtn, { flex: 1.3, minWidth: 130, justifyContent: 'center' }]}
                       onPress={() => openPaySalaryModal(row)}
                     >
                       <Ionicons name="cash-outline" size={15} color="#FFFFFF" />
-                      <Text style={styles.paySalaryText}>Pay Salary / سلپ بنائیں</Text>
+                      <Text style={styles.paySalaryText}>Pay Salary</Text>
                     </TouchableOpacity>
                   )}
                 </View>
@@ -434,20 +578,19 @@ export default function PayrollTab({ canViewSalaries = true }: PayrollTabProps) 
           /* Desktop Table View */
           <View style={styles.table}>
             <View style={styles.thRow}>
-              <Text style={[styles.th, { flex: 2 }]}>EMPLOYEE & CNIC</Text>
-              <Text style={[styles.th, { flex: 1.4 }]}>BASE SALARY</Text>
-              <Text style={[styles.th, { flex: 1.8 }]}>ATTENDANCE (P/A/OT)</Text>
-              <Text style={[styles.th, { flex: 1.4 }]}>ABSENT DEDUCTION</Text>
-              <Text style={[styles.th, { flex: 1.4 }]}>OVERTIME PAY</Text>
-              <Text style={[styles.th, { flex: 1.6 }]}>NET PAYABLE</Text>
-              <Text style={[styles.th, { flex: 1.4 }]}>STATUS</Text>
-              <Text style={[styles.th, { flex: 1.8, textAlign: 'right' }]}>ACTION</Text>
+              <Text style={[styles.th, { flex: 1.9 }]}>EMPLOYEE & CNIC</Text>
+              <Text style={[styles.th, { flex: 1.2 }]}>BASE SALARY</Text>
+              <Text style={[styles.th, { flex: 1.5 }]}>ATTENDANCE (P/A/OT)</Text>
+              <Text style={[styles.th, { flex: 1.3 }]}>ADVANCE KHATA</Text>
+              <Text style={[styles.th, { flex: 1.2 }]}>NET PAYABLE</Text>
+              <Text style={[styles.th, { flex: 1.0 }]}>STATUS</Text>
+              <Text style={[styles.th, { flex: 2.3, textAlign: 'right' }]}>ACTIONS & KHATA</Text>
             </View>
 
-            {staffPayrollRows.map((row) => (
+            {visiblePayrollRows.map((row) => (
               <View key={row.member.id} style={styles.tr}>
                 {/* Employee */}
-                <View style={[styles.td, { flex: 2 }]}>
+                <View style={[styles.td, { flex: 1.9 }]}>
                   <Text style={styles.staffName}>{row.member.name}</Text>
                   <Text style={styles.staffRole}>
                     {row.member.designation || row.member.role} • {row.member.cnic || 'No CNIC'}
@@ -455,52 +598,51 @@ export default function PayrollTab({ canViewSalaries = true }: PayrollTabProps) 
                 </View>
 
                 {/* Base Salary */}
-                <View style={[styles.td, { flex: 1.4 }]}>
+                <View style={[styles.td, { flex: 1.2 }]}>
                   <Text style={styles.tdBold}>
                     {canViewSalaries ? `Rs. ${row.baseSalary.toLocaleString()}` : '••••••'}
                   </Text>
                 </View>
 
                 {/* Attendance */}
-                <View style={[styles.td, { flex: 1.8 }]}>
+                <View style={[styles.td, { flex: 1.5 }]}>
                   <Text style={styles.tdText}>
-                    <Text style={{ color: '#059669', fontWeight: '800' }}>{row.presentDays} Present</Text>
+                    <Text style={{ color: '#059669', fontWeight: '800' }}>{row.presentDays}P</Text>
                     {row.absentDays > 0 ? (
-                      <Text style={{ color: '#DC2626', fontWeight: '800' }}> • {row.absentDays} Absent</Text>
+                      <Text style={{ color: '#DC2626', fontWeight: '800' }}> • {row.absentDays}A (-Rs.{row.absentDeduction.toLocaleString()})</Text>
                     ) : null}
                   </Text>
                   {row.totalOvertimeHours > 0 ? (
-                    <Text style={{ fontSize: 11, color: '#D97706', fontWeight: '700', marginTop: 2 }}>
-                      +{row.totalOvertimeHours} hrs Overtime
+                    <Text style={{ fontSize: 11, color: '#059669', fontWeight: '700', marginTop: 2 }}>
+                      +{row.totalOvertimeHours}h OT (+Rs.{row.overtimeAmount.toLocaleString()})
                     </Text>
                   ) : null}
                 </View>
 
-                {/* Absent Deduction */}
-                <View style={[styles.td, { flex: 1.4 }]}>
-                  <Text style={[styles.tdText, row.absentDeduction > 0 && { color: '#DC2626', fontWeight: '800' }]}>
+                {/* Advance Khata Balance */}
+                <View style={[styles.td, { flex: 1.3 }]}>
+                  <Text
+                    style={[
+                      styles.tdBold,
+                      { color: row.khata.outstandingAdvanceBalance > 0 ? '#B45309' : '#047857' },
+                    ]}
+                  >
                     {canViewSalaries
-                      ? row.absentDeduction > 0
-                        ? `- Rs. ${row.absentDeduction.toLocaleString()}`
-                        : 'Rs. 0'
+                      ? row.khata.outstandingAdvanceBalance > 0
+                        ? `Due: Rs. ${row.khata.outstandingAdvanceBalance.toLocaleString()}`
+                        : 'Clear (Rs. 0)'
                       : '••••••'}
                   </Text>
-                </View>
-
-                {/* Overtime Pay */}
-                <View style={[styles.td, { flex: 1.4 }]}>
-                  <Text style={[styles.tdText, row.overtimeAmount > 0 && { color: '#059669', fontWeight: '800' }]}>
-                    {canViewSalaries
-                      ? row.overtimeAmount > 0
-                        ? `+ Rs. ${row.overtimeAmount.toLocaleString()}`
-                        : 'Rs. 0'
-                      : '••••••'}
-                  </Text>
+                  {row.khata.monthAdvancesTotal > 0 && canViewSalaries && (
+                    <Text style={{ fontSize: 10.5, color: '#64748B', fontWeight: '600', marginTop: 1 }}>
+                      This mo: +Rs. {row.khata.monthAdvancesTotal.toLocaleString()}
+                    </Text>
+                  )}
                 </View>
 
                 {/* Net Payable */}
-                <View style={[styles.td, { flex: 1.6 }]}>
-                  <Text style={[styles.tdBold, { color: '#52171B', fontSize: 14 }]}>
+                <View style={[styles.td, { flex: 1.2 }]}>
+                  <Text style={[styles.tdBold, { color: '#52171B', fontSize: 13.5 }]}>
                     {canViewSalaries
                       ? `Rs. ${(row.existingPayment ? row.existingPayment.netPaid : row.estimatedNet).toLocaleString()}`
                       : '••••••'}
@@ -508,36 +650,50 @@ export default function PayrollTab({ canViewSalaries = true }: PayrollTabProps) 
                 </View>
 
                 {/* Status */}
-                <View style={[styles.td, { flex: 1.4 }]}>
+                <View style={[styles.td, { flex: 1.0 }]}>
                   {row.isPaid ? (
                     <View style={styles.paidBadge}>
-                      <Ionicons name="checkmark-circle" size={13} color="#059669" />
+                      <Ionicons name="checkmark-circle" size={12} color="#059669" />
                       <Text style={styles.paidBadgeText}>PAID</Text>
                     </View>
                   ) : (
                     <View style={styles.pendingBadge}>
-                      <Ionicons name="time" size={13} color="#D97706" />
+                      <Ionicons name="time" size={12} color="#D97706" />
                       <Text style={styles.pendingBadgeText}>PENDING</Text>
                     </View>
                   )}
                 </View>
 
-                {/* Action */}
-                <View style={[styles.td, { flex: 1.8, alignItems: 'flex-end' }]}>
+                {/* Actions: + Advance, Khata, Pay Salary */}
+                <View style={[styles.td, { flex: 2.3, flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'flex-end', gap: 6 }]}>
+                  <TouchableOpacity
+                    style={styles.khataMiniBtn}
+                    onPress={() => openKhataEntryModal(row.member, 'advance')}
+                  >
+                    <Ionicons name="add-circle-outline" size={13} color="#92400E" />
+                    <Text style={styles.khataMiniBtnText}>Advance</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    style={styles.khataViewBtn}
+                    onPress={() => setViewingKhataStaff(row.member)}
+                  >
+                    <Ionicons name="book-outline" size={13} color="#1E40AF" />
+                    <Text style={styles.khataViewBtnText}>Khata ({row.khata.entriesNewestFirst.length})</Text>
+                  </TouchableOpacity>
                   {row.isPaid ? (
                     <TouchableOpacity
                       style={styles.viewVoucherBtn}
                       onPress={() => openVoucher(row.existingPayment!, row.member)}
                     >
-                      <Ionicons name="receipt-outline" size={14} color="#52171B" />
-                      <Text style={styles.viewVoucherText}>View Slip</Text>
+                      <Ionicons name="receipt-outline" size={13} color="#52171B" />
+                      <Text style={styles.viewVoucherText}>Slip</Text>
                     </TouchableOpacity>
                   ) : (
                     <TouchableOpacity
                       style={styles.paySalaryBtn}
                       onPress={() => openPaySalaryModal(row)}
                     >
-                      <Ionicons name="cash-outline" size={14} color="#FFFFFF" />
+                      <Ionicons name="cash-outline" size={13} color="#FFFFFF" />
                       <Text style={styles.paySalaryText}>Pay Salary</Text>
                     </TouchableOpacity>
                   )}
@@ -768,6 +924,339 @@ export default function PayrollTab({ canViewSalaries = true }: PayrollTabProps) 
               </TouchableOpacity>
             </View>
           </View>
+        </View>
+      </Modal>
+
+      {/* ========================================================================= */}
+      {/* MODAL: GIVE ADVANCE / RECORD EMPLOYEE KHATA ENTRY */}
+      {/* ========================================================================= */}
+      <Modal visible={khataEntryModalOpen} transparent animationType="fade" onRequestClose={() => setKhataEntryModalOpen(false)}>
+        <View style={styles.modalOverlay}>
+          <View style={[styles.modalContent, isMobile && { width: '95%', maxHeight: '92%', padding: 16 }]}>
+            <View style={styles.modalHeader}>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+                <View style={[styles.modalIconBox, { backgroundColor: '#FEF3C7' }]}>
+                  <Ionicons name="wallet" size={20} color="#B45309" />
+                </View>
+                <View>
+                  <Text style={styles.modalTitle}>Employee Advance & Khata Entry</Text>
+                  <Text style={styles.modalSub}>
+                    {khataTargetStaff?.name} ({khataTargetStaff?.designation || khataTargetStaff?.role})
+                  </Text>
+                </View>
+              </View>
+              <TouchableOpacity onPress={() => setKhataEntryModalOpen(false)}>
+                <Ionicons name="close" size={24} color="#8E8E93" />
+              </TouchableOpacity>
+            </View>
+
+            {khataError ? (
+              <View style={styles.errorAlert}>
+                <Ionicons name="alert-circle" size={18} color="#FF3B30" />
+                <Text style={styles.errorAlertText}>{khataError}</Text>
+              </View>
+            ) : null}
+
+            {khataTargetStaff && (() => {
+              const curKhata = computeEmployeeKhata(khataTargetStaff.id, staffLedgerEntries, selectedMonth, khataTargetStaff.name);
+              const parsedAmt = Math.max(0, Math.round(parseFloat(khataAmount) || 0));
+              const projectedBal =
+                khataEntryType === 'advance'
+                  ? curKhata.outstandingAdvanceBalance + parsedAmt
+                  : khataEntryType === 'advance_repayment'
+                    ? Math.max(0, curKhata.outstandingAdvanceBalance - parsedAmt)
+                    : curKhata.outstandingAdvanceBalance;
+              return (
+                <View style={{ backgroundColor: '#FFFBEB', borderWidth: 1, borderColor: '#FCD34D', borderRadius: 10, padding: 12, marginBottom: 14, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <View>
+                    <Text style={{ fontSize: 11, fontWeight: '800', color: '#92400E' }}>CURRENT ADVANCE KHATA</Text>
+                    <Text style={{ fontSize: 16, fontWeight: '900', color: '#B45309' }}>Rs. {curKhata.outstandingAdvanceBalance.toLocaleString()}</Text>
+                  </View>
+                  {parsedAmt > 0 && (
+                    <View style={{ alignItems: 'flex-end' }}>
+                      <Text style={{ fontSize: 11, fontWeight: '800', color: '#047857' }}>AFTER THIS ENTRY</Text>
+                      <Text style={{ fontSize: 16, fontWeight: '900', color: '#065F46' }}>Rs. {projectedBal.toLocaleString()}</Text>
+                    </View>
+                  )}
+                </View>
+              );
+            })()}
+
+            <Text style={styles.fieldLabel}>Transaction Type *</Text>
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 12 }}>
+              {[
+                { key: 'advance', label: 'Advance Payment (+)', color: '#B45309', bg: '#FEF3C7' },
+                { key: 'advance_repayment', label: 'Cash Returned (-)', color: '#047857', bg: '#ECFDF5' },
+                { key: 'bonus', label: 'Bonus / Reward', color: '#7C3AED', bg: '#F5F3FF' },
+                { key: 'fine_deduction', label: 'Fine / Deduction', color: '#DC2626', bg: '#FEF2F2' },
+              ].map((t) => {
+                const active = khataEntryType === t.key;
+                return (
+                  <TouchableOpacity
+                    key={t.key}
+                    onPress={() => setKhataEntryType(t.key as any)}
+                    style={{
+                      paddingHorizontal: 10,
+                      paddingVertical: 7,
+                      borderRadius: 8,
+                      borderWidth: 1.5,
+                      borderColor: active ? t.color : '#E2E8F0',
+                      backgroundColor: active ? t.bg : '#F8FAFC',
+                    }}
+                  >
+                    <Text style={{ fontSize: 12, fontWeight: '800', color: active ? t.color : '#475569' }}>{t.label}</Text>
+                  </TouchableOpacity>
+                );
+              })}
+            </View>
+
+            <View style={styles.formRow}>
+              <View style={{ flex: 1.2 }}>
+                <Text style={styles.fieldLabel}>Amount (Rs.) *</Text>
+                <TextInput
+                  style={[styles.fieldInput, { fontSize: 17, fontWeight: '900', color: '#52171B' }]}
+                  keyboardType="numeric"
+                  value={khataAmount}
+                  onChangeText={(t) => setKhataAmount(t.replace(/[^0-9]/g, ''))}
+                  placeholder="e.g. 5000"
+                />
+              </View>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.fieldLabel}>Date *</Text>
+                <TextInput
+                  style={styles.fieldInput}
+                  value={khataDate}
+                  onChangeText={setKhataDate}
+                  placeholder="YYYY-MM-DD"
+                />
+              </View>
+              <View style={{ flex: 0.7 }}>
+                <Text style={styles.fieldLabel}>Time</Text>
+                <TextInput
+                  style={styles.fieldInput}
+                  value={khataTime}
+                  onChangeText={setKhataTime}
+                  placeholder="HH:MM"
+                />
+              </View>
+            </View>
+
+            <View style={{ marginBottom: 12 }}>
+              <Text style={styles.fieldLabel}>Payment Mode</Text>
+              <View style={styles.payMethodsRow}>
+                {[
+                  { key: 'cash', label: 'Cash Drawer' },
+                  { key: 'bank', label: 'Bank Account' },
+                  { key: 'online', label: 'EasyPaisa / JazzCash' },
+                ].map((m) => {
+                  const isSelected = khataMethod === m.key;
+                  return (
+                    <TouchableOpacity
+                      key={m.key}
+                      style={[styles.payMethodPill, isSelected && styles.payMethodPillActive]}
+                      onPress={() => setKhataMethod(m.key as any)}
+                    >
+                      <Text style={[styles.payMethodText, isSelected && styles.payMethodTextActive]}>{m.label}</Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
+            </View>
+
+            <View style={{ marginBottom: 14 }}>
+              <Text style={styles.fieldLabel}>Reason / Remarks</Text>
+              <TextInput
+                style={styles.fieldInput}
+                value={khataNote}
+                onChangeText={setKhataNote}
+                placeholder="e.g. Mid-month family advance via Sharjeel"
+              />
+            </View>
+
+            <View style={styles.modalActions}>
+              <TouchableOpacity style={styles.cancelBtn} onPress={() => setKhataEntryModalOpen(false)}>
+                <Text style={styles.cancelBtnText}>Cancel</Text>
+              </TouchableOpacity>
+              <TouchableOpacity style={styles.confirmBtn} onPress={handleSaveKhataEntry}>
+                <Ionicons name="checkmark-circle" size={17} color="#FFFFFF" />
+                <Text style={styles.confirmBtnText}>Save Khata Entry</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      </Modal>
+
+      {/* ========================================================================= */}
+      {/* MODAL: VIEW EMPLOYEE INDIVIDUAL KHATA / LEDGER STATEMENT */}
+      {/* ========================================================================= */}
+      <Modal visible={Boolean(viewingKhataStaff)} transparent animationType="fade" onRequestClose={() => setViewingKhataStaff(null)}>
+        <View style={styles.modalOverlay}>
+          {viewingKhataStaff && (() => {
+            const khataSum = computeEmployeeKhata(
+              viewingKhataStaff.id,
+              staffLedgerEntries,
+              khataMonthScope === 'month' ? selectedMonth : undefined,
+              viewingKhataStaff.name
+            );
+            const shownRows = khataMonthScope === 'month'
+              ? khataSum.entriesNewestFirst.filter((r) => (r.month || String(r.entryDate || '').slice(0, 7)) === selectedMonth)
+              : khataSum.entriesNewestFirst;
+
+            return (
+              <View style={[styles.modalContent, { maxWidth: 820, maxHeight: '90%' }, isMobile && { width: '96%', padding: 14 }]}>
+                <View style={styles.modalHeader}>
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.modalTitle}>Employee Khata • {viewingKhataStaff.name}</Text>
+                    <Text style={styles.modalSub}>
+                      {viewingKhataStaff.designation || viewingKhataStaff.role} • Base Salary: Rs. {(viewingKhataStaff.monthlySalary || 30000).toLocaleString()}
+                    </Text>
+                  </View>
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                    <TouchableOpacity
+                      style={[styles.khataMiniBtn, { paddingVertical: 6, paddingHorizontal: 10 }]}
+                      onPress={() => {
+                        setViewingKhataStaff(null);
+                        openKhataEntryModal(viewingKhataStaff, 'advance');
+                      }}
+                    >
+                      <Ionicons name="add-circle" size={14} color="#92400E" />
+                      <Text style={styles.khataMiniBtnText}>+ Advance / Entry</Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity
+                      style={[styles.viewVoucherBtn, { paddingVertical: 6 }]}
+                      onPress={() => {
+                        const html = buildEmployeeKhataPrintHtml({
+                          member: viewingKhataStaff,
+                          summary: khataSum,
+                          monthLabel: khataMonthScope === 'month' ? formattedMonthTitle : 'All History',
+                          salaryPayments,
+                        });
+                        printHtmlDocument(html, `Khata_${viewingKhataStaff.name}`);
+                      }}
+                    >
+                      <Ionicons name="print-outline" size={14} color="#52171B" />
+                      <Text style={styles.viewVoucherText}>Print Khata</Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity onPress={() => setViewingKhataStaff(null)} style={{ padding: 4 }}>
+                      <Ionicons name="close" size={22} color="#64748B" />
+                    </TouchableOpacity>
+                  </View>
+                </View>
+
+                {/* Khata KPI Cards */}
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 12 }}>
+                  <View style={{ flex: 1, minWidth: 140, backgroundColor: '#FFFBEB', borderWidth: 1, borderColor: '#FDE68A', borderRadius: 9, padding: 10 }}>
+                    <Text style={{ fontSize: 10, fontWeight: '800', color: '#92400E' }}>CURRENT ADVANCE DUE</Text>
+                    <Text style={{ fontSize: 16, fontWeight: '900', color: '#B45309', marginTop: 2 }}>
+                      Rs. {khataSum.outstandingAdvanceBalance.toLocaleString()}
+                    </Text>
+                  </View>
+                  <View style={{ flex: 1, minWidth: 140, backgroundColor: '#F8FAFC', borderWidth: 1, borderColor: '#E2E8F0', borderRadius: 9, padding: 10 }}>
+                    <Text style={{ fontSize: 10, fontWeight: '800', color: '#475569' }}>ALL-TIME ADVANCES TAKEN</Text>
+                    <Text style={{ fontSize: 16, fontWeight: '900', color: '#0F172A', marginTop: 2 }}>
+                      Rs. {khataSum.totalAdvancesAllTime.toLocaleString()}
+                    </Text>
+                  </View>
+                  <View style={{ flex: 1, minWidth: 140, backgroundColor: '#ECFDF5', borderWidth: 1, borderColor: '#A7F3D0', borderRadius: 9, padding: 10 }}>
+                    <Text style={{ fontSize: 10, fontWeight: '800', color: '#065F46' }}>REPAID / DEDUCTED IN SALARY</Text>
+                    <Text style={{ fontSize: 16, fontWeight: '900', color: '#047857', marginTop: 2 }}>
+                      Rs. {khataSum.totalRecoveredAllTime.toLocaleString()}
+                    </Text>
+                  </View>
+                  <View style={{ flex: 1, minWidth: 140, backgroundColor: '#EFF6FF', borderWidth: 1, borderColor: '#BFDBFE', borderRadius: 9, padding: 10 }}>
+                    <Text style={{ fontSize: 10, fontWeight: '800', color: '#1E40AF' }}>{formattedMonthTitle.toUpperCase()} ADVANCES</Text>
+                    <Text style={{ fontSize: 16, fontWeight: '900', color: '#1D4ED8', marginTop: 2 }}>
+                      Rs. {khataSum.monthAdvancesTotal.toLocaleString()}
+                    </Text>
+                  </View>
+                </View>
+
+                <View style={{ flexDirection: 'row', gap: 8, marginBottom: 10 }}>
+                  {(['all', 'month'] as const).map((sc) => (
+                    <TouchableOpacity
+                      key={sc}
+                      onPress={() => setKhataMonthScope(sc)}
+                      style={{
+                        paddingHorizontal: 12,
+                        paddingVertical: 6,
+                        borderRadius: 8,
+                        backgroundColor: khataMonthScope === sc ? '#52171B' : '#F1F5F9',
+                      }}
+                    >
+                      <Text style={{ fontSize: 12, fontWeight: '800', color: khataMonthScope === sc ? '#F3D179' : '#475569' }}>
+                        {sc === 'all' ? `All History (${khataSum.entriesNewestFirst.length})` : `${formattedMonthTitle} Only`}
+                      </Text>
+                    </TouchableOpacity>
+                  ))}
+                </View>
+
+                <ScrollView style={{ maxHeight: 380 }} contentContainerStyle={{ gap: 8 }}>
+                  {shownRows.length === 0 ? (
+                    <View style={{ alignItems: 'center', paddingVertical: 30 }}>
+                      <Ionicons name="book-outline" size={38} color="#CBD5E1" />
+                      <Text style={{ fontSize: 13, color: '#64748B', marginTop: 8 }}>
+                        Is employee ka koi Advance ya Khata entry abhi darj nahi hai.
+                      </Text>
+                    </View>
+                  ) : (
+                    shownRows.map((entry) => {
+                      const meta = getEntryTypeDisplay(entry.entryType);
+                      return (
+                        <View
+                          key={entry.id}
+                          style={{
+                            flexDirection: 'row',
+                            alignItems: 'center',
+                            justifyContent: 'space-between',
+                            gap: 10,
+                            backgroundColor: '#FFFFFF',
+                            borderWidth: 1,
+                            borderColor: '#E2E8F0',
+                            borderLeftWidth: 4,
+                            borderLeftColor: meta.color,
+                            borderRadius: 10,
+                            padding: 11,
+                          }}
+                        >
+                          <View style={{ flex: 1 }}>
+                            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                              <View style={{ backgroundColor: meta.bg, paddingHorizontal: 7, paddingVertical: 2, borderRadius: 6 }}>
+                                <Text style={{ fontSize: 11, fontWeight: '900', color: meta.color }}>{meta.label}</Text>
+                              </View>
+                              <Text style={{ fontSize: 11.5, fontWeight: '800', color: '#334155' }}>
+                                {entry.entryDate}{entry.entryTime ? ` • ${entry.entryTime}` : ''}
+                              </Text>
+                              <Text style={{ fontSize: 11, fontWeight: '700', color: '#64748B' }}>
+                                Via {String(entry.paymentMethod || 'cash').toUpperCase()} {entry.voucherNumber ? `• ${entry.voucherNumber}` : ''}
+                              </Text>
+                            </View>
+                            {Boolean(entry.note) && (
+                              <Text style={{ fontSize: 11.5, color: '#475569', marginTop: 3 }}>{entry.note}</Text>
+                            )}
+                          </View>
+
+                          <View style={{ alignItems: 'flex-end', gap: 2 }}>
+                            <Text style={{ fontSize: 14, fontWeight: '900', color: meta.color }}>
+                              {meta.sign === '+' ? '+' : meta.sign === '-' ? '-' : ''}Rs. {entry.amount.toLocaleString()}
+                            </Text>
+                            <Text style={{ fontSize: 10.5, fontWeight: '800', color: '#64748B' }}>
+                              Advance Bal: Rs. {entry.runningAdvanceBalance.toLocaleString()}
+                            </Text>
+                          </View>
+
+                          {!entry.linkedSalaryId && (
+                            <TouchableOpacity onPress={() => handleDeleteKhataEntry(entry)} style={{ padding: 6 }}>
+                              <Ionicons name="trash-outline" size={16} color="#EF4444" />
+                            </TouchableOpacity>
+                          )}
+                        </View>
+                      );
+                    })
+                  )}
+                </ScrollView>
+              </View>
+            );
+          })()}
         </View>
       </Modal>
 
@@ -1263,5 +1752,37 @@ const styles = StyleSheet.create({
     fontSize: 13,
     fontWeight: '800',
     color: '#FFFFFF',
+  },
+  khataMiniBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: '#FEF3C7',
+    borderWidth: 1,
+    borderColor: '#FCD34D',
+    paddingHorizontal: 9,
+    paddingVertical: 6,
+    borderRadius: 7,
+  },
+  khataMiniBtnText: {
+    fontSize: 11.5,
+    fontWeight: '800',
+    color: '#92400E',
+  },
+  khataViewBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: '#EFF6FF',
+    borderWidth: 1,
+    borderColor: '#BFDBFE',
+    paddingHorizontal: 9,
+    paddingVertical: 6,
+    borderRadius: 7,
+  },
+  khataViewBtnText: {
+    fontSize: 11.5,
+    fontWeight: '800',
+    color: '#1E40AF',
   },
 });

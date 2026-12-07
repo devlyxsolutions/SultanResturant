@@ -1360,6 +1360,7 @@ function broadcastLocalState(force = false) {
         staff: state.staff,
         attendance: state.attendance || [],
         salaryPayments: state.salaryPayments || [],
+        staffLedgerEntries: state.staffLedgerEntries || [],
         feedbacks: state.feedbacks || [],
         salesReturns: state.salesReturns || [],
         reservations: state.reservations,

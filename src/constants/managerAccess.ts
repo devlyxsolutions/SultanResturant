@@ -29,6 +29,7 @@ export const MANAGER_ROUTE_RULES: Record<string, ManagerRouteRule> = {
   '/manager/supplier-ledger': { requires: ['canAccessInventory'], moduleName: 'Supplier Ledger', urduModuleName: 'سپلائر کھاتہ' },
   '/manager/expenses': { requires: ['canAccessExpenses'], moduleName: 'Live Expenses', urduModuleName: 'اخراجات' },
   '/manager/reports': { requires: ['canAccessReports', 'canViewRevenue'], moduleName: 'Financial Reports', urduModuleName: 'مالیاتی رپورٹس' },
+  '/manager/accounts': { requires: ['canAccessExpenses', 'canViewRevenue'], moduleName: 'Accounts & COA', urduModuleName: 'اکاؤنٹس اور چارٹ آف اکاؤنٹس' },
   '/manager/damages': { requires: ['canAccessDamages'], moduleName: 'Damage Control', urduModuleName: 'ڈیمیج کنٹرول' },
   '/manager/assets': { requires: ['canAccessAssets'], moduleName: 'Assets & Capex', urduModuleName: 'اثاثہ جات' },
   '/manager/playland': { requires: ['canAccessPlayland'], moduleName: 'Playland & Massage Counter', urduModuleName: 'پلے لینڈ اور مساج کاؤنٹر' },

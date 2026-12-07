@@ -903,6 +903,82 @@ async function main() {
       '#17B matchesSettledOrderForHeld accurately identifies paid order owner without false positives'
     );
 
+    // =========================================================================
+    // PHASE 7: EMPLOYEE KHATA (#18), COA ACCOUNTING (#19) & DATE+TIME FILTER (#20)
+    // =========================================================================
+    console.log('\n--- PHASE 7: EMPLOYEE KHATA (#18), CHART OF ACCOUNTS (#19) & DATE+TIME FILTER (#20) ---');
+    const loadTsHelper = (relPath) => {
+      const fullPath = path.join(repoRoot, relPath);
+      const src = fs.readFileSync(fullPath, 'utf8');
+      const js = ts.transpileModule(src, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 } }).outputText;
+      const mod = { exports: {} };
+      const reqFn = (id) => {
+        if (id.startsWith('./')) {
+          const sibPath = path.join(path.dirname(fullPath), id.slice(2) + '.ts');
+          if (fs.existsSync(sibPath)) return loadTsHelper(path.relative(repoRoot, sibPath));
+        }
+        return Module.createRequire(fullPath)(id);
+      };
+      new Function('exports', 'require', 'module', '__filename', '__dirname', js)(mod.exports, reqFn, mod, fullPath, path.dirname(fullPath));
+      return mod.exports;
+    };
+
+    const { computeEmployeeKhata } = loadTsHelper('src/utils/payrollLedgerHelpers.ts');
+    const khataEntries18 = [
+      { id: 'k1', staffId: 'st-qasim', staffName: 'Qasim', entryType: 'advance', amount: 5000, paymentMethod: 'cash', entryDate: '2026-12-03', entryTime: '13:00', month: '2026-12', createdAt: 1000 },
+      { id: 'k2', staffId: 'st-qasim', staffName: 'Qasim', entryType: 'advance', amount: 3000, paymentMethod: 'cash', entryDate: '2026-12-10', entryTime: '17:30', month: '2026-12', createdAt: 2000 },
+      { id: 'k3', staffId: 'st-qasim', staffName: 'Qasim', entryType: 'advance_repayment', amount: 1000, paymentMethod: 'cash', entryDate: '2026-12-15', entryTime: '12:00', month: '2026-12', createdAt: 3000 },
+      { id: 'k4', staffId: 'st-qasim', staffName: 'Qasim', entryType: 'salary_advance_adjusted', amount: 7000, paymentMethod: 'cash', entryDate: '2026-12-31', entryTime: '18:00', month: '2026-12', createdAt: 4000 },
+    ];
+    const kPartial18 = computeEmployeeKhata('st-qasim', khataEntries18.slice(0, 3), '2026-12', 'Qasim');
+    assert(kPartial18.outstandingAdvanceBalance === 7000 && kPartial18.monthAdvancesTotal === 8000, '#18A Employee Khata tracks mid-month advances (5k + 3k - 1k = 7k due)', JSON.stringify(kPartial18.outstandingAdvanceBalance));
+    const kSettled18 = computeEmployeeKhata('st-qasim', khataEntries18, '2026-12', 'Qasim');
+    assert(kSettled18.outstandingAdvanceBalance === 0 && kSettled18.totalRecoveredAllTime === 8000, '#18B Salary advance deduction clears Employee Khata balance back to Rs. 0');
+
+    const { computeAccountingSnapshot } = loadTsHelper('src/utils/accountingEngine.ts');
+    const accSnap19 = computeAccountingSnapshot({
+      shifts: [{ id: 'SH-1', openedAt: 1000, openingFloat: 20000, cashierId: 'c1', cashierName: 'Cashier', registerId: 'R1', shiftType: 'Morning', openedBy: 'Admin', status: 'open' }],
+      invoices: [
+        { id: 'INV-1', total: 10000, timeSettled: 2000, payments: [{ type: 'cash', amount: 6000 }, { type: 'card', amount: 4000 }] },
+        { id: 'INV-2', total: 5000, timeSettled: 2500, referenceHeadId: 'r1', referenceHeadName: 'UMER SB', referencePaymentStatus: 'pending', payments: [{ type: 'reference', amount: 5000 }] },
+      ],
+      expenses: [
+        { id: 'EX-1', category: 'Dairy & Bakery', amount: 2000, method: 'cash', at: 3000, sourcePaymentId: 'SP-1' },
+        { id: 'EX-CAP', category: 'Capital Asset Purchases (CapEx)', amount: 50000, method: 'online', at: 3100, isCapEx: true, headType: 'capex' },
+      ],
+      supplierPayments: [
+        { id: 'SP-1', supplierId: 's1', supplierName: 'Dairy Co', amount: 2000, method: 'cash', paidAt: 3000 }, // linked to EX-1 -> MUST NOT double count!
+      ],
+      staffLedgerEntries: khataEntries18.slice(0, 2), // Rs. 8,000 unlinked advances
+      staff: [{ id: 'st-qasim', name: 'Qasim' }],
+      suppliers: [{ id: 's1', name: 'Dairy Co', currentBalance: 12000 }],
+      journalEntries: [
+        { id: 'J1', voucherNo: 'JV-1', entryDate: '2026-12-07', at: 5000, entryKind: 'cash_to_bank', debitAccountCode: '1020', debitAccountName: 'Bank', creditAccountCode: '1010', creditAccountName: 'Cash', amount: 3000, description: 'Deposit', createdBy: 'Admin', createdAt: 5000 },
+      ],
+    });
+    // Cash = 20000 (float) + 6000 (cash sale) - 2000 (EX-1 once!) - 8000 (Qasim adv) - 3000 (Cash->Bank) = 13,000
+    // Bank = 4000 (card sale) - 50000 (CapEx) + 3000 (Cash->Bank) = -43,000
+    // OpEx = 2000 (Dairy) + 8000 (unlinked Staff Adv) = 10,000 (CapEx 50k excluded from OpEx!)
+    assert(
+      accSnap19.balances.cashInHand === 13000 &&
+      accSnap19.balances.accountsReceivableRef === 5000 &&
+      accSnap19.balances.staffAdvancesReceivable === 8000 &&
+      accSnap19.pnl.opexTotal === 10000 &&
+      accSnap19.pnl.capexOutflow === 50000,
+      '#19A Accounting Engine deduplicates linked Supplier Payments, excludes CapEx from OpEx, & tracks Cash/Bank/Ref/Advances',
+      JSON.stringify({ cash: accSnap19.balances.cashInHand, opex: accSnap19.pnl.opexTotal, capex: accSnap19.pnl.capexOutflow, adv: accSnap19.balances.staffAdvancesReceivable })
+    );
+
+    const { matchesDateAndTimeBounds } = loadTsHelper('src/utils/invoiceFilterHelpers.ts');
+    const tsAfternoon = new Date(2026, 11, 7, 14, 30, 0).getTime();
+    const tsLateNight = new Date(2026, 11, 8, 1, 15, 0).getTime();
+    assert(
+      matchesDateAndTimeBounds(tsAfternoon, { fromDate: '2026-12-07', fromTime: '12:00', toDate: '2026-12-07', toTime: '16:00' }) &&
+      !matchesDateAndTimeBounds(tsAfternoon, { fromDate: '2026-12-07', fromTime: '15:00', toDate: '2026-12-07', toTime: '18:00' }) &&
+      matchesDateAndTimeBounds(tsLateNight, { fromTime: '20:00', toTime: '02:00' }),
+      '#20A Invoices Date+Time filter supports exact hour windows and overnight wraparound (20:00->02:00)'
+    );
+
     console.log('\n=================================================');
     console.log(`ENTERPRISE 16-EDGE-CASE SUITE RESULT: ${passed}/${passed + failed} PASSED (${failed} FAILED)`);
     console.log('=================================================');

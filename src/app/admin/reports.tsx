@@ -232,6 +232,8 @@ export default function ReportsScreen() {
   const invoices = useRestaurantStore((s) => s.invoices || []);
   const operationalDayStartAt = useRestaurantStore((s) => s.operationalDayStartAt) || 0;
   const staff = useRestaurantStore((s) => s.staff || []);
+  const salaryPayments = useRestaurantStore((s) => s.salaryPayments || []);
+  const staffLedgerEntries = useRestaurantStore((s) => s.staffLedgerEntries || []);
   const tableMoveLogs = useRestaurantStore((s) => s.tableMoveLogs || []);
   const cancelledOrderLogs = useRestaurantStore((s) => s.cancelledOrderLogs || []);
   const expenses = useOpsStore((s) => s.expenses || []);
@@ -659,14 +661,27 @@ export default function ReportsScreen() {
     const grossOperatingProfit = totalGrossRevenue - estimatedCOGS;
     const grossMarginPercent = totalGrossRevenue > 0 ? (grossOperatingProfit / totalGrossRevenue) * 100 : 0;
 
-    // 5. Operating Expenses (Opex)
+    // 5. Operating Expenses (OpEx ONLY — exclude CapEx purchases & deduplicate unlinked Payroll/Advances)
+    const isCapexExpense = (e: any) =>
+      Boolean(e?.isCapEx || e?.headType === 'capex' || e?.category === 'Capital Asset Purchases (CapEx)');
+    const linkedSupplierPaymentIds = new Set<string>(
+      expenses.map((e) => e?.sourcePaymentId).filter((x): x is string => Boolean(x))
+    );
+    const linkedSalaryIds = new Set<string>(
+      expenses.map((e) => e?.sourceSalaryId).filter((x): x is string => Boolean(x))
+    );
+    const linkedStaffLedgerIds = new Set<string>(
+      expenses.map((e) => e?.sourceStaffLedgerId).filter((x): x is string => Boolean(x))
+    );
+
     const validExpenses = expenses.filter((e) => e.at >= start && e.at <= end);
+    const validOpexExpenses = validExpenses.filter((e) => !isCapexExpense(e));
     let totalOpex = 0;
     let cashOpex = 0;
     let onlineOpex = 0;
     const expenseCatMap: Record<string, number> = {};
 
-    validExpenses.forEach((e) => {
+    validOpexExpenses.forEach((e) => {
       totalOpex += e.amount || 0;
       if (e.method === 'cash') cashOpex += e.amount || 0;
       else onlineOpex += e.amount || 0;
@@ -677,13 +692,47 @@ export default function ReportsScreen() {
       }
     });
 
-    // 6. Supplier Cash Payments in Period
+    // Include any historical / unlinked Salary Payments or Staff Advances in period without double counting
+    salaryPayments.forEach((sal) => {
+      if (!sal || sal.status === 'Pending' || linkedSalaryIds.has(sal.id)) return;
+      const salTs = Number(sal.paidAt || 0);
+      if (salTs < start || salTs > end) return;
+      const amt = Number(sal.netPaid || 0);
+      if (amt <= 0) return;
+      totalOpex += amt;
+      if (sal.paymentMethod === 'cash') cashOpex += amt;
+      else onlineOpex += amt;
+      expenseCatMap['Staff Salary / Advance'] = (expenseCatMap['Staff Salary / Advance'] || 0) + amt;
+      ensureDay(salTs).opex += amt;
+    });
+
+    staffLedgerEntries.forEach((sl) => {
+      if (!sl || linkedStaffLedgerIds.has(sl.id)) return;
+      if (sl.entryType !== 'advance' && sl.entryType !== 'bonus') return;
+      const slTs = Number(sl.createdAt || 0);
+      if (slTs < start || slTs > end) return;
+      const amt = Number(sl.amount || 0);
+      if (amt <= 0) return;
+      totalOpex += amt;
+      if (sl.paymentMethod === 'cash') cashOpex += amt;
+      else onlineOpex += amt;
+      expenseCatMap['Staff Salary / Advance'] = (expenseCatMap['Staff Salary / Advance'] || 0) + amt;
+      ensureDay(slTs).opex += amt;
+    });
+
+    // 6. Supplier Payments in Period (deduplicate against expenses already linked via sourcePaymentId!)
     const validSupplierPayments = supplierPayments.filter((sp) => sp.paidAt >= start && sp.paidAt <= end);
     let totalSupplierPayments = 0;
     let cashSupplierPayments = 0;
+    let unlinkedCashSupplierPayments = 0;
     validSupplierPayments.forEach((sp) => {
       totalSupplierPayments += sp.amount || 0;
-      if (sp.method === 'cash') cashSupplierPayments += sp.amount || 0;
+      if (sp.method === 'cash') {
+        cashSupplierPayments += sp.amount || 0;
+        if (!sp.id || !linkedSupplierPaymentIds.has(sp.id)) {
+          unlinkedCashSupplierPayments += sp.amount || 0;
+        }
+      }
     });
 
     // 7. Damage & Shrinkage (Breakage Losses)
@@ -721,9 +770,9 @@ export default function ReportsScreen() {
     const netProfitMargin = totalGrossRevenue > 0 ? (netOperatingProfit / totalGrossRevenue) * 100 : 0;
     const opexRatioPercent = totalGrossRevenue > 0 ? (totalOpex / totalGrossRevenue) * 100 : 0;
 
-    // 10. Cash Flow / Cash Register Audit
+    // 10. Cash Flow / Cash Register Audit (excludes already-linked supplier payments to prevent double deduction)
     const totalCashInflow = cashFromRestaurant + playlandCash;
-    const totalCashOutflow = cashOpex + cashSupplierPayments;
+    const totalCashOutflow = cashOpex + unlinkedCashSupplierPayments;
     const netCashFloat = totalCashInflow - totalCashOutflow;
 
     // 10B. Previous Period Comparison Deltas
