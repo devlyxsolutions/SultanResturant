@@ -2639,7 +2639,7 @@ async function runTests() {
     assert.strictEqual(h47Res.status, 200, '/api/server/health returns 200');
     const h47 = await h47Res.json();
     assert.ok(['HEALTHY', 'WARNING', 'CRITICAL'].includes(h47.status), 'Health status is valid enum');
-    assert.strictEqual(h47.server?.webVersion, 107, 'Health reports live webVersion 107');
+    assert.strictEqual(h47.server?.webVersion, 108, 'Health reports live webVersion 108');
     assert.strictEqual(typeof h47.performance?.cpuPercent, 'number', 'Health reports numeric cpuPercent');
     assert.strictEqual(typeof h47.performance?.ramRssMb, 'number', 'Health reports numeric ramRssMb');
     assert.strictEqual(typeof h47.performance?.broadcastsPerMin, 'number', 'Health reports broadcastsPerMin');
@@ -4261,6 +4261,15 @@ async function runTests() {
     assert.ok((sync70After.staffLedgerEntries || []).some((e) => e && e.id === 'sled-70-1' && e.amount === 5000), 'Employee Advance Khata entry synced and persisted on server');
     assert.ok((sync70After.journalEntries || []).some((j) => j && j.id === 'jrn-70-1' && j.amount === 25000), 'Journal Voucher entry synced and persisted on server');
     assert.ok((sync70After.customChartAccounts || []).some((c) => c && c.id === 'coa-70-1' && c.code === '1030'), 'Custom Chart of Account synced and persisted on server');
+
+    // Verify /api/accounts/full-data returns complete un-sliced datasets for AccountsScreen
+    const accFullRes = await fetch(`${baseUrl}/api/accounts/full-data`);
+    assert.strictEqual(accFullRes.status, 200, '/api/accounts/full-data returns HTTP 200');
+    const accFull = await accFullRes.json();
+    assert.strictEqual(accFull.success, true, '/api/accounts/full-data reports success: true');
+    assert.ok(Array.isArray(accFull.invoices) && Array.isArray(accFull.playlandTickets) && Array.isArray(accFull.shifts), '/api/accounts/full-data includes full invoices, playlandTickets, and shifts');
+    assert.ok((accFull.staffLedgerEntries || []).some((e) => e && e.id === 'sled-70-1'), '/api/accounts/full-data includes synced Employee Khata entries');
+    assert.ok((accFull.journalEntries || []).some((j) => j && j.id === 'jrn-70-1'), '/api/accounts/full-data includes synced Journal Vouchers');
 
     console.log('ALL 70 MULTI-FLOOR SYNC, DUAL-CASHIER SIMULTANEOUS KOT, SESSION PERSISTENCE, ANTI-LOOP, PAID-GUARD, ANTI-GHOST, SINGLE-PRINT, MENU-MERGE, DUPLICATE-REPRINT, MULTI-CASHIER-SHIFT, INVOICE-EDIT, OUTBOX-HEAL, ANTI-PINGPONG, FOREIGN-MENU-BLOCK, STRICT-SHIFT-PENDING-BILL, ANTI-BROADCAST-STORM, STALE-BILLED-GUARD, KDS-NOTIF-TOGGLE, PRINT-NOTES, SERVER-HEALTH, ADDON-DELTA-KOT, NO-UNPAID-ON-KOT, CASHIER-PRINTED-ACK, FIREBASE-INVOICE-SORT, STALE-CLOUD-HEAL, ORDER-INVARIANT-FINGERPRINT, CROSS-DAY-KOT-COLLISION, MIDNIGHT-SHIFT-CONTINUITY, ROLE-CASHIER-ISOLATION, UNIQUE-ID, MASTER-CANCELLATION-PASSWORD, PEAK-HOUR-LEAN-BROADCAST, RUSH-HOUR-ADAPTIVE-CLOUD-SYNC, INDEPENDENT-PER-CASHIER-SHIFT, REFERENCE-HEADS-ROUNDOFF-CENTERED-BAR, DASHBOARD-CASHIER-WISE-SHIFT, PLAYLAND-3STATION-PENDING-PAID, ALL-10-KOT-EDGE-CASES-V102, PER-CASHIER-DENOMINATIONS-V105 & ACCOUNTS-KHATA-V107 TESTS PASSED!');
   } finally {

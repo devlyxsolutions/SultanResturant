@@ -5503,7 +5503,7 @@ function readRequestBody(req) {
 // =========================================================================
 // READ-ONLY SERVER HEALTH TELEMETRY (Zero state mutation, ~0.1ms snapshot)
 // =========================================================================
-const SERVER_WEB_VERSION = 107;
+const SERVER_WEB_VERSION = 108;
 const MAX_HEALTH_HISTORY = 180; // 6 minutes @ 2s intervals (~15 KB RAM)
 const serverHealthMetrics = {
   startedAt: Date.now(),
@@ -9880,6 +9880,48 @@ async function handleRequest(req, res) {
     } catch (e) {
       res.writeHead(500, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ success: false, error: e.message }));
+    }
+    return;
+  }
+
+  if (url.pathname === '/api/accounts/full-data' && req.method === 'GET') {
+    const fullAccountsPayload = JSON.stringify({
+      success: true,
+      fetchedAt: Date.now(),
+      operationalDayStartAt: serverState.operationalDayStartAt || 0,
+      invoices: sortInvoicesNewestFirst([...(serverState.invoices || [])]),
+      salesReturns: serverState.salesReturns || [],
+      playlandTickets: serverState.playlandTickets || [],
+      shifts: serverState.shifts || [],
+      expenses: serverState.expenses || [],
+      expenseCategories: serverState.expenseCategories || [],
+      suppliers: serverState.suppliers || [],
+      purchaseOrders: serverState.purchaseOrders || [],
+      supplierPayments: serverState.supplierPayments || [],
+      salaryPayments: serverState.salaryPayments || [],
+      staffLedgerEntries: serverState.staffLedgerEntries || [],
+      staff: serverState.staff || [],
+      referenceHeads: serverState.referenceHeads || [],
+      inventory: serverState.inventory || [],
+      assets: serverState.assets || [],
+      damageRecords: serverState.damageRecords || [],
+      journalEntries: serverState.journalEntries || [],
+      customChartAccounts: serverState.customChartAccounts || [],
+    });
+    const acceptEnc = String(req.headers['accept-encoding'] || '');
+    if (/\bgzip\b/i.test(acceptEnc)) {
+      const gz = zlib.gzipSync(fullAccountsPayload);
+      res.writeHead(200, {
+        'Content-Type': 'application/json',
+        'Content-Encoding': 'gzip',
+        'Content-Length': gz.length,
+        'Vary': 'Accept-Encoding',
+        'Cache-Control': 'no-store',
+      });
+      res.end(gz);
+    } else {
+      res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+      res.end(fullAccountsPayload);
     }
     return;
   }
