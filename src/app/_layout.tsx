@@ -14,7 +14,7 @@ import { initCallListener } from '../services/headlessCallService';
 import { initSyncService } from '../services/syncService';
 import { useAuthStore } from '../store/authStore';
 import { useSettingsStore } from '../store/settingsStore';
-import { IS_MASTER_ADMIN_APP } from '../constants/appEdition';
+import { IS_MASTER_ADMIN_APP, IS_OWNER_APP } from '../constants/appEdition';
 
 // Ignore benign web font loading timeouts and offline firestore notices in Expo LogBox
 LogBox.ignoreLogs([
@@ -440,18 +440,18 @@ export default function RootLayout() {
         </View>
       </AppErrorBoundary>
 
-      {/* Non-waiter background hosts skipped on Android Order Taker tablets for ultra-light zero-hang performance */}
-      {!isNativeWaiterTablet && enableSystemNotifications && <StockAlarmHost />}
+      {/* Non-waiter background hosts skipped on Android Order Taker tablets and Owner Financial APK */}
+      {!isNativeWaiterTablet && !IS_OWNER_APP && enableSystemNotifications && <StockAlarmHost />}
       {!isNativeWaiterTablet && !IS_MASTER_ADMIN_APP && <IncomingCallHost />}
       {/* Universal Food Ready Notification Host for Order Takers */}
       {!IS_MASTER_ADMIN_APP && <WaiterNotificationHost />}
       {!isNativeWaiterTablet && !IS_MASTER_ADMIN_APP && <CashierOpsNotificationHost />}
       {!isNativeWaiterTablet && !IS_MASTER_ADMIN_APP && <FloorManagerNotificationHost />}
       {/* Multi-Device Security & Concurrent Session Kick Host */}
-      <SessionSecurityHost />
+      {!IS_OWNER_APP && <SessionSecurityHost />}
       {/* Central Auto-Updater for Android Tablets & Windows PCs */}
-      <CentralUpdateHost />
-      {!isNativeWaiterTablet && <SystemLogHost />}
+      {!IS_OWNER_APP && <CentralUpdateHost />}
+      {!isNativeWaiterTablet && !IS_OWNER_APP && <SystemLogHost />}
     </>
   );
 }

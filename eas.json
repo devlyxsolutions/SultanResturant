@@ -20,8 +20,31 @@
     },
     "production": {
       "autoIncrement": true,
+      "channel": "production",
       "android": {
         "buildType": "app-bundle"
+      }
+    },
+    "owner-preview": {
+      "distribution": "internal",
+      "autoIncrement": true,
+      "channel": "owner",
+      "env": {
+        "EXPO_PUBLIC_APP_EDITION": "owner"
+      },
+      "android": {
+        "buildType": "apk"
+      }
+    },
+    "owner-production": {
+      "distribution": "internal",
+      "autoIncrement": true,
+      "channel": "owner-production",
+      "env": {
+        "EXPO_PUBLIC_APP_EDITION": "owner"
+      },
+      "android": {
+        "buildType": "apk"
       }
     }
   },

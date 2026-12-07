@@ -2639,7 +2639,7 @@ async function runTests() {
     assert.strictEqual(h47Res.status, 200, '/api/server/health returns 200');
     const h47 = await h47Res.json();
     assert.ok(['HEALTHY', 'WARNING', 'CRITICAL'].includes(h47.status), 'Health status is valid enum');
-    assert.strictEqual(h47.server?.webVersion, 111, 'Health reports live webVersion 111');
+    assert.strictEqual(h47.server?.webVersion, 112, 'Health reports live webVersion 112');
     assert.strictEqual(typeof h47.performance?.cpuPercent, 'number', 'Health reports numeric cpuPercent');
     assert.strictEqual(typeof h47.performance?.ramRssMb, 'number', 'Health reports numeric ramRssMb');
     assert.strictEqual(typeof h47.performance?.broadcastsPerMin, 'number', 'Health reports broadcastsPerMin');

@@ -3,7 +3,8 @@ import Constants from 'expo-constants';
 import { onValue, ref, set } from 'firebase/database';
 import { doc, getDoc, onSnapshot, setDoc, Unsubscribe } from 'firebase/firestore';
 import { Platform } from 'react-native';
-import { IS_MASTER_ADMIN_APP } from '../constants/appEdition';
+import { IS_MASTER_ADMIN_APP, IS_OWNER_APP } from '../constants/appEdition';
+import { initOwnerLiveSync } from './ownerLiveSync';
 import { getKitchenSyncState, useKitchenStore } from '../store/kitchenStore';
 import { getOpsSyncState, useOpsStore } from '../store/opsStore';
 import { useRestaurantStore } from '../store/restaurantStore';
@@ -1609,6 +1610,13 @@ export function broadcastImmediately() {
 export async function initSyncService() {
   if (isInitialized) return;
   isInitialized = true;
+
+  // Lightweight Real-Time Financial-Only Owner Edition:
+  // Strictly read-only ~6 KB Cloud Firestore stream (zero LAN discovery, zero 5 MB live_state pulls, zero writes).
+  if (IS_OWNER_APP) {
+    initOwnerLiveSync().catch(() => { });
+    return;
+  }
 
   // Public customer portal on Netlify / Cloud (4G/5G mobile phones scanning QR codes):
   // Skip all private LAN probes & live_state writes — hydrate lightweight public menu directly from Firestore!

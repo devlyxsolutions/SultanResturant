@@ -2795,6 +2795,74 @@ function findBestBackupSnapshot() {
   }
 }
 
+const LEGACY_DUMMY_SEED_IDS = {
+  staff: new Set(['st1', 'st2', 'st3', 'st4', 'st5', 'st6', 'st7', 'st-ot1', 'st-ot2', 'st-ot3', 'st-ot4', 'st-fm1', 'st-fm2', 'st-c1', 'st-c2', 'st1794730033364', 'st_mwzt2c0t_d2gp', 'st_mwz27g8m_l5qs', 'st_mx3e9ruy_pf2q']),
+  inventory: new Set(Array.from({ length: 23 }, (_, i) => `inv${i + 1}`)),
+  stockMovements: new Set(['mv-01', 'mv-02', 'mv-03', 'mv-04']),
+  suppliers: new Set(['sup-1', 'sup-2', 'sup-3', 'sup-4', 'sup-5', 'sup-6', 'sup-7', 'sup-8', 'sup-9']),
+  purchaseOrders: new Set(['po-101', 'po-102']),
+  supplierPayments: new Set(['spay-1', 'spay-2']),
+  assets: new Set(['ast-1', 'ast-2', 'ast-3', 'ast-4', 'ast-5', 'ast-6', 'ast-7', 'ast-8']),
+  damageRecords: new Set(['dmg-1', 'dmg-2', 'dmg-3', 'dmg-4', 'dmg-5']),
+  recipes: new Set(['rc-1', 'rc-2', 'rc-3', 'rc-4']),
+  kitchenSessions: new Set(['ks-closed-today-morning', 'ks-active-evening', 'ksmwq3jvvu0ss8']),
+  kitchenCash: new Set(['kcmuzovnon0cfk']),
+  serviceRequests: new Set(['srmutr0a5h0c5b', 'srmutmt2cd0vq6']),
+  kitchenManualUsage: new Set(['mu-1', 'mu-2', 'mu-3', 'mu-4']),
+  customers: new Set(['c1', 'c2', 'c3', 'c4', 'c5']),
+  feedbacks: new Set(['fb-1', 'fb-2']),
+  reservations: new Set(['res-1']),
+  attendance: new Set(Array.from({ length: 11 }, (_, i) => `att-${i + 1}`)),
+  salaryPayments: new Set(['sal-101', 'sal-102', 'sal-103']),
+  appUsers: new Set(['usr-1', 'usr-2']),
+  appUserLogs: new Set(['log-1', 'log-2']),
+};
+
+function sanitizeIncomingSeedData(key, value) {
+  if (!Array.isArray(value)) return value;
+  const seedSet = LEGACY_DUMMY_SEED_IDS[key];
+  if (key === 'staff') {
+    const dummyNames = new Set(['junaid ahsan', 'ali khan', 'chef omar', 'order taker 1', 'order taker 2', 'order taker 3', 'order taker 4', 'sara ahmed', 'hamza malik', 'ali raza', 'tariq juice master', 'rashid mehmood', 'tariq javed', 'usman tariq', 'bilal hassan', 'rohan ali']);
+    return value.filter((item) => {
+      if (!item || !item.id) return false;
+      if (item.id === 'st-master') return true;
+      if (seedSet && seedSet.has(item.id)) return false;
+      const nm = String(item.name || '').trim().toLowerCase();
+      if (nm && dummyNames.has(nm)) return false;
+      return true;
+    });
+  }
+  if (key === 'inventory') {
+    return value.filter((item) => item && item.id && !isLegacyDummyInventoryId(item.id));
+  }
+  if (key === 'stockMovements') {
+    return value.filter(
+      (item) => item && item.id && !seedSet?.has(item.id) && !isLegacyDummyInventoryId(item.itemId)
+    );
+  }
+  if (seedSet) {
+    return value.filter((item) => item && !seedSet.has(item.id));
+  }
+  if (key === 'shifts') {
+    return value.filter((s) => {
+      if (!s) return false;
+      if (s.cashierName === 'Ali Khan' || s.cashierName === 'Sara Ahmed') return false;
+      const note = (s.openingNotes || '').trim();
+      if (
+        note === 'Morning float issued: Rs. 5,000 in petty change.' ||
+        note === 'Dinner rush shift. Rs. 8,000 float given to drawer.'
+      ) {
+        return false;
+      }
+      if (s.cashierName === 'Sara Ahmed' && s.systemTotalSales === 66250 && s.settledOrdersCount === 22) {
+        return false;
+      }
+      return true;
+    });
+  }
+  return value;
+}
+
 function mergeMissingOpsFromBackup(targetState, backupState) {
   if (!backupState || typeof backupState !== 'object') return false;
   let restored = false;
@@ -5577,7 +5645,7 @@ function readRequestBody(req) {
 // =========================================================================
 // READ-ONLY SERVER HEALTH TELEMETRY (Zero state mutation, ~0.1ms snapshot)
 // =========================================================================
-const SERVER_WEB_VERSION = 111;
+const SERVER_WEB_VERSION = 112;
 const MAX_HEALTH_HISTORY = 180; // 6 minutes @ 2s intervals (~15 KB RAM)
 const serverHealthMetrics = {
   startedAt: Date.now(),
@@ -9966,6 +10034,16 @@ async function handleRequest(req, res) {
     return;
   }
 
+  if (url.pathname === '/api/owner/live-summary' && req.method === 'GET') {
+    const ownerPayload = JSON.stringify({
+      success: true,
+      ...buildOwnerLiveSummary(),
+    });
+    res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+    res.end(ownerPayload);
+    return;
+  }
+
   if (url.pathname === '/api/accounts/full-data' && req.method === 'GET') {
     const fullAccountsPayload = JSON.stringify({
       success: true,
@@ -12868,74 +12946,6 @@ function computeStateFingerprint(st) {
   }
 }
 
-const LEGACY_DUMMY_SEED_IDS = {
-  staff: new Set(['st1', 'st2', 'st3', 'st4', 'st5', 'st6', 'st7', 'st-ot1', 'st-ot2', 'st-ot3', 'st-ot4', 'st-fm1', 'st-fm2', 'st-c1', 'st-c2', 'st1794730033364', 'st_mwzt2c0t_d2gp', 'st_mwz27g8m_l5qs', 'st_mx3e9ruy_pf2q']),
-  inventory: new Set(Array.from({ length: 23 }, (_, i) => `inv${i + 1}`)),
-  stockMovements: new Set(['mv-01', 'mv-02', 'mv-03', 'mv-04']),
-  suppliers: new Set(['sup-1', 'sup-2', 'sup-3', 'sup-4', 'sup-5', 'sup-6', 'sup-7', 'sup-8', 'sup-9']),
-  purchaseOrders: new Set(['po-101', 'po-102']),
-  supplierPayments: new Set(['spay-1', 'spay-2']),
-  assets: new Set(['ast-1', 'ast-2', 'ast-3', 'ast-4', 'ast-5', 'ast-6', 'ast-7', 'ast-8']),
-  damageRecords: new Set(['dmg-1', 'dmg-2', 'dmg-3', 'dmg-4', 'dmg-5']),
-  recipes: new Set(['rc-1', 'rc-2', 'rc-3', 'rc-4']),
-  kitchenSessions: new Set(['ks-closed-today-morning', 'ks-active-evening', 'ksmwq3jvvu0ss8']),
-  kitchenCash: new Set(['kcmuzovnon0cfk']),
-  serviceRequests: new Set(['srmutr0a5h0c5b', 'srmutmt2cd0vq6']),
-  kitchenManualUsage: new Set(['mu-1', 'mu-2', 'mu-3', 'mu-4']),
-  customers: new Set(['c1', 'c2', 'c3', 'c4', 'c5']),
-  feedbacks: new Set(['fb-1', 'fb-2']),
-  reservations: new Set(['res-1']),
-  attendance: new Set(Array.from({ length: 11 }, (_, i) => `att-${i + 1}`)),
-  salaryPayments: new Set(['sal-101', 'sal-102', 'sal-103']),
-  appUsers: new Set(['usr-1', 'usr-2']),
-  appUserLogs: new Set(['log-1', 'log-2']),
-};
-
-function sanitizeIncomingSeedData(key, value) {
-  if (!Array.isArray(value)) return value;
-  const seedSet = LEGACY_DUMMY_SEED_IDS[key];
-  if (key === 'staff') {
-    const dummyNames = new Set(['junaid ahsan', 'ali khan', 'chef omar', 'order taker 1', 'order taker 2', 'order taker 3', 'order taker 4', 'sara ahmed', 'hamza malik', 'ali raza', 'tariq juice master', 'rashid mehmood', 'tariq javed', 'usman tariq', 'bilal hassan', 'rohan ali']);
-    return value.filter((item) => {
-      if (!item || !item.id) return false;
-      if (item.id === 'st-master') return true;
-      if (seedSet && seedSet.has(item.id)) return false;
-      const nm = String(item.name || '').trim().toLowerCase();
-      if (nm && dummyNames.has(nm)) return false;
-      return true;
-    });
-  }
-  if (key === 'inventory') {
-    return value.filter((item) => item && item.id && !isLegacyDummyInventoryId(item.id));
-  }
-  if (key === 'stockMovements') {
-    return value.filter(
-      (item) => item && item.id && !seedSet?.has(item.id) && !isLegacyDummyInventoryId(item.itemId)
-    );
-  }
-  if (seedSet) {
-    return value.filter((item) => item && !seedSet.has(item.id));
-  }
-  if (key === 'shifts') {
-    return value.filter((s) => {
-      if (!s) return false;
-      if (s.cashierName === 'Ali Khan' || s.cashierName === 'Sara Ahmed') return false;
-      const note = (s.openingNotes || '').trim();
-      if (
-        note === 'Morning float issued: Rs. 5,000 in petty change.' ||
-        note === 'Dinner rush shift. Rs. 8,000 float given to drawer.'
-      ) {
-        return false;
-      }
-      if (s.cashierName === 'Sara Ahmed' && s.systemTotalSales === 66250 && s.settledOrdersCount === 22) {
-        return false;
-      }
-      return true;
-    });
-  }
-  return value;
-}
-
 function applyStateUpdate(partialState, senderId, originWs = null, options = {}) {
   if (!partialState || typeof partialState !== 'object') return;
 
@@ -14976,6 +14986,7 @@ const IS_CLOUD_SYNC_ENABLED =
 const FIRESTORE_API_KEY = "AIzaSyAzsBG5kc0gFf83DJaluvF42sk_m-9JdAU";
 const FIRESTORE_PROJECT_ID = "sultan-resturant";
 const FIRESTORE_DOC_URL = `https://firestore.googleapis.com/v1/projects/${FIRESTORE_PROJECT_ID}/databases/(default)/documents/sultan_restaurant/live_state?key=${FIRESTORE_API_KEY}`;
+const FIRESTORE_OWNER_LIVE_URL = `https://firestore.googleapis.com/v1/projects/${FIRESTORE_PROJECT_ID}/databases/(default)/documents/sultan_restaurant/owner_live?key=${FIRESTORE_API_KEY}`;
 const FIRESTORE_PUBLIC_MENU_URL = `https://firestore.googleapis.com/v1/projects/${FIRESTORE_PROJECT_ID}/databases/(default)/documents/sultan_restaurant/public_menu?key=${FIRESTORE_API_KEY}`;
 
 let lastProcessedCloudTimestamp = 0;
@@ -14990,6 +15001,14 @@ const FIRESTORE_PUSH_INTERVAL = 2 * 60 * 1000; // 2-minute normal live batch int
 let firestorePollInterval = 5 * 60 * 1000; // 5-minute poll interval (~288 reads/day max, <0.6% of free quota!)
 let firestoreBackoffUntil = 0;
 const MAX_DAILY_FIRESTORE_WRITES = 360; // Hard safety budget (< 2% of Spark 20,000/day free quota!)
+const MAX_DAILY_OWNER_LIVE_WRITES = 1800; // Ultra-light ~6KB Owner Live Stream budget (~9% of free quota)
+const OWNER_LIVE_PUSH_INTERVAL = 2000; // 2-second debounce for near-instant mobile owner updates
+let ownerLiveDailyWritesDay = new Date().toISOString().slice(0, 10);
+let ownerLiveDailyWritesCount = 0;
+let lastOwnerLivePushTime = 0;
+let lastPushedOwnerLiveHash = '';
+let isPushingOwnerLive = false;
+let ownerLivePushTimer = null;
 const FIRESTORE_AUTO_HEAL_COOLDOWN_MS = 10 * 60 * 1000; // Max 1 stale-client heal per 10 min (prevents v62 ping-pong quota burn!)
 const RUSH_KOTS_PER_MIN_THRESHOLD = 4;
 const RUSH_POSTS_PER_MIN_THRESHOLD = 12;
@@ -15205,7 +15224,432 @@ function buildSlimCloudState() {
   };
 }
 
+function consumeOwnerLiveWriteBudget() {
+  const todayUtc = new Date().toISOString().slice(0, 10);
+  if (todayUtc !== ownerLiveDailyWritesDay) {
+    ownerLiveDailyWritesDay = todayUtc;
+    ownerLiveDailyWritesCount = 0;
+  }
+  if (ownerLiveDailyWritesCount >= MAX_DAILY_OWNER_LIVE_WRITES) return false;
+  ownerLiveDailyWritesCount += 1;
+  return true;
+}
+
+function summarizeInvoicePayments(invs) {
+  let gross = 0, net = 0, discounts = 0, cash = 0, card = 0, online = 0, reference = 0;
+  let dineInSales = 0, dineInOrders = 0, takeawaySales = 0, takeawayOrders = 0, deliverySales = 0, deliveryOrders = 0;
+  for (const inv of invs) {
+    if (!inv || inv.status === 'voided' || inv.isUnpaidBill || inv.status === 'unpaid') continue;
+    const tot = Number(inv.total || 0);
+    gross += Number(inv.subTotal || tot);
+    discounts += Number(inv.discount || 0);
+    net += tot;
+    if (inv.orderType === 'takeaway') { takeawaySales += tot; takeawayOrders++; }
+    else if (inv.orderType === 'delivery') { deliverySales += tot; deliveryOrders++; }
+    else { dineInSales += tot; dineInOrders++; }
+    if (Array.isArray(inv.payments) && inv.payments.length > 0) {
+      for (const p of inv.payments) {
+        const amt = Number(p?.amount || 0);
+        if (p?.type === 'cash') cash += amt;
+        else if (p?.type === 'card') card += amt;
+        else if (p?.type === 'online') online += amt;
+        else if (p?.type === 'reference') reference += amt;
+      }
+    } else if (inv.referenceHeadId) {
+      reference += tot;
+    } else {
+      cash += tot;
+    }
+  }
+  return {
+    grossSales: Math.round(gross), netSales: Math.round(net), discounts: Math.round(discounts),
+    cashSales: Math.round(cash), cardSales: Math.round(card), onlineSales: Math.round(online), referenceSales: Math.round(reference),
+    dineInSales: Math.round(dineInSales), dineInOrders, takeawaySales: Math.round(takeawaySales), takeawayOrders,
+    deliverySales: Math.round(deliverySales), deliveryOrders, ordersCount: dineInOrders + takeawayOrders + deliveryOrders,
+  };
+}
+
+function computeOwnerFloatSum(sh) {
+  if (!sh) return 0;
+  if (Array.isArray(sh.cashierDrawers) && sh.cashierDrawers.length > 0) {
+    return sh.cashierDrawers.reduce((s, d) => s + Number(d?.openingFloat || 0), 0);
+  }
+  return Number(sh.openingFloat || 0);
+}
+
+function buildOwnerLiveSummary(nowTs = Date.now()) {
+  const invoices = Array.isArray(serverState.invoices) ? serverState.invoices : [];
+  const validInvs = invoices.filter((i) => i && i.status !== 'voided' && !i.isUnpaidBill && i.status !== 'unpaid');
+  const expenses = Array.isArray(serverState.expenses) ? serverState.expenses : [];
+  const shifts = Array.isArray(serverState.shifts) ? serverState.shifts : [];
+  const tables = Array.isArray(serverState.tables) ? serverState.tables : [];
+  const playlandTickets = Array.isArray(serverState.playlandTickets) ? serverState.playlandTickets : [];
+  const returns = Array.isArray(serverState.salesReturns) ? serverState.salesReturns : [];
+  const suppliers = Array.isArray(serverState.suppliers) ? serverState.suppliers : [];
+  const staffLedger = Array.isArray(serverState.staffLedgerEntries) ? serverState.staffLedgerEntries : [];
+  const salaryPays = Array.isArray(serverState.salaryPayments) ? serverState.salaryPayments : [];
+
+  const openShift = shifts.find((s) => s && s.id === serverState.activeShiftId && s.status === 'open') ||
+    shifts.find((s) => s && s.status === 'open') || null;
+  const d = new Date(nowTs);
+  const calMidnight = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+  const dayMs = 86400000;
+  const todayStart = openShift && Number(openShift.openedAt || 0) > 0
+    ? Number(openShift.openedAt)
+    : Math.max(calMidnight, Number(serverState.operationalDayStartAt || 0));
+  const yestAnchor = new Date(todayStart);
+  const yestCalStart = new Date(yestAnchor.getFullYear(), yestAnchor.getMonth(), yestAnchor.getDate()).getTime() - dayMs;
+  const yestStart = todayStart < calMidnight ? yestCalStart : calMidnight - dayMs;
+  const yestEnd = todayStart < calMidnight ? Math.max(yestStart, todayStart - 1) : calMidnight - 1;
+  const mtdStart = new Date(d.getFullYear(), d.getMonth(), 1).getTime();
+
+  const shiftInvs = openShift
+    ? validInvs.filter((i) => i.shiftId === openShift.id || Number(i.timeSettled || i.timePlaced || 0) >= Number(openShift.openedAt || 0))
+    : [];
+  const todayInvs = validInvs.filter((i) => Number(i.timeSettled || i.timePlaced || 0) >= todayStart);
+  const yestInvs = validInvs.filter((i) => {
+    const ts = Number(i.timeSettled || i.timePlaced || 0);
+    return ts >= yestStart && ts <= yestEnd;
+  });
+  const mtdInvs = validInvs.filter((i) => Number(i.timeSettled || i.timePlaced || 0) >= mtdStart);
+
+  const isCapEx = (e) => Boolean(e && (e.isCapEx || e.headType === 'capex' || String(e.category || '').toLowerCase().includes('capex')));
+  const sumExpWindow = (fromTs, toTs) => expenses
+    .filter((e) => e && !isCapEx(e) && Number(e.at || 0) >= fromTs && Number(e.at || 0) <= toTs)
+    .reduce((acc, e) => {
+      const a = Number(e.amount || 0);
+      acc.total += a;
+      if (e.method === 'cash') acc.cash += a;
+      return acc;
+    }, { total: 0, cash: 0 });
+  const sumPlayWindow = (fromTs, toTs) => playlandTickets
+    .filter((pt) => pt && pt.status !== 'refunded' && pt.billStatus !== 'pending' && pt.billStatus !== 'refunded' && Number(pt.paidAt || pt.issuedAt || 0) >= fromTs && Number(pt.paidAt || pt.issuedAt || 0) <= toTs)
+    .reduce((acc, pt) => { acc.rev += Number(pt.totalAmount || 0); acc.cnt += 1; return acc; }, { rev: 0, cnt: 0 });
+
+  const shiftStats = summarizeInvoicePayments(shiftInvs);
+  const shiftExp = openShift ? sumExpWindow(Number(openShift.openedAt || 0), nowTs) : { total: 0, cash: 0 };
+  const shiftFloat = computeOwnerFloatSum(openShift);
+
+  const cashierStatsMap = new Map();
+  if (openShift) {
+    const drawers = Array.isArray(openShift.cashierDrawers) && openShift.cashierDrawers.length > 0
+      ? openShift.cashierDrawers
+      : [{ cashierId: openShift.cashierId, cashierName: openShift.cashierName, openingFloat: openShift.openingFloat || 0, status: 'open' }];
+    for (const dr of drawers) {
+      if (!dr) continue;
+      const key = String(dr.cashierName || dr.cashierId || 'Cashier').split('(')[0].trim().toLowerCase();
+      cashierStatsMap.set(key, {
+        name: String(dr.cashierName || 'Cashier').split('(')[0].trim(),
+        status: dr.status || 'open',
+        openingFloat: Number(dr.openingFloat || 0),
+        cashSales: 0, cardSales: 0, onlineSales: 0, referenceSales: 0, totalSales: 0, ordersCount: 0,
+      });
+    }
+    for (const inv of shiftInvs) {
+      const key = String(inv.cashier || openShift.cashierName || 'Cashier').split('(')[0].trim().toLowerCase();
+      if (!cashierStatsMap.has(key)) {
+        cashierStatsMap.set(key, {
+          name: String(inv.cashier || 'Cashier').split('(')[0].trim(),
+          status: 'open', openingFloat: 0,
+          cashSales: 0, cardSales: 0, onlineSales: 0, referenceSales: 0, totalSales: 0, ordersCount: 0,
+        });
+      }
+      const row = cashierStatsMap.get(key);
+      row.ordersCount += 1;
+      row.totalSales += Number(inv.total || 0);
+      if (Array.isArray(inv.payments) && inv.payments.length > 0) {
+        for (const p of inv.payments) {
+          const a = Number(p?.amount || 0);
+          if (p?.type === 'cash') row.cashSales += a;
+          else if (p?.type === 'card') row.cardSales += a;
+          else if (p?.type === 'online') row.onlineSales += a;
+          else if (p?.type === 'reference') row.referenceSales += a;
+        }
+      } else if (inv.referenceHeadId) row.referenceSales += Number(inv.total || 0);
+      else row.cashSales += Number(inv.total || 0);
+    }
+  }
+
+  const runningTbls = tables
+    .filter((t) => t && (t.status === 'occupied' || t.status === 'billed'))
+    .map((t) => ({
+      name: t.name,
+      floor: t.floor || t.zone || '',
+      status: t.status,
+      server: String(t.server || '').split('(')[0].trim(),
+      billTotal: Math.round(Number(t.billTotal || 0)),
+      occupiedSince: Number(t.occupiedSince || 0),
+    }))
+    .sort((a, b) => b.billTotal - a.billTotal);
+
+  const todayStats = summarizeInvoicePayments(todayInvs);
+  const todayExp = sumExpWindow(todayStart, nowTs);
+  const todayPlay = sumPlayWindow(todayStart, nowTs);
+
+  const yestStats = summarizeInvoicePayments(yestInvs);
+  const yestExp = sumExpWindow(yestStart, yestEnd);
+  const yestPlay = sumPlayWindow(yestStart, yestEnd);
+
+  const mtdStats = summarizeInvoicePayments(mtdInvs);
+  const mtdExp = sumExpWindow(mtdStart, nowTs);
+  const mtdPlay = sumPlayWindow(mtdStart, nowTs);
+
+  // 7-day trend
+  const dailyTrend7d = [];
+  for (let offset = 6; offset >= 0; offset--) {
+    const dt = new Date(calMidnight - offset * dayMs);
+    const ds = dt.getTime();
+    const de = ds + dayMs - 1;
+    const rev = validInvs
+      .filter((i) => { const ts = Number(i.timeSettled || i.timePlaced || 0); return ts >= ds && ts <= de; })
+      .reduce((s, i) => s + Number(i.total || 0), 0);
+    const opex = expenses
+      .filter((e) => e && !isCapEx(e) && Number(e.at || 0) >= ds && Number(e.at || 0) <= de)
+      .reduce((s, e) => s + Number(e.amount || 0), 0);
+    const ord = validInvs.filter((i) => { const ts = Number(i.timeSettled || i.timePlaced || 0); return ts >= ds && ts <= de; }).length;
+    dailyTrend7d.push({
+      dateKey: `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`,
+      label: dt.toLocaleDateString('en-US', { weekday: 'short', day: 'numeric' }),
+      revenue: Math.round(rev),
+      opex: Math.round(opex),
+      orders: ord,
+    });
+  }
+
+  // Top 10 items today
+  const itemAgg = new Map();
+  for (const inv of todayInvs) {
+    for (const it of (Array.isArray(inv.items) ? inv.items : [])) {
+      if (!it || !it.name) continue;
+      const k = String(it.name).trim();
+      const prev = itemAgg.get(k) || { name: k, qty: 0, revenue: 0 };
+      prev.qty += Number(it.qty || 1);
+      prev.revenue += Number(it.price || 0) * Number(it.qty || 1);
+      itemAgg.set(k, prev);
+    }
+  }
+  const topItemsToday = Array.from(itemAgg.values())
+    .sort((a, b) => b.revenue - a.revenue)
+    .slice(0, 10)
+    .map((x) => ({ ...x, revenue: Math.round(x.revenue) }));
+
+  const recentBills = validInvs.slice(0, 20).map((i) => {
+    const payTypes = Array.isArray(i.payments) && i.payments.length > 0
+      ? Array.from(new Set(i.payments.map((p) => String(p?.type || 'cash').toUpperCase()))).join('+')
+      : (i.referenceHeadId ? 'REFERENCE' : 'CASH');
+    return {
+      id: i.id,
+      dailyInvoiceNumber: i.dailyInvoiceNumber || i.id,
+      tableName: i.tableName || i.orderType || 'Order',
+      orderType: i.orderType || 'dine-in',
+      cashier: String(i.cashier || '').split('(')[0].trim(),
+      server: String(i.server || '').split('(')[0].trim(),
+      total: Math.round(Number(i.total || 0)),
+      discount: Math.round(Number(i.discount || 0)),
+      paymentMethod: payTypes,
+      timeSettled: Number(i.timeSettled || i.timePlaced || 0),
+      itemsCount: Array.isArray(i.items) ? i.items.reduce((s, x) => s + Number(x?.qty || 1), 0) : 0,
+      hasFraudFlag: Array.isArray(i.fraudFlags) && i.fraudFlags.some((f) => f !== 'REFERENCE_BILL'),
+    };
+  });
+
+  const allShiftsSummary = shifts.slice(0, 12).map((sh) => {
+    const sStart = Number(sh.openedAt || 0);
+    const sEnd = sh.status === 'open' ? nowTs : Number(sh.closedAt || nowTs);
+    const sInvs = validInvs.filter((i) => i.shiftId === sh.id || (!i.shiftId && Number(i.timeSettled || i.timePlaced || 0) >= sStart && Number(i.timeSettled || i.timePlaced || 0) <= sEnd));
+    const st = summarizeInvoicePayments(sInvs);
+    const sExp = sumExpWindow(sStart, sEnd);
+    const sFloat = computeOwnerFloatSum(sh);
+    const expCash = sFloat + st.cashSales - sExp.cash;
+    return {
+      id: sh.id,
+      shiftType: sh.shiftType || 'Shift',
+      status: sh.status,
+      openedAt: sStart,
+      closedAt: sh.closedAt || null,
+      cashierName: sh.cashierName || 'Cashier',
+      openingFloat: Math.round(sFloat),
+      totalSales: st.netSales,
+      cashSales: st.cashSales,
+      cardSales: st.cardSales,
+      onlineSales: st.onlineSales,
+      referenceSales: st.referenceSales,
+      cashExpenses: Math.round(sExp.cash),
+      totalExpenses: Math.round(sExp.total),
+      expectedCash: Math.round(expCash),
+      countedCash: typeof sh.actualCountedCash === 'number' ? Math.round(sh.actualCountedCash) : null,
+      ordersCount: st.ordersCount,
+    };
+  });
+
+  const recentExpenses = [...expenses]
+    .sort((a, b) => Number(b?.at || 0) - Number(a?.at || 0))
+    .slice(0, 15)
+    .map((e) => ({
+      id: e.id,
+      category: e.category || 'Expense',
+      amount: Math.round(Number(e.amount || 0)),
+      method: e.method || 'cash',
+      note: e.note || '',
+      paidBy: e.paidBy || 'Staff',
+      at: Number(e.at || 0),
+    }));
+
+  // All-time quick accounts totals
+  const allStats = summarizeInvoicePayments(validInvs);
+  const allPlay = sumPlayWindow(0, nowTs);
+  const allExp = sumExpWindow(0, nowTs);
+  const refPending = validInvs
+    .filter((i) => (i.referenceHeadId || i.payments?.some((p) => p?.type === 'reference')) && i.referencePaymentStatus !== 'paid')
+    .reduce((s, i) => s + Number(i.total || 0), 0);
+  const staffAdvPending = staffLedger.reduce((s, l) => {
+    const a = Number(l?.amount || 0);
+    if (l?.entryType === 'advance') return s + a;
+    if (l?.entryType === 'advance_repayment' || l?.entryType === 'salary_advance_adjusted') return s - a;
+    return s;
+  }, 0);
+  const supplierPayables = suppliers.reduce((s, sp) => s + Number(sp?.currentBalance || 0), 0);
+  const returnsTotal = returns.reduce((s, r) => s + Number(r?.refundAmount || 0), 0);
+
+  return {
+    updatedAt: nowTs,
+    serverTime: nowTs,
+    webVersion: SERVER_WEB_VERSION,
+    printers: {
+      kitchenOnline: isPrintAgentOnline('main'),
+      juiceOnline: isPrintAgentOnline('juice'),
+    },
+    activeShift: openShift ? {
+      id: openShift.id,
+      shiftType: openShift.shiftType || 'Morning',
+      openedAt: Number(openShift.openedAt || 0),
+      cashierName: openShift.cashierName || 'Cashier',
+      openingFloat: Math.round(shiftFloat),
+      cashSales: shiftStats.cashSales,
+      cardSales: shiftStats.cardSales,
+      onlineSales: shiftStats.onlineSales,
+      referenceSales: shiftStats.referenceSales,
+      totalSales: shiftStats.netSales,
+      discounts: shiftStats.discounts,
+      ordersCount: shiftStats.ordersCount,
+      cashExpenses: Math.round(shiftExp.cash),
+      totalExpenses: Math.round(shiftExp.total),
+      expectedCash: Math.round(shiftFloat + shiftStats.cashSales - shiftExp.cash),
+      drawers: Array.from(cashierStatsMap.values()).map((r) => ({
+        ...r,
+        cashSales: Math.round(r.cashSales),
+        cardSales: Math.round(r.cardSales),
+        onlineSales: Math.round(r.onlineSales),
+        referenceSales: Math.round(r.referenceSales),
+        totalSales: Math.round(r.totalSales),
+      })),
+    } : null,
+    runningTables: {
+      count: runningTbls.length,
+      pendingTotal: runningTbls.reduce((s, t) => s + t.billTotal, 0),
+      items: runningTbls.slice(0, 20),
+    },
+    todayMetrics: {
+      ...todayStats,
+      expensesTotal: Math.round(todayExp.total),
+      expensesCash: Math.round(todayExp.cash),
+      playlandRevenue: Math.round(todayPlay.rev),
+      playlandCount: todayPlay.cnt,
+      netOperatingProfit: Math.round(todayStats.netSales + todayPlay.rev - todayExp.total),
+    },
+    yesterdayMetrics: {
+      ...yestStats,
+      expensesTotal: Math.round(yestExp.total),
+      playlandRevenue: Math.round(yestPlay.rev),
+      playlandCount: yestPlay.cnt,
+      netOperatingProfit: Math.round(yestStats.netSales + yestPlay.rev - yestExp.total),
+    },
+    monthToDate: {
+      ...mtdStats,
+      expensesTotal: Math.round(mtdExp.total),
+      playlandRevenue: Math.round(mtdPlay.rev),
+      playlandCount: mtdPlay.cnt,
+      netOperatingProfit: Math.round(mtdStats.netSales + mtdPlay.rev - mtdExp.total),
+    },
+    accountsSummary: {
+      foodRevenue: allStats.netSales,
+      playlandRevenue: Math.round(allPlay.rev),
+      returnsTotal: Math.round(returnsTotal),
+      opexTotal: Math.round(allExp.total),
+      accountsReceivableRef: Math.round(refPending),
+      staffAdvancesReceivable: Math.max(0, Math.round(staffAdvPending)),
+      supplierPayables: Math.round(supplierPayables),
+      salaryPaymentsCount: salaryPays.length,
+      netOperatingProfit: Math.round(allStats.netSales + allPlay.rev - returnsTotal - allExp.total),
+    },
+    dailyTrend7d,
+    topItemsToday,
+    recentBills,
+    recentExpenses,
+    allShiftsSummary,
+    recentAlerts: (Array.isArray(serverState.recentSecurityAlerts) ? serverState.recentSecurityAlerts : []).slice(0, 5),
+  };
+}
+
+function scheduleOwnerLiveCloudPush(forceImmediate = false) {
+  if (!IS_CLOUD_SYNC_ENABLED || isApplyingCloudUpdate) return;
+  const now = Date.now();
+  if (now < firestoreBackoffUntil) return;
+
+  const runPush = async () => {
+    if (isPushingOwnerLive || Date.now() < firestoreBackoffUntil) return;
+    const summary = buildOwnerLiveSummary(Date.now());
+    const hashPayload = { ...summary, updatedAt: 0, serverTime: 0 };
+    const hash = crypto.createHash('sha256').update(JSON.stringify(hashPayload)).digest('hex');
+    if (!forceImmediate && hash === lastPushedOwnerLiveHash) return;
+    if (!consumeOwnerLiveWriteBudget()) return;
+
+    isPushingOwnerLive = true;
+    lastOwnerLivePushTime = Date.now();
+    try {
+      const fields = {
+        senderId: encodeFirestoreValue(SERVER_INSTANCE_ID),
+        timestamp: encodeFirestoreValue(lastOwnerLivePushTime),
+        summary: encodeFirestoreValue(summary),
+      };
+      const res = await fetch(FIRESTORE_OWNER_LIVE_URL, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ fields }),
+      });
+      if (res.status === 429) {
+        firestoreBackoffUntil = Date.now() + 30 * 60 * 1000;
+        return;
+      }
+      if (res.ok) {
+        lastPushedOwnerLiveHash = hash;
+      }
+    } catch (_) {
+    } finally {
+      isPushingOwnerLive = false;
+    }
+  };
+
+  if (forceImmediate) {
+    if (ownerLivePushTimer) {
+      clearTimeout(ownerLivePushTimer);
+      ownerLivePushTimer = null;
+    }
+    runPush();
+    return;
+  }
+
+  const elapsed = now - lastOwnerLivePushTime;
+  const waitMs = elapsed >= OWNER_LIVE_PUSH_INTERVAL ? 400 : (OWNER_LIVE_PUSH_INTERVAL - elapsed);
+  if (ownerLivePushTimer) return;
+  ownerLivePushTimer = setTimeout(() => {
+    ownerLivePushTimer = null;
+    runPush();
+  }, waitMs);
+}
+
 function pushToFirestoreCloud(forceImmediate = false) {
+  scheduleOwnerLiveCloudPush(forceImmediate);
   if (!IS_CLOUD_SYNC_ENABLED || isApplyingCloudUpdate) return;
   const now = Date.now();
   if (now < firestoreBackoffUntil) return;

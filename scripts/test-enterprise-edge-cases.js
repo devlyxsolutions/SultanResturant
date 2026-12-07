@@ -1074,6 +1074,19 @@ async function main() {
       JSON.stringify(inv23Saved?.payments)
     );
 
+    // #24A: Lightweight real-time Owner financial endpoint (/api/owner/live-summary)
+    const ownerLiveRes = await httpJson('GET', '/api/owner/live-summary');
+    assert(
+      ownerLiveRes.status === 200 &&
+      ownerLiveRes.json?.success === true &&
+      typeof ownerLiveRes.json?.todayMetrics?.netSales === 'number' &&
+      Array.isArray(ownerLiveRes.json?.dailyTrend7d) &&
+      ownerLiveRes.json.dailyTrend7d.length === 7 &&
+      Array.isArray(ownerLiveRes.json?.recentBills),
+      '#24A /api/owner/live-summary returns compact real-time financial summary with 7-day trend',
+      JSON.stringify({ status: ownerLiveRes.status, keys: Object.keys(ownerLiveRes.json || {}) })
+    );
+
     console.log('\n=================================================');
     console.log(`ENTERPRISE 16-EDGE-CASE SUITE RESULT: ${passed}/${passed + failed} PASSED (${failed} FAILED)`);
     console.log('=================================================');

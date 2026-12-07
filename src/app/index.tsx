@@ -37,7 +37,9 @@ import {
   broadcastImmediately,
   markApplyingRemoteUpdate,
 } from '../services/syncService';
-import { IS_MASTER_ADMIN_APP, MASTER_APP_VERSION_LABEL } from '../constants/appEdition';
+import { doc, getDoc } from 'firebase/firestore';
+import { getFirestoreDb } from '../services/firebase';
+import { IS_MASTER_ADMIN_APP, IS_OWNER_APP, MASTER_APP_VERSION_LABEL } from '../constants/appEdition';
 
 // Session-wide splash skip flag for instant navigation after initial launch
 let hasSeenSplashSession = false;
@@ -83,11 +85,30 @@ export default function WelcomeScreen({ forceLogin = false }: { forceLogin?: boo
   useEffect(() => {
     if (!IS_MASTER_ADMIN_APP || !hasHydrated || !user?.role) return;
     if (String(user.role).toLowerCase() === 'admin') {
-      router.replace('/admin/dashboard' as Href);
+      router.replace((IS_OWNER_APP ? '/owner/dashboard' : '/admin/dashboard') as Href);
     } else {
       useAuthStore.getState().logout();
     }
   }, [hasHydrated, user?.role, router]);
+
+  // Owner Edition: quietly hydrate Admin/Owner accounts & roles on login screen for custom PIN verification
+  useEffect(() => {
+    if (!IS_OWNER_APP) return;
+    const db = getFirestoreDb();
+    if (!db) return;
+    getDoc(doc(db, 'sultan_restaurant', 'live_state'))
+      .then((snap) => {
+        if (!snap.exists()) return;
+        const st = snap.data()?.state;
+        if (st && Array.isArray(st.staff) && st.staff.length > 0) {
+          useRestaurantStore.setState({ staff: st.staff });
+        }
+        if (st && Array.isArray(st.roles) && st.roles.length > 0) {
+          useRoleStore.setState({ roles: st.roles });
+        }
+      })
+      .catch(() => { });
+  }, []);
 
   const staff = useRestaurantStore((state) => state.staff) || [];
   const allRoles = useRoleStore((state) => state.roles);
@@ -271,7 +292,7 @@ export default function WelcomeScreen({ forceLogin = false }: { forceLogin?: boo
           sessionId: cloudSessionId,
           loginTime: Date.now(),
         });
-        router.replace('/admin/dashboard' as Href);
+        router.replace((IS_OWNER_APP ? '/owner/dashboard' : '/admin/dashboard') as Href);
         return;
       }
 
@@ -397,7 +418,11 @@ export default function WelcomeScreen({ forceLogin = false }: { forceLogin?: boo
       return;
     }
 
-    const dest = IS_MASTER_ADMIN_APP ? '/admin/dashboard' : getRoleHome(resolvedRole, memberCustomRole?.baseRole);
+    const dest = IS_OWNER_APP
+      ? '/owner/dashboard'
+      : IS_MASTER_ADMIN_APP
+        ? '/admin/dashboard'
+        : getRoleHome(resolvedRole, memberCustomRole?.baseRole);
     void establishAccountSession({
       staffId: member.id,
       username: member.username,
@@ -763,7 +788,11 @@ export default function WelcomeScreen({ forceLogin = false }: { forceLogin?: boo
                     </View>
 
                     <Text style={styles.podSubcaption}>
-                      {IS_MASTER_ADMIN_APP ? 'MASTER ADMIN • CLOUD EDITION' : 'ROYAL FINE DINING & SMART POS'}
+                      {IS_OWNER_APP
+                        ? 'OWNER FINANCIAL • REAL-TIME'
+                        : IS_MASTER_ADMIN_APP
+                          ? 'MASTER ADMIN • CLOUD EDITION'
+                          : 'ROYAL FINE DINING & SMART POS'}
                     </Text>
 
                     {/* Split-Login Left Card Showcase (fills space symmetrically beside login form on Desktop) */}
