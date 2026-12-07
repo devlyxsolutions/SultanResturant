@@ -2841,8 +2841,12 @@ function mergeMissingOpsFromBackup(targetState, backupState) {
       }
       continue;
     }
+    const deletedRecSetBak = new Set(Array.isArray(targetState.deletedRecordIds) ? targetState.deletedRecordIds : []);
+    const seedSetBak = LEGACY_DUMMY_SEED_IDS[k];
     const bak = rawBak.filter((x) => {
       if (!x) return false;
+      if (x.id && deletedRecSetBak.has(x.id)) return false;
+      if (x.id && seedSetBak && seedSetBak.has(x.id)) return false;
       if (isLegacyDummyInventoryId(x.id) || isLegacyDummyInventoryId(x.itemId)) return false;
       if (/^po-10\d$|^ast-\d+$|^sup-\d+$|^mv-0\d$/.test(String(x.id || ''))) return false;
       if (k === 'shifts' && (x.cashierName === 'Ali Khan' || x.cashierName === 'Sara Ahmed')) return false;
@@ -2962,6 +2966,16 @@ try {
       serverState.shifts = serverState.shifts.filter(
         (s) => s && s.cashierName !== 'Ali Khan' && s.cashierName !== 'Sara Ahmed'
       );
+    }
+
+    const bootDelRecSet = new Set(Array.isArray(serverState.deletedRecordIds) ? serverState.deletedRecordIds : []);
+    for (const cleanKey of ['staff', 'customers', 'recipes', 'kitchenSessions', 'kitchenCash', 'serviceRequests', 'playlandTickets']) {
+      if (Array.isArray(serverState[cleanKey])) {
+        const cleanedArr = sanitizeIncomingSeedData(cleanKey, serverState[cleanKey]).filter(
+          (item) => item && (!item.id || !bootDelRecSet.has(item.id))
+        );
+        serverState[cleanKey] = cleanedArr;
+      }
     }
 
     const bestBak = findBestBackupSnapshot();
@@ -4594,9 +4608,10 @@ function allocateServerUnifiedOrderSeq(opts = {}) {
   let activeTicketOwnerSeq = 0;
   for (const tk of (Array.isArray(serverState.tickets) ? serverState.tickets : [])) {
     if (!tk) continue;
-    if (activeOpenShiftId && tk.isSettled && tk.kotShiftId && String(tk.kotShiftId) !== activeOpenShiftId) continue;
+    if (activeOpenShiftId && tk.kotShiftId && String(tk.kotShiftId) !== activeOpenShiftId) continue;
     const tkTs = Number(tk.timePlaced || 0);
-    if (tkTs >= dayStartAt || !tk.isSettled) {
+    const belongsToActiveCycle = (activeOpenShiftId && tk.kotShiftId === activeOpenShiftId) || tkTs >= dayStartAt;
+    if (belongsToActiveCycle) {
       const uSeq = Number(tk.unifiedOrderSeq || 0);
       if (uSeq > 0 && uSeq < 10000 && uSeq > maxTicketUnifiedSeq) {
         maxTicketUnifiedSeq = uSeq;
