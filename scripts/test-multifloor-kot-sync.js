@@ -2639,7 +2639,7 @@ async function runTests() {
     assert.strictEqual(h47Res.status, 200, '/api/server/health returns 200');
     const h47 = await h47Res.json();
     assert.ok(['HEALTHY', 'WARNING', 'CRITICAL'].includes(h47.status), 'Health status is valid enum');
-    assert.strictEqual(h47.server?.webVersion, 104, 'Health reports live webVersion 104');
+    assert.strictEqual(h47.server?.webVersion, 105, 'Health reports live webVersion 105');
     assert.strictEqual(typeof h47.performance?.cpuPercent, 'number', 'Health reports numeric cpuPercent');
     assert.strictEqual(typeof h47.performance?.ramRssMb, 'number', 'Health reports numeric ramRssMb');
     assert.strictEqual(typeof h47.performance?.broadcastsPerMin, 'number', 'Health reports broadcastsPerMin');
@@ -4137,7 +4137,103 @@ async function runTests() {
     assert.strictEqual(r68kLegit.ticket?.items?.length, 1, 'Legitimate repeat add-on (2 more Roti) preserved');
     assert.strictEqual(r68kLegit.ticket?.items?.[0]?.qty, 2, 'Legitimate repeat add-on prints exact qty 2');
 
-    console.log('ALL 68 MULTI-FLOOR SYNC, DUAL-CASHIER SIMULTANEOUS KOT, SESSION PERSISTENCE, ANTI-LOOP, PAID-GUARD, ANTI-GHOST, SINGLE-PRINT, MENU-MERGE, DUPLICATE-REPRINT, MULTI-CASHIER-SHIFT, INVOICE-EDIT, OUTBOX-HEAL, ANTI-PINGPONG, FOREIGN-MENU-BLOCK, STRICT-SHIFT-PENDING-BILL, ANTI-BROADCAST-STORM, STALE-BILLED-GUARD, KDS-NOTIF-TOGGLE, PRINT-NOTES, SERVER-HEALTH, ADDON-DELTA-KOT, NO-UNPAID-ON-KOT, CASHIER-PRINTED-ACK, FIREBASE-INVOICE-SORT, STALE-CLOUD-HEAL, ORDER-INVARIANT-FINGERPRINT, CROSS-DAY-KOT-COLLISION, MIDNIGHT-SHIFT-CONTINUITY, ROLE-CASHIER-ISOLATION, UNIQUE-ID, MASTER-CANCELLATION-PASSWORD, PEAK-HOUR-LEAN-BROADCAST, RUSH-HOUR-ADAPTIVE-CLOUD-SYNC, INDEPENDENT-PER-CASHIER-SHIFT, REFERENCE-HEADS-ROUNDOFF-CENTERED-BAR, DASHBOARD-CASHIER-WISE-SHIFT, PLAYLAND-3STATION-PENDING-PAID & ALL-10-KOT-EDGE-CASES-V102 TESTS PASSED!');
+    // =========================================================================
+    // TEST 69 (v105): Per-Cashier Currency Note Denominations Sync & Preservation
+    // =========================================================================
+    const t69 = Date.now();
+    const sh69Id = `SH-TEST69-${t69}`;
+    const tanveerDenoms = { d5000: 4, d1000: 3, d500: 2, d100: 5, d50: 2, d20: 0, d10: 0, coins: 0 }; // 24,600
+    await fetch(`${baseUrl}/api/sync`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        senderId: 'POS_CASHIER_TANVEER_69',
+        packetId: `pkt_69_1_${t69}`,
+        timestamp: t69,
+        state: {
+          shifts: [{
+            id: sh69Id,
+            shiftName: 'Morning Shift',
+            cashierId: 'st-tanveer',
+            cashierName: 'Tanveer',
+            startTime: t69 - 3600000,
+            openingFloat: 20000,
+            status: 'open',
+            updatedAt: t69,
+            cashierDrawers: [
+              {
+                cashierId: 'st-tanveer',
+                cashierName: 'Tanveer',
+                username: 'tanveer',
+                assignedFloors: ['Ground Floor'],
+                openingFloat: 20000,
+                openedAt: t69 - 3600000,
+                status: 'closed',
+                closedAt: t69,
+                updatedAt: t69,
+                actualCountedCash: 24600,
+                denominations: tanveerDenoms,
+              },
+              {
+                cashierId: 'st-sharjeel',
+                cashierName: 'Sharjeel',
+                username: 'sharjeel',
+                assignedFloors: ['Rooftop'],
+                openingFloat: 5000,
+                openedAt: t69 - 3600000,
+                status: 'open',
+                updatedAt: t69,
+              },
+            ],
+          }],
+        },
+      }),
+    });
+    // Another peer sends newer timestamp for same closed drawer WITHOUT denominations -> MUST NOT erase Tanveer's submitted notes!
+    await fetch(`${baseUrl}/api/sync`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        senderId: 'ADMIN_PEER_69',
+        packetId: `pkt_69_2_${t69}`,
+        timestamp: t69 + 500,
+        state: {
+          shifts: [{
+            id: sh69Id,
+            shiftName: 'Morning Shift',
+            cashierId: 'st-tanveer',
+            cashierName: 'Tanveer',
+            startTime: t69 - 3600000,
+            openingFloat: 20000,
+            status: 'open',
+            updatedAt: t69 + 500,
+            cashierDrawers: [
+              {
+                cashierId: 'st-tanveer',
+                cashierName: 'Tanveer',
+                username: 'tanveer',
+                assignedFloors: ['Ground Floor'],
+                openingFloat: 20000,
+                openedAt: t69 - 3600000,
+                status: 'closed',
+                closedAt: t69 + 500,
+                updatedAt: t69 + 500,
+                actualCountedCash: 24600,
+              },
+            ],
+          }],
+        },
+      }),
+    });
+    const sync69After = await (await fetch(`${baseUrl}/api/sync`)).json();
+    const sh69After = (sync69After.shifts || []).find((s) => s && s.id === sh69Id);
+    const dr69Tanveer = (sh69After?.cashierDrawers || []).find((d) => d && d.cashierId === 'st-tanveer');
+    const dr69Sharjeel = (sh69After?.cashierDrawers || []).find((d) => d && d.cashierId === 'st-sharjeel');
+    assert.strictEqual(dr69Tanveer?.actualCountedCash, 24600, 'Tanveer closed drawer cash count persisted');
+    assert.deepStrictEqual(dr69Tanveer?.denominations, tanveerDenoms, 'Tanveer closed drawer PKR currency notes MUST survive sync merge');
+    assert.strictEqual(dr69Sharjeel?.status, 'open', 'Other cashier drawer remains open & unaffected');
+
+    console.log('ALL 69 MULTI-FLOOR SYNC, DUAL-CASHIER SIMULTANEOUS KOT, SESSION PERSISTENCE, ANTI-LOOP, PAID-GUARD, ANTI-GHOST, SINGLE-PRINT, MENU-MERGE, DUPLICATE-REPRINT, MULTI-CASHIER-SHIFT, INVOICE-EDIT, OUTBOX-HEAL, ANTI-PINGPONG, FOREIGN-MENU-BLOCK, STRICT-SHIFT-PENDING-BILL, ANTI-BROADCAST-STORM, STALE-BILLED-GUARD, KDS-NOTIF-TOGGLE, PRINT-NOTES, SERVER-HEALTH, ADDON-DELTA-KOT, NO-UNPAID-ON-KOT, CASHIER-PRINTED-ACK, FIREBASE-INVOICE-SORT, STALE-CLOUD-HEAL, ORDER-INVARIANT-FINGERPRINT, CROSS-DAY-KOT-COLLISION, MIDNIGHT-SHIFT-CONTINUITY, ROLE-CASHIER-ISOLATION, UNIQUE-ID, MASTER-CANCELLATION-PASSWORD, PEAK-HOUR-LEAN-BROADCAST, RUSH-HOUR-ADAPTIVE-CLOUD-SYNC, INDEPENDENT-PER-CASHIER-SHIFT, REFERENCE-HEADS-ROUNDOFF-CENTERED-BAR, DASHBOARD-CASHIER-WISE-SHIFT, PLAYLAND-3STATION-PENDING-PAID, ALL-10-KOT-EDGE-CASES-V102 & PER-CASHIER-DENOMINATIONS-V105 TESTS PASSED!');
   } finally {
     try { if (wsKds) wsKds.close(); } catch (_) { }
     try { srvProc.kill('SIGKILL'); } catch (_) { }

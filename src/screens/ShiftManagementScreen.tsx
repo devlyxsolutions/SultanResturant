@@ -16,6 +16,10 @@ import {
 } from 'react-native';
 import FullscreenButton from '../components/FullscreenButton';
 import { SULTAN_LOGO_BASE64 } from '../constants/logoBase64';
+import {
+  DenominationBreakdownPills,
+  DenominationCounterGrid,
+} from '../components/DenominationCounterBox';
 import { TouchNumericKeypad } from '../components/TouchNumericKeypad';
 import { broadcastImmediately, getActiveServerHttpUrl } from '../services/syncService';
 import { useAuthStore } from '../store/authStore';
@@ -47,12 +51,15 @@ import {
   doesInvoiceBelongToShift,
   downloadHtmlAsPdf,
   filterCashierStaffList,
+  formatDenominationBreakdownLines,
   getCashierDrawerInShift,
   getStaffAssignedFloors,
   getTotalShiftOpeningFloat,
+  hasAnyDenominationCount,
   hasCashierOpenedDrawerInShift,
   isDedicatedCashierStaff,
   printHtmlDocument,
+  sumCashierDenominations,
 } from '../utils/shiftReportHelpers';
 
 const REGISTER_OPTIONS = [
@@ -159,11 +166,22 @@ export default function ShiftManagementScreen() {
   const updateShiftOpeningFloat = useShiftStore((s) => s.updateShiftOpeningFloat);
   const upsertCashierDrawer = useShiftStore((s) => s.upsertCashierDrawer);
 
-  // Per-Cashier Close Counter Modal State (Independent Cashier Closing!)
+  // Per-Cashier Close Counter State (shared between inline My Cash Counter card & Close Counter modal)
   const [closingCashierTarget, setClosingCashierTarget] = useState<CashierShiftSummaryRow | null>(null);
+  const [closingCashierDraftOwnerId, setClosingCashierDraftOwnerId] = useState<string>('');
   const [closingCashierCountInput, setClosingCashierCountInput] = useState('');
   const [closingCashierNotes, setClosingCashierNotes] = useState('');
-  const [showClosingCashierKeypad, setShowClosingCashierKeypad] = useState(true);
+  const [closingCashierDenoms, setClosingCashierDenoms] = useState<CashDenominations>({ ...INITIAL_DENOMINATIONS });
+  const [showInlineCashierDenoms, setShowInlineCashierDenoms] = useState(true);
+  const [showClosingCashierDenoms, setShowClosingCashierDenoms] = useState(true);
+  const [showClosingCashierKeypad, setShowClosingCashierKeypad] = useState(false);
+
+  const handleUpdateClosingCashierDenoms = (nextDenoms: CashDenominations, ownerId?: string) => {
+    setClosingCashierDenoms(nextDenoms);
+    if (ownerId) setClosingCashierDraftOwnerId(ownerId);
+    const computedTotal = Math.round(calculateDenominationTotal(nextDenoms));
+    setClosingCashierCountInput(computedTotal > 0 ? String(computedTotal) : '');
+  };
 
   // Admin: Open Additional Cashier Counter Picker Modal State
   const [openCounterPickerVisible, setOpenCounterPickerVisible] = useState(false);
@@ -501,7 +519,7 @@ export default function ShiftManagementScreen() {
     });
   };
 
-  // Auto-sync combined counted cash for full Business Shift Seal once ALL individual counters are closed
+  // Auto-sync combined counted cash & currency notes for full Business Shift Seal once ALL individual counters are closed
   useEffect(() => {
     if (
       activeShift &&
@@ -510,10 +528,14 @@ export default function ShiftManagementScreen() {
       activeCashierReport.hasAnyClosedDrawerCount
     ) {
       setCountedCashInput(String(Math.round(activeCashierReport.totalCountedCash)));
+      const combined = sumCashierDenominations(activeCashierReport.rows);
+      if (combined) {
+        setDenominations(combined);
+      }
     }
   }, [
     activeShift?.id,
-    activeCashierReport.rows.length,
+    activeCashierReport.rows,
     activeCashierReport.openDrawersCount,
     activeCashierReport.hasAnyClosedDrawerCount,
     activeCashierReport.totalCountedCash,
@@ -533,27 +555,48 @@ export default function ShiftManagementScreen() {
       return;
     }
     setClosingCashierTarget(row);
-    setClosingCashierCountInput('');
-    setClosingCashierNotes('');
-    setShowClosingCashierKeypad(true);
+    const keepExistingDraft =
+      closingCashierDraftOwnerId && closingCashierDraftOwnerId === row.cashierId;
+    if (!keepExistingDraft) {
+      setClosingCashierDraftOwnerId(row.cashierId);
+      const existingDenoms =
+        row.denominations && hasAnyDenominationCount(row.denominations)
+          ? { ...INITIAL_DENOMINATIONS, ...row.denominations }
+          : { ...INITIAL_DENOMINATIONS };
+      setClosingCashierDenoms(existingDenoms);
+      const prefilledTotal = hasAnyDenominationCount(existingDenoms)
+        ? Math.round(calculateDenominationTotal(existingDenoms))
+        : typeof row.actualCountedCash === 'number'
+          ? Math.round(row.actualCountedCash)
+          : 0;
+      setClosingCashierCountInput(prefilledTotal > 0 ? String(prefilledTotal) : '');
+      setClosingCashierNotes(row.closingNotes || '');
+    }
+    setShowClosingCashierDenoms(true);
+    setShowClosingCashierKeypad(false);
   };
 
   const handleConfirmCloseCashierDrawer = () => {
     if (!activeShift || !closingCashierTarget) return;
-    const counted = Math.round(parseFloat(closingCashierCountInput) || 0);
-    if (!closingCashierCountInput.trim() || counted < 0) {
-      const msg = 'Please enter the physical cash counted in this cashier counter.';
+    const denomTotal = Math.round(calculateDenominationTotal(closingCashierDenoms));
+    const hasNotes = hasAnyDenominationCount(closingCashierDenoms);
+    const typedCount = Math.round(parseFloat(closingCashierCountInput) || 0);
+    const counted = closingCashierCountInput.trim().length > 0 ? typedCount : denomTotal;
+    if ((!closingCashierCountInput.trim() && !hasNotes) || counted < 0) {
+      const msg = 'Please enter the physical cash amount or currency note counts in this cashier counter.';
       if (Platform.OS === 'web') window.alert(msg);
       else Alert.alert('Enter Counted Cash', msg);
       return;
     }
 
+    const savedDenoms = hasNotes ? { ...closingCashierDenoms } : undefined;
     const updated = closeCashierDrawerBlind(activeShift.id, {
       cashierId: closingCashierTarget.cashierId,
       cashierName: closingCashierTarget.cashierName,
       username: closingCashierTarget.username,
       assignedFloors: closingCashierTarget.assignedFloors,
       countedCash: counted,
+      denominations: savedDenoms,
       closingNotes: closingCashierNotes.trim() || undefined,
       closedBy: user?.name ? `${user.name} (${isDedicatedCashier ? 'Cashier' : (user.role || 'Admin')})` : closingCashierTarget.cashierName,
       systemCashSales: closingCashierTarget.cashSales,
@@ -567,9 +610,14 @@ export default function ShiftManagementScreen() {
       broadcastImmediately();
       const closedName = closingCashierTarget.cashierName;
       setClosingCashierTarget(null);
+      setClosingCashierDraftOwnerId('');
       setClosingCashierCountInput('');
       setClosingCashierNotes('');
-      const doneMsg = `${closedName} ka counter safely close ho gaya (Counted Cash: Rs. ${counted.toLocaleString()})!\n\nBaqi cashiers ki counters normal chalti rahengi. Master/Admin Shifts page par mukammal cashier-wise hisaab dekh sakte hain.`;
+      setClosingCashierDenoms({ ...INITIAL_DENOMINATIONS });
+      const notesLine = savedDenoms
+        ? `\nNotes: ${formatDenominationBreakdownLines(savedDenoms).map((l) => `${l.label} × ${l.count}`).join(', ')}`
+        : '';
+      const doneMsg = `${closedName} ka counter safely close ho gaya (Counted Cash: Rs. ${counted.toLocaleString()})${notesLine}\n\nBaqi cashiers ki counters normal chalti rahengi. Master/Admin Shifts page par mukammal cashier-wise hisaab aur notes show ho rahe hain.`;
       if (Platform.OS === 'web') window.alert(doneMsg);
       else Alert.alert('Counter Closed • کاؤنٹر بند ہو گیا', doneMsg);
     }
@@ -924,9 +972,14 @@ export default function ShiftManagementScreen() {
         }
       }
 
+      const aggregatedCashierDenoms =
+        showDenominations && hasAnyDenominationCount(denominations)
+          ? denominations
+          : sumCashierDenominations(activeCashierReport.rows);
+
       const closed = closeShiftBlind(activeShift.id, {
         countedCash: countedNum,
-        denominations: showDenominations ? denominations : undefined,
+        denominations: aggregatedCashierDenoms,
         cashierNotes: cashierNotes.trim() || undefined,
         closedBy: user?.name ? `${user.name} (${isDedicatedCashier ? 'Cashier' : (user.role || 'Staff')})` : activeShift.cashierName,
         closedRole: isDedicatedCashier ? 'Cashier' : (user?.role || 'Cashier'),
@@ -990,6 +1043,7 @@ export default function ShiftManagementScreen() {
                 <div class="row"><span>Open: Rs.${r.openingFloat.toLocaleString()}</span><span>Cash: Rs.${r.cashSales.toLocaleString()}</span></div>
                 <div class="row"><span>Card/Onl: Rs.${(r.cardSales + r.onlineSales).toLocaleString()}</span><span class="bold">Exp: Rs.${r.expectedCash.toLocaleString()}</span></div>
                 ${typeof r.actualCountedCash === 'number' ? `<div class="row"><span class="bold">Counted: Rs.${r.actualCountedCash.toLocaleString()}</span><span class="bold">Var: ${(r.cashVariance || 0) >= 0 ? '+' : ''}Rs.${(r.cashVariance || 0).toLocaleString()}</span></div>` : ''}
+                ${hasAnyDenominationCount(r.denominations) ? `<div style="font-size:10px;margin-top:2px;">Notes: ${formatDenominationBreakdownLines(r.denominations).map((l) => `${l.label}x${l.count}`).join(', ')}</div>` : ''}
               </div>`
             )
             .join('')}`
@@ -1609,6 +1663,106 @@ export default function ShiftManagementScreen() {
                             </View>
                           ) : null;
                         })()}
+
+                        {/* INLINE PKR CURRENCY NOTE COUNTER & CLOSING CASH ENTRY */}
+                        <View
+                          style={{
+                            backgroundColor: '#F8FAFC',
+                            borderWidth: 1,
+                            borderColor: '#E2E8F0',
+                            borderRadius: 12,
+                            padding: 12,
+                            gap: 10,
+                          }}
+                        >
+                          <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                            <View style={{ flex: 1 }}>
+                              <Text style={{ fontSize: 12.5, fontWeight: '900', color: '#52171B' }}>
+                                Enter Closing Cash & Currency Notes • کیش اور نوٹ درج کریں
+                              </Text>
+                              <Text style={{ fontSize: 11, color: '#64748B', marginTop: 1 }}>
+                                Har note ki tadad darj karein — total cash khud calculate hoga aur Admin ko show hoga
+                              </Text>
+                            </View>
+                            <TouchableOpacity
+                              onPress={() => setShowInlineCashierDenoms((p) => !p)}
+                              style={{
+                                paddingHorizontal: 10,
+                                paddingVertical: 5,
+                                borderRadius: 8,
+                                backgroundColor: '#FFF8EC',
+                                borderWidth: 1,
+                                borderColor: '#E7D5AE',
+                              }}
+                            >
+                              <Text style={{ fontSize: 11, fontWeight: '800', color: '#52171B' }}>
+                                {showInlineCashierDenoms ? 'Hide Notes ▲' : 'Show Notes ▼'}
+                              </Text>
+                            </TouchableOpacity>
+                          </View>
+
+                          {showInlineCashierDenoms && (
+                            <DenominationCounterGrid
+                              denominations={closingCashierDenoms}
+                              onChange={(next) => handleUpdateClosingCashierDenoms(next, currentCashierRow.cashierId)}
+                              compact
+                            />
+                          )}
+
+                          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 10, alignItems: 'center' }}>
+                            <View style={{ flex: 1, minWidth: 190, gap: 4 }}>
+                              <Text style={{ fontSize: 11, fontWeight: '800', color: '#334155' }}>
+                                Total Physical Cash in Counter (Rs.)
+                              </Text>
+                              <TextInput
+                                style={{
+                                  borderWidth: 1.5,
+                                  borderColor: '#52171B',
+                                  borderRadius: 9,
+                                  paddingHorizontal: 12,
+                                  paddingVertical: 8,
+                                  fontSize: 17,
+                                  fontWeight: '900',
+                                  color: '#0F172A',
+                                  backgroundColor: '#FFFFFF',
+                                }}
+                                keyboardType="numeric"
+                                value={closingCashierCountInput}
+                                onChangeText={(t) => {
+                                  setClosingCashierDraftOwnerId(currentCashierRow.cashierId);
+                                  setClosingCashierCountInput(t.replace(/[^0-9]/g, ''));
+                                }}
+                                placeholder="0 (notes se auto-fill)"
+                                placeholderTextColor="#94A3B8"
+                              />
+                            </View>
+                            <View style={{ flex: 1, minWidth: 200, gap: 4 }}>
+                              <Text style={{ fontSize: 11, fontWeight: '800', color: '#334155' }}>
+                                Handover Note (Optional)
+                              </Text>
+                              <TextInput
+                                style={{
+                                  borderWidth: 1,
+                                  borderColor: '#CBD5E1',
+                                  borderRadius: 9,
+                                  paddingHorizontal: 10,
+                                  paddingVertical: 9,
+                                  fontSize: 13,
+                                  color: '#0F172A',
+                                  backgroundColor: '#FFFFFF',
+                                }}
+                                value={closingCashierNotes}
+                                onChangeText={(t) => {
+                                  setClosingCashierDraftOwnerId(currentCashierRow.cashierId);
+                                  setClosingCashierNotes(t);
+                                }}
+                                placeholder="e.g. Cash handed over to Manager"
+                                placeholderTextColor="#94A3B8"
+                              />
+                            </View>
+                          </View>
+                        </View>
+
                         <Text style={{ fontSize: 12, color: '#64748B' }}>
                           Aap sirf apna counter alag close karenge — doosre cashiers ki shifts aur pending/paid bills bilkul mehfooz aur live rahengi.
                         </Text>
@@ -1633,11 +1787,19 @@ export default function ShiftManagementScreen() {
                         </TouchableOpacity>
                       </View>
                     ) : (
-                      <View style={{ gap: 4 }}>
+                      <View style={{ gap: 8 }}>
                         <Text style={{ fontSize: 13, fontWeight: '800', color: '#065F46' }}>
                           Submitted Physical Cash: Rs. {(currentCashierRow.actualCountedCash || 0).toLocaleString()}
                           {currentCashierRow.closedAt ? ` • Closed at ${new Date(currentCashierRow.closedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : ''}
                         </Text>
+                        {hasAnyDenominationCount(currentCashierRow.denominations) && (
+                          <DenominationBreakdownPills
+                            denominations={currentCashierRow.denominations}
+                            theme="light"
+                            compact
+                            title="Submitted Currency Notes • جمع کروائے گئے نوٹ"
+                          />
+                        )}
                         <Text style={{ fontSize: 11.5, color: '#047857' }}>
                           Aapka hisaab mehfooz save ho gaya hai aur Master Admin Shifts page par cashier-wise show ho raha hai.
                         </Text>
@@ -1925,6 +2087,15 @@ export default function ShiftManagementScreen() {
                                   </View>
                                 )}
                               </View>
+
+                              {hasAnyDenominationCount(row.denominations) && (
+                                <DenominationBreakdownPills
+                                  denominations={row.denominations}
+                                  theme="light"
+                                  compact
+                                  title="Submitted Currency Notes Breakdown"
+                                />
+                              )}
 
                               {Boolean(row.closingNotes) && (
                                 <Text style={{ fontSize: 11, color: '#475569', fontStyle: 'italic' }}>
@@ -2614,6 +2785,16 @@ export default function ShiftManagementScreen() {
                                   </Text>
                                 )}
                               </View>
+                              {hasAnyDenominationCount(cr.denominations) && (
+                                <View style={{ marginTop: 6 }}>
+                                  <DenominationBreakdownPills
+                                    denominations={cr.denominations}
+                                    theme="light"
+                                    compact
+                                    title="Currency Notes"
+                                  />
+                                </View>
+                              )}
                             </View>
                           ))}
                         </View>
@@ -2916,6 +3097,16 @@ export default function ShiftManagementScreen() {
                           Card/Online: Rs. {(r.cardSales + r.onlineSales).toLocaleString()} • Total: Rs. {r.totalSales.toLocaleString()}
                         </Text>
                       )}
+                      {hasAnyDenominationCount(r.denominations) && (
+                        <View style={{ marginTop: 4 }}>
+                          <DenominationBreakdownPills
+                            denominations={r.denominations}
+                            theme="light"
+                            compact
+                            title="Notes Submitted"
+                          />
+                        </View>
+                      )}
                     </View>
                   ))}
                 </ScrollView>
@@ -3205,7 +3396,7 @@ export default function ShiftManagementScreen() {
       >
         <View style={styles.modalOverlay}>
           {closingCashierTarget && (
-            <View style={[styles.receiptPaper, { maxWidth: 460, width: '94%', padding: 20, gap: 12 }]}>
+            <View style={[styles.receiptPaper, { maxWidth: 560, width: '95%', maxHeight: '92%', padding: 20, gap: 10 }]}>
               <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
                 <View style={{ flex: 1 }}>
                   <Text style={{ fontSize: 16.5, fontWeight: '900', color: '#52171B' }}>
@@ -3220,123 +3411,165 @@ export default function ShiftManagementScreen() {
                 </TouchableOpacity>
               </View>
 
-              {!isCashierPrivacy ? (
-                <View
-                  style={{
-                    flexDirection: 'row',
-                    flexWrap: 'wrap',
-                    gap: 8,
-                    backgroundColor: '#F8FAFC',
-                    borderWidth: 1,
-                    borderColor: '#E2E8F0',
-                    borderRadius: 10,
-                    padding: 10,
-                  }}
-                >
-                  <View style={{ flex: 1, minWidth: 95 }}>
-                    <Text style={{ fontSize: 10, color: '#64748B', fontWeight: '700' }}>Opening</Text>
-                    <Text style={{ fontSize: 13, fontWeight: '900', color: '#0F172A' }}>Rs. {closingCashierTarget.openingFloat.toLocaleString()}</Text>
-                  </View>
-                  <View style={{ flex: 1, minWidth: 95 }}>
-                    <Text style={{ fontSize: 10, color: '#065F46', fontWeight: '700' }}>Cash Sales</Text>
-                    <Text style={{ fontSize: 13, fontWeight: '900', color: '#047857' }}>Rs. {closingCashierTarget.cashSales.toLocaleString()}</Text>
-                  </View>
-                  <View style={{ flex: 1, minWidth: 105 }}>
-                    <Text style={{ fontSize: 10, color: '#831843', fontWeight: '700' }}>Expected Cash</Text>
-                    <Text style={{ fontSize: 13, fontWeight: '900', color: '#52171B' }}>Rs. {closingCashierTarget.expectedCash.toLocaleString()}</Text>
-                  </View>
-                </View>
-              ) : (
-                <View style={{ backgroundColor: '#ECFDF5', borderWidth: 1, borderColor: '#A7F3D0', borderRadius: 9, padding: 10 }}>
-                  <Text style={{ fontSize: 11.5, fontWeight: '700', color: '#065F46' }}>
-                    Blind Handover: Sirf apne draz mein mojood physical cash count kar ke darj karein. Baqi counters is se mutasir nahi honge.
-                  </Text>
-                </View>
-              )}
-
-              <View style={{ gap: 6 }}>
-                <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
-                  <Text style={{ fontSize: 12, fontWeight: '800', color: '#334155' }}>
-                    Physical Cash Counted in Counter (Rs.) *
-                  </Text>
-                  <TouchableOpacity onPress={() => setShowClosingCashierKeypad((p) => !p)}>
-                    <Text style={{ fontSize: 11.5, fontWeight: '800', color: '#52171B' }}>
-                      {showClosingCashierKeypad ? 'Hide Keypad' : 'Show Keypad'}
-                    </Text>
-                  </TouchableOpacity>
-                </View>
-                <TextInput
-                  style={{
-                    borderWidth: 1.5,
-                    borderColor: '#52171B',
-                    borderRadius: 10,
-                    paddingHorizontal: 12,
-                    paddingVertical: 10,
-                    fontSize: 20,
-                    fontWeight: '900',
-                    color: '#0F172A',
-                    backgroundColor: '#FFFFFF',
-                  }}
-                  keyboardType="numeric"
-                  value={closingCashierCountInput}
-                  onChangeText={(t) => setClosingCashierCountInput(t.replace(/[^0-9]/g, ''))}
-                  placeholder="0"
-                />
-                {showClosingCashierKeypad && (
-                  <TouchNumericKeypad
-                    value={closingCashierCountInput}
-                    onChangeText={setClosingCashierCountInput}
-                    quickAmounts={[1000, 5000, 10000, 20000]}
-                    exactAmount={!isCashierPrivacy ? closingCashierTarget.expectedCash : undefined}
-                    style={{ marginTop: 4 }}
-                  />
-                )}
-              </View>
-
-              {!isCashierPrivacy && closingCashierCountInput.trim().length > 0 && (() => {
-                const diff = (parseFloat(closingCashierCountInput) || 0) - closingCashierTarget.expectedCash;
-                return (
+              <ScrollView style={{ maxHeight: 520 }} showsVerticalScrollIndicator contentContainerStyle={{ gap: 12, paddingBottom: 4 }}>
+                {!isCashierPrivacy ? (
                   <View
                     style={{
-                      padding: 9,
-                      borderRadius: 8,
-                      backgroundColor: diff === 0 ? '#ECFDF5' : diff < 0 ? '#FEF2F2' : '#EFF6FF',
+                      flexDirection: 'row',
+                      flexWrap: 'wrap',
+                      gap: 8,
+                      backgroundColor: '#F8FAFC',
                       borderWidth: 1,
-                      borderColor: diff === 0 ? '#6EE7B7' : diff < 0 ? '#FCA5A5' : '#93C5FD',
+                      borderColor: '#E2E8F0',
+                      borderRadius: 10,
+                      padding: 10,
                     }}
                   >
-                    <Text
-                      style={{
-                        fontSize: 12,
-                        fontWeight: '900',
-                        color: diff === 0 ? '#047857' : diff < 0 ? '#DC2626' : '#1D4ED8',
-                      }}
-                    >
-                      {diff === 0
-                        ? '✓ Exact Match (Rs. 0 Variance)'
-                        : diff < 0
-                          ? `Shortage: -Rs. ${Math.abs(diff).toLocaleString()}`
-                          : `Overage: +Rs. ${diff.toLocaleString()}`}
+                    <View style={{ flex: 1, minWidth: 95 }}>
+                      <Text style={{ fontSize: 10, color: '#64748B', fontWeight: '700' }}>Opening</Text>
+                      <Text style={{ fontSize: 13, fontWeight: '900', color: '#0F172A' }}>Rs. {closingCashierTarget.openingFloat.toLocaleString()}</Text>
+                    </View>
+                    <View style={{ flex: 1, minWidth: 95 }}>
+                      <Text style={{ fontSize: 10, color: '#065F46', fontWeight: '700' }}>Cash Sales</Text>
+                      <Text style={{ fontSize: 13, fontWeight: '900', color: '#047857' }}>Rs. {closingCashierTarget.cashSales.toLocaleString()}</Text>
+                    </View>
+                    <View style={{ flex: 1, minWidth: 105 }}>
+                      <Text style={{ fontSize: 10, color: '#831843', fontWeight: '700' }}>Expected Cash</Text>
+                      <Text style={{ fontSize: 13, fontWeight: '900', color: '#52171B' }}>Rs. {closingCashierTarget.expectedCash.toLocaleString()}</Text>
+                    </View>
+                  </View>
+                ) : (
+                  <View style={{ backgroundColor: '#ECFDF5', borderWidth: 1, borderColor: '#A7F3D0', borderRadius: 9, padding: 10 }}>
+                    <Text style={{ fontSize: 11.5, fontWeight: '700', color: '#065F46' }}>
+                      Blind Handover: Apne draz ke PKR currency notes aur total physical cash count kar ke darj karein. Baqi counters is se mutasir nahi honge.
                     </Text>
                   </View>
-                );
-              })()}
+                )}
 
-              <TextInput
-                style={{
-                  borderWidth: 1,
-                  borderColor: '#CBD5E1',
-                  borderRadius: 9,
-                  paddingHorizontal: 10,
-                  paddingVertical: 8,
-                  fontSize: 13,
-                  color: '#0F172A',
-                }}
-                value={closingCashierNotes}
-                onChangeText={setClosingCashierNotes}
-                placeholder="Handover note (optional, e.g. Handed over to Master)"
-                placeholderTextColor="#94A3B8"
-              />
+                {/* PKR CURRENCY NOTES COUNT SECTION */}
+                <View style={{ gap: 6 }}>
+                  <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
+                    <Text style={{ fontSize: 12, fontWeight: '800', color: '#52171B' }}>
+                      Currency Notes Breakdown • کرنسی نوٹوں کی گنتی
+                    </Text>
+                    <TouchableOpacity onPress={() => setShowClosingCashierDenoms((p) => !p)}>
+                      <Text style={{ fontSize: 11.5, fontWeight: '800', color: '#52171B' }}>
+                        {showClosingCashierDenoms ? 'Hide Notes ▲' : 'Count by Notes ▼'}
+                      </Text>
+                    </TouchableOpacity>
+                  </View>
+                  {showClosingCashierDenoms && (
+                    <DenominationCounterGrid
+                      denominations={closingCashierDenoms}
+                      onChange={(next) => handleUpdateClosingCashierDenoms(next, closingCashierTarget.cashierId)}
+                      compact
+                    />
+                  )}
+                </View>
+
+                <View style={{ gap: 6 }}>
+                  <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
+                    <Text style={{ fontSize: 12, fontWeight: '800', color: '#334155' }}>
+                      Physical Cash Counted in Counter (Rs.) *
+                    </Text>
+                    <TouchableOpacity onPress={() => setShowClosingCashierKeypad((p) => !p)}>
+                      <Text style={{ fontSize: 11.5, fontWeight: '800', color: '#52171B' }}>
+                        {showClosingCashierKeypad ? 'Hide Keypad' : 'Show Keypad'}
+                      </Text>
+                    </TouchableOpacity>
+                  </View>
+                  <TextInput
+                    style={{
+                      borderWidth: 1.5,
+                      borderColor: '#52171B',
+                      borderRadius: 10,
+                      paddingHorizontal: 12,
+                      paddingVertical: 10,
+                      fontSize: 20,
+                      fontWeight: '900',
+                      color: '#0F172A',
+                      backgroundColor: '#FFFFFF',
+                    }}
+                    keyboardType="numeric"
+                    value={closingCashierCountInput}
+                    onChangeText={(t) => {
+                      setClosingCashierDraftOwnerId(closingCashierTarget.cashierId);
+                      setClosingCashierCountInput(t.replace(/[^0-9]/g, ''));
+                    }}
+                    placeholder="0"
+                  />
+                  {hasAnyDenominationCount(closingCashierDenoms) &&
+                    (() => {
+                      const notesSum = Math.round(calculateDenominationTotal(closingCashierDenoms));
+                      const manualNum = Math.round(parseFloat(closingCashierCountInput) || 0);
+                      return closingCashierCountInput.trim().length > 0 && notesSum !== manualNum ? (
+                        <Text style={{ fontSize: 11, fontWeight: '700', color: '#B45309' }}>
+                          Note: Currency notes total is Rs. {notesSum.toLocaleString()} (manual override entered).
+                        </Text>
+                      ) : null;
+                    })()}
+                  {showClosingCashierKeypad && (
+                    <TouchNumericKeypad
+                      value={closingCashierCountInput}
+                      onChangeText={(t) => {
+                        setClosingCashierDraftOwnerId(closingCashierTarget.cashierId);
+                        setClosingCashierCountInput(t);
+                      }}
+                      quickAmounts={[1000, 5000, 10000, 20000]}
+                      exactAmount={!isCashierPrivacy ? closingCashierTarget.expectedCash : undefined}
+                      style={{ marginTop: 4 }}
+                    />
+                  )}
+                </View>
+
+                {!isCashierPrivacy && closingCashierCountInput.trim().length > 0 && (() => {
+                  const diff = (parseFloat(closingCashierCountInput) || 0) - closingCashierTarget.expectedCash;
+                  return (
+                    <View
+                      style={{
+                        padding: 9,
+                        borderRadius: 8,
+                        backgroundColor: diff === 0 ? '#ECFDF5' : diff < 0 ? '#FEF2F2' : '#EFF6FF',
+                        borderWidth: 1,
+                        borderColor: diff === 0 ? '#6EE7B7' : diff < 0 ? '#FCA5A5' : '#93C5FD',
+                      }}
+                    >
+                      <Text
+                        style={{
+                          fontSize: 12,
+                          fontWeight: '900',
+                          color: diff === 0 ? '#047857' : diff < 0 ? '#DC2626' : '#1D4ED8',
+                        }}
+                      >
+                        {diff === 0
+                          ? '✓ Exact Match (Rs. 0 Variance)'
+                          : diff < 0
+                            ? `Shortage: -Rs. ${Math.abs(diff).toLocaleString()}`
+                            : `Overage: +Rs. ${diff.toLocaleString()}`}
+                      </Text>
+                    </View>
+                  );
+                })()}
+
+                <TextInput
+                  style={{
+                    borderWidth: 1,
+                    borderColor: '#CBD5E1',
+                    borderRadius: 9,
+                    paddingHorizontal: 10,
+                    paddingVertical: 8,
+                    fontSize: 13,
+                    color: '#0F172A',
+                  }}
+                  value={closingCashierNotes}
+                  onChangeText={(t) => {
+                    setClosingCashierDraftOwnerId(closingCashierTarget.cashierId);
+                    setClosingCashierNotes(t);
+                  }}
+                  placeholder="Handover note (optional, e.g. Handed over to Master)"
+                  placeholderTextColor="#94A3B8"
+                />
+              </ScrollView>
 
               <View style={styles.receiptActions}>
                 <TouchableOpacity style={styles.receiptCloseBtn} onPress={() => setClosingCashierTarget(null)}>
@@ -3790,6 +4023,14 @@ export default function ShiftManagementScreen() {
                                 </Text>
                               )}
                             </View>
+                            {hasAnyDenominationCount(r.denominations) && (
+                              <DenominationBreakdownPills
+                                denominations={r.denominations}
+                                theme="light"
+                                compact
+                                title="Submitted Currency Notes"
+                              />
+                            )}
                           </View>
                         ))
                       )}

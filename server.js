@@ -5497,7 +5497,7 @@ function readRequestBody(req) {
 // =========================================================================
 // READ-ONLY SERVER HEALTH TELEMETRY (Zero state mutation, ~0.1ms snapshot)
 // =========================================================================
-const SERVER_WEB_VERSION = 104;
+const SERVER_WEB_VERSION = 105;
 const MAX_HEALTH_HISTORY = 180; // 6 minutes @ 2s intervals (~15 KB RAM)
 const serverHealthMetrics = {
   startedAt: Date.now(),
@@ -14223,7 +14223,13 @@ function applyStateUpdate(partialState, senderId, originWs = null, options = {})
                 const itemTs = Math.max(Number(item.updatedAt || 0), Number(item.closedAt || 0), Number(item.openedAt || 0));
                 const prevTs = prevD ? Math.max(Number(prevD.updatedAt || 0), Number(prevD.closedAt || 0), Number(prevD.openedAt || 0)) : -1;
                 if (!prevD || itemTs >= prevTs) {
-                  dMap.set(dKey, item);
+                  const preservedDenoms =
+                    item.status === 'closed' && !item.denominations && prevD?.denominations
+                      ? { denominations: prevD.denominations }
+                      : {};
+                  dMap.set(dKey, { ...item, ...preservedDenoms });
+                } else if (prevD && prevD.status === 'closed' && !prevD.denominations && item.status === 'closed' && item.denominations) {
+                  dMap.set(dKey, { ...prevD, denominations: item.denominations });
                 }
               }
               return Array.from(dMap.values()).sort((x, y) => Number(x.openedAt || 0) - Number(y.openedAt || 0));

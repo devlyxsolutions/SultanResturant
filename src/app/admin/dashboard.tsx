@@ -14,7 +14,8 @@ import { useRestaurantStore } from '../../store/restaurantStore';
 import { useShiftStore } from '../../store/shiftStore';
 import { useOpsStore } from '../../store/opsStore';
 import { useRolePermissions } from '../../store/roleStore';
-import { computeCashierWiseShiftReport, doesInvoiceBelongToShift, getEffectiveBusinessDayStart } from '../../utils/shiftReportHelpers';
+import { computeCashierWiseShiftReport, doesInvoiceBelongToShift, getEffectiveBusinessDayStart, hasAnyDenominationCount } from '../../utils/shiftReportHelpers';
+import { DenominationBreakdownPills } from '../../components/DenominationCounterBox';
 import SultanLogo from '../../components/SultanLogo';
 import { 
   SvgDonutChart, 
@@ -999,6 +1000,15 @@ export default function AdminDashboard() {
                           </Text>
                         )}
                       </View>
+                    )}
+
+                    {canViewRevenue && hasAnyDenominationCount(row.denominations) && (
+                      <DenominationBreakdownPills
+                        denominations={row.denominations}
+                        theme="dark"
+                        compact
+                        title="Submitted Currency Notes"
+                      />
                     )}
                   </TouchableOpacity>
                 );

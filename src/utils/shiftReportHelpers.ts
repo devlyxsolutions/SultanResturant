@@ -4,8 +4,90 @@ import { getTableFloor } from '../constants/floors';
 import { getActiveServerHttpUrl } from '../services/syncService';
 import type { CancelledOrderLog, Invoice, SalesReturn, StaffMember, Table, Ticket } from '../store/restaurantStore';
 import type { ChillerHandoverRecord, DamageRecord, Expense, InventoryItem } from '../store/opsStore';
-import type { CashierDrawerEntry, ShiftRecord } from '../store/shiftStore';
+import type { CashDenominations, CashierDrawerEntry, ShiftRecord } from '../store/shiftStore';
 import type { CashEntry, ConsumptionEntry, KitchenSession, ManualUsage } from '../types/kitchen';
+
+export const PKR_DENOMINATION_META: {
+  key: keyof CashDenominations;
+  label: string;
+  shortLabel: string;
+  value: number;
+  color: string;
+}[] = [
+  { key: 'd5000', label: '5,000', shortLabel: '5000', value: 5000, color: '#78350F' },
+  { key: 'd1000', label: '1,000', shortLabel: '1000', value: 1000, color: '#1E3A8A' },
+  { key: 'd500', label: '500', shortLabel: '500', value: 500, color: '#065F46' },
+  { key: 'd100', label: '100', shortLabel: '100', value: 100, color: '#991B1B' },
+  { key: 'd50', label: '50', shortLabel: '50', value: 50, color: '#6B21A8' },
+  { key: 'd20', label: '20', shortLabel: '20', value: 20, color: '#C2410C' },
+  { key: 'd10', label: '10', shortLabel: '10', value: 10, color: '#15803D' },
+  { key: 'coins', label: 'Coins', shortLabel: 'Coins', value: 1, color: '#475569' },
+];
+
+export interface FormattedDenomLine {
+  key: keyof CashDenominations;
+  label: string;
+  shortLabel: string;
+  count: number;
+  unitValue: number;
+  subtotal: number;
+  color: string;
+}
+
+export function hasAnyDenominationCount(denoms?: Partial<CashDenominations> | null): boolean {
+  if (!denoms || typeof denoms !== 'object') return false;
+  return PKR_DENOMINATION_META.some((m) => Number(denoms[m.key] || 0) > 0);
+}
+
+export function formatDenominationBreakdownLines(
+  denoms?: Partial<CashDenominations> | null
+): FormattedDenomLine[] {
+  if (!denoms || typeof denoms !== 'object') return [];
+  const out: FormattedDenomLine[] = [];
+  for (const m of PKR_DENOMINATION_META) {
+    const count = Math.max(0, Math.round(Number(denoms[m.key] || 0)));
+    if (count > 0) {
+      out.push({
+        key: m.key,
+        label: m.label,
+        shortLabel: m.shortLabel,
+        count,
+        unitValue: m.value,
+        subtotal: count * m.value,
+        color: m.color,
+      });
+    }
+  }
+  return out;
+}
+
+export function sumCashierDenominations(
+  entries: ({ denominations?: CashDenominations | null } | null | undefined)[]
+): CashDenominations | undefined {
+  const acc: CashDenominations = {
+    d5000: 0,
+    d1000: 0,
+    d500: 0,
+    d100: 0,
+    d50: 0,
+    d20: 0,
+    d10: 0,
+    coins: 0,
+  };
+  let any = false;
+  for (const row of entries || []) {
+    const d = row?.denominations;
+    if (!d) continue;
+    for (const m of PKR_DENOMINATION_META) {
+      const cnt = Math.max(0, Math.round(Number(d[m.key] || 0)));
+      if (cnt > 0) {
+        acc[m.key] += cnt;
+        any = true;
+      }
+    }
+  }
+  return any ? acc : undefined;
+}
 
 export interface CashierShiftSummaryRow {
   cashierKey: string;
@@ -20,6 +102,7 @@ export interface CashierShiftSummaryRow {
   closedAt?: number;
   closedBy?: string;
   actualCountedCash?: number;
+  denominations?: CashDenominations;
   cashVariance?: number;
   varianceType?: 'balanced' | 'shortage' | 'overage';
   closingNotes?: string;
@@ -497,6 +580,12 @@ export function computeCashierWiseShiftReport(
       closedAt: d.closedAt,
       closedBy: d.closedBy,
       actualCountedCash: typeof d.actualCountedCash === 'number' ? d.actualCountedCash : undefined,
+      denominations:
+        d.denominations && hasAnyDenominationCount(d.denominations)
+          ? d.denominations
+          : drawers.length === 1 && shift.status !== 'open' && shift.denominations && hasAnyDenominationCount(shift.denominations)
+            ? shift.denominations
+            : undefined,
       closingNotes: d.closingNotes,
       ordersCount: 0,
       cashSales: 0,
@@ -991,8 +1080,14 @@ export function buildFullShiftReportPrintHtml(report: FullShiftDetailedReport): 
         const statusCell = r.drawerStatus === 'closed'
           ? `CLOSED${r.closedAt ? ` (${escapeHtml(fmtTime(r.closedAt))})` : ''}`
           : 'OPEN';
+        const denomLines = formatDenominationBreakdownLines(r.denominations);
+        const denomHtml = denomLines.length > 0
+          ? `<div style="margin-top:3px;font-size:9px;color:#334155;">Notes: ${denomLines
+              .map((dl) => `<b>Rs.${dl.label}×${dl.count}</b> (${fmtRs(dl.subtotal)})`)
+              .join(' • ')}</div>`
+          : '';
         return `<tr>
-        <td><b>${escapeHtml(r.cashierName)}</b><div style="font-size:9px;color:#64748B;">${statusCell}</div></td>
+        <td><b>${escapeHtml(r.cashierName)}</b><div style="font-size:9px;color:#64748B;">${statusCell}</div>${denomHtml}</td>
         <td>${escapeHtml(r.assignedFloors.length > 0 ? r.assignedFloors.join(', ') : 'All Floors')}</td>
         <td class="num">${fmtRs(r.openingFloat)}</td>
         <td class="num">${r.ordersCount}</td>
