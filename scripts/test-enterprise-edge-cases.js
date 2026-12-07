@@ -837,6 +837,72 @@ async function main() {
     }
     assert(got429Public, '#15D /api/public/orders spam flood rate limiter triggers HTTP 429');
 
+    // =========================================================================
+    // PHASE 6: PAID HELD BILLS AUTO-PRUNING (#17)
+    // =========================================================================
+    console.log('\n--- PHASE 6: HELD BILLS AUTO-CLEANUP AFTER PAYMENT (#17) ---');
+    const ts = require('typescript');
+    const repoRoot = path.resolve(__dirname, '..');
+    const bgSrc = fs.readFileSync(path.join(repoRoot, 'src', 'utils', 'billingGuards.ts'), 'utf8');
+    const transpiled = ts.transpileModule(bgSrc, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 } }).outputText;
+    const bgMod = { exports: {} };
+    const Module = require('module');
+    const bgFn = new Function('exports', 'require', 'module', '__filename', '__dirname', transpiled);
+    const localReq = (id) => {
+      if (id.startsWith('./')) {
+        const p = path.join(repoRoot, 'src', 'utils', id.slice(2) + '.ts');
+        if (fs.existsSync(p)) {
+          const subSrc = fs.readFileSync(p, 'utf8');
+          const subJs = ts.transpileModule(subSrc, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 } }).outputText;
+          const m = { exports: {} };
+          new Function('exports', 'require', 'module', subJs)(m.exports, require, m);
+          return m.exports;
+        }
+      }
+      return Module.createRequire(path.join(repoRoot, 'src', 'utils', 'billingGuards.ts'))(id);
+    };
+    bgFn(bgMod.exports, localReq, bgMod, path.join(repoRoot, 'src', 'utils', 'billingGuards.ts'), path.join(repoRoot, 'src', 'utils'));
+    const { prunePaidHeldBills, matchesSettledOrderForHeld } = bgMod.exports;
+
+    const dayStart17 = 1796626800000;
+    const heldList17 = [
+      { id: 'H-OLD', heldAt: dayStart17 - 10000, orderType: 'takeaway', takeawayCustomerName: 'Yesterday', total: 500 },
+      { id: 'H-TBL-PAID', heldAt: dayStart17 + 1000, orderType: 'dine-in', selectedTableId: 't-f03', tableName: 'F-03', loadedTicketId: 'tk-f03', total: 2050 },
+      { id: 'H-TW-PAID', heldAt: dayStart17 + 2000, orderType: 'takeaway', activeTakeawayPendingId: 'TW-100', takeawayCustomerName: 'Ali', total: 1200 },
+      { id: 'H-WALKIN-PAID', heldAt: dayStart17 + 3000, orderType: 'takeaway', takeawayCustomerName: 'Bilal', total: 950 },
+      { id: 'H-STILL-OPEN', heldAt: dayStart17 + 4000, orderType: 'takeaway', takeawayCustomerName: 'Active Walkin', total: 1800 },
+      { id: 'H-TBL-OPEN', heldAt: dayStart17 + 5000, orderType: 'dine-in', selectedTableId: 't-f06', tableName: 'F-06', loadedTicketId: 'tk-f06', total: 2178 },
+    ];
+    const pruned17 = prunePaidHeldBills(heldList17, {
+      operationalDayStartAt: dayStart17,
+      tables: [
+        { id: 't-f03', name: 'F-03', status: 'available', lastSettledAt: dayStart17 + 2000, orders: [] },
+        { id: 't-f06', name: 'F-06', status: 'occupied', lastSettledAt: dayStart17 - 5000, orders: [{ id: 'x', qty: 1, price: 2178 }] },
+      ],
+      pendingTakeaways: [
+        { id: 'TW-100', status: 'settled', createdAt: dayStart17 + 1500 },
+      ],
+      tickets: [
+        { id: 'tk-f03', isSettled: true, status: 'served' },
+        { id: 'tk-f06', isSettled: false, status: 'cooking' },
+      ],
+      invoices: [
+        { id: 'INV-BILAL', status: 'settled', timeSettled: dayStart17 + 3500, total: 950, tableName: 'Takeaway • Bilal', customer: { name: 'Bilal' } },
+      ],
+    });
+    const keptIds17 = pruned17.map((x) => x.id);
+    assert(
+      keptIds17.length === 2 && keptIds17.includes('H-STILL-OPEN') && keptIds17.includes('H-TBL-OPEN'),
+      '#17A prunePaidHeldBills removes old/paid/settled held bills and keeps active unpaid held orders',
+      JSON.stringify(keptIds17)
+    );
+    assert(
+      matchesSettledOrderForHeld(heldList17[2], { pendingTakeawayId: 'TW-100' }) &&
+      matchesSettledOrderForHeld(heldList17[3], { customerName: 'Bilal', total: 950 }) &&
+      !matchesSettledOrderForHeld(heldList17[4], { customerName: 'Other Guest', total: 1800 }),
+      '#17B matchesSettledOrderForHeld accurately identifies paid order owner without false positives'
+    );
+
     console.log('\n=================================================');
     console.log(`ENTERPRISE 16-EDGE-CASE SUITE RESULT: ${passed}/${passed + failed} PASSED (${failed} FAILED)`);
     console.log('=================================================');

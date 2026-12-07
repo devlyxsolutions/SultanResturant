@@ -1,4 +1,4 @@
-import type { Invoice, StaffMember, Table } from '../store/restaurantStore';
+import type { Invoice, OrderItem, PendingTakeawayOrder, StaffMember, Table, Ticket } from '../store/restaurantStore';
 import type { ShiftRecord } from '../store/shiftStore';
 import type { SystemSettings } from '../store/settingsStore';
 import {
@@ -207,4 +207,203 @@ export function computeWaiterHandoverSummary(
 
   const byWaiter = Array.from(map.values()).sort((a, b) => b.totalAmount - a.totalAmount);
   return { totalAmount, totalCount, byWaiter };
+}
+
+export interface HeldBillCandidate {
+  id: string;
+  heldAt: number;
+  label?: string;
+  orderType?: 'takeaway' | 'dine-in' | 'delivery';
+  selectedTableId?: string;
+  tableName?: string;
+  takeawayCustomerName?: string;
+  activeTakeawayPendingId?: string | null;
+  activeDeliverySessionId?: string | null;
+  selectedCustomerId?: string;
+  loadedCart?: OrderItem[];
+  loadedTicketId?: string | null;
+  total?: number;
+}
+
+export interface PruneHeldBillsContext {
+  operationalDayStartAt?: number;
+  tables?: Table[];
+  pendingTakeaways?: PendingTakeawayOrder[];
+  tickets?: Ticket[];
+  invoices?: Invoice[];
+  settledTicketIds?: string[];
+  deletedTicketIds?: string[];
+}
+
+export function matchesSettledOrderForHeld(
+  hb: HeldBillCandidate | null | undefined,
+  target: {
+    tableId?: string | null;
+    tableName?: string | null;
+    pendingTakeawayId?: string | null;
+    deliverySessionId?: string | null;
+    ticketId?: string | null;
+    customerName?: string | null;
+    total?: number;
+  }
+): boolean {
+  if (!hb) return false;
+  if (target.tableId && hb.selectedTableId && hb.selectedTableId === target.tableId) return true;
+  if (target.tableName && hb.tableName && hb.tableName.trim().toLowerCase() === target.tableName.trim().toLowerCase()) {
+    return true;
+  }
+  if (target.pendingTakeawayId && hb.activeTakeawayPendingId && hb.activeTakeawayPendingId === target.pendingTakeawayId) {
+    return true;
+  }
+  if (target.deliverySessionId && hb.activeDeliverySessionId && hb.activeDeliverySessionId === target.deliverySessionId) {
+    return true;
+  }
+  if (target.ticketId && hb.loadedTicketId && hb.loadedTicketId === target.ticketId) {
+    return true;
+  }
+  const hbCust = (hb.takeawayCustomerName || '').trim().toLowerCase();
+  const targetCust = (target.customerName || '').trim().toLowerCase();
+  if (
+    hbCust &&
+    targetCust &&
+    hbCust === targetCust &&
+    (!target.total || Math.abs(Math.round(Number(hb.total || 0)) - Math.round(Number(target.total || 0))) <= 5)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Automatically removes Held POS Bills that belong to a prior closed day/shift OR
+ * correspond to an order/table/takeaway/ticket that has already been paid off or cancelled.
+ */
+export function prunePaidHeldBills<T extends HeldBillCandidate>(
+  heldBills: T[],
+  ctx: PruneHeldBillsContext
+): T[] {
+  if (!Array.isArray(heldBills) || heldBills.length === 0) return [];
+
+  const opDayStart = Number(ctx.operationalDayStartAt || 0);
+  const tableMap = new Map<string, Table>();
+  for (const t of ctx.tables || []) {
+    if (t?.id) tableMap.set(t.id, t);
+  }
+  const twMap = new Map<string, PendingTakeawayOrder>();
+  for (const tw of ctx.pendingTakeaways || []) {
+    if (tw?.id) twMap.set(tw.id, tw);
+  }
+  const tkMap = new Map<string, Ticket>();
+  const tkByOwner = new Map<string, Ticket[]>();
+  for (const tk of ctx.tickets || []) {
+    if (!tk?.id) continue;
+    tkMap.set(tk.id, tk);
+    if (tk.tableId) {
+      const arr = tkByOwner.get(tk.tableId) || [];
+      arr.push(tk);
+      tkByOwner.set(tk.tableId, arr);
+    }
+  }
+  const settledTicketSet = new Set<string>(ctx.settledTicketIds || []);
+  const deletedTicketSet = new Set<string>(ctx.deletedTicketIds || []);
+
+  const paidInvoices = (ctx.invoices || []).filter(
+    (inv) => inv && inv.status !== 'voided' && inv.status !== 'refunded'
+  );
+
+  return heldBills.filter((hb) => {
+    if (!hb || !hb.id) return false;
+    const heldAt = Number(hb.heldAt || 0);
+
+    // 1. Any held bill from before the active operational day / last closed shift is stale
+    if (opDayStart > 0 && heldAt > 0 && heldAt < opDayStart) {
+      return false;
+    }
+
+    // 2. Loaded KOT ticket settled / cancelled / deleted
+    if (hb.loadedTicketId) {
+      if (settledTicketSet.has(hb.loadedTicketId) || deletedTicketSet.has(hb.loadedTicketId)) {
+        return false;
+      }
+      const tk = tkMap.get(hb.loadedTicketId);
+      if (tk && (tk.isSettled || String(tk.status) === 'cancelled')) {
+        return false;
+      }
+    }
+
+    // 3. Dine-In table settled or released after hold
+    if (hb.selectedTableId) {
+      const tbl = tableMap.get(hb.selectedTableId);
+      if (tbl) {
+        if (Number(tbl.lastSettledAt || 0) >= heldAt - 5000) {
+          return false;
+        }
+        const hadSentOrder = Boolean(hb.loadedTicketId || (hb.loadedCart && hb.loadedCart.length > 0));
+        if (hadSentOrder && tbl.status === 'available' && (!tbl.orders || tbl.orders.length === 0)) {
+          return false;
+        }
+      }
+      const paidForTable = paidInvoices.some((inv) => {
+        const invTs = Number(inv.timeSettled || inv.timePlaced || 0);
+        if (invTs < heldAt - 5000) return false;
+        if (inv.tableId && inv.tableId === hb.selectedTableId) return true;
+        if (hb.tableName && inv.tableName && inv.tableName.trim().toLowerCase() === hb.tableName.trim().toLowerCase()) {
+          return true;
+        }
+        return false;
+      });
+      if (paidForTable) return false;
+    }
+
+    // 4. Takeaway Pending order settled / cancelled
+    if (hb.activeTakeawayPendingId) {
+      const tw = twMap.get(hb.activeTakeawayPendingId);
+      if (tw && (tw.status === 'settled' || tw.status === 'cancelled')) {
+        return false;
+      }
+      if (tw && Array.isArray(tw.ticketIds) && tw.ticketIds.length > 0) {
+        const allTkDone = tw.ticketIds.every((id) => {
+          if (settledTicketSet.has(id) || deletedTicketSet.has(id)) return true;
+          const tk = tkMap.get(id);
+          return Boolean(tk && (tk.isSettled || String(tk.status) === 'cancelled'));
+        });
+        if (allTkDone) return false;
+      }
+      const paidForTw = paidInvoices.some((inv) => {
+        const invTs = Number(inv.timeSettled || inv.timePlaced || 0);
+        if (invTs < heldAt - 5000) return false;
+        if (inv.customer?.id && inv.customer.id === hb.activeTakeawayPendingId) return true;
+        return false;
+      });
+      if (paidForTw) return false;
+    }
+
+    // 5. Delivery session tickets settled
+    if (hb.activeDeliverySessionId) {
+      const delTks = tkByOwner.get(hb.activeDeliverySessionId) || [];
+      if (delTks.length > 0 && delTks.every((tk) => tk.isSettled || String(tk.status) === 'cancelled')) {
+        return false;
+      }
+    }
+
+    // 6. Walk-in / named Takeaway / Delivery matched by customer name + amount after heldAt
+    const twGuest = (hb.takeawayCustomerName || '').trim().toLowerCase();
+    if (twGuest && Math.round(Number(hb.total || 0)) > 0) {
+      const matchedNamedPaid = paidInvoices.some((inv) => {
+        const invTs = Number(inv.timeSettled || inv.timePlaced || 0);
+        if (invTs < heldAt - 5000) return false;
+        const invCust = (inv.customer?.name || '').trim().toLowerCase();
+        const invTbl = (inv.tableName || '').trim().toLowerCase();
+        const sameName =
+          invCust === twGuest ||
+          invTbl === `takeaway • ${twGuest}` ||
+          invTbl === twGuest;
+        if (!sameName) return false;
+        return Math.abs(Math.round(Number(inv.total || 0)) - Math.round(Number(hb.total || 0))) <= 5;
+      });
+      if (matchedNamedPaid) return false;
+    }
+
+    return true;
+  });
 }

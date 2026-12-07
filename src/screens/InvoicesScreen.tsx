@@ -58,7 +58,7 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
   const router = useRouter();
   const routeParams = useLocalSearchParams<{ tab?: string }>();
   const { width } = useWindowDimensions();
-  const isMobile = width < 850;
+  const isMobile = width < 1060;
   const isSmallMobile = width < 480;
 
   const user = useAuthStore((s) => s.user);
@@ -2833,22 +2833,22 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
             {/* Desktop Table Column Header */}
             {!isMobile && (
               <View style={styles.tableHeaderRow}>
-                <View style={[styles.thCol, { flex: 2.2, minWidth: 190 }]}>
+                <View style={[styles.thCol, { flex: 2.0, minWidth: 0 }]}>
                   <Text style={styles.thText}>INVOICE & STATUS</Text>
                 </View>
-                <View style={[styles.thCol, { flex: 1.8, minWidth: 140 }]}>
+                <View style={[styles.thCol, { flex: 1.5, minWidth: 0 }]}>
                   <Text style={styles.thText}>DATE & TIME</Text>
                 </View>
-                <View style={[styles.thCol, { flex: 2.0, minWidth: 160 }]}>
+                <View style={[styles.thCol, { flex: 1.8, minWidth: 0 }]}>
                   <Text style={styles.thText}>STAFF & CASHIER</Text>
                 </View>
-                <View style={[styles.thCol, { flex: 2.0, minWidth: 150 }]}>
+                <View style={[styles.thCol, { flex: 1.6, minWidth: 0 }]}>
                   <Text style={styles.thText}>ITEMS</Text>
                 </View>
-                <View style={[styles.thCol, { flex: 1.8, minWidth: 140, alignItems: 'flex-end', paddingRight: 8 }]}>
+                <View style={[styles.thCol, { flex: 1.5, minWidth: 0, alignItems: 'flex-end', paddingRight: 8 }]}>
                   <Text style={styles.thText}>TOTAL BILL</Text>
                 </View>
-                <View style={[styles.thCol, { flex: 2.4, minWidth: 210, alignItems: 'flex-end' }]}>
+                <View style={[styles.thCol, { flex: 2.6, minWidth: 230, alignItems: 'flex-end' }]}>
                   <Text style={styles.thText}>ACTIONS</Text>
                 </View>
               </View>
@@ -3100,7 +3100,7 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
                     {...(Platform.OS === 'web' ? ({ className: 'interactive-table-row' } as any) : {})}
                   >
                     {/* 1. Invoice & Status */}
-                    <View style={[styles.rowCol, { flex: 2.2, minWidth: 190 }]}>
+                    <View style={[styles.rowCol, { flex: 2.0, minWidth: 0 }]}>
                       <View style={styles.idAndStatusWrap}>
                         {isVoided ? (
                           <View style={[styles.statusBadge, styles.statusBadgeVoided]}>
@@ -3189,7 +3189,7 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
                     </View>
 
                     {/* 2. Date & Time */}
-                    <View style={[styles.rowCol, { flex: 1.8, minWidth: 140 }]}>
+                    <View style={[styles.rowCol, { flex: 1.5, minWidth: 0 }]}>
                       <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>
                         <Ionicons name="calendar-outline" size={12} color="#64748B" />
                         <Text style={styles.rowDateText}>
@@ -3199,7 +3199,7 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
                     </View>
 
                     {/* 3. Staff & Customer */}
-                    <View style={[styles.rowCol, { flex: 2.0, minWidth: 160 }]}>
+                    <View style={[styles.rowCol, { flex: 1.8, minWidth: 0 }]}>
                       <View style={{ gap: 2 }}>
                         <Text style={styles.rowStaffText} numberOfLines={1}>
                           <Text style={styles.rowStaffLabel}>Server: </Text>
@@ -3218,7 +3218,7 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
                     </View>
 
                     {/* 4. Items */}
-                    <View style={[styles.rowCol, { flex: 2.0, minWidth: 150 }]}>
+                    <View style={[styles.rowCol, { flex: 1.6, minWidth: 0 }]}>
                       <View style={styles.itemsSummaryBadge}>
                         <Ionicons name="fast-food-outline" size={12} color="#52141C" />
                         <Text style={styles.itemsSummaryCount}>{itemsCount} {itemsCount === 1 ? 'item' : 'items'}</Text>
@@ -3229,11 +3229,11 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
                     </View>
 
                     {/* 5. Total & Payment */}
-                    <View style={[styles.rowCol, { flex: 1.8, minWidth: 140, alignItems: 'flex-end', paddingRight: 8 }]}>
+                    <View style={[styles.rowCol, { flex: 1.5, minWidth: 0, alignItems: 'flex-end', paddingRight: 8 }]}>
                       <Text style={[styles.rowTotalAmount, isVoided && styles.rowTotalAmountVoided]}>
                         {canViewRevenue ? `Rs. ${(inv.total || 0).toLocaleString()}` : '••••••'}
                       </Text>
-                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5, marginTop: 2 }}>
+                      <View style={{ flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'flex-end', alignItems: 'center', gap: 5, marginTop: 2 }}>
                         {inv.payments?.map((p, idx) => (
                           <View key={idx} style={styles.rowPayModeBadge}>
                             <Text style={styles.rowPayModeText}>{p.type?.toUpperCase()}</Text>
@@ -3246,7 +3246,7 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
                     </View>
 
                     {/* 6. Action Buttons */}
-                    <View style={[styles.rowCol, { flex: 2.4, minWidth: 210, flexDirection: 'row', justifyContent: 'flex-end', gap: 6, alignItems: 'center' }]}>
+                    <View style={[styles.rowCol, styles.desktopActionsCol, { flex: 2.6, minWidth: 230 }]}>
                       {/* View Details Button */}
                       <TouchableOpacity
                         style={styles.actionBtnView}
@@ -5403,6 +5403,7 @@ const styles = StyleSheet.create({
   tableHeaderRow: {
     flexDirection: 'row',
     alignItems: 'center',
+    gap: 10,
     backgroundColor: '#F1F5F9',
     paddingHorizontal: 14,
     paddingVertical: 10,
@@ -5413,6 +5414,7 @@ const styles = StyleSheet.create({
   },
   thCol: {
     justifyContent: 'center',
+    flexShrink: 1,
   },
   thText: {
     fontSize: 11,
@@ -5426,6 +5428,7 @@ const styles = StyleSheet.create({
   invoiceRowCard: {
     flexDirection: 'row',
     alignItems: 'center',
+    gap: 10,
     backgroundColor: '#FFFFFF',
     borderRadius: 10,
     paddingHorizontal: 14,
@@ -5459,6 +5462,16 @@ const styles = StyleSheet.create({
   },
   rowCol: {
     justifyContent: 'center',
+    flexShrink: 1,
+  },
+  desktopActionsCol: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    justifyContent: 'flex-end',
+    alignItems: 'center',
+    gap: 6,
+    rowGap: 6,
+    flexShrink: 0,
   },
   idAndStatusWrap: {
     flexDirection: 'row',
@@ -5510,6 +5523,7 @@ const styles = StyleSheet.create({
   },
   tableChipRow: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     alignItems: 'center',
     gap: 4,
     marginTop: 4,

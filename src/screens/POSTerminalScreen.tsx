@@ -28,7 +28,12 @@ import SultanLogo from '../components/SultanLogo';
 import { TouchNumericKeypad } from '../components/TouchNumericKeypad';
 import { CancellationPasswordModal, useCancellationGate } from '../components/CancellationPasswordModal';
 import { isCancellationPasswordRequired } from '../utils/cancellationGuard';
-import { evaluateBillFraudTriggers, verifyFraudAuthSecret } from '../utils/billingGuards';
+import {
+  evaluateBillFraudTriggers,
+  matchesSettledOrderForHeld,
+  prunePaidHeldBills,
+  verifyFraudAuthSecret,
+} from '../utils/billingGuards';
 import { recordSystemLog } from '../services/auditLogService';
 import {
   FLOOR_ORDER,
@@ -289,9 +294,11 @@ export default function POSTerminalScreen({
   const { width, height } = useWindowDimensions();
   const isLandscape = (width > height && width >= 700) || width >= 1000;
   const isTablet = width >= 700 && width < 1120;
+  const isTightDesktop = width >= 700 && width < 1180;
+  const isCompactDesktop = width >= 700 && width < 1380;
   const isMobile = width < 700;
   const numCols = isLandscape
-    ? (width >= 1120 ? 4 : 3)
+    ? (width >= 1220 ? 4 : width >= 920 ? 3 : 2)
     : (width < 500 ? 2 : 3);
 
   const [mobileTab, setMobileTab] = useState<'menu' | 'cart' | 'running'>('menu');
@@ -371,13 +378,6 @@ export default function POSTerminalScreen({
   const settlePendingTakeaway = useRestaurantStore((state) => state.settlePendingTakeaway);
   const cancelPendingTakeaway = useRestaurantStore((state) => state.cancelPendingTakeaway);
   const [movingSourceTable, setMovingSourceTable] = useState<Table | null>(null);
-  const activePendingTakeaways = useMemo(
-    () =>
-      (pendingTakeaways || [])
-        .filter((p) => p && p.status !== 'settled' && p.status !== 'cancelled')
-        .sort((a, b) => (b.updatedAt || b.createdAt || 0) - (a.updatedAt || a.createdAt || 0)),
-    [pendingTakeaways]
-  );
   const activeRunningTickets = useMemo(
     () => tickets.filter((t) => t && !t.isSettled && t.status !== 'served'),
     [tickets]
@@ -387,6 +387,19 @@ export default function POSTerminalScreen({
     [tickets]
   );
   const invoices = useRestaurantStore((state) => state.invoices) || [];
+  const operationalDayStartAt = useRestaurantStore((state) => state.operationalDayStartAt) || 0;
+  const deletedTicketIds = useRestaurantStore((state) => state.deletedTicketIds) || [];
+  const activePendingTakeaways = useMemo(() => {
+    const settledTwIdSet = new Set<string>();
+    for (const inv of invoices || []) {
+      if (inv && inv.status !== 'voided' && inv.status !== 'refunded' && inv.customer?.id) {
+        settledTwIdSet.add(inv.customer.id);
+      }
+    }
+    return (pendingTakeaways || [])
+      .filter((p) => p && p.status !== 'settled' && p.status !== 'cancelled' && !settledTwIdSet.has(p.id))
+      .sort((a, b) => (b.updatedAt || b.createdAt || 0) - (a.updatedAt || a.createdAt || 0));
+  }, [pendingTakeaways, invoices]);
   const staff = useRestaurantStore((state) => state.staff) || [];
 
   const systemSettings = useSettingsStore((s) => s.settings);
@@ -3609,6 +3622,22 @@ export default function POSTerminalScreen({
         settleBill(targetTableId);
       }
 
+      // Immediately clear any Held Bills matching this paid order (even if settled from Table Grid / Takeaway Pending)
+      updateHeldBills((prev) =>
+        prev.filter(
+          (hb) =>
+            !matchesSettledOrderForHeld(hb, {
+              tableId: wasDineIn ? targetTableId : null,
+              tableName: selectedTableObj?.name || null,
+              pendingTakeawayId: settledPendingTwId,
+              deliverySessionId: activeDeliverySessionId,
+              ticketId: loadedTicketId,
+              customerName: twGuestName || selectedCustomerObj?.name || null,
+              total,
+            })
+        )
+      );
+
       const ticketsToSettleIds = Array.from(
         new Set([...(settledPendingTwObj?.ticketIds || [])])
       );
@@ -3758,6 +3787,26 @@ export default function POSTerminalScreen({
     });
   };
 
+  // Automatically remove any Held Bills whose order/table/takeaway/ticket is already paid off or belongs to a closed shift/day
+  useEffect(() => {
+    setHeldBills((prev) => {
+      if (!prev || prev.length === 0) return prev;
+      const cleaned = prunePaidHeldBills(prev, {
+        operationalDayStartAt,
+        tables,
+        pendingTakeaways,
+        tickets,
+        invoices,
+        deletedTicketIds,
+      });
+      if (cleaned.length !== prev.length) {
+        writeHeldPosBills(cleaned);
+        return cleaned;
+      }
+      return prev;
+    });
+  }, [tables, pendingTakeaways, tickets, invoices, operationalDayStartAt, deletedTicketIds]);
+
   const buildCurrentHeldSnapshot = (existingCount: number): HeldPosBill => {
     const tblObj = selectedTableId ? tables.find((t) => t.id === selectedTableId) : null;
     const custName = takeawayCustomerName.trim() || selectedCustomerObj?.name?.trim() || '';
@@ -3813,7 +3862,18 @@ export default function POSTerminalScreen({
   const handleHoldCurrentBill = () => {
     if (cart.length === 0) return;
     const snapshot = buildCurrentHeldSnapshot(heldBills.length);
-    updateHeldBills((prev) => [snapshot, ...prev]);
+    updateHeldBills((prev) => [
+      snapshot,
+      ...prev.filter(
+        (hb) =>
+          !matchesSettledOrderForHeld(hb, {
+            tableId: snapshot.selectedTableId || null,
+            pendingTakeawayId: snapshot.activeTakeawayPendingId,
+            deliverySessionId: snapshot.activeDeliverySessionId,
+            ticketId: snapshot.loadedTicketId,
+          })
+      ),
+    ]);
     resetActiveCartForNextBill();
     setMobileTab('menu');
     showKdsToast(
@@ -4177,6 +4237,9 @@ export default function POSTerminalScreen({
     saveInvoice(invoice);
     clearTableTickets(targetTable.id, { isSettlementCleanup: true });
     settleBill(targetTable.id);
+    updateHeldBills((prev) =>
+      prev.filter((hb) => !matchesSettledOrderForHeld(hb, { tableId: targetTable.id, tableName: targetTable.name }))
+    );
     if (selectedTableId === targetTable.id) {
       setCart([]);
       setLoadedCart([]);
@@ -4246,57 +4309,69 @@ export default function POSTerminalScreen({
       <StatusBar barStyle="light-content" />
 
       {/* ========================================================
-          1. CLEAN STREAMLINED TOP COMMAND BAR
+          1. CLEAN STREAMLINED TOP COMMAND BAR (RESPONSIVE)
           ======================================================== */}
-      <View style={[styles.topBar, isMobile && { paddingHorizontal: 10, height: 54 }]}>
+      <View
+        style={[
+          styles.topBar,
+          isCompactDesktop && { paddingHorizontal: 10, paddingVertical: 6, gap: 6 },
+          isMobile && { paddingHorizontal: 8, paddingVertical: 6, gap: 6 },
+        ]}
+      >
         {/* Left: Back + Brand + Order Type Switcher */}
-        <View style={styles.topBarLeft}>
-          <TouchableOpacity style={styles.backBtn} onPress={() => router.replace(backRoute as any)}>
-            <Ionicons name="arrow-back" size={18} color="#F3D179" />
+        <View style={[styles.topBarLeft, isCompactDesktop && { gap: 6 }]}>
+          <TouchableOpacity style={[styles.backBtn, isCompactDesktop && { width: 30, height: 30 }]} onPress={() => router.replace(backRoute as any)}>
+            <Ionicons name="arrow-back" size={17} color="#F3D179" />
           </TouchableOpacity>
 
           <View style={styles.brandWrap}>
             <SultanLogo size="xs" width={24} height={24} />
-            {!isMobile && <Text style={styles.brandText}>SULTAN POS</Text>}
+            {!isMobile && !isTightDesktop && <Text style={styles.brandText}>SULTAN POS</Text>}
           </View>
 
           {/* Order Type Pill Switcher directly in Top Bar on Desktop/Tablet */}
           {!isMobile && (
-            <View style={styles.topOrderTypeGroup}>
+            <View style={[styles.topOrderTypeGroup, isCompactDesktop && { marginLeft: 2, padding: 2, gap: 2 }]}>
               {systemSettings.enableDineIn !== false && (role === 'admin' || can('posCanDineIn')) && (
                 <TouchableOpacity
-                  style={[styles.topOrderTypeBtn, orderType === 'dine-in' && styles.topOrderTypeBtnActive]}
+                  style={[styles.topOrderTypeBtn, isCompactDesktop && { paddingHorizontal: 8, paddingVertical: 4 }, orderType === 'dine-in' && styles.topOrderTypeBtnActive]}
                   onPress={() => handleOrderTypeChange('dine-in')}
                 >
                   <Ionicons name="restaurant-outline" size={14} color={orderType === 'dine-in' ? '#24050A' : '#E2E8F0'} />
-                  <Text style={[styles.topOrderTypeText, orderType === 'dine-in' && styles.topOrderTypeTextActive]}>
+                  <Text style={[styles.topOrderTypeText, isCompactDesktop && { fontSize: 11.5 }, orderType === 'dine-in' && styles.topOrderTypeTextActive]}>
                     Dine-In
                   </Text>
-                  <Text style={[styles.topOrderKey, orderType === 'dine-in' && { color: '#24050A' }]}>F2</Text>
+                  {!isCompactDesktop && (
+                    <Text style={[styles.topOrderKey, orderType === 'dine-in' && { color: '#24050A' }]}>F2</Text>
+                  )}
                 </TouchableOpacity>
               )}
               {systemSettings.enableTakeaway !== false && (role === 'admin' || can('posCanTakeaway')) && (
                 <TouchableOpacity
-                  style={[styles.topOrderTypeBtn, orderType === 'takeaway' && styles.topOrderTypeBtnActive]}
+                  style={[styles.topOrderTypeBtn, isCompactDesktop && { paddingHorizontal: 8, paddingVertical: 4 }, orderType === 'takeaway' && styles.topOrderTypeBtnActive]}
                   onPress={() => handleOrderTypeChange('takeaway')}
                 >
                   <Ionicons name="bag-handle-outline" size={14} color={orderType === 'takeaway' ? '#24050A' : '#E2E8F0'} />
-                  <Text style={[styles.topOrderTypeText, orderType === 'takeaway' && styles.topOrderTypeTextActive]}>
+                  <Text style={[styles.topOrderTypeText, isCompactDesktop && { fontSize: 11.5 }, orderType === 'takeaway' && styles.topOrderTypeTextActive]}>
                     Takeaway
                   </Text>
-                  <Text style={[styles.topOrderKey, orderType === 'takeaway' && { color: '#24050A' }]}>F3</Text>
+                  {!isCompactDesktop && (
+                    <Text style={[styles.topOrderKey, orderType === 'takeaway' && { color: '#24050A' }]}>F3</Text>
+                  )}
                 </TouchableOpacity>
               )}
               {systemSettings.enableDelivery !== false && (role === 'admin' || can('posCanDelivery')) && (
                 <TouchableOpacity
-                  style={[styles.topOrderTypeBtn, orderType === 'delivery' && styles.topOrderTypeBtnActive]}
+                  style={[styles.topOrderTypeBtn, isCompactDesktop && { paddingHorizontal: 8, paddingVertical: 4 }, orderType === 'delivery' && styles.topOrderTypeBtnActive]}
                   onPress={() => handleOrderTypeChange('delivery')}
                 >
                   <Ionicons name="bicycle-outline" size={14} color={orderType === 'delivery' ? '#24050A' : '#E2E8F0'} />
-                  <Text style={[styles.topOrderTypeText, orderType === 'delivery' && styles.topOrderTypeTextActive]}>
+                  <Text style={[styles.topOrderTypeText, isCompactDesktop && { fontSize: 11.5 }, orderType === 'delivery' && styles.topOrderTypeTextActive]}>
                     Delivery
                   </Text>
-                  <Text style={[styles.topOrderKey, orderType === 'delivery' && { color: '#24050A' }]}>F4</Text>
+                  {!isCompactDesktop && (
+                    <Text style={[styles.topOrderKey, orderType === 'delivery' && { color: '#24050A' }]}>F4</Text>
+                  )}
                 </TouchableOpacity>
               )}
             </View>
@@ -4304,37 +4379,45 @@ export default function POSTerminalScreen({
         </View>
 
         {/* Center: Clean Fast Search Input */}
-        <View style={[styles.topSearchWrap, isMobile && { flex: 1, marginHorizontal: 6 }]}>
-          <Ionicons name="search" size={16} color="#94A3B8" />
+        <View
+          style={[
+            styles.topSearchWrap,
+            isCompactDesktop && { minWidth: 165, maxWidth: 260, height: 32, paddingHorizontal: 8 },
+            isMobile && { flex: 1, minWidth: 110, marginHorizontal: 4, height: 34 },
+          ]}
+        >
+          <Ionicons name="search" size={15} color="#94A3B8" />
           <TextInput
             ref={searchInputRef}
-            style={[styles.topSearchInput, Platform.OS === 'web' && ({ outlineStyle: 'none' } as any)]}
-            placeholder={isMobile ? 'Search dishes...' : 'Search dish name or category... (F1)'}
+            style={[styles.topSearchInput, isCompactDesktop && { fontSize: 12 }, Platform.OS === 'web' && ({ outlineStyle: 'none' } as any)]}
+            placeholder={isMobile || isTightDesktop ? 'Search dishes...' : 'Search dish name or category... (F1)'}
             placeholderTextColor="#94A3B8"
             value={searchQuery}
             onChangeText={setSearchQuery}
           />
           {searchQuery.length > 0 && (
             <TouchableOpacity onPress={() => setSearchQuery('')}>
-              <Ionicons name="close-circle" size={17} color="#94A3B8" />
+              <Ionicons name="close-circle" size={16} color="#94A3B8" />
             </TouchableOpacity>
           )}
         </View>
 
         {/* Right: Essential Quick Actions */}
-        <View style={styles.topBarRight}>
+        <View style={[styles.topBarRight, isCompactDesktop && { gap: 5 }]}>
           {pendingOutboxCount > 0 && (
             <TouchableOpacity
               style={[
                 styles.topActionBtn,
+                isCompactDesktop && styles.topActionBtnCompact,
                 { backgroundColor: 'rgba(245, 158, 11, 0.35)', borderColor: '#FBBF24' },
               ]}
               onPress={flushPosKotOutbox}
+              {...(Platform.OS === 'web' ? ({ title: `Syncing ${pendingOutboxCount} pending KOT` } as any) : {})}
             >
               <Ionicons name="cloud-upload-outline" size={15} color="#FDE68A" />
-              {!isMobile && (
+              {!isMobile && !isTightDesktop && (
                 <Text style={[styles.topActionText, { color: '#FDE68A' }]}>
-                  Syncing {pendingOutboxCount} KOT...
+                  Sync ({pendingOutboxCount})
                 </Text>
               )}
             </TouchableOpacity>
@@ -4344,19 +4427,21 @@ export default function POSTerminalScreen({
             <TouchableOpacity
               style={[
                 styles.topActionBtn,
+                isCompactDesktop && styles.topActionBtnCompact,
                 heldBills.length > 0 && {
                   backgroundColor: 'rgba(99, 102, 241, 0.32)',
                   borderColor: '#818CF8',
                 },
               ]}
               onPress={() => setHeldBillsModalVisible(true)}
+              {...(Platform.OS === 'web' ? ({ title: `Held Bills (${heldBills.length})` } as any) : {})}
             >
               <Ionicons
                 name="pause-circle"
                 size={15}
                 color={heldBills.length > 0 ? '#C7D2FE' : '#F3D179'}
               />
-              {!isMobile && <Text style={styles.topActionText}>Held</Text>}
+              {!isMobile && <Text style={[styles.topActionText, isCompactDesktop && { fontSize: 11.5 }]}>Held</Text>}
               <View
                 style={[
                   styles.topCountBadge,
@@ -4379,19 +4464,25 @@ export default function POSTerminalScreen({
           <TouchableOpacity
             style={[
               styles.topActionBtn,
+              isCompactDesktop && styles.topActionBtnCompact,
               activePendingTakeaways.length > 0 && {
                 backgroundColor: 'rgba(245, 158, 11, 0.28)',
                 borderColor: '#F59E0B',
               },
             ]}
             onPress={() => setTakeawayPendingModalVisible(true)}
+            {...(Platform.OS === 'web' ? ({ title: `Takeaway Pending Bills (${activePendingTakeaways.length})` } as any) : {})}
           >
             <Ionicons
               name="bag-handle"
               size={15}
               color={activePendingTakeaways.length > 0 ? '#FBBF24' : '#F3D179'}
             />
-            {!isMobile && <Text style={styles.topActionText}>Takeaway Pending</Text>}
+            {!isMobile && (
+              <Text style={[styles.topActionText, isCompactDesktop && { fontSize: 11.5 }]}>
+                {isCompactDesktop ? 'Takeaway' : 'Takeaway Pending'}
+              </Text>
+            )}
             <View
               style={[
                 styles.topCountBadge,
@@ -4411,20 +4502,29 @@ export default function POSTerminalScreen({
 
           {/* Running KDS Orders */}
           <TouchableOpacity
-            style={[styles.topActionBtn, activeRunningTickets.length > 0 && styles.topActionBtnHighlight]}
+            style={[
+              styles.topActionBtn,
+              isCompactDesktop && styles.topActionBtnCompact,
+              activeRunningTickets.length > 0 && styles.topActionBtnHighlight,
+            ]}
             onPress={() => setPendingOrdersModalVisible(true)}
+            {...(Platform.OS === 'web' ? ({ title: `Running KDS Orders (${activeRunningTickets.length})` } as any) : {})}
           >
             <Ionicons name="flame" size={15} color={activeRunningTickets.length > 0 ? '#F59E0B' : '#F3D179'} />
-            {!isMobile && <Text style={styles.topActionText}>Running</Text>}
+            {!isMobile && <Text style={[styles.topActionText, isCompactDesktop && { fontSize: 11.5 }]}>Running</Text>}
             <View style={styles.topCountBadge}>
               <Text style={styles.topCountBadgeText}>{activeRunningTickets.length}</Text>
             </View>
           </TouchableOpacity>
 
           {/* Recent Bills Reprint */}
-          <TouchableOpacity style={styles.topActionBtn} onPress={() => setRecentInvoicesModalVisible(true)}>
+          <TouchableOpacity
+            style={[styles.topActionBtn, isCompactDesktop && styles.topActionBtnCompact]}
+            onPress={() => setRecentInvoicesModalVisible(true)}
+            {...(Platform.OS === 'web' ? ({ title: 'Recent Bills Reprint' } as any) : {})}
+          >
             <Ionicons name="receipt-outline" size={15} color="#F3D179" />
-            {!isMobile && !isTablet && <Text style={styles.topActionText}>Recents</Text>}
+            {!isMobile && !isTightDesktop && <Text style={[styles.topActionText, isCompactDesktop && { fontSize: 11.5 }]}>Recents</Text>}
           </TouchableOpacity>
 
           {/* Cashier / Admin Playland Quick Switch (Only visible when Playland module & permission granted!) */}
@@ -4432,23 +4532,33 @@ export default function POSTerminalScreen({
             <TouchableOpacity
               style={[
                 styles.topActionBtn,
+                isCompactDesktop && styles.topActionBtnCompact,
                 {
                   backgroundColor: 'rgba(236, 72, 153, 0.22)',
                   borderColor: 'rgba(244, 114, 182, 0.55)',
                 },
               ]}
               onPress={() => router.push((role === 'admin' ? '/admin/playland' : '/manager/playland') as any)}
+              {...(Platform.OS === 'web' ? ({ title: 'Playland Ticketing Counter' } as any) : {})}
             >
               <Ionicons name="happy-outline" size={15} color="#FBCFE8" />
-              {!isMobile && !isTablet && <Text style={[styles.topActionText, { color: '#FDF2F8' }]}>Playland</Text>}
+              {!isMobile && !isTightDesktop && <Text style={[styles.topActionText, isCompactDesktop && { fontSize: 11.5 }, { color: '#FDF2F8' }]}>Playland</Text>}
             </TouchableOpacity>
           )}
 
           {/* Customer Display (Desktop/Tablet) */}
           {!isMobile && (
-            <TouchableOpacity style={styles.topActionBtn} onPress={handleOpenCustomerDisplay}>
+            <TouchableOpacity
+              style={[styles.topActionBtn, isCompactDesktop && styles.topActionBtnCompact]}
+              onPress={handleOpenCustomerDisplay}
+              {...(Platform.OS === 'web' ? ({ title: 'Open Customer Display Screen' } as any) : {})}
+            >
               <Ionicons name="desktop-outline" size={15} color="#F3D179" />
-              {!isTablet && <Text style={styles.topActionText}>Customer Screen</Text>}
+              {!isTightDesktop && (
+                <Text style={[styles.topActionText, isCompactDesktop && { fontSize: 11.5 }]}>
+                  {isCompactDesktop ? 'Display' : 'Customer Screen'}
+                </Text>
+              )}
             </TouchableOpacity>
           )}
 
@@ -4458,17 +4568,18 @@ export default function POSTerminalScreen({
               style={{
                 flexDirection: 'row',
                 alignItems: 'center',
-                gap: 5,
-                paddingHorizontal: 9,
-                paddingVertical: 5,
+                gap: 4,
+                paddingHorizontal: 8,
+                paddingVertical: isCompactDesktop ? 4 : 5,
+                maxWidth: isCompactDesktop ? 130 : 190,
                 borderRadius: 8,
                 backgroundColor: 'rgba(212, 175, 55, 0.16)',
                 borderWidth: 1,
                 borderColor: 'rgba(212, 175, 55, 0.45)',
               }}
             >
-              <Ionicons name="business" size={13} color="#F3D179" />
-              <Text style={{ fontSize: 11.5, fontWeight: '800', color: '#F3D179' }} numberOfLines={1}>
+              <Ionicons name="business" size={12} color="#F3D179" />
+              <Text style={{ fontSize: 11, fontWeight: '800', color: '#F3D179', flexShrink: 1 }} numberOfLines={1}>
                 {assignedCashierFloors.join(', ')}
               </Text>
             </View>
@@ -4479,6 +4590,7 @@ export default function POSTerminalScreen({
             <TouchableOpacity
               style={[
                 styles.topActionBtn,
+                isCompactDesktop && styles.topActionBtnCompact,
                 {
                   backgroundColor: 'rgba(16, 185, 129, 0.22)',
                   borderColor: 'rgba(52, 211, 153, 0.55)',
@@ -4489,11 +4601,12 @@ export default function POSTerminalScreen({
                 setQuickSwitchError('');
                 setQuickSwitchModalVisible(true);
               }}
+              {...(Platform.OS === 'web' ? ({ title: 'Quick Cashier PIN Switch / Counter Lock' } as any) : {})}
             >
               <Ionicons name="key-outline" size={14} color="#A7F3D0" />
               {!isMobile && (
-                <Text style={[styles.topActionText, { color: '#ECFDF5' }]} numberOfLines={1}>
-                  {user?.name ? `${user.name.split(' ')[0]} • Switch` : 'Switch PIN'}
+                <Text style={[styles.topActionText, isCompactDesktop && { fontSize: 11.5 }, { color: '#ECFDF5' }]} numberOfLines={1}>
+                  {user?.name ? (isCompactDesktop ? user.name.split(' ')[0] : `${user.name.split(' ')[0]} • Switch`) : 'PIN'}
                 </Text>
               )}
             </TouchableOpacity>
@@ -4503,6 +4616,7 @@ export default function POSTerminalScreen({
           <TouchableOpacity
             style={[
               styles.topShiftBtn,
+              isCompactDesktop && { height: 31, paddingHorizontal: 8, gap: 5 },
               (!activeShift || (activeShift && !hasMyDrawerInActiveShift && role !== 'admin' && !isOrderTakerRole)) && {
                 backgroundColor: 'rgba(245, 158, 11, 0.2)',
                 borderColor: 'rgba(251, 191, 36, 0.65)',
@@ -4531,21 +4645,29 @@ export default function POSTerminalScreen({
             <Text
               style={[
                 styles.topShiftText,
+                isCompactDesktop && { fontSize: 11.5 },
                 (!activeShift || (activeShift && !hasMyDrawerInActiveShift && role !== 'admin' && !isOrderTakerRole)) && { color: '#FDE68A' },
               ]}
+              numberOfLines={1}
             >
               {activeShift
                 ? !hasMyDrawerInActiveShift && role !== 'admin' && !isOrderTakerRole
-                  ? 'Add Opening Float'
-                  : isMobile
+                  ? (isCompactDesktop ? 'Float' : 'Add Opening Float')
+                  : isMobile || isTightDesktop
                     ? 'Shift Open'
-                    : `Shift Open (Rs. ${(activeShift.openingFloat || 0).toLocaleString()})`
+                    : isCompactDesktop
+                      ? `Shift: Rs. ${(activeShift.openingFloat || 0).toLocaleString()}`
+                      : `Shift Open (Rs. ${(activeShift.openingFloat || 0).toLocaleString()})`
                 : 'Open Shift'}
             </Text>
           </TouchableOpacity>
 
-          {!isMobile && !isTablet && (
-            <TouchableOpacity style={styles.topActionBtn} onPress={() => setShortcutsModalVisible(true)}>
+          {!isMobile && !isTightDesktop && (
+            <TouchableOpacity
+              style={[styles.topActionBtn, isCompactDesktop && styles.topActionBtnCompact]}
+              onPress={() => setShortcutsModalVisible(true)}
+              {...(Platform.OS === 'web' ? ({ title: 'Keyboard Shortcuts (F11)' } as any) : {})}
+            >
               <Ionicons name="keypad-outline" size={15} color="#F3D179" />
             </TouchableOpacity>
           )}
@@ -4568,8 +4690,8 @@ export default function POSTerminalScreen({
             size={18}
             color={mobileTab === 'menu' ? '#F3D179' : '#475569'}
           />
-          <Text style={[styles.mobileTabText, mobileTab === 'menu' && styles.mobileTabTextActive]}>
-            1. Order / Menu Dishes ({filteredItems.length})
+          <Text style={[styles.mobileTabText, isCompactDesktop && { fontSize: 11.5 }, mobileTab === 'menu' && styles.mobileTabTextActive]} numberOfLines={1}>
+            {isMobile || isTightDesktop ? `1. Menu (${filteredItems.length})` : `1. Order / Menu Dishes (${filteredItems.length})`}
           </Text>
         </TouchableOpacity>
 
@@ -4583,8 +4705,8 @@ export default function POSTerminalScreen({
             size={19}
             color={mobileTab === 'cart' ? '#F3D179' : '#475569'}
           />
-          <Text style={[styles.mobileTabText, mobileTab === 'cart' && styles.mobileTabTextActive]}>
-            2. Current Cart & Bill ({totalCartQty}
+          <Text style={[styles.mobileTabText, isCompactDesktop && { fontSize: 11.5 }, mobileTab === 'cart' && styles.mobileTabTextActive]} numberOfLines={1}>
+            {isMobile || isTightDesktop ? `2. Cart (${totalCartQty}` : `2. Current Cart & Bill (${totalCartQty}`}
             {!hidePrices && totalCartQty > 0 ? ` • Rs. ${Math.round(total).toLocaleString()}` : ''})
           </Text>
           {totalCartQty > 0 && (
@@ -4625,10 +4747,12 @@ export default function POSTerminalScreen({
           <Text
             style={[
               styles.mobileTabText,
+              isCompactDesktop && { fontSize: 11.5 },
               mobileTab === 'running' && { color: '#FFFFFF', fontWeight: '900' },
             ]}
+            numberOfLines={1}
           >
-            3. Running KDS & Prep Time ({activeRunningTickets.length})
+            {isMobile || isTightDesktop ? `3. Running (${activeRunningTickets.length})` : `3. Running KDS & Prep Time (${activeRunningTickets.length})`}
           </Text>
           {activeRunningTickets.length > 0 && (
             <View
@@ -7994,6 +8118,9 @@ export default function POSTerminalScreen({
                 onPress={() => {
                   if (tableDecisionModal?.tableId) {
                     settleBill(tableDecisionModal.tableId);
+                    updateHeldBills((prev) =>
+                      prev.filter((hb) => !matchesSettledOrderForHeld(hb, { tableId: tableDecisionModal.tableId }))
+                    );
                   }
                   setTableDecisionModal(null);
                 }}
@@ -9133,20 +9260,25 @@ const styles = StyleSheet.create({
 
   /* 1. TOP COMMAND BAR */
   topBar: {
-    height: 54,
+    minHeight: 54,
     backgroundColor: '#24050A',
     flexDirection: 'row',
+    flexWrap: 'wrap',
     alignItems: 'center',
     justifyContent: 'space-between',
     paddingHorizontal: 14,
+    paddingVertical: 6,
     borderBottomWidth: 1,
     borderBottomColor: 'rgba(212, 175, 55, 0.3)',
-    gap: 10,
+    rowGap: 6,
+    columnGap: 10,
   },
   topBarLeft: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     alignItems: 'center',
-    gap: 10,
+    flexShrink: 1,
+    gap: 8,
   },
   backBtn: {
     width: 34,
@@ -9223,8 +9355,11 @@ const styles = StyleSheet.create({
   },
   topBarRight: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     alignItems: 'center',
-    gap: 7,
+    justifyContent: 'flex-end',
+    flexShrink: 1,
+    gap: 6,
   },
   topActionBtn: {
     flexDirection: 'row',
@@ -9236,6 +9371,11 @@ const styles = StyleSheet.create({
     backgroundColor: 'rgba(255,255,255,0.08)',
     borderWidth: 1,
     borderColor: 'rgba(212, 175, 55, 0.25)',
+  },
+  topActionBtnCompact: {
+    height: 31,
+    paddingHorizontal: 8,
+    gap: 4,
   },
   topActionBtnHighlight: {
     backgroundColor: 'rgba(245, 158, 11, 0.18)',
