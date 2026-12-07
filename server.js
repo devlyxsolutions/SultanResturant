@@ -9504,12 +9504,13 @@ async function handleRequest(req, res) {
       }
 
       if (Array.isArray(payload.playlandTickets)) {
+        const deletedRecSetPl = new Set(Array.isArray(serverState.deletedRecordIds) ? serverState.deletedRecordIds : []);
         const tkMap = new Map();
         for (const c of (Array.isArray(serverState.playlandTickets) ? serverState.playlandTickets : [])) {
-          if (c && c.id) tkMap.set(c.id, c);
+          if (c && c.id && !deletedRecSetPl.has(c.id)) tkMap.set(c.id, c);
         }
         for (const inc of payload.playlandTickets) {
-          if (!inc || !inc.id) continue;
+          if (!inc || !inc.id || deletedRecSetPl.has(inc.id)) continue;
           const prev = tkMap.get(inc.id);
           if (!prev) {
             tkMap.set(inc.id, inc);
@@ -12818,7 +12819,7 @@ function computeStateFingerprint(st) {
 }
 
 const LEGACY_DUMMY_SEED_IDS = {
-  staff: new Set(['st1', 'st2', 'st3', 'st4', 'st5', 'st6', 'st7', 'st-ot1', 'st-ot2', 'st-ot3', 'st-ot4', 'st-fm1', 'st-fm2', 'st-c1', 'st-c2', 'st1794730033364']),
+  staff: new Set(['st1', 'st2', 'st3', 'st4', 'st5', 'st6', 'st7', 'st-ot1', 'st-ot2', 'st-ot3', 'st-ot4', 'st-fm1', 'st-fm2', 'st-c1', 'st-c2', 'st1794730033364', 'st_mwzt2c0t_d2gp', 'st_mwz27g8m_l5qs', 'st_mx3e9ruy_pf2q']),
   inventory: new Set(Array.from({ length: 23 }, (_, i) => `inv${i + 1}`)),
   stockMovements: new Set(['mv-01', 'mv-02', 'mv-03', 'mv-04']),
   suppliers: new Set(['sup-1', 'sup-2', 'sup-3', 'sup-4', 'sup-5', 'sup-6', 'sup-7', 'sup-8', 'sup-9']),
@@ -12827,7 +12828,9 @@ const LEGACY_DUMMY_SEED_IDS = {
   assets: new Set(['ast-1', 'ast-2', 'ast-3', 'ast-4', 'ast-5', 'ast-6', 'ast-7', 'ast-8']),
   damageRecords: new Set(['dmg-1', 'dmg-2', 'dmg-3', 'dmg-4', 'dmg-5']),
   recipes: new Set(['rc-1', 'rc-2', 'rc-3', 'rc-4']),
-  kitchenSessions: new Set(['ks-closed-today-morning', 'ks-active-evening']),
+  kitchenSessions: new Set(['ks-closed-today-morning', 'ks-active-evening', 'ksmwq3jvvu0ss8']),
+  kitchenCash: new Set(['kcmuzovnon0cfk']),
+  serviceRequests: new Set(['srmutr0a5h0c5b', 'srmutmt2cd0vq6']),
   kitchenManualUsage: new Set(['mu-1', 'mu-2', 'mu-3', 'mu-4']),
   customers: new Set(['c1', 'c2', 'c3', 'c4', 'c5']),
   feedbacks: new Set(['fb-1', 'fb-2']),
