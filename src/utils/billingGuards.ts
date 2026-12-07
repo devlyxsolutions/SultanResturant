@@ -407,3 +407,54 @@ export function prunePaidHeldBills<T extends HeldBillCandidate>(
     return true;
   });
 }
+
+/** Returns valid Temp Bill total strictly for the table's current sitting (ignores stale pre-settlement leftovers). */
+export function resolveCurrentSittingTempBillTotal(table?: Partial<Table> | null): number {
+  if (!table || (table.status !== 'occupied' && table.status !== 'billed')) return 0;
+  const printedTotal = Math.max(0, Number(table.tempBillPrintedTotal || 0));
+  if (!(printedTotal > 0)) return 0;
+  const lastSettledAt = Number(table.lastSettledAt || 0);
+  const printedAt = Number(table.tempBillPrintedAt || 0);
+  if (lastSettledAt > 0 && printedAt > 0 && printedAt <= lastSettledAt) {
+    return 0;
+  }
+  return printedTotal;
+}
+
+/** Scrubs stale temp-bill fields whenever a table is available or carries pre-settlement metadata. */
+export function scrubStaleTableTempBill(table: Table): Table {
+  if (!table) return table;
+  if (table.status === 'available') {
+    if (
+      table.tempBillPrintedTotal === undefined &&
+      table.tempBillPrintedAt === undefined &&
+      table.tempBillPrintedBy === undefined &&
+      table.tempBillPrintCount === undefined &&
+      table.billedAt === undefined &&
+      table.lastInvoiceId === undefined
+    ) {
+      return table;
+    }
+    return {
+      ...table,
+      tempBillPrintedTotal: undefined,
+      tempBillPrintedAt: undefined,
+      tempBillPrintedBy: undefined,
+      tempBillPrintCount: undefined,
+      billedAt: undefined,
+      lastInvoiceId: undefined,
+    };
+  }
+  const lastSettledAt = Number(table.lastSettledAt || 0);
+  const printedAt = Number(table.tempBillPrintedAt || 0);
+  if (lastSettledAt > 0 && printedAt > 0 && printedAt <= lastSettledAt && Number(table.tempBillPrintedTotal || 0) > 0) {
+    return {
+      ...table,
+      tempBillPrintedTotal: undefined,
+      tempBillPrintedAt: undefined,
+      tempBillPrintedBy: undefined,
+      tempBillPrintCount: undefined,
+    };
+  }
+  return table;
+}

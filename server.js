@@ -3432,9 +3432,59 @@ function sortInvoicesNewestFirst(list) {
   return list;
 }
 
+function resolveCurrentSittingTempBillTotal(table) {
+  if (!table || (table.status !== 'occupied' && table.status !== 'billed')) return 0;
+  const printedTotal = Math.max(0, Number(table.tempBillPrintedTotal || 0));
+  if (!(printedTotal > 0)) return 0;
+  const lastSettledAt = Number(table.lastSettledAt || 0);
+  const printedAt = Number(table.tempBillPrintedAt || 0);
+  if (lastSettledAt > 0 && printedAt > 0 && printedAt <= lastSettledAt) return 0;
+  return printedTotal;
+}
+
+function scrubStaleTableTempBill(table) {
+  if (!table || typeof table !== 'object') return table;
+  if (table.status === 'available') {
+    if (
+      table.tempBillPrintedTotal === undefined &&
+      table.tempBillPrintedAt === undefined &&
+      table.tempBillPrintedBy === undefined &&
+      table.tempBillPrintCount === undefined &&
+      table.billedAt === undefined &&
+      table.lastInvoiceId === undefined
+    ) {
+      return table;
+    }
+    return {
+      ...table,
+      tempBillPrintedTotal: undefined,
+      tempBillPrintedAt: undefined,
+      tempBillPrintedBy: undefined,
+      tempBillPrintCount: undefined,
+      billedAt: undefined,
+      lastInvoiceId: undefined,
+    };
+  }
+  const lastSettledAt = Number(table.lastSettledAt || 0);
+  const printedAt = Number(table.tempBillPrintedAt || 0);
+  if (lastSettledAt > 0 && printedAt > 0 && printedAt <= lastSettledAt && Number(table.tempBillPrintedTotal || 0) > 0) {
+    return {
+      ...table,
+      tempBillPrintedTotal: undefined,
+      tempBillPrintedAt: undefined,
+      tempBillPrintedBy: undefined,
+      tempBillPrintCount: undefined,
+    };
+  }
+  return table;
+}
+
 sanitizeInvoicesCashierRoleLabels(serverState.invoices);
 sortInvoicesNewestFirst(serverState.invoices);
 sanitizeInvoicesCashierRoleLabels(serverState.tickets);
+if (Array.isArray(serverState.tables)) {
+  serverState.tables = serverState.tables.map((t) => scrubStaleTableTempBill(t));
+}
 try {
   fs.writeFileSync(DATA_FILE, JSON.stringify(serverState, null, 2));
 } catch (_) { }
@@ -4512,6 +4562,12 @@ function allocateServerUnifiedOrderSeq(opts = {}) {
   const baseLastPend = isSameDay ? Number(curSeq.lastPendingSeq || 0) : 0;
   const pendingMap = sanitizeServerPendingByTableMap(isSameDay ? curSeq.pendingByTableId : {}, dayStartAt);
 
+  const openShForSeq = Array.isArray(serverState.shifts)
+    ? (serverState.shifts.find((s) => s && s.id === serverState.activeShiftId && s.status === 'open') ||
+       serverState.shifts.find((s) => s && s.status === 'open'))
+    : null;
+  const activeOpenShiftId = openShForSeq && openShForSeq.id ? String(openShForSeq.id) : '';
+
   let maxPaidInvSeq = 0;
   const settledPaidSeqs = new Set();
   const existingInvIds = new Set();
@@ -4519,6 +4575,7 @@ function allocateServerUnifiedOrderSeq(opts = {}) {
     if (!inv || !inv.id) continue;
     existingInvIds.add(inv.id);
     if (inv.isUnpaidBill || inv.status === 'unpaid') continue;
+    if (activeOpenShiftId && inv.shiftId && String(inv.shiftId) !== activeOpenShiftId) continue;
     const ts = Number(inv.timeSettled || inv.timePlaced || 0);
     if (ts >= dayStartAt) {
       let s = Number(inv.invoiceSeq || 0);
@@ -4537,6 +4594,7 @@ function allocateServerUnifiedOrderSeq(opts = {}) {
   let activeTicketOwnerSeq = 0;
   for (const tk of (Array.isArray(serverState.tickets) ? serverState.tickets : [])) {
     if (!tk) continue;
+    if (activeOpenShiftId && tk.isSettled && tk.kotShiftId && String(tk.kotShiftId) !== activeOpenShiftId) continue;
     const tkTs = Number(tk.timePlaced || 0);
     if (tkTs >= dayStartAt || !tk.isSettled) {
       const uSeq = Number(tk.unifiedOrderSeq || 0);
@@ -4568,7 +4626,8 @@ function allocateServerUnifiedOrderSeq(opts = {}) {
     requestedSeq < 10000 &&
     !settledPaidSeqs.has(requestedSeq) &&
     !usedByOtherActiveOwner(requestedSeq) &&
-    requestedSeq > highWater
+    requestedSeq > highWater &&
+    requestedSeq - highWater <= 5
   ) {
     chosenSeq = requestedSeq;
   } else {
@@ -5503,7 +5562,7 @@ function readRequestBody(req) {
 // =========================================================================
 // READ-ONLY SERVER HEALTH TELEMETRY (Zero state mutation, ~0.1ms snapshot)
 // =========================================================================
-const SERVER_WEB_VERSION = 108;
+const SERVER_WEB_VERSION = 109;
 const MAX_HEALTH_HISTORY = 180; // 6 minutes @ 2s intervals (~15 KB RAM)
 const serverHealthMetrics = {
   startedAt: Date.now(),
@@ -9800,9 +9859,16 @@ async function handleRequest(req, res) {
         billTotal: 0,
         orders: [],
         server: undefined,
+        serverId: undefined,
         isPaid: false,
         lastInvoiceId: undefined,
         occupiedSince: undefined,
+        billedAt: undefined,
+        tempBillPrintedTotal: undefined,
+        tempBillPrintedAt: undefined,
+        tempBillPrintedBy: undefined,
+        tempBillPrintCount: undefined,
+        splitBillCount: undefined,
         ordersUpdatedAt: undefined,
         lastMovedAt: undefined,
         lastMovedFrom: undefined,
@@ -10611,8 +10677,17 @@ async function handleRequest(req, res) {
               isPaid: false,
               orders: [],
               billTotal: 0,
+              server: undefined,
+              serverId: undefined,
+              lastInvoiceId: undefined,
               occupiedSince: undefined,
               billedAt: undefined,
+              tempBillPrintedTotal: undefined,
+              tempBillPrintedAt: undefined,
+              tempBillPrintedBy: undefined,
+              tempBillPrintCount: undefined,
+              splitBillCount: undefined,
+              ordersUpdatedAt: undefined,
               lastSettledAt: now,
             };
           }
@@ -10734,7 +10809,7 @@ async function handleRequest(req, res) {
           lastInvoiceId: body.invoiceId || body.dailyInvoiceNumber || t.lastInvoiceId,
           occupiedSince: Math.max(Number(t.occupiedSince || 0), (Number(t.lastSettledAt || 0) + 1000)) || now,
           billedAt: now,
-          tempBillPrintedTotal: Math.max(Number(t.tempBillPrintedTotal || 0), Number(nextBillTotal || 0)),
+          tempBillPrintedTotal: Math.max(resolveCurrentSittingTempBillTotal(t), Number(nextBillTotal || 0)),
           tempBillPrintedAt: now,
           tempBillPrintedBy: String(body.cashier || t.tempBillPrintedBy || t.server || 'Cashier'),
           tempBillPrintCount: Number(t.tempBillPrintCount || 0) + 1,
@@ -11024,7 +11099,7 @@ async function handleRequest(req, res) {
         ? serverState.tables.find((t) => t && t.id === tableId)
         : null;
       const preSettleTempBillTotal = Math.max(
-        Number(preSettleTable?.tempBillPrintedTotal || 0),
+        resolveCurrentSittingTempBillTotal(preSettleTable),
         Number(invoice?.tempBillPrintedTotal || 0),
         Number(body?.tempBillPrintedTotal || 0)
       );
@@ -12912,7 +12987,10 @@ function applyStateUpdate(partialState, senderId, originWs = null, options = {})
       };
       modified = true;
     } else if (incDay === curDay || (curDay > 0 && Math.abs(incDay - curDay) <= 600000)) {
-      const nextHigh = Math.max(Number(curSeq.lastSeq || 0), safeIncLast, Number(curSeq.lastPendingSeq || 0), safeIncPend);
+      const curHigh = Math.max(Number(curSeq.lastSeq || 0), Number(curSeq.lastPendingSeq || 0));
+      const cappedIncLast = safeIncLast <= curHigh + 5 ? safeIncLast : curHigh;
+      const cappedIncPend = safeIncPend <= curHigh + 5 ? safeIncPend : curHigh;
+      const nextHigh = Math.max(curHigh, cappedIncLast, cappedIncPend);
       serverState.invoiceSequenceState = {
         dayStartAt: curDay || incDay,
         lastSeq: nextHigh,
@@ -13705,6 +13783,11 @@ function applyStateUpdate(partialState, senderId, originWs = null, options = {})
                 lastInvoiceId: undefined,
                 occupiedSince: undefined,
                 billedAt: undefined,
+                tempBillPrintedTotal: undefined,
+                tempBillPrintedAt: undefined,
+                tempBillPrintedBy: undefined,
+                tempBillPrintCount: undefined,
+                splitBillCount: undefined,
                 ordersUpdatedAt: undefined,
                 reservationId: undefined,
                 waiterPaymentCollection: null,
@@ -13732,6 +13815,11 @@ function applyStateUpdate(partialState, senderId, originWs = null, options = {})
                 lastInvoiceId: undefined,
                 occupiedSince: undefined,
                 billedAt: undefined,
+                tempBillPrintedTotal: undefined,
+                tempBillPrintedAt: undefined,
+                tempBillPrintedBy: undefined,
+                tempBillPrintCount: undefined,
+                splitBillCount: undefined,
                 ordersUpdatedAt: undefined,
                 reservationId: undefined,
                 waiterPaymentCollection: null,
@@ -13795,15 +13883,18 @@ function applyStateUpdate(partialState, senderId, originWs = null, options = {})
                 const clearStaleMoveMeta =
                   currReleaseTs > 0 &&
                   Number((incIsFreshBilled ? inc.lastMovedAt : curr.lastMovedAt) || 0) <= currReleaseTs;
+                const currValidTemp = (!Number(curr.tempBillPrintedAt || 0) || Number(curr.tempBillPrintedAt) > currReleaseTs) ? Number(curr.tempBillPrintedTotal || 0) : 0;
+                const incValidTemp = (!Number(inc.tempBillPrintedAt || 0) || Number(inc.tempBillPrintedAt) > currReleaseTs) ? Number(inc.tempBillPrintedTotal || 0) : 0;
                 return {
                   ...curr,
                   ...(incIsFreshBilled ? inc : {}),
                   status: 'billed',
                   isPaid: false,
                   billedAt: nextBilledAt,
-                  tempBillPrintedTotal: Math.max(Number(curr.tempBillPrintedTotal || 0), Number(inc.tempBillPrintedTotal || 0)) || undefined,
-                  tempBillPrintedAt: Math.max(Number(curr.tempBillPrintedAt || 0), Number(inc.tempBillPrintedAt || 0)) || undefined,
-                  tempBillPrintCount: Math.max(Number(curr.tempBillPrintCount || 0), Number(inc.tempBillPrintCount || 0)) || undefined,
+                  tempBillPrintedTotal: Math.max(currValidTemp, incValidTemp) || undefined,
+                  tempBillPrintedAt: Math.max(currValidTemp > 0 ? Number(curr.tempBillPrintedAt || 0) : 0, incValidTemp > 0 ? Number(inc.tempBillPrintedAt || 0) : 0) || undefined,
+                  tempBillPrintCount: Math.max(currValidTemp > 0 ? Number(curr.tempBillPrintCount || 0) : 0, incValidTemp > 0 ? Number(inc.tempBillPrintCount || 0) : 0) || undefined,
+                  tempBillPrintedBy: (incValidTemp >= currValidTemp ? inc.tempBillPrintedBy : curr.tempBillPrintedBy) || curr.tempBillPrintedBy || inc.tempBillPrintedBy || undefined,
                   occupiedSince: nextOccupiedSince,
                   lastInvoiceId: incIsFreshBilled
                     ? (inc.lastInvoiceId || curr.lastInvoiceId)
@@ -13853,14 +13944,17 @@ function applyStateUpdate(partialState, senderId, originWs = null, options = {})
                   : (Array.isArray(bestOrders) && bestOrders.length > 0
                     ? bestOrders.reduce((sum, it) => sum + ((Number(it?.price) || 0) * (Number(it?.qty) || 1)), 0)
                     : ticketTotal);
+              const currOccValidTemp = (!Number(curr.tempBillPrintedAt || 0) || Number(curr.tempBillPrintedAt) > currReleaseTs) ? Number(curr.tempBillPrintedTotal || 0) : 0;
+              const incOccValidTemp = (!Number(inc.tempBillPrintedAt || 0) || Number(inc.tempBillPrintedAt) > currReleaseTs) ? Number(inc.tempBillPrintedTotal || 0) : 0;
               return {
                 ...base,
                 status: 'occupied',
                 isPaid: false,
                 occupiedSince: Math.max(curr.occupiedSince || 0, inc.occupiedSince || 0, currReleaseTs + 1) || Date.now(),
-                tempBillPrintedTotal: Math.max(Number(curr.tempBillPrintedTotal || 0), Number(inc.tempBillPrintedTotal || 0)) || undefined,
-                tempBillPrintedAt: Math.max(Number(curr.tempBillPrintedAt || 0), Number(inc.tempBillPrintedAt || 0)) || undefined,
-                tempBillPrintCount: Math.max(Number(curr.tempBillPrintCount || 0), Number(inc.tempBillPrintCount || 0)) || undefined,
+                tempBillPrintedTotal: Math.max(currOccValidTemp, incOccValidTemp) || undefined,
+                tempBillPrintedAt: Math.max(currOccValidTemp > 0 ? Number(curr.tempBillPrintedAt || 0) : 0, incOccValidTemp > 0 ? Number(inc.tempBillPrintedAt || 0) : 0) || undefined,
+                tempBillPrintCount: Math.max(currOccValidTemp > 0 ? Number(curr.tempBillPrintCount || 0) : 0, incOccValidTemp > 0 ? Number(inc.tempBillPrintCount || 0) : 0) || undefined,
+                tempBillPrintedBy: (incOccValidTemp >= currOccValidTemp ? inc.tempBillPrintedBy : curr.tempBillPrintedBy) || undefined,
                 billTotal: resolvedBill,
                 orders: bestOrders,
                 ordersUpdatedAt: Math.max(currOrdersAt, incOrdersAt) || undefined,
@@ -13879,10 +13973,12 @@ function applyStateUpdate(partialState, senderId, originWs = null, options = {})
               (incOccTs > currReleaseTs || tableTickets.length > 0 || (inc.status === 'reserved' && inc.reservationId))
             ) {
               const incMoveIsFresh = Number(inc.lastMovedAt || 0) > currReleaseTs;
+              const incTempIsFresh = Number(inc.tempBillPrintedAt || 0) > currReleaseTs;
               return {
                 ...curr,
                 ...inc,
                 ...(!incMoveIsFresh ? { lastMovedFrom: undefined, lastMoveNote: undefined, lastMovedBy: undefined } : {}),
+                ...(!incTempIsFresh ? { tempBillPrintedTotal: undefined, tempBillPrintedAt: undefined, tempBillPrintedBy: undefined, tempBillPrintCount: undefined } : {}),
                 ...(monotonicLastSettledAt ? { lastSettledAt: monotonicLastSettledAt } : {}),
                 occupiedSince: inc.status === 'occupied'
                   ? Math.max(incOccTs, currReleaseTs + 1, Date.now())
@@ -13890,16 +13986,16 @@ function applyStateUpdate(partialState, senderId, originWs = null, options = {})
               };
             }
 
-            // Never let an unknown/stale non-available echo overwrite a settled available table
             if (curr.status === 'available' && inc.status !== 'available') {
-              return curr;
+              return scrubStaleTableTempBill(curr);
             }
 
-            return {
+            const mergedAvailOrReserved = {
               ...curr,
               ...inc,
               ...(monotonicLastSettledAt ? { lastSettledAt: monotonicLastSettledAt } : {}),
             };
+            return scrubStaleTableTempBill(mergedAvailOrReserved);
           });
 
           // Append any newly added tables (never resurrect deleted tables or duplicate same floor+name)

@@ -32,6 +32,7 @@ import {
   evaluateBillFraudTriggers,
   matchesSettledOrderForHeld,
   prunePaidHeldBills,
+  resolveCurrentSittingTempBillTotal,
   verifyFraudAuthSecret,
 } from '../utils/billingGuards';
 import { recordSystemLog } from '../services/auditLogService';
@@ -3459,7 +3460,7 @@ export default function POSTerminalScreen({
 
     // Phase 1 #2: Post-Temp-Bill Drop, Heavy Manual Discount & Negative Round-Off Fraud Guard
     const printedTempTotal = wasDineIn
-      ? Math.max(Number(selectedTableObj?.tempBillPrintedTotal || 0), selectedTableObj?.status === 'billed' ? Number(selectedTableObj?.billTotal || 0) : 0)
+      ? Math.max(resolveCurrentSittingTempBillTotal(selectedTableObj), selectedTableObj?.status === 'billed' ? Number(selectedTableObj?.billTotal || 0) : 0)
       : (orderType === 'takeaway' && activeTakeawayPendingId
           ? Number(pendingTakeaways.find((p) => p && p.id === activeTakeawayPendingId && p.isBillPrinted)?.total || 0)
           : 0);

@@ -979,6 +979,73 @@ async function main() {
       '#20A Invoices Date+Time filter supports exact hour windows and overnight wraparound (20:00->02:00)'
     );
 
+    console.log('\n--- PHASE 8: STALE TEMP-BILL ISOLATION (#21) & INVOICE SERIES JUMP GUARD (#22) ---');
+    const { resolveCurrentSittingTempBillTotal, scrubStaleTableTempBill } = loadTsHelper('src/utils/billingGuards.ts');
+    const staleAvailTbl = {
+      id: 't-stale-1', name: 'F-04', status: 'available', billTotal: 0, orders: [],
+      lastSettledAt: 20000, tempBillPrintedTotal: 2820, tempBillPrintedAt: 15000, tempBillPrintedBy: 'Ahsan', tempBillPrintCount: 1,
+    };
+    const scrubbedAvail = scrubStaleTableTempBill(staleAvailTbl);
+    assert(
+      resolveCurrentSittingTempBillTotal(staleAvailTbl) === 0 && scrubbedAvail.tempBillPrintedTotal === undefined,
+      '#21A Scrubs stale pre-settlement tempBillPrintedTotal from available tables'
+    );
+    const staleBilledCarryover = {
+      id: 't-stale-2', name: 'F-04', status: 'billed', billTotal: 2279,
+      lastSettledAt: 20000, occupiedSince: 25000, tempBillPrintedTotal: 2820, tempBillPrintedAt: 15000,
+    };
+    assert(
+      resolveCurrentSittingTempBillTotal(staleBilledCarryover) === 0,
+      '#21B Ignores stale pre-settlement tempBillPrintedTotal when tempBillPrintedAt <= lastSettledAt'
+    );
+
+    // Server /api/pos/mark-billed ignores pre-settlement stale tempBillTotal (Rs. 2820) when printing new sitting (Rs. 2279)
+    const tbl21Id = 't-f04-test21';
+    await postSync({
+      tables: [{
+        id: tbl21Id, name: 'F-04-T21', floor: 'Family Floor', status: 'occupied',
+        lastSettledAt: 20000, occupiedSince: 25000,
+        tempBillPrintedTotal: 2820, tempBillPrintedAt: 15000, tempBillPrintedBy: 'Ahsan',
+        orders: [{ id: 'i1', name: 'White Handi', price: 2279, qty: 1 }], billTotal: 2279,
+      }],
+    });
+    const markBilledRes = await httpJson('POST', '/api/pos/mark-billed', {
+      tableId: tbl21Id, billTotal: 2279, cashier: 'Sharjeel (Cashier)',
+    });
+    assert(
+      markBilledRes.status === 200 && markBilledRes.json?.table?.tempBillPrintedTotal === 2279,
+      '#21C /api/pos/mark-billed uses current sitting Rs. 2,279 instead of stale pre-settlement Rs. 2,820',
+      JSON.stringify(markBilledRes.json?.table?.tempBillPrintedTotal)
+    );
+
+    // Server /api/pos/send-kot blocks stale client jumping invoice sequence by > +5 (e.g. cached +200 jump)
+    const preJumpState = await getState();
+    const curHighBeforeJump = Math.max(
+      Number(preJumpState?.invoiceSequenceState?.lastSeq || 0),
+      Number(preJumpState?.invoiceSequenceState?.lastPendingSeq || 0),
+      906
+    );
+    const jumpReqSeq = curHighBeforeJump + 200;
+    const seqJumpKotRes = await httpJson('POST', '/api/pos/send-kot', {
+      tableId: 't-f04-jump',
+      requestedSeq: jumpReqSeq,
+      ticket: {
+        id: `KOT-JUMP-${jumpReqSeq}`,
+        tableId: 't-f04-jump',
+        tableName: 'R-M-05',
+        server: 'Tanveer (Cashier)',
+        unifiedOrderSeq: jumpReqSeq,
+        items: [{ id: 'm1', name: 'Mint Sauce', price: 150, qty: 1, station: 'main' }],
+        timePlaced: Date.now(),
+      },
+    });
+    const assignedJumpSeq = Number(seqJumpKotRes.json?.orderSeq || 0);
+    assert(
+      seqJumpKotRes.status === 200 && assignedJumpSeq > 0 && assignedJumpSeq <= curHighBeforeJump + 5 && assignedJumpSeq < jumpReqSeq,
+      '#22A /api/pos/send-kot blocks stale client seq jump (+200 jump -> normal highWater+1)',
+      JSON.stringify({ curHighBeforeJump, jumpReqSeq, assignedJumpSeq, id: seqJumpKotRes.json?.ticket?.id })
+    );
+
     console.log('\n=================================================');
     console.log(`ENTERPRISE 16-EDGE-CASE SUITE RESULT: ${passed}/${passed + failed} PASSED (${failed} FAILED)`);
     console.log('=================================================');

@@ -6,6 +6,7 @@ import { getTableFloor, getTableSeatingType } from '../constants/floors';
 import type { SalesReturn } from '../types/returns';
 import { normalizeMenuItemImage } from '../utils/menuImage';
 import { resolveMenuCatalogStation } from '../utils/stationRouting';
+import { resolveCurrentSittingTempBillTotal, scrubStaleTableTempBill } from '../utils/billingGuards';
 import type { RolePermissions } from './roleStore';
 import { useSettingsStore } from './settingsStore';
 import { appStorage } from './storage';
@@ -2847,7 +2848,7 @@ export const useRestaurantStore = create<RestaurantState>()(
               lastInvoiceId: invoiceId,
               occupiedSince: Math.max(Number(t.occupiedSince || 0), Number(t.lastSettledAt || 0) + 1000) || now,
               billedAt: now,
-              tempBillPrintedTotal: Math.max(Number(t.tempBillPrintedTotal || 0), Number(nextBillTotal || 0)),
+              tempBillPrintedTotal: Math.max(resolveCurrentSittingTempBillTotal(t), Number(nextBillTotal || 0)),
               tempBillPrintedAt: now,
               tempBillPrintCount: Number(t.tempBillPrintCount || 0) + 1,
               orders: nextOrders,
@@ -4242,6 +4243,7 @@ export const useRestaurantStore = create<RestaurantState>()(
         // Midnight Cross-Over Continuity: while a shift is OPEN (even past 12:00 AM), stay anchored to that
         // shift's openedAt so KOT/Invoice numbering NEVER resets mid-shift at midnight!
         let openShiftStart = 0;
+        let activeOpenShiftId = '';
         try {
           // eslint-disable-next-line @typescript-eslint/no-require-imports
           const { useShiftStore } = require('./shiftStore');
@@ -4249,6 +4251,7 @@ export const useRestaurantStore = create<RestaurantState>()(
           const openSh = Array.isArray(shiftsArr) ? shiftsArr.find((s: any) => s && s.status === 'open') : null;
           if (openSh && Number(openSh.openedAt || 0) > 0) {
             openShiftStart = Number(openSh.openedAt);
+            activeOpenShiftId = String(openSh.id || '');
           }
         } catch { }
         const dayStartAt = openShiftStart > 0 ? openShiftStart : Math.max(startOfToday, state.operationalDayStartAt || 0);
@@ -4265,6 +4268,7 @@ export const useRestaurantStore = create<RestaurantState>()(
           if (!inv || !inv.id) continue;
           existingIds.add(inv.id);
           if (inv.isUnpaidBill || inv.status === 'unpaid') continue;
+          if (activeOpenShiftId && inv.shiftId && inv.shiftId !== activeOpenShiftId) continue;
           const invTime = Number(inv.timeSettled || inv.timePlaced || 0);
           if (invTime >= dayStartAt) {
             let s = typeof inv.invoiceSeq === 'number' ? inv.invoiceSeq : 0;
@@ -6031,11 +6035,12 @@ export const useRestaurantStore = create<RestaurantState>()(
             const remoteCleaned = remoteState.tables
               .filter((rt) => rt && rt.id && !deletedTableSet.has(rt.id))
               .map((rawRt) => {
-                // A waiter collection older than the last settlement is stale — drop it
+                // A waiter collection older than the last settlement is stale — drop it, and scrub stale temp-bill leftovers
+                const cleanedRt = scrubStaleTableTempBill(rawRt);
                 const rt =
-                  rawRt.waiterPaymentCollection && !isWaiterPaymentPending(rawRt)
-                    ? { ...rawRt, waiterPaymentCollection: null }
-                    : rawRt;
+                  cleanedRt.waiterPaymentCollection && !isWaiterPaymentPending(cleanedRt)
+                    ? { ...cleanedRt, waiterPaymentCollection: null }
+                    : cleanedRt;
                 const lt = localTableMap.get(rt.id);
                 if (!lt) return rt;
                 const localMutatedAt = localTableMutationAt.get(rt.id) || 0;
