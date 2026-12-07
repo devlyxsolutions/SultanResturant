@@ -458,3 +458,45 @@ export function scrubStaleTableTempBill(table: Table): Table {
   }
   return table;
 }
+
+/**
+ * Normalizes invoice payment allocations so applied `amount` sum matches `invoiceTotal`
+ * even when Cash, Card, or Online has a tendered > bill amount (preventing Rs. 130+ revenue inflation).
+ */
+export function normalizeInvoicePaymentsToTotal<T extends { type?: string; amount?: number; tendered?: number; change?: number }>(
+  payments: T[],
+  invoiceTotal: number
+): T[] {
+  const valid = (Array.isArray(payments) ? payments : []).filter((p) => p && Number(p.amount || 0) > 0);
+  if (valid.length === 0) return [];
+  const totalDue = Math.max(0, Number(invoiceTotal || 0));
+  const totalCollected = valid.reduce((s, p) => s + Number(p.amount || 0), 0);
+  let excess = Math.max(0, totalCollected - totalDue);
+  if (excess <= 0.01) {
+    return valid.map((p) => ({ ...p }));
+  }
+
+  // Deduct excess (change/over-entry) first from cash if present, otherwise from any over-tendered leg (card/online)
+  const sortedIndices = valid
+    .map((p, idx) => ({ idx, isCash: p.type === 'cash' ? 0 : 1 }))
+    .sort((a, b) => a.isCash - b.isCash || b.idx - a.idx)
+    .map((x) => x.idx);
+
+  const out = valid.map((p) => ({ ...p }));
+  for (const idx of sortedIndices) {
+    if (excess <= 0.01) break;
+    const leg = out[idx];
+    const legAmt = Number(leg.amount || 0);
+    const deduct = Math.min(legAmt, excess);
+    if (deduct > 0) {
+      out[idx] = {
+        ...leg,
+        tendered: leg.tendered ?? legAmt,
+        amount: Math.max(0, Math.round((legAmt - deduct) * 100) / 100),
+        change: Math.round((Number(leg.change || 0) + deduct) * 100) / 100,
+      };
+      excess -= deduct;
+    }
+  }
+  return out;
+}

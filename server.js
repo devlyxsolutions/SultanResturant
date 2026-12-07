@@ -5577,7 +5577,7 @@ function readRequestBody(req) {
 // =========================================================================
 // READ-ONLY SERVER HEALTH TELEMETRY (Zero state mutation, ~0.1ms snapshot)
 // =========================================================================
-const SERVER_WEB_VERSION = 110;
+const SERVER_WEB_VERSION = 111;
 const MAX_HEALTH_HISTORY = 180; // 6 minutes @ 2s intervals (~15 KB RAM)
 const serverHealthMetrics = {
   startedAt: Date.now(),
@@ -11174,8 +11174,43 @@ async function handleRequest(req, res) {
         }
         const finalFraudFlags = Array.from(serverFraudFlags);
 
+function normalizeServerInvoicePaymentsToTotal(payments, invoiceTotal) {
+  const valid = (Array.isArray(payments) ? payments : []).filter((p) => p && Number(p.amount || 0) > 0);
+  if (valid.length === 0) return [];
+  const totalDue = Math.max(0, Number(invoiceTotal || 0));
+  const totalCollected = valid.reduce((s, p) => s + Number(p.amount || 0), 0);
+  let excess = Math.max(0, totalCollected - totalDue);
+  if (excess <= 0.01) return valid.map((p) => ({ ...p }));
+  const sortedIndices = valid
+    .map((p, idx) => ({ idx, isCash: p.type === 'cash' ? 0 : 1 }))
+    .sort((a, b) => a.isCash - b.isCash || b.idx - a.idx)
+    .map((x) => x.idx);
+  const out = valid.map((p) => ({ ...p }));
+  for (const idx of sortedIndices) {
+    if (excess <= 0.01) break;
+    const leg = out[idx];
+    const legAmt = Number(leg.amount || 0);
+    const deduct = Math.min(legAmt, excess);
+    if (deduct > 0) {
+      out[idx] = {
+        ...leg,
+        tendered: leg.tendered ?? legAmt,
+        amount: Math.max(0, Math.round((legAmt - deduct) * 100) / 100),
+        change: Math.round((Number(leg.change || 0) + deduct) * 100) / 100,
+      };
+      excess -= deduct;
+    }
+  }
+  return out;
+}
+
+        const normalizedInvPayments = Array.isArray(invoice.payments) && invoice.payments.length > 0
+          ? normalizeServerInvoicePaymentsToTotal(invoice.payments, invTotal)
+          : invoice.payments;
+
         const timeCheckedInvoice = {
           ...invoice,
+          ...(normalizedInvPayments ? { payments: normalizedInvPayments } : {}),
           id: resolvedInvId,
           shiftId: invoice.shiftId || openShiftForInv?.id || undefined,
           timePlaced: safePlaced,

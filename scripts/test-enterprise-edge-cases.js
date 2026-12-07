@@ -1046,6 +1046,34 @@ async function main() {
       JSON.stringify({ curHighBeforeJump, jumpReqSeq, assignedJumpSeq, id: seqJumpKotRes.json?.ticket?.id })
     );
 
+    // #23A-B: Over-tendered Online/Card payments MUST cap applied payment amount at invoice.total
+    const { normalizeInvoicePaymentsToTotal } = loadTsHelper('src/utils/billingGuards.ts');
+    const normOnline23 = normalizeInvoicePaymentsToTotal([{ type: 'online', amount: 2350 }], 2220);
+    assert(
+      normOnline23[0]?.amount === 2220 && normOnline23[0]?.tendered === 2350 && normOnline23[0]?.change === 130,
+      '#23A normalizeInvoicePaymentsToTotal caps online Rs. 2,350 to Rs. 2,220 (zero Rs. 130 inflation)'
+    );
+    const settle23Res = await httpJson('POST', '/api/pos/settle-bill', {
+      invoice: {
+        id: 'INV-TEST-23B',
+        orderType: 'takeaway',
+        tableName: 'Takeaway • T23',
+        cashier: 'Sharjeel (Cashier)',
+        subTotal: 2220,
+        total: 2220,
+        payments: [{ type: 'online', amount: 2350 }],
+        tenderedAmount: 2350,
+        changeReturned: 130,
+      },
+    });
+    const state23After = await getState();
+    const inv23Saved = (state23After.invoices || []).find((i) => i && i.id === 'INV-TEST-23B');
+    assert(
+      settle23Res.status === 200 && inv23Saved?.payments?.[0]?.amount === 2220 && inv23Saved?.payments?.[0]?.change === 130,
+      '#23B /api/pos/settle normalizes over-tendered card/online payments to invoice.total',
+      JSON.stringify(inv23Saved?.payments)
+    );
+
     console.log('\n=================================================');
     console.log(`ENTERPRISE 16-EDGE-CASE SUITE RESULT: ${passed}/${passed + failed} PASSED (${failed} FAILED)`);
     console.log('=================================================');

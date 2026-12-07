@@ -31,6 +31,7 @@ import { isCancellationPasswordRequired } from '../utils/cancellationGuard';
 import {
   evaluateBillFraudTriggers,
   matchesSettledOrderForHeld,
+  normalizeInvoicePaymentsToTotal,
   prunePaidHeldBills,
   resolveCurrentSittingTempBillTotal,
   verifyFraudAuthSecret,
@@ -3493,19 +3494,7 @@ export default function POSTerminalScreen({
       const cashierName = currentUserName;
       const changeDueAmount = Math.max(0, totalCollected - total);
 
-      const invoicePayments = payments
-        .filter((p) => (Number(p.amount) || 0) > 0)
-        .map((p) => {
-          if (p.type === 'cash' && changeDueAmount > 0) {
-            return {
-              ...p,
-              tendered: p.amount,
-              amount: Math.max(0, p.amount - changeDueAmount),
-              change: changeDueAmount,
-            };
-          }
-          return p;
-        });
+      const invoicePayments = normalizeInvoicePaymentsToTotal(payments, total);
 
       const twGuestName = orderType === 'takeaway' ? resolveTakeawayGuestName() : '';
       const resolvedInvoiceCustomer =
