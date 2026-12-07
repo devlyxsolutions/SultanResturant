@@ -13,6 +13,7 @@ export default ({ config }: ConfigContext): ExpoConfig => {
     }
     return true;
   });
+  plugins.push('./plugins/withShortCxxPath');
 
   return {
     ...config,
@@ -25,6 +26,13 @@ export default ({ config }: ConfigContext): ExpoConfig => {
       url: 'https://u.expo.dev/de555a47-e8a5-4138-bec3-5c601253aaa4',
       checkAutomatically: 'ON_LOAD',
       fallbackToCacheTimeout: 0,
+      ...(isOwner
+        ? {
+            requestHeaders: {
+              'expo-channel-name': 'owner',
+            },
+          }
+        : {}),
     },
     android: {
       ...config.android,
