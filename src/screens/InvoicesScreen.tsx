@@ -31,20 +31,24 @@ import { usePagination } from '../hooks/usePagination';
 import { broadcastImmediately } from '../services/syncService';
 import { useAuthStore } from '../store/authStore';
 import { Invoice, OrderItem, Payment, ReferenceHead, useRestaurantStore } from '../store/restaurantStore';
-import { useRolePermissions } from '../store/roleStore';
+import { useRoleStore, useRolePermissions } from '../store/roleStore';
 import { useSettingsStore } from '../store/settingsStore';
 import { useShiftStore } from '../store/shiftStore';
+import { findActiveStaffMember } from '../utils/orderTakerScope';
 import {
   collectPendingBills,
   getPendingBillsTotal,
   PendingBillItem,
 } from '../utils/pendingBillsHelper';
 import {
+  buildCashierIdentityKeys,
   buildInvoicesLedgerPrintHtml,
+  doesInvoiceBelongToCashier,
   doesInvoiceBelongToShift,
   downloadHtmlAsPdf,
   getEffectiveBusinessDayStart,
   getOperationalDayDescriptor,
+  isDedicatedCashierStaff,
   printHtmlDocument,
 } from '../utils/shiftReportHelpers';
 import { matchesDateAndTimeBounds } from '../utils/invoiceFilterHelpers';
@@ -91,10 +95,24 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
   }, [isSmallMobile, isMobile]);
 
   const systemSettings = useSettingsStore((state) => state.settings);
+  const allRoles = useRoleStore((state) => state.roles) || [];
   const rawInvoices = useRestaurantStore((state) => state.invoices);
   const operationalDayStartAt = useRestaurantStore((state) => state.operationalDayStartAt) || 0;
-  const invoices = useMemo(() => rawInvoices || [], [rawInvoices]);
   const staff = useRestaurantStore((state) => state.staff) || [];
+  const activeStaffRecord = useMemo(() => findActiveStaffMember(user, staff), [user, staff]);
+  const isDedicatedCashier = useMemo(
+    () => !isActualAdmin && isDedicatedCashierStaff(activeStaffRecord, user, allRoles),
+    [isActualAdmin, activeStaffRecord, user, allRoles]
+  );
+  const myCashierKeys = useMemo(
+    () => buildCashierIdentityKeys(user, activeStaffRecord),
+    [user, activeStaffRecord]
+  );
+  const allUnscopedInvoices = useMemo(() => rawInvoices || [], [rawInvoices]);
+  const invoices = useMemo(() => {
+    if (!isDedicatedCashier) return allUnscopedInvoices;
+    return allUnscopedInvoices.filter((inv) => doesInvoiceBelongToCashier(inv, myCashierKeys));
+  }, [isDedicatedCashier, allUnscopedInvoices, myCashierKeys]);
   const tables = useRestaurantStore((state) => state.tables) || [];
   const pendingTakeaways = useRestaurantStore((state) => state.pendingTakeaways) || [];
   const tickets = useRestaurantStore((state) => state.tickets) || [];
@@ -410,8 +428,8 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
 
   // Live Pending Bills (Billed tables, Running tables, Unsettled Takeaways, Unpaid Invoices)
   const allPendingBills = useMemo(
-    () => collectPendingBills({ tables, pendingTakeaways, tickets, invoices }),
-    [tables, pendingTakeaways, tickets, invoices]
+    () => collectPendingBills({ tables, pendingTakeaways, tickets, invoices: allUnscopedInvoices }),
+    [tables, pendingTakeaways, tickets, allUnscopedInvoices]
   );
   const pendingBillsTotal = useMemo(() => getPendingBillsTotal(allPendingBills), [allPendingBills]);
 
@@ -1506,7 +1524,9 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
               <Ionicons name="cash" size={20} color="#059669" />
             </View>
             <View>
-              <Text style={[styles.kpiLabel, { color: '#065F46' }, isSmallMobile && { fontSize: 10 }]}>Total Revenue</Text>
+              <Text style={[styles.kpiLabel, { color: '#065F46' }, isSmallMobile && { fontSize: 10 }]}>
+                {isDedicatedCashier ? 'My Sales Revenue' : 'Total Revenue'}
+              </Text>
               <Text style={[styles.kpiValue, { color: '#047857' }, isSmallMobile && { fontSize: 16 }]}>
                 {canViewRevenue ? `Rs. ${metrics.totalSales.toLocaleString()}` : '••••••••'}
               </Text>
@@ -2386,7 +2406,7 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
                       </View>
                     </View>
                     <Text style={{ fontSize: 11, color: isSelected ? '#E2E8F0' : '#475569' }} numberOfLines={1}>
-                      {item.shift.cashierName} • {new Date(item.shift.openedAt).toLocaleDateString('en-PK', { day: '2-digit', month: 'short' })}
+                      {isDedicatedCashier ? myCashierKeys.displayName : item.shift.cashierName} • {new Date(item.shift.openedAt).toLocaleDateString('en-PK', { day: '2-digit', month: 'short' })}
                     </Text>
                     <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: 2 }}>
                       <Text style={{ fontSize: 13.5, fontWeight: '900', color: isSelected ? '#FFFFFF' : '#047857' }}>
@@ -2781,8 +2801,8 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
             </View>
           </View>
 
-          {/* Multi-Select Cashier / User Filter Bar */}
-          {cashierFilterOptions.length > 0 && (
+          {/* Multi-Select Cashier / User Filter Bar (hidden for dedicated Cashiers scoped strictly to their own bills) */}
+          {!isDedicatedCashier && cashierFilterOptions.length > 0 && (
             <View style={{ marginTop: 12, paddingTop: 10, borderTopWidth: 1, borderTopColor: '#F1F5F9', gap: 8 }}>
               <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 6 }}>
                 <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>

@@ -44,10 +44,12 @@ import {
 import { computeWaiterHandoverSummary } from '../utils/billingGuards';
 import { usePlaylandStore } from '../store/playlandStore';
 import {
+  buildCashierIdentityKeys,
   buildFullShiftDetailedReport,
   buildFullShiftReportPrintHtml,
   CashierShiftSummaryRow,
   computeCashierWiseShiftReport,
+  doesCashierRowMatchIdentity,
   doesInvoiceBelongToShift,
   downloadHtmlAsPdf,
   filterCashierStaffList,
@@ -154,6 +156,10 @@ export default function ShiftManagementScreen() {
   const isDedicatedCashier = useMemo(
     () => isDedicatedCashierStaff(activeStaffRecord, user, allRoles),
     [activeStaffRecord, user, allRoles]
+  );
+  const myCashierKeys = useMemo(
+    () => buildCashierIdentityKeys(user, activeStaffRecord),
+    [user, activeStaffRecord]
   );
 
   // Strict Cashier Blind Audit for actual Cashiers; Administration/Management honor their configured canViewRevenue permission!
@@ -1532,8 +1538,12 @@ export default function ShiftManagementScreen() {
                     <View style={[styles.metricIconWrap, { backgroundColor: '#FEF3C7' }]}>
                       <Ionicons name="receipt" size={18} color="#D97706" />
                     </View>
-                    <Text style={styles.metricValue}>{shiftFinancials.ordersCount}</Text>
-                    <Text style={styles.metricLabel}>Total Orders (کل آرڈر)</Text>
+                    <Text style={styles.metricValue}>
+                      {isDedicatedCashier ? (currentCashierRow?.ordersCount ?? 0) : shiftFinancials.ordersCount}
+                    </Text>
+                    <Text style={styles.metricLabel}>
+                      {isDedicatedCashier ? 'My Paid Orders (میرے آرڈر)' : 'Total Orders (کل آرڈر)'}
+                    </Text>
                   </View>
 
                   <View style={styles.metricTile}>
@@ -2614,6 +2624,11 @@ export default function ShiftManagementScreen() {
                 const variance = s.cashVariance ?? 0;
                 const isBalanced = variance === 0 && isClosed;
                 const isShortage = variance < 0;
+                const myHistRow = isDedicatedCashier
+                  ? computeCashierWiseShiftReport(s, invoices, staff).rows.find((r) =>
+                      doesCashierRowMatchIdentity(r, myCashierKeys)
+                    ) || null
+                  : null;
 
                 return (
                   <View key={s.id} style={styles.historyItemCard}>
@@ -2626,11 +2641,13 @@ export default function ShiftManagementScreen() {
                               styles.historyStatusPill,
                               s.status === 'open'
                                 ? styles.statusOpen
-                                : isBalanced
+                                : isCashierPrivacy
                                   ? styles.statusBalanced
-                                  : isShortage
-                                    ? styles.statusShort
-                                    : styles.statusOver,
+                                  : isBalanced
+                                    ? styles.statusBalanced
+                                    : isShortage
+                                      ? styles.statusShort
+                                      : styles.statusOver,
                             ]}
                           >
                             <Text
@@ -2638,25 +2655,29 @@ export default function ShiftManagementScreen() {
                                 styles.historyStatusText,
                                 s.status === 'open'
                                   ? { color: '#059669' }
-                                  : isBalanced
-                                    ? { color: '#059669' }
-                                    : isShortage
-                                      ? { color: '#DC2626' }
-                                      : { color: '#2563EB' },
+                                  : isCashierPrivacy
+                                    ? { color: '#475569' }
+                                    : isBalanced
+                                      ? { color: '#059669' }
+                                      : isShortage
+                                        ? { color: '#DC2626' }
+                                        : { color: '#2563EB' },
                               ]}
                             >
                               {s.status === 'open'
                                 ? '● LIVE ACTIVE'
-                                : isBalanced
-                                  ? 'BALANCED (0)'
-                                  : isShortage
-                                    ? `SHORT (-Rs. ${Math.abs(variance).toLocaleString()})`
-                                    : `OVER (+Rs. ${variance.toLocaleString()})`}
+                                : isCashierPrivacy
+                                  ? 'CLOSED'
+                                  : isBalanced
+                                    ? 'BALANCED (0)'
+                                    : isShortage
+                                      ? `SHORT (-Rs. ${Math.abs(variance).toLocaleString()})`
+                                      : `OVER (+Rs. ${variance.toLocaleString()})`}
                             </Text>
                           </View>
                         </View>
                         <Text style={styles.historyMeta}>
-                          {s.registerId} • Cashier: {s.cashierName} • {new Date(s.openedAt).toLocaleDateString()}
+                          {s.registerId} • Cashier: {isDedicatedCashier ? myCashierKeys.displayName : s.cashierName} • {new Date(s.openedAt).toLocaleDateString()}
                         </Text>
                       </View>
 
@@ -2681,36 +2702,61 @@ export default function ShiftManagementScreen() {
                             <Text style={[styles.viewSlipBtnText, { color: '#F3D179' }]}>Full Report</Text>
                           </TouchableOpacity>
                         )}
-                        <TouchableOpacity
-                          style={styles.viewSlipBtn}
-                          onPress={() => openReport('Z-Report', s)}
-                          activeOpacity={0.8}
-                        >
-                          <Ionicons name="document-text" size={14} color="#52171B" />
-                          <Text style={styles.viewSlipBtnText}>Z-Report</Text>
-                        </TouchableOpacity>
+                        {!isCashierPrivacy && (
+                          <TouchableOpacity
+                            style={styles.viewSlipBtn}
+                            onPress={() => openReport('Z-Report', s)}
+                            activeOpacity={0.8}
+                          >
+                            <Ionicons name="document-text" size={14} color="#52171B" />
+                            <Text style={styles.viewSlipBtnText}>Z-Report</Text>
+                          </TouchableOpacity>
+                        )}
                       </View>
                     </View>
 
                     {/* Financial Row */}
-                    <View style={styles.historyFinRow}>
-                      <View style={styles.historyFinItem}>
-                        <Text style={styles.finSmallLabel}>Opening Float</Text>
-                        <Text style={styles.finSmallVal}>Rs. {getTotalShiftOpeningFloat(s).toLocaleString()}</Text>
+                    {isDedicatedCashier ? (
+                      <View style={styles.historyFinRow}>
+                        <View style={styles.historyFinItem}>
+                          <Text style={styles.finSmallLabel}>My Float</Text>
+                          <Text style={styles.finSmallVal}>Rs. {Math.round(myHistRow?.openingFloat ?? 0).toLocaleString()}</Text>
+                        </View>
+                        <View style={styles.historyFinItem}>
+                          <Text style={styles.finSmallLabel}>My Sales</Text>
+                          <Text style={[styles.finSmallVal, { color: '#059669' }]}>
+                            +Rs. {Math.round(myHistRow?.totalSales ?? 0).toLocaleString()}
+                          </Text>
+                        </View>
+                        <View style={styles.historyFinItem}>
+                          <Text style={styles.finSmallLabel}>My Bills</Text>
+                          <Text style={[styles.finSmallVal, { fontWeight: '800' }]}>
+                            {myHistRow?.ordersCount ?? 0}
+                          </Text>
+                        </View>
                       </View>
-                      <View style={styles.historyFinItem}>
-                        <Text style={styles.finSmallLabel}>Cash Sales</Text>
-                        <Text style={[styles.finSmallVal, { color: '#059669' }]}>
-                          +Rs. {(s.systemCashSales || 0).toLocaleString()}
-                        </Text>
+                    ) : (
+                      <View style={styles.historyFinRow}>
+                        <View style={styles.historyFinItem}>
+                          <Text style={styles.finSmallLabel}>Opening Float</Text>
+                          <Text style={styles.finSmallVal}>
+                            {isCashierPrivacy ? '••••••' : `Rs. ${getTotalShiftOpeningFloat(s).toLocaleString()}`}
+                          </Text>
+                        </View>
+                        <View style={styles.historyFinItem}>
+                          <Text style={styles.finSmallLabel}>Cash Sales</Text>
+                          <Text style={[styles.finSmallVal, { color: '#059669' }]}>
+                            {isCashierPrivacy ? '••••••' : `+Rs. ${(s.systemCashSales || 0).toLocaleString()}`}
+                          </Text>
+                        </View>
+                        <View style={styles.historyFinItem}>
+                          <Text style={styles.finSmallLabel}>Drawer Cash</Text>
+                          <Text style={[styles.finSmallVal, { fontWeight: '800' }]}>
+                            {isCashierPrivacy ? '••••••' : `Rs. ${(s.actualCountedCash ?? s.expectedCashInDrawer ?? 0).toLocaleString()}`}
+                          </Text>
+                        </View>
                       </View>
-                      <View style={styles.historyFinItem}>
-                        <Text style={styles.finSmallLabel}>Drawer Cash</Text>
-                        <Text style={[styles.finSmallVal, { fontWeight: '800' }]}>
-                          Rs. {(s.actualCountedCash ?? s.expectedCashInDrawer ?? 0).toLocaleString()}
-                        </Text>
-                      </View>
-                    </View>
+                    )}
 
                     {/* Master/Admin: Cashier-Wise Breakdown right inside History Card */}
                     {!isCashierPrivacy && (() => {

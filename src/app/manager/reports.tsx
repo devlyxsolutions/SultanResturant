@@ -1,18 +1,30 @@
-import React from 'react';
+import React, { useMemo } from 'react';
 import { View, Text, StyleSheet, TouchableOpacity } from 'react-native';
 import { useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import ReportsScreen from '../admin/reports';
-import { useRolePermissions } from '../../store/roleStore';
+import CashierOwnSalesReport from '../../components/reports/CashierOwnSalesReport';
+import { useRoleStore, useRolePermissions } from '../../store/roleStore';
 import { useAuthStore } from '../../store/authStore';
+import { useRestaurantStore } from '../../store/restaurantStore';
+import { findActiveStaffMember } from '../../utils/orderTakerScope';
+import { isDedicatedCashierStaff } from '../../utils/shiftReportHelpers';
 
 export default function ManagerReports() {
   const router = useRouter();
   const user = useAuthStore((state) => state.user);
+  const staff = useRestaurantStore((state) => state.staff) || [];
+  const allRoles = useRoleStore((state) => state.roles) || [];
   const isActualManager = user?.role !== 'admin';
   const { can } = useRolePermissions();
   const canAccessReports = can('canAccessReports');
   const canViewRevenue = can('canViewRevenue');
+
+  const activeStaffRecord = useMemo(() => findActiveStaffMember(user, staff), [user, staff]);
+  const isDedicatedCashier = useMemo(
+    () => isActualManager && isDedicatedCashierStaff(activeStaffRecord, user, allRoles),
+    [isActualManager, activeStaffRecord, user, allRoles]
+  );
 
   if (isActualManager && (!canAccessReports || !canViewRevenue)) {
     return (
@@ -39,6 +51,10 @@ export default function ManagerReports() {
         </View>
       </View>
     );
+  }
+
+  if (isDedicatedCashier) {
+    return <CashierOwnSalesReport />;
   }
 
   return <ReportsScreen />;

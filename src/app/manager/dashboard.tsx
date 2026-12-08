@@ -15,7 +15,16 @@ import { useShiftStore } from '../../store/shiftStore';
 import { useAuthStore } from '../../store/authStore';
 import { useRoleStore, useRolePermissions } from '../../store/roleStore';
 import { useSettingsStore } from '../../store/settingsStore';
-import { computeCashierWiseShiftReport, doesInvoiceBelongToShift, getEffectiveBusinessDayStart } from '../../utils/shiftReportHelpers';
+import { findActiveStaffMember } from '../../utils/orderTakerScope';
+import {
+  buildCashierIdentityKeys,
+  computeCashierWiseShiftReport,
+  doesCashierRowMatchIdentity,
+  doesInvoiceBelongToCashier,
+  doesInvoiceBelongToShift,
+  getEffectiveBusinessDayStart,
+  isDedicatedCashierStaff,
+} from '../../utils/shiftReportHelpers';
 import { broadcastImmediately } from '../../services/syncService';
 import SultanLogo from '../../components/SultanLogo';
 
@@ -56,6 +65,7 @@ export default function ManagerDashboard() {
 
   // Evaluate role permissions based on logged-in user or manager preview
   const { can, canViewRevenue } = useRolePermissions();
+  const allRoles = useRoleStore(state => state.roles) || [];
   const enablePlaylandModule = useSettingsStore(state => state.settings.enablePlayland !== false);
   
   const invoices = useRestaurantStore(state => state.invoices);
@@ -63,6 +73,16 @@ export default function ManagerDashboard() {
   const tables = useRestaurantStore(state => state.tables);
   const staff = useRestaurantStore(state => state.staff);
   const operationalDayStartAt = useRestaurantStore(state => state.operationalDayStartAt) || 0;
+
+  const activeStaffRecord = useMemo(() => findActiveStaffMember(user, staff), [user, staff]);
+  const isDedicatedCashier = useMemo(
+    () => isDedicatedCashierStaff(activeStaffRecord, user, allRoles),
+    [activeStaffRecord, user, allRoles]
+  );
+  const myCashierKeys = useMemo(
+    () => buildCashierIdentityKeys(user, activeStaffRecord),
+    [user, activeStaffRecord]
+  );
 
   // Shift Store Integration
   const shifts = useShiftStore(state => state.shifts);
@@ -78,6 +98,11 @@ export default function ManagerDashboard() {
     () => computeCashierWiseShiftReport(activeShift, invoices, staff),
     [activeShift, invoices, staff]
   );
+  const visibleCashierRows = useMemo(() => {
+    if (!isDedicatedCashier) return activeShiftCashierReport.rows;
+    return activeShiftCashierReport.rows.filter(r => doesCashierRowMatchIdentity(r, myCashierKeys));
+  }, [isDedicatedCashier, activeShiftCashierReport.rows, myCashierKeys]);
+  const myCashierRow = isDedicatedCashier ? (visibleCashierRows[0] || null) : null;
 
   const [activeHourlyMetric, setActiveHourlyMetric] = useState<number | null>(null);
   const [isRefreshing, setIsRefreshing] = useState(false);
@@ -115,14 +140,16 @@ export default function ManagerDashboard() {
     [activeShift, shifts, operationalDayStartAt]
   );
 
-  // Filter settled invoices for active shift / today (never leaks closed post-midnight shift bills into a new day!)
+  // Filter settled invoices for active shift / today, scoped strictly to self for dedicated Cashiers
   const todaysInvoices = useMemo(() => {
-    return invoices.filter(inv => {
+    const base = invoices.filter(inv => {
       if (!inv || inv.status === 'voided' || inv.isUnpaidBill || inv.status === 'unpaid') return false;
       if (activeShift) return doesInvoiceBelongToShift(inv, activeShift);
       return (inv.timeSettled || inv.timePlaced) >= effectiveTodayStart;
     });
-  }, [invoices, activeShift, effectiveTodayStart]);
+    if (!isDedicatedCashier) return base;
+    return base.filter(inv => doesInvoiceBelongToCashier(inv, myCashierKeys, activeShift?.cashierName));
+  }, [invoices, activeShift, effectiveTodayStart, isDedicatedCashier, myCashierKeys]);
 
   const shiftSales = useMemo(() => {
     return todaysInvoices.reduce((sum, inv) => sum + (inv.total || 0), 0);
@@ -377,9 +404,13 @@ export default function ManagerDashboard() {
               <SultanLogo size="xs" variant="circle" />
             </View>
             <View style={{ flexShrink: 1 }}>
-              <Text style={styles.headerTitle}>Manager Operations Console</Text>
+              <Text style={styles.headerTitle}>
+                {isDedicatedCashier ? `Cashier Console • ${myCashierKeys.displayName}` : 'Manager Operations Console'}
+              </Text>
               <Text style={styles.headerSubtitle}>
-                {formattedDate} • Shift Operations, Floor Status & KDS Velocity
+                {isDedicatedCashier
+                  ? `${formattedDate} • My Sales, Counter Status & Floor Readiness`
+                  : `${formattedDate} • Shift Operations, Floor Status & KDS Velocity`}
               </Text>
             </View>
           </View>
@@ -480,21 +511,35 @@ export default function ManagerDashboard() {
               <View style={styles.shiftLiveBadge}>
                 <View style={styles.pulseDot} {...({ dataSet: { beacon: 'pulse' } } as any)} />
                 <Text style={styles.shiftLiveText}>
-                  ACTIVE REGISTER SHIFT • {activeShiftCashierReport.rows.length || 1} CASHIER{(activeShiftCashierReport.rows.length || 1) > 1 ? 'S' : ''} ({activeShiftCashierReport.openDrawersCount} OPEN{activeShiftCashierReport.closedDrawersCount > 0 ? ` • ${activeShiftCashierReport.closedDrawersCount} CLOSED` : ''})
+                  {isDedicatedCashier
+                    ? `MY ACTIVE COUNTER • ${(myCashierRow?.drawerStatus || 'open').toUpperCase()}`
+                    : `ACTIVE REGISTER SHIFT • ${activeShiftCashierReport.rows.length || 1} CASHIER${(activeShiftCashierReport.rows.length || 1) > 1 ? 'S' : ''} (${activeShiftCashierReport.openDrawersCount} OPEN${activeShiftCashierReport.closedDrawersCount > 0 ? ` • ${activeShiftCashierReport.closedDrawersCount} CLOSED` : ''})`}
                 </Text>
               </View>
               <Text style={styles.shiftCapsuleHeading}>
-                Shift #{activeShift.id.slice(-4).toUpperCase()} • Cashiers:{' '}
+                Shift #{activeShift.id.slice(-4).toUpperCase()} • Cashier:{' '}
                 <Text style={{ color: BRAND.gold }}>
-                  {activeShiftCashierReport.rows.length > 0
-                    ? activeShiftCashierReport.rows.map(r => r.cashierName).join(', ')
-                    : activeShift.cashierName}
+                  {isDedicatedCashier
+                    ? myCashierKeys.displayName
+                    : activeShiftCashierReport.rows.length > 0
+                      ? activeShiftCashierReport.rows.map(r => r.cashierName).join(', ')
+                      : activeShift.cashierName}
                 </Text>
               </Text>
               <Text style={styles.shiftCapsuleDetails}>
-                Started at {new Date(activeShift.openedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
-                {' • '}Total Float: {canViewRevenue ? `Rs. ${Math.round(activeShiftCashierReport.totalOpeningFloat || activeShift.openingFloat || 0).toLocaleString()}` : '••••••'}
-                {' • '}Total Sales: {canViewRevenue ? `Rs. ${Math.round(activeShiftCashierReport.totalSales || 0).toLocaleString()}` : '••••••'} ({activeShiftCashierReport.totalOrders} bills)
+                {isDedicatedCashier ? (
+                  <>
+                    Started at {new Date(myCashierRow?.openedAt || activeShift.openedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                    {' • '}My Float: {canViewRevenue ? `Rs. ${Math.round(myCashierRow?.openingFloat ?? 0).toLocaleString()}` : '••••••'}
+                    {' • '}My Sales: {canViewRevenue ? `Rs. ${Math.round(myCashierRow?.totalSales ?? shiftSales).toLocaleString()}` : '••••••'} ({myCashierRow?.ordersCount ?? todaysInvoices.length} bills)
+                  </>
+                ) : (
+                  <>
+                    Started at {new Date(activeShift.openedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                    {' • '}Total Float: {canViewRevenue ? `Rs. ${Math.round(activeShiftCashierReport.totalOpeningFloat || activeShift.openingFloat || 0).toLocaleString()}` : '••••••'}
+                    {' • '}Total Sales: {canViewRevenue ? `Rs. ${Math.round(activeShiftCashierReport.totalSales || 0).toLocaleString()}` : '••••••'} ({activeShiftCashierReport.totalOrders} bills)
+                  </>
+                )}
               </Text>
             </View>
             <View style={styles.shiftCapsuleActions}>
@@ -519,9 +564,9 @@ export default function ManagerDashboard() {
             </View>
           </View>
 
-          {activeShiftCashierReport.rows.length > 0 && (
+          {visibleCashierRows.length > 0 && (
             <View style={styles.shiftCashiersGrid}>
-              {activeShiftCashierReport.rows.map((row) => {
+              {visibleCashierRows.map((row) => {
                 const isClosed = row.drawerStatus === 'closed';
                 const cardOnline = row.cardSales + row.onlineSales;
                 return (
@@ -639,9 +684,11 @@ export default function ManagerDashboard() {
 
           <View style={styles.kpiTopRow}>
             <View style={styles.kpiTitleGroup}>
-              <Text style={styles.kpiJewelLabel}>SHIFT REVENUE (PAID)</Text>
+              <Text style={styles.kpiJewelLabel}>
+                {isDedicatedCashier ? 'MY SHIFT REVENUE (PAID)' : 'SHIFT REVENUE (PAID)'}
+              </Text>
               <View style={styles.jewelPillGold}>
-                <Text style={styles.jewelPillGoldText}>SETTLED</Text>
+                <Text style={styles.jewelPillGoldText}>{isDedicatedCashier ? 'MY BILLS' : 'SETTLED'}</Text>
               </View>
             </View>
             <View style={[styles.kpiIconBoxJewel, { backgroundColor: 'rgba(212, 175, 55, 0.18)' }]}>
@@ -671,6 +718,12 @@ export default function ManagerDashboard() {
               <Ionicons name="card-outline" size={11} color="#93C5FD" />
               <Text style={styles.frostedChipText}>Card: {canViewRevenue ? `Rs. ${paymentMetrics.card.amount.toLocaleString()} (${paymentMetrics.card.pct}%)` : '••••••'}</Text>
             </View>
+            {paymentMetrics.online.amount > 0 && (
+              <View style={styles.frostedChip}>
+                <Ionicons name="phone-portrait-outline" size={11} color="#C4B5FD" />
+                <Text style={styles.frostedChipText}>Online: {canViewRevenue ? `Rs. ${paymentMetrics.online.amount.toLocaleString()} (${paymentMetrics.online.pct}%)` : '••••••'}</Text>
+              </View>
+            )}
             {paymentMetrics.reference.amount > 0 && (
               <View style={styles.frostedChip}>
                 <Ionicons name="ribbon-outline" size={11} color="#FDE68A" />
@@ -681,7 +734,9 @@ export default function ManagerDashboard() {
 
           <View style={styles.kpiFooterJewel}>
             <Text style={styles.kpiSubtextJewel}>
-              {canViewRevenue ? `${todaysInvoices.length} settled tickets` : 'Revenue hidden by role policy'}
+              {canViewRevenue
+                ? `${todaysInvoices.length} ${isDedicatedCashier ? 'of my settled bills' : 'settled tickets'}`
+                : 'Revenue hidden by role policy'}
             </Text>
             {can('canAccessInvoices') && (
               <TouchableOpacity onPress={() => router.push('/manager/invoices')}>
@@ -857,8 +912,12 @@ export default function ManagerDashboard() {
         >
           <View style={styles.chartHeader}>
             <View>
-              <Text style={styles.sectionTitle}>Shift Rush & Table Turnaround</Text>
-              <Text style={styles.sectionSubtitle}>{"Hourly demand flow during today's service"}</Text>
+              <Text style={styles.sectionTitle}>
+                {isDedicatedCashier ? 'My Hourly Billing Rush' : 'Shift Rush & Table Turnaround'}
+              </Text>
+              <Text style={styles.sectionSubtitle}>
+                {isDedicatedCashier ? "Hourly volume for bills settled by me" : "Hourly demand flow during today's service"}
+              </Text>
             </View>
             {can('canAccessReports') && canViewRevenue && (
               <View style={styles.legendItem}>
@@ -953,7 +1012,9 @@ export default function ManagerDashboard() {
           {...({ dataSet: { card: 'interactive', stagger: 'table-1' } } as any)}
         >
           <View style={styles.tableHeaderSection}>
-            <Text style={styles.sectionTitle}>Top Moving Dishes This Shift</Text>
+            <Text style={styles.sectionTitle}>
+              {isDedicatedCashier ? 'Top Moving Dishes (My Bills)' : 'Top Moving Dishes This Shift'}
+            </Text>
             {can('canAccessPOS') && (
               <TouchableOpacity onPress={() => router.push('/manager/pos')}>
                 <Text style={styles.tableActionLink}>Menu POS</Text>
@@ -1005,7 +1066,9 @@ export default function ManagerDashboard() {
           {...({ dataSet: { card: 'interactive', stagger: 'table-2' } } as any)}
         >
           <View style={styles.tableHeaderSection}>
-            <Text style={styles.sectionTitle}>Recent Settled Orders</Text>
+            <Text style={styles.sectionTitle}>
+              {isDedicatedCashier ? 'My Recent Settled Orders' : 'Recent Settled Orders'}
+            </Text>
             {can('canAccessInvoices') && (
               <TouchableOpacity onPress={() => router.push('/manager/invoices')}>
                 <Text style={styles.tableActionLink}>All Orders</Text>

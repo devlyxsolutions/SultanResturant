@@ -212,6 +212,81 @@ export function normalizeCashierPersonKey(val?: string | null): string {
     .toLowerCase();
 }
 
+export interface CashierIdentityKeys {
+  staffIds: Set<string>;
+  nameKeys: Set<string>;
+  displayName: string;
+}
+
+/**
+ * Builds normalized ID/username/name keys for matching invoices and shift drawer rows
+ * strictly to the logged-in cashier account.
+ */
+export function buildCashierIdentityKeys(
+  user?: { id?: string | null; staffId?: string | null; name?: string | null; username?: string | null } | null,
+  activeStaffRecord?: Partial<StaffMember> | null
+): CashierIdentityKeys {
+  const staffIds = new Set<string>();
+  const nameKeys = new Set<string>();
+
+  [activeStaffRecord?.id, user?.staffId, user?.id].forEach((val) => {
+    const clean = String(val || '').trim();
+    if (clean) staffIds.add(clean);
+  });
+
+  [
+    activeStaffRecord?.name,
+    user?.name,
+    activeStaffRecord?.username,
+    user?.username,
+  ].forEach((val) => {
+    const k = normalizeCashierPersonKey(val);
+    if (k) nameKeys.add(k);
+    const raw = String(val || '').trim().toLowerCase();
+    if (raw) nameKeys.add(raw);
+  });
+
+  const displayName =
+    (activeStaffRecord?.name || user?.name || 'Cashier')
+      .replace(/\s*\([^)]*\)\s*$/g, '')
+      .trim() || 'Cashier';
+
+  return { staffIds, nameKeys, displayName };
+}
+
+/**
+ * Matches whether an invoice was billed/collected by the given cashier identity,
+ * aligned with computeCashierWiseShiftReport's invoice attribution.
+ */
+export function doesInvoiceBelongToCashier(
+  inv: Invoice | null | undefined,
+  identity: CashierIdentityKeys,
+  fallbackShiftCashierName?: string | null
+): boolean {
+  if (!inv) return false;
+  const invCashierId = String((inv as { cashierId?: string }).cashierId || '').trim();
+  if (invCashierId && identity.staffIds.has(invCashierId)) return true;
+
+  const rawCashier = inv.cashier || inv.server || fallbackShiftCashierName || '';
+  const invKey = normalizeCashierPersonKey(rawCashier);
+  return Boolean(invKey && identity.nameKeys.has(invKey));
+}
+
+export function doesCashierRowMatchIdentity(
+  row: Partial<CashierShiftSummaryRow> | null | undefined,
+  identity: CashierIdentityKeys
+): boolean {
+  if (!row) return false;
+  const rowId = String(row.cashierId || '').trim();
+  if (rowId && identity.staffIds.has(rowId)) return true;
+  const rowUser = String(row.username || '').trim().toLowerCase();
+  if (rowUser && identity.nameKeys.has(rowUser)) return true;
+  const rowKey = String(row.cashierKey || '').trim().toLowerCase();
+  if (rowKey && identity.nameKeys.has(rowKey)) return true;
+  const rowNameKey = normalizeCashierPersonKey(row.cashierName);
+  return Boolean(rowNameKey && identity.nameKeys.has(rowNameKey));
+}
+
 /**
  * Strictly identifies a dedicated Cashier staff member / account.
  * NEVER matches Admin, Administration, Manager, Floor Manager, Order Taker, Kitchen, or Juice Bar.
