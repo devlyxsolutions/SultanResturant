@@ -15,6 +15,8 @@ export default ({ config }: ConfigContext): ExpoConfig => {
   });
   plugins.push('./plugins/withShortCxxPath');
 
+  const projectId = config.extra?.eas?.projectId;
+
   return {
     ...config,
     name: isOwner ? 'Sultan Owner' : isMaster ? 'Sultan Master' : config.name || 'Sultan POS',
@@ -22,18 +24,22 @@ export default ({ config }: ConfigContext): ExpoConfig => {
     runtimeVersion: {
       policy: 'sdkVersion',
     },
-    updates: {
-      url: 'https://u.expo.dev/de555a47-e8a5-4138-bec3-5c601253aaa4',
-      checkAutomatically: 'ON_LOAD',
-      fallbackToCacheTimeout: 0,
-      ...(isOwner
-        ? {
-            requestHeaders: {
-              'expo-channel-name': 'owner',
-            },
-          }
-        : {}),
-    },
+    ...(projectId
+      ? {
+          updates: {
+            url: `https://u.expo.dev/${projectId}`,
+            checkAutomatically: 'ON_LOAD',
+            fallbackToCacheTimeout: 0,
+            ...(isOwner
+              ? {
+                  requestHeaders: {
+                    'expo-channel-name': 'owner',
+                  },
+                }
+              : {}),
+          },
+        }
+      : {}),
     android: {
       ...config.android,
       package: isOwner ? 'com.sultan.owner' : config.android?.package || 'com.sultan.pos',
