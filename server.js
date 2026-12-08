@@ -5645,7 +5645,7 @@ function readRequestBody(req) {
 // =========================================================================
 // READ-ONLY SERVER HEALTH TELEMETRY (Zero state mutation, ~0.1ms snapshot)
 // =========================================================================
-const SERVER_WEB_VERSION = 118;
+const SERVER_WEB_VERSION = 119;
 const MAX_HEALTH_HISTORY = 180; // 6 minutes @ 2s intervals (~15 KB RAM)
 const serverHealthMetrics = {
   startedAt: Date.now(),
@@ -15472,7 +15472,7 @@ function buildOwnerLiveSummary(nowTs = Date.now()) {
     };
   });
 
-  const allShiftsSummary = shifts.slice(0, 12).map((sh) => {
+  const allShiftsSummary = shifts.slice(0, 45).map((sh) => {
     const sStart = Number(sh.openedAt || 0);
     const sEnd = sh.status === 'open' ? nowTs : Number(sh.closedAt || nowTs);
     const sInvs = validInvs.filter((i) => i.shiftId === sh.id || (!i.shiftId && Number(i.timeSettled || i.timePlaced || 0) >= sStart && Number(i.timeSettled || i.timePlaced || 0) <= sEnd));
@@ -15481,8 +15481,10 @@ function buildOwnerLiveSummary(nowTs = Date.now()) {
     const sPlay = sumPlayWindow(sStart, sEnd);
     const sFloat = computeOwnerFloatSum(sh);
     const expCash = sFloat + st.cashSales - sExp.cash;
+    const pktDateKey = sStart > 0 ? new Date(sStart + 5 * 3600 * 1000).toISOString().slice(0, 10) : '';
     return {
       id: sh.id,
+      dateKey: pktDateKey,
       shiftType: sh.shiftType || 'Shift',
       status: sh.status,
       openedAt: sStart,

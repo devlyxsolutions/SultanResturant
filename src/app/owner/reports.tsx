@@ -2,6 +2,7 @@ import { Ionicons } from '@expo/vector-icons';
 import React, { useMemo, useState } from 'react';
 import {
   ActivityIndicator,
+  Modal,
   RefreshControl,
   ScrollView,
   StyleSheet,
@@ -11,7 +12,16 @@ import {
 } from 'react-native';
 import { useOwnerLiveSync, type OwnerShiftRow } from '../../services/ownerLiveSync';
 
+const PKT_OFFSET_MS = 5 * 60 * 60 * 1000;
+const MONTH_NAMES = [
+  'January', 'February', 'March', 'April', 'May', 'June',
+  'July', 'August', 'September', 'October', 'November', 'December',
+];
+const MONTH_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+
 const fmtRs = (n?: number | null) => `Rs. ${Math.round(Number(n || 0)).toLocaleString()}`;
+
 const fmtDt = (ts?: number | null) =>
   ts
     ? new Date(ts).toLocaleString([], {
@@ -22,24 +32,57 @@ const fmtDt = (ts?: number | null) =>
       })
     : 'Live';
 
-const fmtShiftChipLabel = (sh: OwnerShiftRow) => {
-  // Turn "SH-20261208-12" into "SH-12" + shiftType, or short suffix + date
-  const parts = String(sh.id || '').split('-');
-  const shortNum = parts.length >= 3 ? `SH-${parts[parts.length - 1]}` : sh.id;
-  if (sh.status === 'open') {
-    return `LIVE • ${shortNum} (${sh.shiftType})`;
+function toPktDateKey(tsMs: number): string {
+  return new Date(tsMs + PKT_OFFSET_MS).toISOString().slice(0, 10);
+}
+
+function getShiftDateKey(sh: OwnerShiftRow): string {
+  if (sh.dateKey && /^\d{4}-\d{2}-\d{2}$/.test(sh.dateKey)) {
+    return sh.dateKey;
   }
-  const d = sh.openedAt ? new Date(sh.openedAt) : null;
-  const dateTag = d
-    ? d.toLocaleDateString([], { day: '2-digit', month: 'short' })
-    : '';
-  return `${shortNum} • ${sh.shiftType}${dateTag ? ` (${dateTag})` : ''}`;
-};
+  if (Number(sh.openedAt || 0) > 0) {
+    return toPktDateKey(Number(sh.openedAt));
+  }
+  const m = String(sh.id || '').match(/SH-(\d{4})(\d{2})(\d{2})-/);
+  if (m) return `${m[1]}-${m[2]}-${m[3]}`;
+  return '';
+}
+
+function addDaysToDateKey(dateKey: string, delta: number): string {
+  const [y, m, d] = dateKey.split('-').map((n) => parseInt(n, 10));
+  if (!y || !m || !d) return dateKey;
+  return new Date(Date.UTC(y, m - 1, d + delta)).toISOString().slice(0, 10);
+}
+
+function fmtDateDisplay(dateKey: string, todayKey: string): { title: string; tag?: string } {
+  const [y, m, d] = dateKey.split('-').map((n) => parseInt(n, 10));
+  if (!y || !m || !d) return { title: dateKey };
+  const title = `${String(d).padStart(2, '0')} ${MONTH_SHORT[m - 1] || ''} ${y}`;
+  if (dateKey === todayKey) return { title, tag: 'Today' };
+  if (dateKey === addDaysToDateKey(todayKey, -1)) return { title, tag: 'Yesterday' };
+  return { title };
+}
+
+function getCalendarCells(year: number, monthIndex: number): Array<{ dateKey: string; day: number } | null> {
+  const firstDow = new Date(Date.UTC(year, monthIndex, 1)).getUTCDay();
+  const daysInMonth = new Date(Date.UTC(year, monthIndex + 1, 0)).getUTCDate();
+  const cells: Array<{ dateKey: string; day: number } | null> = [];
+  for (let i = 0; i < firstDow; i++) cells.push(null);
+  for (let day = 1; day <= daysInMonth; day++) {
+    const mm = String(monthIndex + 1).padStart(2, '0');
+    const dd = String(day).padStart(2, '0');
+    cells.push({ dateKey: `${year}-${mm}-${dd}`, day });
+  }
+  while (cells.length % 7 !== 0) cells.push(null);
+  return cells;
+}
 
 export default function OwnerReportsScreen() {
   const { summary, refreshNow } = useOwnerLiveSync();
-  // null = auto-select active open shift (or latest shift), 'all' = All Shifts combined, string = specific shift ID
-  const [selectedShiftKey, setSelectedShiftKey] = useState<string | null>(null);
+  const [selectedDateKey, setSelectedDateKey] = useState<string | null>(null);
+  const [selectedShiftIdForDate, setSelectedShiftIdForDate] = useState<string | null>(null);
+  const [calendarVisible, setCalendarVisible] = useState(false);
+  const [calMonth, setCalMonth] = useState<{ year: number; month: number } | null>(null);
   const [refreshing, setRefreshing] = useState(false);
 
   const onRefresh = async () => {
@@ -48,32 +91,70 @@ export default function OwnerReportsScreen() {
     setRefreshing(false);
   };
 
-  const shiftsList = useMemo(() => {
-    const raw = Array.isArray(summary?.allShiftsSummary) ? [...summary.allShiftsSummary] : [];
-    return raw.sort((a, b) => {
-      if (a.status === 'open' && b.status !== 'open') return -1;
-      if (b.status === 'open' && a.status !== 'open') return 1;
-      return Number(b.openedAt || 0) - Number(a.openedAt || 0);
-    });
-  }, [summary?.allShiftsSummary]);
+  const referenceNowMs = Number(summary?.serverTime || summary?.updatedAt || 0);
+  const todayKey = useMemo(
+    () => (referenceNowMs > 0 ? toPktDateKey(referenceNowMs) : ''),
+    [referenceNowMs]
+  );
 
-  const effectiveFilter = useMemo<string>(() => {
-    if (selectedShiftKey === 'all') return 'all';
-    if (selectedShiftKey && shiftsList.some((s) => s.id === selectedShiftKey)) {
-      return selectedShiftKey;
+  const shiftsByDate = useMemo(() => {
+    const raw = Array.isArray(summary?.allShiftsSummary) ? summary.allShiftsSummary : [];
+    const map = new Map<string, OwnerShiftRow[]>();
+    for (const sh of raw) {
+      if (!sh || !sh.id) continue;
+      const dk = getShiftDateKey(sh);
+      if (!dk) continue;
+      const list = map.get(dk) || [];
+      list.push(sh);
+      map.set(dk, list);
     }
-    const openShift = shiftsList.find((s) => s.status === 'open');
-    return openShift?.id || shiftsList[0]?.id || 'all';
-  }, [selectedShiftKey, shiftsList]);
+    for (const [k, list] of map.entries()) {
+      list.sort((a, b) => {
+        if (a.status === 'open' && b.status !== 'open') return -1;
+        if (b.status === 'open' && a.status !== 'open') return 1;
+        return Number(b.openedAt || 0) - Number(a.openedAt || 0);
+      });
+      map.set(k, list);
+    }
+    return map;
+  }, [summary]);
+
+  const latestShiftDateKey = useMemo(() => {
+    const openKey = summary?.activeShift?.openedAt ? toPktDateKey(summary.activeShift.openedAt) : '';
+    if (openKey) return openKey;
+    const keys = Array.from(shiftsByDate.keys()).sort((a, b) => b.localeCompare(a));
+    return keys[0] || todayKey;
+  }, [summary, shiftsByDate, todayKey]);
+
+  const activeDateKey = selectedDateKey || latestShiftDateKey || todayKey;
+  const maxSelectableDateKey = todayKey && latestShiftDateKey
+    ? (todayKey > latestShiftDateKey ? todayKey : latestShiftDateKey)
+    : (todayKey || latestShiftDateKey);
+
+  const dateShifts = useMemo(
+    () => (activeDateKey ? shiftsByDate.get(activeDateKey) || [] : []),
+    [shiftsByDate, activeDateKey]
+  );
+
+  // Selected shift inside the selected date (null when viewing "All" combined on multi-shift dates)
+  const effectiveShiftMode = useMemo<'all' | string>(() => {
+    if (dateShifts.length === 0) return 'all';
+    if (dateShifts.length === 1) return dateShifts[0].id;
+    if (selectedShiftIdForDate === 'all') return 'all';
+    if (selectedShiftIdForDate && dateShifts.some((s) => s.id === selectedShiftIdForDate)) {
+      return selectedShiftIdForDate;
+    }
+    return dateShifts[0].id;
+  }, [dateShifts, selectedShiftIdForDate]);
 
   const selectedShift = useMemo(
-    () => (effectiveFilter === 'all' ? null : shiftsList.find((s) => s.id === effectiveFilter) || null),
-    [effectiveFilter, shiftsList]
+    () => (effectiveShiftMode === 'all' ? null : dateShifts.find((s) => s.id === effectiveShiftMode) || null),
+    [effectiveShiftMode, dateShifts]
   );
 
   const shiftStats = useMemo(() => {
-    const targetRows = selectedShift ? [selectedShift] : shiftsList;
-    const agg = targetRows.reduce(
+    const rows = selectedShift ? [selectedShift] : dateShifts;
+    return rows.reduce(
       (acc, sh) => {
         const net = Number(sh.totalSales || 0);
         const disc = Number(sh.discounts || 0);
@@ -127,19 +208,33 @@ export default function OwnerReportsScreen() {
         netOperatingProfit: 0,
       }
     );
-    return agg;
-  }, [selectedShift, shiftsList]);
+  }, [selectedShift, dateShifts]);
 
   const filteredAlerts = useMemo(() => {
     const alerts = Array.isArray(summary?.recentAlerts) ? summary.recentAlerts : [];
-    if (!selectedShift) return alerts;
-    const startMs = Number(selectedShift.openedAt || 0);
-    const endMs = selectedShift.status === 'open' ? Date.now() + 60000 : Number(selectedShift.closedAt || Date.now());
+    const targetRows = selectedShift ? [selectedShift] : dateShifts;
+    if (targetRows.length === 0) return [];
     return alerts.filter((a) => {
       const ts = Number(a?.timestamp || 0);
-      return ts >= startMs && ts <= endMs;
+      return targetRows.some((sh) => {
+        const startMs = Number(sh.openedAt || 0);
+        const endMs = sh.status === 'open' ? referenceNowMs + 3600000 : Number(sh.closedAt || referenceNowMs);
+        return ts >= startMs && ts <= endMs;
+      });
     });
-  }, [summary?.recentAlerts, selectedShift]);
+  }, [summary, selectedShift, dateShifts, referenceNowMs]);
+
+  const activeCalMonth = useMemo(() => {
+    if (calMonth) return calMonth;
+    const base = activeDateKey || todayKey || '2026-12-01';
+    const [y, m] = base.split('-').map((n) => parseInt(n, 10));
+    return { year: y || 2026, month: (m || 12) - 1 };
+  }, [calMonth, activeDateKey, todayKey]);
+
+  const calendarCells = useMemo(
+    () => getCalendarCells(activeCalMonth.year, activeCalMonth.month),
+    [activeCalMonth]
+  );
 
   if (!summary) {
     return (
@@ -150,6 +245,30 @@ export default function OwnerReportsScreen() {
     );
   }
 
+  const handleSelectDate = (dk: string) => {
+    setSelectedDateKey(dk);
+    setSelectedShiftIdForDate(null);
+    setCalendarVisible(false);
+  };
+
+  const handleOpenCalendar = () => {
+    if (activeDateKey) {
+      const [y, m] = activeDateKey.split('-').map((n) => parseInt(n, 10));
+      if (y && m) setCalMonth({ year: y, month: m - 1 });
+    }
+    setCalendarVisible(true);
+  };
+
+  const shiftCalMonth = (delta: number) => {
+    setCalMonth((prev) => {
+      const curr = prev || activeCalMonth;
+      const d = new Date(Date.UTC(curr.year, curr.month + delta, 1));
+      return { year: d.getUTCFullYear(), month: d.getUTCMonth() };
+    });
+  };
+
+  const canGoNextDate = Boolean(activeDateKey && maxSelectableDateKey && activeDateKey < maxSelectableDateKey);
+  const dateDisplay = fmtDateDisplay(activeDateKey, todayKey);
   const totalChannels = Math.max(
     1,
     shiftStats.dineInSales + shiftStats.takeawaySales + shiftStats.deliverySales
@@ -165,52 +284,96 @@ export default function OwnerReportsScreen() {
       contentContainerStyle={styles.container}
       refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor="#52141C" />}
     >
-      {/* Shift-Only Filter Pills */}
-      <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chipsRow}>
-        {shiftsList.map((sh) => {
-          const active = effectiveFilter === sh.id;
-          const isOpen = sh.status === 'open';
-          return (
-            <TouchableOpacity
-              key={sh.id}
-              onPress={() => setSelectedShiftKey(sh.id)}
-              style={[
-                styles.chip,
-                isOpen && !active && styles.chipLiveIdle,
-                active && styles.chipActive,
-              ]}
-            >
-              <Text
-                style={[
-                  styles.chipText,
-                  isOpen && !active && { color: '#166534' },
-                  active && styles.chipTextActive,
-                ]}
-              >
-                {fmtShiftChipLabel(sh)}
-              </Text>
-            </TouchableOpacity>
-          );
-        })}
+      {/* Single Clean Date Selector Bar */}
+      <View style={styles.dateBarCard}>
+        <TouchableOpacity
+          onPress={() => activeDateKey && handleSelectDate(addDaysToDateKey(activeDateKey, -1))}
+          style={styles.dateNavBtn}
+          accessibilityLabel="Previous date"
+        >
+          <Ionicons name="chevron-back" size={20} color="#52141C" />
+        </TouchableOpacity>
 
         <TouchableOpacity
-          onPress={() => setSelectedShiftKey('all')}
-          style={[styles.chip, effectiveFilter === 'all' && styles.chipActive]}
+          onPress={handleOpenCalendar}
+          activeOpacity={0.8}
+          style={styles.dateCenterBtn}
         >
-          <Text style={[styles.chipText, effectiveFilter === 'all' && styles.chipTextActive]}>
-            All Shifts ({shiftsList.length})
-          </Text>
+          <Ionicons name="calendar-outline" size={18} color="#52141C" />
+          <Text style={styles.dateTitle}>{dateDisplay.title}</Text>
+          {dateDisplay.tag ? (
+            <View style={styles.dateTagPill}>
+              <Text style={styles.dateTagText}>{dateDisplay.tag}</Text>
+            </View>
+          ) : null}
+          <Ionicons name="caret-down" size={13} color="#6B7280" />
         </TouchableOpacity>
-      </ScrollView>
 
-      {shiftsList.length === 0 ? (
-        <View style={styles.card}>
-          <Text style={styles.emptyTxt}>Abhi koi shift record maujood nahi hai.</Text>
+        <TouchableOpacity
+          onPress={() => canGoNextDate && activeDateKey && handleSelectDate(addDaysToDateKey(activeDateKey, 1))}
+          disabled={!canGoNextDate}
+          style={[styles.dateNavBtn, !canGoNextDate && { opacity: 0.35 }]}
+          accessibilityLabel="Next date"
+        >
+          <Ionicons name="chevron-forward" size={20} color="#52141C" />
+        </TouchableOpacity>
+      </View>
+
+      {/* Only shown if a date has 2+ shifts (so single-shift dates show data directly with zero extra filters) */}
+      {dateShifts.length > 1 && (
+        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.multiShiftRow}>
+          {dateShifts.map((sh) => {
+            const active = effectiveShiftMode === sh.id;
+            return (
+              <TouchableOpacity
+                key={sh.id}
+                onPress={() => setSelectedShiftIdForDate(sh.id)}
+                style={[styles.chip, active && styles.chipActive]}
+              >
+                <Text style={[styles.chipText, active && styles.chipTextActive]}>
+                  {sh.status === 'open' ? 'LIVE • ' : ''}
+                  {sh.shiftType} ({sh.id.split('-').pop()})
+                </Text>
+              </TouchableOpacity>
+            );
+          })}
+          <TouchableOpacity
+            onPress={() => setSelectedShiftIdForDate('all')}
+            style={[styles.chip, effectiveShiftMode === 'all' && styles.chipActive]}
+          >
+            <Text style={[styles.chipText, effectiveShiftMode === 'all' && styles.chipTextActive]}>
+              Combined ({dateShifts.length} Shifts)
+            </Text>
+          </TouchableOpacity>
+        </ScrollView>
+      )}
+
+      {dateShifts.length === 0 ? (
+        <View style={styles.emptyDateCard}>
+          <Ionicons name="calendar-clear-outline" size={34} color="#9CA3AF" />
+          <Text style={styles.emptyDateTitle}>Is Date Ki Koi Shift Nahi Mili</Text>
+          <Text style={styles.emptyDateSub}>
+            {dateDisplay.title} par koi shift record nahi hai. Calendar se koi aur date select karein.
+          </Text>
+          <View style={styles.emptyDateActions}>
+            <TouchableOpacity onPress={handleOpenCalendar} style={styles.emptyBtnPrimary}>
+              <Ionicons name="calendar-outline" size={15} color="#F3D179" />
+              <Text style={styles.emptyBtnPrimaryText}>Select Date</Text>
+            </TouchableOpacity>
+            {latestShiftDateKey && latestShiftDateKey !== activeDateKey && (
+              <TouchableOpacity
+                onPress={() => handleSelectDate(latestShiftDateKey)}
+                style={styles.emptyBtnSecondary}
+              >
+                <Text style={styles.emptyBtnSecondaryText}>Latest Shift</Text>
+              </TouchableOpacity>
+            )}
+          </View>
         </View>
       ) : (
         <>
-          {/* Selected Shift Summary Banner */}
-          {selectedShift && (
+          {/* Selected Shift Summary Card */}
+          {selectedShift ? (
             <View style={styles.card}>
               <View style={styles.shiftTop}>
                 <View style={{ flex: 1 }}>
@@ -267,14 +430,42 @@ export default function OwnerReportsScreen() {
                 </View>
               </View>
             </View>
+          ) : (
+            <View style={styles.card}>
+              <View style={styles.cardHeader}>
+                <Ionicons name="layers-outline" size={18} color="#52141C" />
+                <Text style={styles.cardTitle}>
+                  Combined {dateShifts.length} Shifts ({dateDisplay.title})
+                </Text>
+              </View>
+              {dateShifts.map((sh) => (
+                <TouchableOpacity
+                  key={sh.id}
+                  onPress={() => setSelectedShiftIdForDate(sh.id)}
+                  style={styles.shiftCard}
+                >
+                  <View style={styles.shiftTop}>
+                    <View>
+                      <Text style={styles.shiftId}>
+                        {sh.id} • {sh.shiftType}
+                      </Text>
+                      <Text style={styles.shiftDates}>
+                        {fmtDt(sh.openedAt)} → {sh.closedAt ? fmtDt(sh.closedAt) : 'Active Live'}
+                      </Text>
+                    </View>
+                    <Text style={[styles.statVal, { color: '#0F766E' }]}>{fmtRs(sh.totalSales)}</Text>
+                  </View>
+                </TouchableOpacity>
+              ))}
+            </View>
           )}
 
-          {/* Shift Profit & Loss Waterfall */}
+          {/* Profit & Loss Waterfall */}
           <View style={styles.card}>
             <View style={styles.cardHeader}>
               <Ionicons name="stats-chart-outline" size={18} color="#52141C" />
               <Text style={styles.cardTitle}>
-                Profit & Loss ({selectedShift ? selectedShift.id : `All ${shiftsList.length} Shifts`})
+                Shift Profit & Loss ({dateDisplay.title})
               </Text>
             </View>
             <View style={styles.pnlRow}>
@@ -367,78 +558,6 @@ export default function OwnerReportsScreen() {
               );
             })}
           </View>
-
-          {/* All Shifts Audit Comparison when All Shifts filter is selected */}
-          {effectiveFilter === 'all' && (
-            <View style={styles.card}>
-              <View style={styles.cardHeader}>
-                <Ionicons name="time-outline" size={18} color="#52141C" />
-                <Text style={styles.cardTitle}>
-                  Shift-by-Shift Audit ({shiftsList.length}) — Tap to Filter
-                </Text>
-              </View>
-              {shiftsList.map((sh) => (
-                <TouchableOpacity
-                  key={sh.id}
-                  onPress={() => setSelectedShiftKey(sh.id)}
-                  activeOpacity={0.75}
-                  style={styles.shiftCard}
-                >
-                  <View style={styles.shiftTop}>
-                    <View>
-                      <Text style={styles.shiftId}>
-                        {sh.id} • {sh.shiftType}
-                      </Text>
-                      <Text style={styles.shiftDates}>
-                        {fmtDt(sh.openedAt)} → {sh.closedAt ? fmtDt(sh.closedAt) : 'Active Live'}
-                      </Text>
-                    </View>
-                    <View
-                      style={[
-                        styles.badge,
-                        { backgroundColor: sh.status === 'open' ? '#DCFCE7' : '#F3F4F6' },
-                      ]}
-                    >
-                      <Text
-                        style={[
-                          styles.badgeText,
-                          { color: sh.status === 'open' ? '#166534' : '#374151' },
-                        ]}
-                      >
-                        {sh.status.toUpperCase()}
-                      </Text>
-                    </View>
-                  </View>
-                  <View style={styles.shiftGrid}>
-                    <View style={styles.shiftStat}>
-                      <Text style={styles.statLbl}>Total Sale</Text>
-                      <Text style={styles.statVal}>{fmtRs(sh.totalSales)}</Text>
-                    </View>
-                    <View style={styles.shiftStat}>
-                      <Text style={styles.statLbl}>Cash</Text>
-                      <Text style={[styles.statVal, { color: '#0F766E' }]}>{fmtRs(sh.cashSales)}</Text>
-                    </View>
-                    <View style={styles.shiftStat}>
-                      <Text style={styles.statLbl}>Card + Online</Text>
-                      <Text style={[styles.statVal, { color: '#1D4ED8' }]}>
-                        {fmtRs(sh.cardSales + sh.onlineSales)}
-                      </Text>
-                    </View>
-                    <View style={styles.shiftStat}>
-                      <Text style={styles.statLbl}>Expenses</Text>
-                      <Text style={[styles.statVal, { color: '#B91C1C' }]}>
-                        -{fmtRs(sh.totalExpenses)}
-                      </Text>
-                    </View>
-                  </View>
-                  <Text style={styles.shiftFoot}>
-                    Float {fmtRs(sh.openingFloat)} • Expected Cash {fmtRs(sh.expectedCash)} •{' '}
-                    {sh.ordersCount} Orders
-                  </Text>
-                </TouchableOpacity>
-              ))}
-            </View>
-          )}
         </>
       )}
 
@@ -457,6 +576,100 @@ export default function OwnerReportsScreen() {
           ))}
         </View>
       ) : null}
+
+      {/* Monthly Calendar Date Picker Modal */}
+      <Modal
+        visible={calendarVisible}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setCalendarVisible(false)}
+      >
+        <View style={styles.calBackdrop}>
+          <View style={styles.calModal}>
+            <View style={styles.calTopBar}>
+              <TouchableOpacity onPress={() => shiftCalMonth(-1)} style={styles.calArrowBtn}>
+                <Ionicons name="chevron-back" size={19} color="#F3D179" />
+              </TouchableOpacity>
+              <Text style={styles.calMonthTitle}>
+                {MONTH_NAMES[activeCalMonth.month]} {activeCalMonth.year}
+              </Text>
+              <TouchableOpacity onPress={() => shiftCalMonth(1)} style={styles.calArrowBtn}>
+                <Ionicons name="chevron-forward" size={19} color="#F3D179" />
+              </TouchableOpacity>
+            </View>
+
+            <View style={styles.calWeekRow}>
+              {WEEKDAYS.map((wd) => (
+                <Text key={wd} style={styles.calWeekdayTxt}>
+                  {wd}
+                </Text>
+              ))}
+            </View>
+
+            <View style={styles.calGrid}>
+              {calendarCells.map((cell, idx) => {
+                if (!cell) {
+                  return <View key={`blank-${idx}`} style={styles.calCell} />;
+                }
+                const hasShift = shiftsByDate.has(cell.dateKey);
+                const hasLive = (shiftsByDate.get(cell.dateKey) || []).some((s) => s.status === 'open');
+                const isSelected = cell.dateKey === activeDateKey;
+                const isFuture = Boolean(maxSelectableDateKey && cell.dateKey > maxSelectableDateKey);
+                return (
+                  <TouchableOpacity
+                    key={cell.dateKey}
+                    disabled={isFuture}
+                    onPress={() => handleSelectDate(cell.dateKey)}
+                    style={[
+                      styles.calCell,
+                      hasShift && !isSelected && styles.calCellHasShift,
+                      isSelected && styles.calCellSelected,
+                      isFuture && { opacity: 0.3 },
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        styles.calDayTxt,
+                        hasShift && !isSelected && { color: '#52141C', fontWeight: '800' },
+                        isSelected && { color: '#F3D179', fontWeight: '900' },
+                      ]}
+                    >
+                      {cell.day}
+                    </Text>
+                    {hasShift && (
+                      <View
+                        style={[
+                          styles.calDot,
+                          { backgroundColor: isSelected ? '#F3D179' : hasLive ? '#16A34A' : '#B45309' },
+                        ]}
+                      />
+                    )}
+                  </TouchableOpacity>
+                );
+              })}
+            </View>
+
+            <View style={styles.calFooter}>
+              <View style={styles.calLegend}>
+                <View style={[styles.calDot, { backgroundColor: '#16A34A' }]} />
+                <Text style={styles.calLegendTxt}>Live</Text>
+                <View style={[styles.calDot, { backgroundColor: '#B45309', marginLeft: 8 }]} />
+                <Text style={styles.calLegendTxt}>Shift Recorded</Text>
+              </View>
+              <View style={{ flexDirection: 'row', gap: 8 }}>
+                {todayKey ? (
+                  <TouchableOpacity onPress={() => handleSelectDate(todayKey)} style={styles.calTodayBtn}>
+                    <Text style={styles.calTodayBtnTxt}>Today</Text>
+                  </TouchableOpacity>
+                ) : null}
+                <TouchableOpacity onPress={() => setCalendarVisible(false)} style={styles.calCloseBtn}>
+                  <Text style={styles.calCloseBtnTxt}>Close</Text>
+                </TouchableOpacity>
+              </View>
+            </View>
+          </View>
+        </View>
+      </Modal>
     </ScrollView>
   );
 }
@@ -466,7 +679,47 @@ const styles = StyleSheet.create({
   container: { padding: 14, gap: 12, paddingBottom: 28 },
   loadingWrap: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: 24 },
   loadingText: { marginTop: 12, fontSize: 14, fontWeight: '700', color: '#52141C' },
-  chipsRow: { gap: 8, paddingVertical: 2 },
+  dateBarCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    backgroundColor: '#FFFFFF',
+    borderRadius: 14,
+    paddingHorizontal: 8,
+    paddingVertical: 8,
+    borderWidth: 1.5,
+    borderColor: '#D4AF37',
+  },
+  dateNavBtn: {
+    width: 38,
+    height: 38,
+    borderRadius: 10,
+    backgroundColor: '#F9FAFB',
+    borderWidth: 1,
+    borderColor: '#E5E7EB',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  dateCenterBtn: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    paddingVertical: 6,
+    paddingHorizontal: 10,
+  },
+  dateTitle: { fontSize: 15, fontWeight: '900', color: '#24050A' },
+  dateTagPill: {
+    backgroundColor: '#FEF3C7',
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+    borderRadius: 999,
+    borderWidth: 1,
+    borderColor: '#FDE68A',
+  },
+  dateTagText: { fontSize: 10.5, fontWeight: '800', color: '#92400E' },
+  multiShiftRow: { gap: 8, paddingVertical: 2 },
   chip: {
     paddingHorizontal: 14,
     paddingVertical: 8,
@@ -475,16 +728,38 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: '#E5E7EB',
   },
-  chipLiveIdle: {
-    backgroundColor: '#F0FDF4',
-    borderColor: '#86EFAC',
-  },
-  chipActive: {
-    backgroundColor: '#52141C',
-    borderColor: '#52141C',
-  },
+  chipActive: { backgroundColor: '#52141C', borderColor: '#52141C' },
   chipText: { fontSize: 12, fontWeight: '700', color: '#374151' },
   chipTextActive: { color: '#F3D179' },
+  emptyDateCard: {
+    backgroundColor: '#FFFFFF',
+    borderRadius: 16,
+    padding: 24,
+    borderWidth: 1,
+    borderColor: '#E5E7EB',
+    alignItems: 'center',
+    gap: 8,
+  },
+  emptyDateTitle: { fontSize: 15, fontWeight: '800', color: '#1F2937', marginTop: 4 },
+  emptyDateSub: { fontSize: 12.5, color: '#6B7280', textAlign: 'center', lineHeight: 18 },
+  emptyDateActions: { flexDirection: 'row', gap: 10, marginTop: 8 },
+  emptyBtnPrimary: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: '#52141C',
+    paddingHorizontal: 14,
+    paddingVertical: 9,
+    borderRadius: 10,
+  },
+  emptyBtnPrimaryText: { fontSize: 12.5, fontWeight: '800', color: '#F3D179' },
+  emptyBtnSecondary: {
+    backgroundColor: '#F3F4F6',
+    paddingHorizontal: 14,
+    paddingVertical: 9,
+    borderRadius: 10,
+  },
+  emptyBtnSecondaryText: { fontSize: 12.5, fontWeight: '800', color: '#374151' },
   card: {
     backgroundColor: '#FFFFFF',
     borderRadius: 16,
@@ -536,13 +811,74 @@ const styles = StyleSheet.create({
   shiftDates: { fontSize: 11, color: '#6B7280', marginTop: 2 },
   badge: { paddingHorizontal: 8, paddingVertical: 3, borderRadius: 6 },
   badgeText: { fontSize: 10, fontWeight: '800' },
-  shiftGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 8 },
+  shiftGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 10 },
   shiftStat: { width: '48%', backgroundColor: '#F9FAFB', borderRadius: 8, padding: 8 },
   statLbl: { fontSize: 10, fontWeight: '700', color: '#6B7280' },
   statVal: { fontSize: 13, fontWeight: '800', color: '#111827', marginTop: 2 },
-  shiftFoot: { fontSize: 11, color: '#4B5563', marginTop: 6, fontWeight: '600' },
-  emptyTxt: { fontSize: 12, color: '#9CA3AF', paddingVertical: 8 },
   alertRow: { paddingVertical: 8, borderBottomWidth: 1, borderBottomColor: '#FEE2E2' },
   alertMsg: { fontSize: 12, fontWeight: '600', color: '#991B1B' },
   alertTime: { fontSize: 10, color: '#6B7280', marginTop: 2 },
+  calBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(15, 23, 42, 0.58)',
+    justifyContent: 'center',
+    alignItems: 'center',
+    padding: 18,
+  },
+  calModal: {
+    width: '100%',
+    maxWidth: 370,
+    backgroundColor: '#FFFFFF',
+    borderRadius: 18,
+    overflow: 'hidden',
+    borderWidth: 1.5,
+    borderColor: '#D4AF37',
+  },
+  calTopBar: {
+    backgroundColor: '#52141C',
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  calArrowBtn: { padding: 6, borderRadius: 8, backgroundColor: 'rgba(255,255,255,0.1)' },
+  calMonthTitle: { fontSize: 15, fontWeight: '900', color: '#FFFFFF' },
+  calWeekRow: { flexDirection: 'row', paddingHorizontal: 10, paddingTop: 10, paddingBottom: 4 },
+  calWeekdayTxt: { flex: 1, textAlign: 'center', fontSize: 11, fontWeight: '800', color: '#6B7280' },
+  calGrid: { flexDirection: 'row', flexWrap: 'wrap', paddingHorizontal: 10, paddingBottom: 10 },
+  calCell: {
+    width: '14.2857%',
+    aspectRatio: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderRadius: 10,
+  },
+  calCellHasShift: { backgroundColor: '#FFFBEB' },
+  calCellSelected: { backgroundColor: '#52141C' },
+  calDayTxt: { fontSize: 13, fontWeight: '600', color: '#374151' },
+  calDot: { width: 5, height: 5, borderRadius: 3, marginTop: 2 },
+  calFooter: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    borderTopWidth: 1,
+    borderTopColor: '#F3F4F6',
+    backgroundColor: '#F9FAFB',
+  },
+  calLegend: { flexDirection: 'row', alignItems: 'center', gap: 4 },
+  calLegendTxt: { fontSize: 10.5, fontWeight: '700', color: '#6B7280' },
+  calTodayBtn: {
+    paddingHorizontal: 11,
+    paddingVertical: 6,
+    borderRadius: 8,
+    backgroundColor: '#FEF3C7',
+    borderWidth: 1,
+    borderColor: '#F59E0B',
+  },
+  calTodayBtnTxt: { fontSize: 11.5, fontWeight: '800', color: '#92400E' },
+  calCloseBtn: { paddingHorizontal: 11, paddingVertical: 6, borderRadius: 8, backgroundColor: '#E5E7EB' },
+  calCloseBtnTxt: { fontSize: 11.5, fontWeight: '800', color: '#374151' },
 });

@@ -41,6 +41,7 @@ export interface OwnerPeriodStats {
 
 export interface OwnerShiftRow {
   id: string;
+  dateKey?: string;
   shiftType: string;
   status: string;
   openedAt: number;
