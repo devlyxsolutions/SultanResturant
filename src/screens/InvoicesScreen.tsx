@@ -69,7 +69,7 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
   const user = useAuthStore((s) => s.user);
   const isActualAdmin = user?.role === 'admin' || userRole === 'admin';
   const effectiveRoleTarget = isActualAdmin ? undefined : (targetRoleOverride || (userRole === 'manager' ? 'manager' : undefined));
-  const { can, canViewRevenue, canVoidInvoice, canProcessReturns, canExportReports } = useRolePermissions(effectiveRoleTarget);
+  const { can, canViewRevenue, canVoidInvoice, canProcessReturns, canExportReports, roleName } = useRolePermissions(effectiveRoleTarget);
 
   const kpiCardResponsiveStyle = useMemo<ViewStyle>(() => {
     if (width < 380) {
@@ -1441,7 +1441,14 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
               <Text style={[styles.headerTitle, isSmallMobile && { fontSize: 17 }]}>Order Invoices & Billing</Text>
               <View style={styles.roleBadge}>
-                <Text style={styles.roleBadgeText}>{userRole.toUpperCase()}</Text>
+                <Text style={styles.roleBadgeText}>
+                  {(userRole === 'admin'
+                    ? 'ADMIN'
+                    : isDedicatedCashier
+                      ? 'CASHIER'
+                      : roleName || userRole || 'MANAGER'
+                  ).toUpperCase()}
+                </Text>
               </View>
             </View>
             <Text style={[styles.headerSubtitle, isSmallMobile && { fontSize: 11 }]} numberOfLines={1}>
