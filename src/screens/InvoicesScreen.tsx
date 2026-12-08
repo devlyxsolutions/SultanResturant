@@ -38,8 +38,10 @@ import { findActiveStaffMember } from '../utils/orderTakerScope';
 import {
   collectPendingBills,
   getPendingBillsTotal,
+  isStaffKhataInvoice,
   PendingBillItem,
 } from '../utils/pendingBillsHelper';
+import StaffKhataParkModal from '../components/StaffKhataParkModal';
 import {
   buildCashierIdentityKeys,
   buildInvoicesLedgerPrintHtml,
@@ -152,6 +154,7 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
   const [khataPayNote, setKhataPayNote] = useState('');
   const [khataPayError, setKhataPayError] = useState('');
   const [selectedPendingBill, setSelectedPendingBill] = useState<PendingBillItem | null>(null);
+  const [staffKhataParkTarget, setStaffKhataParkTarget] = useState<PendingBillItem | null>(null);
   const [pendingPanelExpanded, setPendingPanelExpanded] = useState(true);
   const [selectedCashiers, setSelectedCashiers] = useState<string[]>([]);
   const [sortBy, setSortBy] = useState<'newest' | 'oldest' | 'amount_high' | 'amount_low'>('newest');
@@ -168,13 +171,7 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
   }, [routeParams?.tab]);
 
   // Staff Khata Bills & Ledger Summary (replaces legacy Reference Heads right inside InvoicesScreen)
-  const isInvoiceStaffKhata = (inv?: Invoice | null) =>
-    Boolean(
-      inv &&
-      (inv.staffAccountId ||
-        inv.staffAccountName ||
-        (Array.isArray(inv.payments) && inv.payments.some((p) => p?.type === 'staff_khata')))
-    );
+  const isInvoiceStaffKhata = (inv?: Invoice | null) => isStaffKhataInvoice(inv);
 
   const staffKhataSummary = useMemo(() => {
     const validKhataInvoices = invoices.filter(
@@ -207,7 +204,7 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
     const ensureRow = (member: StaffMember) => {
       let row = rowMap.get(member.id);
       if (!row) {
-        const khata = computeEmployeeKhata(member.id, staffLedgerEntries, undefined, member.name);
+        const khata = computeEmployeeKhata(member.id, staffLedgerEntries, undefined, member.name, allUnscopedInvoices);
         row = {
           key: member.id,
           staffId: member.id,
@@ -230,7 +227,7 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
     // Always include active staff who have ledger entries, Khata bills, or are Owners/Khata holders
     for (const member of staff) {
       if (!member || !member.id) continue;
-      const khata = computeEmployeeKhata(member.id, staffLedgerEntries, undefined, member.name);
+      const khata = computeEmployeeKhata(member.id, staffLedgerEntries, undefined, member.name, allUnscopedInvoices);
       const isOwnerAccount = String(member.role || '').toLowerCase() === 'owner';
       if (khata.entriesNewestFirst.length > 0 || khata.outstandingAdvanceBalance > 0 || isOwnerAccount) {
         ensureRow(member);
@@ -289,7 +286,7 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
       totalBalanceDue,
       accounts,
     };
-  }, [invoices, staff, staffLedgerEntries]);
+  }, [invoices, allUnscopedInvoices, staff, staffLedgerEntries]);
 
   const handleOpenKhataPayment = (acc: { staffId: string; name: string; balanceDue: number }) => {
     setKhataPayTarget({ staffId: acc.staffId, staffName: acc.name, dueAmount: acc.balanceDue });
@@ -320,6 +317,35 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
       recordedBy: actorName,
       skipAutoExpense: true,
     });
+    const matchedKhataMember = staff.find((s) => s && s.id === khataPayTarget.staffId);
+    const updatedKhataAfterPay = computeEmployeeKhata(
+      khataPayTarget.staffId,
+      [...staffLedgerEntries, created],
+      undefined,
+      khataPayTarget.staffName,
+      allUnscopedInvoices
+    );
+    if (updatedKhataAfterPay.outstandingAdvanceBalance <= 0) {
+      for (const inv of allUnscopedInvoices) {
+        if (!inv || inv.status === 'voided' || inv.status === 'refunded') continue;
+        if (!(inv.isUnpaidBill === true || inv.status === 'unpaid')) continue;
+        const matchesMember =
+          (inv.staffAccountId && inv.staffAccountId === khataPayTarget.staffId) ||
+          (matchedKhataMember?.name &&
+            inv.staffAccountName?.trim().toLowerCase() === matchedKhataMember.name.trim().toLowerCase());
+        if (matchesMember) {
+          updateInvoice(
+            inv.id,
+            {
+              status: 'settled',
+              isUnpaidBill: false,
+              editReason: `Staff Khata balance cleared by ${actorName}`,
+            },
+            actorName
+          );
+        }
+      }
+    }
     try {
       recordSystemLog({
         actorOverride: { id: user?.id || 'admin', name: actorName, role: user?.role || 'Admin' },
@@ -341,7 +367,7 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
   };
 
   const handlePrintMemberKhata = (member: StaffMember) => {
-    const khata = computeEmployeeKhata(member.id, staffLedgerEntries, undefined, member.name);
+    const khata = computeEmployeeKhata(member.id, staffLedgerEntries, undefined, member.name, allUnscopedInvoices);
     const html = buildEmployeeKhataPrintHtml({
       member,
       summary: khata,
@@ -2150,7 +2176,27 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
                               Rs. {pb.amount.toLocaleString()}
                             </Text>
                           </View>
-                          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 7 }}>
+                          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 7, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
+                            {!pb.isStaffKhata && (
+                              <TouchableOpacity
+                                onPress={() => setStaffKhataParkTarget(pb)}
+                                style={{
+                                  flexDirection: 'row',
+                                  alignItems: 'center',
+                                  gap: 4,
+                                  backgroundColor: '#FFF7ED',
+                                  borderWidth: 1,
+                                  borderColor: '#EA580C',
+                                  paddingHorizontal: 10,
+                                  paddingVertical: 7,
+                                  borderRadius: 8,
+                                }}
+                                activeOpacity={0.8}
+                              >
+                                <Ionicons name="person-outline" size={14} color="#9A3412" />
+                                <Text style={{ fontSize: 11.5, fontWeight: '800', color: '#9A3412' }}>Staff Khata</Text>
+                              </TouchableOpacity>
+                            )}
                             <TouchableOpacity
                               onPress={() => setSelectedPendingBill(pb)}
                               style={{
@@ -2169,30 +2215,64 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
                               <Ionicons name="eye-outline" size={14} color="#334155" />
                               <Text style={{ fontSize: 11.5, fontWeight: '800', color: '#334155' }}>Details</Text>
                             </TouchableOpacity>
-                            <TouchableOpacity
-                              onPress={() =>
-                                router.push(
-                                  (pb.tableId
-                                    ? `${posBaseRoute}?tableId=${encodeURIComponent(pb.tableId)}`
-                                    : posBaseRoute) as any
-                                )
-                              }
-                              style={{
-                                flexDirection: 'row',
-                                alignItems: 'center',
-                                gap: 5,
-                                backgroundColor: '#52141C',
-                                paddingHorizontal: 12,
-                                paddingVertical: 7,
-                                borderRadius: 8,
-                              }}
-                              activeOpacity={0.85}
-                            >
-                              <Ionicons name="cash-outline" size={14} color="#F3D179" />
-                              <Text style={{ fontSize: 11.5, fontWeight: '900', color: '#F3D179' }}>
-                                Settle in POS
-                              </Text>
-                            </TouchableOpacity>
+                            {pb.kind === 'unpaid_invoice' && pb.isStaffKhata && pb.staffAccountId ? (
+                              <TouchableOpacity
+                                onPress={() => {
+                                  const matchedAcc = staffKhataSummary.accounts.find(
+                                    (a) => a.staffId === pb.staffAccountId || a.name.toLowerCase() === String(pb.staffAccountName || '').toLowerCase()
+                                  );
+                                  if (matchedAcc) {
+                                    handleOpenKhataPayment(matchedAcc);
+                                  } else {
+                                    handleOpenKhataPayment({
+                                      staffId: pb.staffAccountId!,
+                                      name: pb.staffAccountName || 'Staff Khata',
+                                      balanceDue: pb.amount,
+                                    });
+                                  }
+                                }}
+                                style={{
+                                  flexDirection: 'row',
+                                  alignItems: 'center',
+                                  gap: 5,
+                                  backgroundColor: '#059669',
+                                  paddingHorizontal: 12,
+                                  paddingVertical: 7,
+                                  borderRadius: 8,
+                                }}
+                                activeOpacity={0.85}
+                              >
+                                <Ionicons name="cash-outline" size={14} color="#FFFFFF" />
+                                <Text style={{ fontSize: 11.5, fontWeight: '900', color: '#FFFFFF' }}>
+                                  Collect Khata (Jama)
+                                </Text>
+                              </TouchableOpacity>
+                            ) : (
+                              <TouchableOpacity
+                                onPress={() =>
+                                  router.push(
+                                    (pb.tableId
+                                      ? `${posBaseRoute}?tableId=${encodeURIComponent(pb.tableId)}`
+                                      : posBaseRoute) as any
+                                  )
+                                }
+                                style={{
+                                  flexDirection: 'row',
+                                  alignItems: 'center',
+                                  gap: 5,
+                                  backgroundColor: '#52141C',
+                                  paddingHorizontal: 12,
+                                  paddingVertical: 7,
+                                  borderRadius: 8,
+                                }}
+                                activeOpacity={0.85}
+                              >
+                                <Ionicons name="cash-outline" size={14} color="#F3D179" />
+                                <Text style={{ fontSize: 11.5, fontWeight: '900', color: '#F3D179' }}>
+                                  Settle in POS
+                                </Text>
+                              </TouchableOpacity>
+                            )}
                           </View>
                         </View>
                       </View>
@@ -4830,6 +4910,16 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
           )}
         </View>
       </Modal>
+
+      <StaffKhataParkModal
+        visible={Boolean(staffKhataParkTarget)}
+        pendingBill={staffKhataParkTarget}
+        onClose={() => setStaffKhataParkTarget(null)}
+        onParked={({ staffName, amount }) => {
+          showToast(`✅ Rs. ${amount.toLocaleString()} ${staffName} ke Staff Khata (Pending) main add ho gaya!`);
+          setStaffKhataParkTarget(null);
+        }}
+      />
 
       <CancellationPasswordModal
         visible={isCancelAuthOpen}

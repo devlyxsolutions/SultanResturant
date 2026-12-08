@@ -44,6 +44,7 @@ export default function PayrollTab({ canViewSalaries = true }: PayrollTabProps) 
   const attendance = useRestaurantStore((state) => state.attendance) || [];
   const salaryPayments = useRestaurantStore((state) => state.salaryPayments) || [];
   const staffLedgerEntries = useRestaurantStore((state) => state.staffLedgerEntries) || [];
+  const invoices = useRestaurantStore((state) => state.invoices) || [];
   const recordSalaryPayment = useRestaurantStore((state) => state.recordSalaryPayment);
   const deleteSalaryPayment = useRestaurantStore((state) => state.deleteSalaryPayment);
   const recordStaffLedgerEntry = useRestaurantStore((state) => state.recordStaffLedgerEntry);
@@ -164,8 +165,8 @@ export default function PayrollTab({ canViewSalaries = true }: PayrollTabProps) 
         (p) => p.staffId === member.id && p.month === selectedMonth
       );
 
-      // Compute Employee Khata / Advance Balance
-      const khata = computeEmployeeKhata(member.id, staffLedgerEntries, selectedMonth, member.name);
+      // Compute Employee Khata / Advance + POS Khata Remaining Balance
+      const khata = computeEmployeeKhata(member.id, staffLedgerEntries, selectedMonth, member.name, invoices);
 
       return {
         member,
@@ -185,7 +186,7 @@ export default function PayrollTab({ canViewSalaries = true }: PayrollTabProps) 
         isPaid: !!existingPayment,
       };
     });
-  }, [staff, attendance, salaryPayments, staffLedgerEntries, selectedMonth, systemSettings.standardShiftHours]);
+  }, [staff, attendance, salaryPayments, staffLedgerEntries, invoices, selectedMonth, systemSettings.standardShiftHours]);
 
   const visiblePayrollRows = useMemo(() => {
     const q = staffSearch.trim().toLowerCase();
@@ -1101,7 +1102,8 @@ export default function PayrollTab({ canViewSalaries = true }: PayrollTabProps) 
               viewingKhataStaff.id,
               staffLedgerEntries,
               khataMonthScope === 'month' ? selectedMonth : undefined,
-              viewingKhataStaff.name
+              viewingKhataStaff.name,
+              invoices
             );
             const shownRows = khataMonthScope === 'month'
               ? khataSum.entriesNewestFirst.filter((r) => (r.month || String(r.entryDate || '').slice(0, 7)) === selectedMonth)
@@ -1151,27 +1153,27 @@ export default function PayrollTab({ canViewSalaries = true }: PayrollTabProps) 
                 {/* Khata KPI Cards */}
                 <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 12 }}>
                   <View style={{ flex: 1, minWidth: 140, backgroundColor: '#FFFBEB', borderWidth: 1, borderColor: '#FDE68A', borderRadius: 9, padding: 10 }}>
-                    <Text style={{ fontSize: 10, fontWeight: '800', color: '#92400E' }}>CURRENT ADVANCE DUE</Text>
+                    <Text style={{ fontSize: 10, fontWeight: '800', color: '#92400E' }}>REMAINING BALANCE DUE</Text>
                     <Text style={{ fontSize: 16, fontWeight: '900', color: '#B45309', marginTop: 2 }}>
                       Rs. {khataSum.outstandingAdvanceBalance.toLocaleString()}
                     </Text>
                   </View>
+                  <View style={{ flex: 1, minWidth: 140, backgroundColor: '#FFF7ED', borderWidth: 1, borderColor: '#FDBA74', borderRadius: 9, padding: 10 }}>
+                    <Text style={{ fontSize: 10, fontWeight: '800', color: '#9A3412' }}>POS KHATA BILLS</Text>
+                    <Text style={{ fontSize: 16, fontWeight: '900', color: '#C2410C', marginTop: 2 }}>
+                      Rs. {khataSum.totalPurchasesAllTime.toLocaleString()}
+                    </Text>
+                  </View>
                   <View style={{ flex: 1, minWidth: 140, backgroundColor: '#F8FAFC', borderWidth: 1, borderColor: '#E2E8F0', borderRadius: 9, padding: 10 }}>
-                    <Text style={{ fontSize: 10, fontWeight: '800', color: '#475569' }}>ALL-TIME ADVANCES TAKEN</Text>
+                    <Text style={{ fontSize: 10, fontWeight: '800', color: '#475569' }}>ALL-TIME ADVANCES</Text>
                     <Text style={{ fontSize: 16, fontWeight: '900', color: '#0F172A', marginTop: 2 }}>
                       Rs. {khataSum.totalAdvancesAllTime.toLocaleString()}
                     </Text>
                   </View>
                   <View style={{ flex: 1, minWidth: 140, backgroundColor: '#ECFDF5', borderWidth: 1, borderColor: '#A7F3D0', borderRadius: 9, padding: 10 }}>
-                    <Text style={{ fontSize: 10, fontWeight: '800', color: '#065F46' }}>REPAID / DEDUCTED IN SALARY</Text>
+                    <Text style={{ fontSize: 10, fontWeight: '800', color: '#065F46' }}>REPAID / DEDUCTED</Text>
                     <Text style={{ fontSize: 16, fontWeight: '900', color: '#047857', marginTop: 2 }}>
                       Rs. {khataSum.totalRecoveredAllTime.toLocaleString()}
-                    </Text>
-                  </View>
-                  <View style={{ flex: 1, minWidth: 140, backgroundColor: '#EFF6FF', borderWidth: 1, borderColor: '#BFDBFE', borderRadius: 9, padding: 10 }}>
-                    <Text style={{ fontSize: 10, fontWeight: '800', color: '#1E40AF' }}>{formattedMonthTitle.toUpperCase()} ADVANCES</Text>
-                    <Text style={{ fontSize: 16, fontWeight: '900', color: '#1D4ED8', marginTop: 2 }}>
-                      Rs. {khataSum.monthAdvancesTotal.toLocaleString()}
                     </Text>
                   </View>
                 </View>

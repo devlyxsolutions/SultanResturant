@@ -304,7 +304,7 @@ export default function AccountsScreen({ backRoute = '/admin/dashboard' }: { bac
       .filter((st) => st && st.status !== 'Inactive')
       .map((st) => ({
         staff: st,
-        khata: computeEmployeeKhata(st.id, mergedData.staffLedgerEntries, undefined, st.name),
+        khata: computeEmployeeKhata(st.id, mergedData.staffLedgerEntries, undefined, st.name, mergedData.invoices),
       }))
       .filter((x) => {
         if (q) {
@@ -316,27 +316,27 @@ export default function AccountsScreen({ backRoute = '/admin/dashboard' }: { bac
         return showAllStaffKhata || x.khata.outstandingAdvanceBalance > 0 || x.khata.entriesNewestFirst.length > 0;
       })
       .sort((a, b) => b.khata.outstandingAdvanceBalance - a.khata.outstandingAdvanceBalance || a.staff.name.localeCompare(b.staff.name));
-  }, [mergedData.staff, mergedData.staffLedgerEntries, staffKhataSearch, showAllStaffKhata]);
+  }, [mergedData.staff, mergedData.staffLedgerEntries, mergedData.invoices, staffKhataSearch, showAllStaffKhata]);
 
   const staffKhataTotals = useMemo(() => {
     const allRows = mergedData.staff
       .filter((st) => st && st.status !== 'Inactive')
-      .map((st) => computeEmployeeKhata(st.id, mergedData.staffLedgerEntries, undefined, st.name));
+      .map((st) => computeEmployeeKhata(st.id, mergedData.staffLedgerEntries, undefined, st.name, mergedData.invoices));
     return {
       purchases: allRows.reduce((s, r) => s + r.totalPurchasesAllTime, 0),
       advances: allRows.reduce((s, r) => s + r.totalAdvancesAllTime, 0),
       recovered: allRows.reduce((s, r) => s + r.totalRecoveredAllTime, 0),
       due: allRows.reduce((s, r) => s + r.outstandingAdvanceBalance, 0),
     };
-  }, [mergedData.staff, mergedData.staffLedgerEntries]);
+  }, [mergedData.staff, mergedData.staffLedgerEntries, mergedData.invoices]);
 
   const selectedKhataStaffData = useMemo(() => {
     if (!selectedKhataStaffId) return null;
     const member = mergedData.staff.find((s) => s && s.id === selectedKhataStaffId);
     if (!member) return null;
-    const khata = computeEmployeeKhata(member.id, mergedData.staffLedgerEntries, undefined, member.name);
+    const khata = computeEmployeeKhata(member.id, mergedData.staffLedgerEntries, undefined, member.name, mergedData.invoices);
     return { member, khata };
-  }, [selectedKhataStaffId, mergedData.staff, mergedData.staffLedgerEntries]);
+  }, [selectedKhataStaffId, mergedData.staff, mergedData.staffLedgerEntries, mergedData.invoices]);
 
   const handleSaveKhataEntry = () => {
     if (!selectedKhataStaffData) return;
@@ -367,7 +367,7 @@ export default function AccountsScreen({ backRoute = '/admin/dashboard' }: { bac
   const handlePrintAllStaffKhata = () => {
     const allNonZero = mergedData.staff
       .filter((st) => st && st.status !== 'Inactive')
-      .map((st) => ({ st, k: computeEmployeeKhata(st.id, mergedData.staffLedgerEntries, undefined, st.name) }))
+      .map((st) => ({ st, k: computeEmployeeKhata(st.id, mergedData.staffLedgerEntries, undefined, st.name, mergedData.invoices) }))
       .filter((x) => x.k.outstandingAdvanceBalance > 0 || x.k.entriesNewestFirst.length > 0)
       .sort((a, b) => b.k.outstandingAdvanceBalance - a.k.outstandingAdvanceBalance);
     const fmt = (n: number) => `Rs. ${Math.round(n || 0).toLocaleString()}`;

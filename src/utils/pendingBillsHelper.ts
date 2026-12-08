@@ -3,6 +3,15 @@ import type { Invoice, OrderItem, PendingTakeawayOrder, Table, Ticket } from '..
 
 export type PendingBillKind = 'billed_table' | 'running_table' | 'pending_takeaway' | 'unpaid_invoice';
 
+export function isStaffKhataInvoice(inv?: Partial<Invoice> | null): boolean {
+  if (!inv) return false;
+  return Boolean(
+    inv.staffAccountId ||
+      inv.staffAccountName ||
+      (Array.isArray(inv.payments) && inv.payments.some((p) => p?.type === 'staff_khata'))
+  );
+}
+
 export interface PendingBillItem {
   id: string;
   kind: PendingBillKind;
@@ -24,9 +33,24 @@ export interface PendingBillItem {
   openedAt: number;
   billedAt?: number;
   statusLabel: string;
+  isStaffKhata?: boolean;
+  staffAccountId?: string;
+  staffAccountName?: string;
   waiterCollected?: boolean;
   waiterCollectedBy?: string;
   waiterCollectedAmount?: number;
+}
+
+export function isStaffKhataPendingBill(item?: Partial<PendingBillItem> | null): boolean {
+  return Boolean(item && (item.isStaffKhata || item.staffAccountId || item.staffAccountName));
+}
+
+export function filterShiftBlockingPendingBills(items: PendingBillItem[] = []): PendingBillItem[] {
+  return (Array.isArray(items) ? items : []).filter((it) => !isStaffKhataPendingBill(it));
+}
+
+export function filterStaffKhataPendingBills(items: PendingBillItem[] = []): PendingBillItem[] {
+  return (Array.isArray(items) ? items : []).filter((it) => isStaffKhataPendingBill(it));
 }
 
 export interface CollectPendingBillsInput {
@@ -135,6 +159,10 @@ export function collectPendingBills(input: CollectPendingBillsInput): PendingBil
 
     const wpc = t.waiterPaymentCollection && t.waiterPaymentCollection.status === 'pending_cashier' ? t.waiterPaymentCollection : null;
 
+    const tblStaffId = (t as any).staffAccountId as string | undefined;
+    const tblStaffName = (t as any).staffAccountName as string | undefined;
+    const isTableStaffKhata = Boolean(tblStaffId || tblStaffName);
+
     results.push({
       id: `table:${t.id}`,
       kind: t.status === 'billed' ? 'billed_table' : 'running_table',
@@ -151,11 +179,20 @@ export function collectPendingBills(input: CollectPendingBillsInput): PendingBil
       amount,
       openedAt,
       billedAt: t.billedAt,
-      statusLabel: wpc
-        ? 'WAITER HANDOVER'
-        : t.status === 'billed'
-          ? 'PENDING BILL'
-          : 'RUNNING TABLE',
+      statusLabel: isTableStaffKhata
+        ? 'STAFF KHATA PENDING'
+        : wpc
+          ? 'WAITER HANDOVER'
+          : t.status === 'billed'
+            ? 'PENDING BILL'
+            : 'RUNNING TABLE',
+      ...(isTableStaffKhata
+        ? {
+            isStaffKhata: true,
+            staffAccountId: tblStaffId,
+            staffAccountName: tblStaffName,
+          }
+        : {}),
       waiterCollected: Boolean(wpc),
       waiterCollectedBy: wpc?.collectedByWaiter,
       waiterCollectedAmount: wpc?.totalAmount,
@@ -175,6 +212,9 @@ export function collectPendingBills(input: CollectPendingBillsInput): PendingBil
           : computeItemsTotal(safeItems)
     );
     if (p.pendingBillId) seenInvoiceIds.add(p.pendingBillId);
+    const twStaffId = (p as any).staffAccountId as string | undefined;
+    const twStaffName = (p as any).staffAccountName as string | undefined;
+    const isTwStaffKhata = Boolean(twStaffId || twStaffName);
 
     results.push({
       id: `takeaway:${p.id}`,
@@ -197,7 +237,18 @@ export function collectPendingBills(input: CollectPendingBillsInput): PendingBil
       amount,
       openedAt: Number(p.createdAt || p.updatedAt || Date.now()),
       billedAt: p.isBillPrinted ? Number(p.updatedAt || p.createdAt || Date.now()) : undefined,
-      statusLabel: p.status === 'billed' || p.isBillPrinted ? 'PENDING TAKEAWAY' : 'TAKEAWAY KOT',
+      statusLabel: isTwStaffKhata
+        ? 'STAFF KHATA PENDING'
+        : p.status === 'billed' || p.isBillPrinted
+          ? 'PENDING TAKEAWAY'
+          : 'TAKEAWAY KOT',
+      ...(isTwStaffKhata
+        ? {
+            isStaffKhata: true,
+            staffAccountId: twStaffId,
+            staffAccountName: twStaffName,
+          }
+        : {}),
     });
   }
 
@@ -210,6 +261,7 @@ export function collectPendingBills(input: CollectPendingBillsInput): PendingBil
     if (seenInvoiceIds.has(inv.id)) continue;
     if (inv.tableId && seenTableIds.has(inv.tableId)) continue;
 
+    const isInvStaffKhata = isStaffKhataInvoice(inv);
     const safeItems = Array.isArray(inv.items) ? inv.items : [];
     const { count, summary } = summarizeItems(safeItems);
     const floor =
@@ -240,7 +292,14 @@ export function collectPendingBills(input: CollectPendingBillsInput): PendingBil
       amount: Math.round(Number(inv.total || 0)),
       openedAt: Number(inv.timePlaced || inv.timeSettled || Date.now()),
       billedAt: Number(inv.timeSettled || inv.timePlaced || Date.now()),
-      statusLabel: 'UNPAID INVOICE',
+      statusLabel: isInvStaffKhata ? 'STAFF KHATA PENDING' : 'UNPAID INVOICE',
+      ...(isInvStaffKhata
+        ? {
+            isStaffKhata: true,
+            staffAccountId: inv.staffAccountId,
+            staffAccountName: inv.staffAccountName,
+          }
+        : {}),
     });
   }
 
