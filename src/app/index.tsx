@@ -40,6 +40,8 @@ import {
 import { doc, getDoc } from 'firebase/firestore';
 import { getFirestoreDb } from '../services/firebase';
 import { IS_MASTER_ADMIN_APP, IS_OWNER_APP, MASTER_APP_VERSION_LABEL } from '../constants/appEdition';
+import { fetchLatestOwnerAuthDescriptor } from '../services/ownerLiveSync';
+import { OwnerLiveAuthDescriptor, verifyOwnerAppCredentials } from '../utils/ownerAccountGuard';
 
 // Session-wide splash skip flag for instant navigation after initial launch
 let hasSeenSplashSession = false;
@@ -80,35 +82,45 @@ export default function WelcomeScreen({ forceLogin = false }: { forceLogin?: boo
   const login = useAuthStore((state) => state.login);
   const hasHydrated = useAuthStore((state) => state.hasHydrated);
 
-  // Master Admin Cloud APK: auto-enter Admin Dashboard if already authenticated as admin,
-  // and immediately clear any non-admin persisted session.
+  // Master Admin / Owner Cloud APK: auto-enter Dashboard if already authenticated cleanly,
+  // and immediately clear stale/wrong-edition sessions (e.g. Master ID session inside Owner App).
   useEffect(() => {
     if (!IS_MASTER_ADMIN_APP || !hasHydrated || !user?.role) return;
+    if (IS_OWNER_APP) {
+      if (String(user.role).toLowerCase() === 'admin' && user.staffId === 'owner-app-account') {
+        router.replace('/owner/dashboard' as Href);
+      } else {
+        useAuthStore.getState().logout();
+      }
+      return;
+    }
     if (String(user.role).toLowerCase() === 'admin') {
-      router.replace((IS_OWNER_APP ? '/owner/dashboard' : '/admin/dashboard') as Href);
+      router.replace('/admin/dashboard' as Href);
     } else {
       useAuthStore.getState().logout();
     }
-  }, [hasHydrated, user?.role, router]);
+  }, [hasHydrated, user?.role, user?.staffId, router]);
 
-  // Owner Edition: quietly hydrate Admin/Owner accounts & roles on login screen for custom PIN verification
+  // Owner Edition: quietly hydrate lightweight ownerAuth (~6 KB) for separate Owner ID & Password check
+  const [ownerLiveAuth, setOwnerLiveAuth] = useState<OwnerLiveAuthDescriptor | null>(null);
+  const [ownerAuthSyncing, setOwnerAuthSyncing] = useState(false);
+
+  const refreshOwnerAuthNow = useCallback(async () => {
+    if (!IS_OWNER_APP) return null;
+    setOwnerAuthSyncing(true);
+    try {
+      const auth = await fetchLatestOwnerAuthDescriptor();
+      if (auth) setOwnerLiveAuth(auth);
+      return auth;
+    } finally {
+      setOwnerAuthSyncing(false);
+    }
+  }, []);
+
   useEffect(() => {
     if (!IS_OWNER_APP) return;
-    const db = getFirestoreDb();
-    if (!db) return;
-    getDoc(doc(db, 'sultan_restaurant', 'live_state'))
-      .then((snap) => {
-        if (!snap.exists()) return;
-        const st = snap.data()?.state;
-        if (st && Array.isArray(st.staff) && st.staff.length > 0) {
-          useRestaurantStore.setState({ staff: st.staff });
-        }
-        if (st && Array.isArray(st.roles) && st.roles.length > 0) {
-          useRoleStore.setState({ roles: st.roles });
-        }
-      })
-      .catch(() => { });
-  }, []);
+    void refreshOwnerAuthNow();
+  }, [refreshOwnerAuthNow]);
 
   const staff = useRestaurantStore((state) => state.staff) || [];
   const allRoles = useRoleStore((state) => state.roles);
@@ -265,6 +277,7 @@ export default function WelcomeScreen({ forceLogin = false }: { forceLogin?: boo
     assignedZones?: string[];
     dest: string;
     maxConcurrentDevices?: number;
+    ownerAuthUpdatedAt?: number;
   }) => {
     const sessionId = `sess_${Date.now().toString(36)}_${Math.random().toString(36).substring(2, 8)}`;
     const deviceId = getStableDeviceId();
@@ -278,7 +291,7 @@ export default function WelcomeScreen({ forceLogin = false }: { forceLogin?: boo
 
     setIsAuthenticating(true);
     try {
-      // Master Admin Cloud APK: authenticate directly so 4G/5G remote logins are instant
+      // Master Admin Cloud APK / Owner App: authenticate directly so 4G/5G remote logins are instant
       // and never collide with or kick the on-site restaurant PC's Admin session.
       if (IS_MASTER_ADMIN_APP) {
         const cloudSessionId = `master_cloud_${Date.now().toString(36)}_${Math.random().toString(36).substring(2, 8)}`;
@@ -291,6 +304,7 @@ export default function WelcomeScreen({ forceLogin = false }: { forceLogin?: boo
           assignedZones: opts.assignedZones,
           sessionId: cloudSessionId,
           loginTime: Date.now(),
+          ...(opts.ownerAuthUpdatedAt !== undefined ? { ownerAuthUpdatedAt: opts.ownerAuthUpdatedAt } : {}),
         });
         router.replace((IS_OWNER_APP ? '/owner/dashboard' : '/admin/dashboard') as Href);
         return;
@@ -436,10 +450,38 @@ export default function WelcomeScreen({ forceLogin = false }: { forceLogin?: boo
     });
   };
 
-  const handleLogin = () => {
+  const handleLogin = async () => {
     if (isAuthenticating) return;
     const enteredUser = username.trim();
     const enteredPin = pin.trim();
+
+    if (IS_OWNER_APP) {
+      setIsAuthenticating(true);
+      try {
+        const latestAuth = (await refreshOwnerAuthNow()) || ownerLiveAuth;
+        const result = verifyOwnerAppCredentials({
+          enteredId: enteredUser,
+          enteredPassword: enteredPin,
+          remoteAuth: latestAuth,
+          settings: systemSettings,
+        });
+        if (!result.ok) {
+          setErrorMessage(result.error || 'Invalid Owner Login ID or Password.');
+          return;
+        }
+        await establishAccountSession({
+          staffId: 'owner-app-account',
+          username: result.loginId || enteredUser,
+          name: result.displayName || 'Sultan Owner',
+          role: 'admin',
+          dest: '/owner/dashboard',
+          ownerAuthUpdatedAt: result.updatedAt || 0,
+        });
+        return;
+      } finally {
+        setIsAuthenticating(false);
+      }
+    }
 
     if (!enteredUser) {
       setErrorMessage('Please enter your Login ID / Username.');
@@ -988,20 +1030,68 @@ export default function WelcomeScreen({ forceLogin = false }: { forceLogin?: boo
                         </View>
                         <View style={styles.loginTitleRow}>
                           <Text style={styles.loginTitle}>
-                            {IS_MASTER_ADMIN_APP ? 'MASTER ADMIN LOGIN' : 'STAFF PORTAL LOGIN'}
+                            {IS_OWNER_APP
+                              ? 'OWNER PORTAL LOGIN'
+                              : IS_MASTER_ADMIN_APP
+                                ? 'MASTER ADMIN LOGIN'
+                                : 'STAFF PORTAL LOGIN'}
                           </Text>
                           <View style={styles.loginUrduPill}>
                             <Text style={styles.loginUrduPillText}>
-                              {IS_MASTER_ADMIN_APP ? 'ماسٹر ایڈمن' : 'سٹاف لاگ ان'}
+                              {IS_OWNER_APP
+                                ? 'اونر پورٹل'
+                                : IS_MASTER_ADMIN_APP
+                                  ? 'ماسٹر ایڈمن'
+                                  : 'سٹاف لاگ ان'}
                             </Text>
                           </View>
                         </View>
                         <Text style={styles.loginSub}>
-                          {IS_MASTER_ADMIN_APP
-                            ? `Cloud Firebase + LAN • Manage Anywhere (${MASTER_APP_VERSION_LABEL})`
-                            : 'Sign in using Staff Name, ID, Phone, or Role + 4-digit PIN'}
+                          {IS_OWNER_APP
+                            ? `Dedicated Owner ID & Password • Separate from Master POS (${MASTER_APP_VERSION_LABEL})`
+                            : IS_MASTER_ADMIN_APP
+                              ? `Cloud Firebase + LAN • Manage Anywhere (${MASTER_APP_VERSION_LABEL})`
+                              : 'Sign in using Staff Name, ID, Phone, or Role + 4-digit PIN'}
                         </Text>
                       </View>
+
+                      {/* Owner Edition Setup / Sync Status Banner */}
+                      {IS_OWNER_APP && ownerLiveAuth && (!ownerLiveAuth.configured || ownerLiveAuth.enabled === false) && (
+                        <View
+                          style={{
+                            flexDirection: 'row',
+                            alignItems: 'center',
+                            gap: 8,
+                            backgroundColor: 'rgba(245, 158, 11, 0.16)',
+                            borderWidth: 1,
+                            borderColor: 'rgba(245, 158, 11, 0.55)',
+                            borderRadius: 10,
+                            paddingHorizontal: 12,
+                            paddingVertical: 9,
+                            marginBottom: 12,
+                          }}
+                        >
+                          <Ionicons name="shield-half-outline" size={18} color="#FCD34D" />
+                          <Text style={{ flex: 1, fontSize: 12, fontWeight: '700', color: '#FDE68A' }}>
+                            {ownerLiveAuth.enabled === false
+                              ? 'Owner App access Master Account se pause hai.'
+                              : 'Owner ID aur Password abhi set nahi — Master Settings -> Billing & Tax mein set karein.'}
+                          </Text>
+                          <TouchableOpacity
+                            onPress={() => void refreshOwnerAuthNow()}
+                            style={{
+                              paddingHorizontal: 9,
+                              paddingVertical: 5,
+                              borderRadius: 7,
+                              backgroundColor: 'rgba(213,169,67,0.22)',
+                            }}
+                          >
+                            <Text style={{ fontSize: 11, fontWeight: '800', color: '#F3D179' }}>
+                              {ownerAuthSyncing ? '...' : 'Refresh'}
+                            </Text>
+                          </TouchableOpacity>
+                        </View>
+                      )}
 
                       {/* Error Banner */}
                       {errorMessage.length > 0 && (
@@ -1014,9 +1104,11 @@ export default function WelcomeScreen({ forceLogin = false }: { forceLogin?: boo
                       {/* Username Input */}
                       <View style={styles.inputGroup}>
                         <Text style={styles.inputLabel}>
-                          {IS_MASTER_ADMIN_APP
-                            ? 'Master Admin ID / Username (ماسٹر یوزر نیم)'
-                            : 'Username / Staff Name / Role (یوزر نیم)'}
+                          {IS_OWNER_APP
+                            ? 'Owner Login ID (اونر آئی ڈی)'
+                            : IS_MASTER_ADMIN_APP
+                              ? 'Master Admin ID / Username (ماسٹر یوزر نیم)'
+                              : 'Username / Staff Name / Role (یوزر نیم)'}
                         </Text>
                         <View
                           style={[
@@ -1033,9 +1125,11 @@ export default function WelcomeScreen({ forceLogin = false }: { forceLogin?: boo
                           <TextInput
                             style={styles.input}
                             placeholder={
-                              IS_MASTER_ADMIN_APP
-                                ? 'e.g. master, admin'
-                                : 'e.g. master, admin, ordertaker1, ordertaker2, cashier1...'
+                              IS_OWNER_APP
+                                ? 'e.g. owner (set in Master Settings)'
+                                : IS_MASTER_ADMIN_APP
+                                  ? 'e.g. master, admin'
+                                  : 'e.g. master, admin, ordertaker1, ordertaker2, cashier1...'
                             }
                             placeholderTextColor="rgba(255,255,255,0.38)"
                             autoCapitalize="none"
@@ -1058,10 +1152,12 @@ export default function WelcomeScreen({ forceLogin = false }: { forceLogin?: boo
                         </View>
                       </View>
 
-                      {/* PIN Input */}
+                      {/* PIN / Password Input */}
                       <View style={styles.inputGroup}>
                         <View style={styles.pinLabelRow}>
-                          <Text style={styles.inputLabel}>Security PIN (سیکیورٹی پن)</Text>
+                          <Text style={styles.inputLabel}>
+                            {IS_OWNER_APP ? 'Owner App Password (اونر پاسورڈ)' : 'Security PIN (سیکیورٹی پن)'}
+                          </Text>
                           <View style={styles.pinToolsRow}>
                             <TouchableOpacity
                               style={[
@@ -1116,11 +1212,13 @@ export default function WelcomeScreen({ forceLogin = false }: { forceLogin?: boo
                           <TextInput
                             ref={pinInputRef}
                             style={[styles.input, styles.pinInput]}
-                            placeholder="••••"
+                            placeholder={IS_OWNER_APP ? 'Enter Owner Password' : '••••'}
                             placeholderTextColor="rgba(255,255,255,0.38)"
                             secureTextEntry={!showPin}
-                            keyboardType="number-pad"
-                            maxLength={8}
+                            keyboardType={IS_OWNER_APP ? 'default' : 'number-pad'}
+                            autoCapitalize="none"
+                            autoCorrect={false}
+                            maxLength={IS_OWNER_APP ? 32 : 8}
                             value={pin}
                             onFocus={() => setFocusedField('pin')}
                             onBlur={() => setFocusedField((prev) => (prev === 'pin' ? null : prev))}

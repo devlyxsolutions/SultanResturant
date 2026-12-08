@@ -26,6 +26,12 @@ export interface SystemSettings {
   cancellationPasswordEnabled: boolean;
   cancellationPassword: string;
   cancellationPasswordUpdatedAt: number;
+  // Separate Dedicated Owner Mobile App Credentials (Master Admin only)
+  ownerAppEnabled: boolean;
+  ownerAppLoginId: string;
+  ownerAppPassword: string;
+  ownerAppDisplayName: string;
+  ownerAppPasswordUpdatedAt: number;
   // Fraud & Leakage Prevention Guards (Phase 1 #2)
   fraudGuardEnabled: boolean;
   maxDiscountWithoutAuthAmount: number;
@@ -156,6 +162,11 @@ export const DEFAULT_SYSTEM_SETTINGS: SystemSettings = {
   cancellationPasswordEnabled: false,
   cancellationPassword: '',
   cancellationPasswordUpdatedAt: 0,
+  ownerAppEnabled: true,
+  ownerAppLoginId: 'owner',
+  ownerAppPassword: '',
+  ownerAppDisplayName: 'Sultan Owner',
+  ownerAppPasswordUpdatedAt: 0,
   fraudGuardEnabled: true,
   maxDiscountWithoutAuthAmount: 200,
   maxDiscountWithoutAuthPercent: 5,

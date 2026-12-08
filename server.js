@@ -5645,7 +5645,7 @@ function readRequestBody(req) {
 // =========================================================================
 // READ-ONLY SERVER HEALTH TELEMETRY (Zero state mutation, ~0.1ms snapshot)
 // =========================================================================
-const SERVER_WEB_VERSION = 116;
+const SERVER_WEB_VERSION = 117;
 const MAX_HEALTH_HISTORY = 180; // 6 minutes @ 2s intervals (~15 KB RAM)
 const serverHealthMetrics = {
   startedAt: Date.now(),
@@ -14284,11 +14284,23 @@ function applyStateUpdate(partialState, senderId, originWs = null, options = {})
               preservedCancelSecurity.cancellationPassword = prevSys.cancellationPassword;
               preservedCancelSecurity.cancellationPasswordUpdatedAt = prevSys.cancellationPasswordUpdatedAt;
             }
+            // Preserve Master-managed Dedicated Owner App ID & Password against stale/older clients
+            const preservedOwnerSecurity = {};
+            const prevOwnerTs = Number(prevSys.ownerAppPasswordUpdatedAt || 0);
+            const incOwnerTs = Number(incSettings.ownerAppPasswordUpdatedAt || 0);
+            if (prevOwnerTs > 0 && incOwnerTs < prevOwnerTs) {
+              preservedOwnerSecurity.ownerAppEnabled = prevSys.ownerAppEnabled;
+              preservedOwnerSecurity.ownerAppLoginId = prevSys.ownerAppLoginId;
+              preservedOwnerSecurity.ownerAppPassword = prevSys.ownerAppPassword;
+              preservedOwnerSecurity.ownerAppDisplayName = prevSys.ownerAppDisplayName;
+              preservedOwnerSecurity.ownerAppPasswordUpdatedAt = prevSys.ownerAppPasswordUpdatedAt;
+            }
             const nextSys = {
               ...prevSys,
               ...incSettings,
               ...preservedPrinterConfig,
               ...preservedCancelSecurity,
+              ...preservedOwnerSecurity,
             };
             const settingsChanged = incUpdated > currUpdated || JSON.stringify(nextSys) !== JSON.stringify(prevSys);
             if (settingsChanged) {
@@ -14297,6 +14309,13 @@ function applyStateUpdate(partialState, senderId, originWs = null, options = {})
                 serverState.lastFoodReadyAlert = null;
               }
               modified = true;
+              if (
+                Number(nextSys.ownerAppPasswordUpdatedAt || 0) > prevOwnerTs ||
+                nextSys.ownerAppEnabled !== prevSys.ownerAppEnabled ||
+                nextSys.ownerAppLoginId !== prevSys.ownerAppLoginId
+              ) {
+                setTimeout(() => scheduleOwnerLiveCloudPush(true), 50);
+              }
             }
           }
         }
@@ -15504,17 +15523,37 @@ function buildOwnerLiveSummary(nowTs = Date.now()) {
     .reduce((s, i) => s + Number(i.total || 0), 0);
   const staffAdvPending = staffLedger.reduce((s, l) => {
     const a = Number(l?.amount || 0);
-    if (l?.entryType === 'advance') return s + a;
+    if (l?.entryType === 'advance' || l?.entryType === 'staff_purchase') return s + a;
     if (l?.entryType === 'advance_repayment' || l?.entryType === 'salary_advance_adjusted') return s - a;
     return s;
   }, 0);
   const supplierPayables = suppliers.reduce((s, sp) => s + Number(sp?.currentBalance || 0), 0);
   const returnsTotal = returns.reduce((s, r) => s + Number(r?.refundAmount || 0), 0);
 
+  const sysCfgForOwner = serverState.systemSettings || {};
+  const ownerLoginId = String(sysCfgForOwner.ownerAppLoginId || 'owner').trim() || 'owner';
+  const ownerPwdPlain = String(sysCfgForOwner.ownerAppPassword || '').trim();
+  const ownerAuthUpdatedAt = Number(sysCfgForOwner.ownerAppPasswordUpdatedAt || 0);
+  const ownerConfigured = ownerLoginId.length >= 3 && ownerPwdPlain.length >= 4;
+  const ownerCredentialHash = ownerConfigured
+    ? crypto
+        .createHash('sha256')
+        .update(`SULTAN_OWNER_V1|${ownerLoginId.toLowerCase()}|${ownerPwdPlain}|${ownerAuthUpdatedAt}`)
+        .digest('hex')
+    : '';
+
   return {
     updatedAt: nowTs,
     serverTime: nowTs,
     webVersion: SERVER_WEB_VERSION,
+    ownerAuth: {
+      enabled: sysCfgForOwner.ownerAppEnabled !== false,
+      configured: ownerConfigured,
+      loginId: ownerLoginId,
+      displayName: String(sysCfgForOwner.ownerAppDisplayName || 'Sultan Owner').trim() || 'Sultan Owner',
+      updatedAt: ownerAuthUpdatedAt,
+      credentialHash: ownerCredentialHash,
+    },
     printers: {
       kitchenOnline: isPrintAgentOnline('main'),
       juiceOnline: isPrintAgentOnline('juice'),

@@ -16,6 +16,7 @@ export interface User {
   assignedZones?: string[];
   sessionId?: string;
   loginTime?: number;
+  ownerAuthUpdatedAt?: number;
 }
 
 interface AuthState {
@@ -34,6 +35,7 @@ interface AuthState {
       assignedZones?: string[];
       sessionId?: string;
       loginTime?: number;
+      ownerAuthUpdatedAt?: number;
     }
   ) => void;
   updateUserZones: (assignedZone?: string, assignedZones?: string[]) => void;
@@ -61,6 +63,7 @@ export const useAuthStore = create<AuthState>()(
             assignedZones: meta?.assignedZones,
             sessionId: meta?.sessionId,
             loginTime: meta?.loginTime ?? Date.now(),
+            ...(meta?.ownerAuthUpdatedAt !== undefined ? { ownerAuthUpdatedAt: meta.ownerAuthUpdatedAt } : {}),
           },
           isAuthenticated: true,
           hasHydrated: true,

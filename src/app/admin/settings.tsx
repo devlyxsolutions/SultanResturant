@@ -54,6 +54,10 @@ import {
   validateNewCancellationPassword,
   hasConfiguredCancellationPassword,
 } from '../../utils/cancellationGuard';
+import {
+  validateNewOwnerAccountCredentials,
+  hasConfiguredOwnerAccount,
+} from '../../utils/ownerAccountGuard';
 import { recordSystemLog } from '../../services/auditLogService';
 
 type SettingsTab = 'general' | 'website' | 'billing' | 'modules' | 'crud' | 'roles' | 'users' | 'sync' | 'data';
@@ -971,6 +975,11 @@ export default function AdminSettingsScreen() {
         cancellationPassword: _cp,
         cancellationPasswordEnabled: _cpe,
         cancellationPasswordUpdatedAt: _cput,
+        ownerAppEnabled: _oae,
+        ownerAppLoginId: _oai,
+        ownerAppPassword: _oap,
+        ownerAppDisplayName: _oad,
+        ownerAppPasswordUpdatedAt: _oaut,
         ...cleanDraft
       } = draft;
       updateSettings(
@@ -980,6 +989,11 @@ export default function AdminSettingsScreen() {
               cancellationPassword: draft.cancellationPassword,
               cancellationPasswordEnabled: draft.cancellationPasswordEnabled,
               cancellationPasswordUpdatedAt: draft.cancellationPasswordUpdatedAt,
+              ownerAppEnabled: draft.ownerAppEnabled,
+              ownerAppLoginId: draft.ownerAppLoginId,
+              ownerAppPassword: draft.ownerAppPassword,
+              ownerAppDisplayName: draft.ownerAppDisplayName,
+              ownerAppPasswordUpdatedAt: draft.ownerAppPasswordUpdatedAt,
             }
           : cleanDraft
       );
@@ -1067,6 +1081,85 @@ export default function AdminSettingsScreen() {
       });
     } catch {}
     showToast('Cancellation Password saved & synced across all POS terminals!');
+  };
+
+  // Master Admin only: dedicated Owner Mobile App ID & Password (strictly isolated from Master account)
+  const [ownerAppIdInput, setOwnerAppIdInput] = useState(draft.ownerAppLoginId || 'owner');
+  const [ownerAppDisplayInput, setOwnerAppDisplayInput] = useState(draft.ownerAppDisplayName || 'Sultan Owner');
+  const [ownerAppPwdInput, setOwnerAppPwdInput] = useState('');
+  const [ownerAppPwdConfirm, setOwnerAppPwdConfirm] = useState('');
+  const [showOwnerAppPwd, setShowOwnerAppPwd] = useState(false);
+  const [ownerAppError, setOwnerAppError] = useState('');
+
+  useEffect(() => {
+    setOwnerAppIdInput((prev) => (prev ? prev : draft.ownerAppLoginId || 'owner'));
+    setOwnerAppDisplayInput((prev) => (prev ? prev : draft.ownerAppDisplayName || 'Sultan Owner'));
+  }, [draft.ownerAppLoginId, draft.ownerAppDisplayName]);
+
+  const handleToggleOwnerAppEnabled = (nextEnabled: boolean) => {
+    if (!isMasterAdmin) return;
+    if (nextEnabled && !hasConfiguredOwnerAccount(draft)) {
+      setOwnerAppError('Pehle neeche Owner App ID aur Password set kar ke save karein.');
+      return;
+    }
+    setOwnerAppError('');
+    applySettingPatchImmediate({
+      ownerAppEnabled: nextEnabled,
+      ownerAppPasswordUpdatedAt: Date.now(),
+    });
+    try {
+      recordSystemLog({
+        module: 'ROLES_SECURITY',
+        action: nextEnabled ? 'Owner App Login Enabled' : 'Owner App Login Paused',
+        actionType: 'SECURITY',
+        severity: 'warning',
+        summary: `Master Admin ${nextEnabled ? 'enabled' : 'paused'} dedicated Owner Mobile App login`,
+      });
+    } catch {}
+    showToast(
+      nextEnabled
+        ? 'Owner Mobile App login ENABLED & synced!'
+        : 'Owner Mobile App login paused across mobile phones.'
+    );
+  };
+
+  const handleSaveOwnerAppAccount = () => {
+    if (!isMasterAdmin) return;
+    const validation = validateNewOwnerAccountCredentials({
+      loginId: ownerAppIdInput,
+      password: ownerAppPwdInput,
+      confirmPassword: ownerAppPwdConfirm,
+      displayName: ownerAppDisplayInput,
+      existingPassword: draft.ownerAppPassword,
+      staff,
+    });
+    if (!validation.ok || !validation.normalizedLoginId || !validation.normalizedPassword) {
+      setOwnerAppError(validation.error || 'Invalid Owner App ID or Password.');
+      return;
+    }
+    setOwnerAppError('');
+    applySettingPatchImmediate({
+      ownerAppEnabled: true,
+      ownerAppLoginId: validation.normalizedLoginId,
+      ownerAppPassword: validation.normalizedPassword,
+      ownerAppDisplayName: validation.normalizedDisplayName || 'Sultan Owner',
+      ownerAppPasswordUpdatedAt: Date.now(),
+    });
+    setOwnerAppIdInput(validation.normalizedLoginId);
+    setOwnerAppDisplayInput(validation.normalizedDisplayName || 'Sultan Owner');
+    setOwnerAppPwdInput('');
+    setOwnerAppPwdConfirm('');
+    setShowOwnerAppPwd(false);
+    try {
+      recordSystemLog({
+        module: 'ROLES_SECURITY',
+        action: 'Owner Mobile App Credentials Updated',
+        actionType: 'SECURITY',
+        severity: 'warning',
+        summary: `Master Admin updated dedicated Owner App Login ID (${validation.normalizedLoginId}) & Password (synced to Firestore owner_live)`,
+      });
+    } catch {}
+    showToast(`Owner App account (${validation.normalizedLoginId}) saved & synced to Cloud!`);
   };
 
   const handlePublishWebsite = async () => {
@@ -3224,6 +3317,243 @@ export default function AdminSettingsScreen() {
               )}
             </View>
 
+            {/* MASTER ONLY: Dedicated Owner Mobile App Account (ID & Password) */}
+            <View
+              style={{
+                marginTop: 18,
+                padding: 16,
+                borderRadius: 14,
+                borderWidth: 1.5,
+                borderColor: hasConfiguredOwnerAccount(draft) ? '#D4AF37' : '#F59E0B',
+                backgroundColor: '#FFFDF7',
+                gap: 12,
+              }}
+            >
+              <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, flex: 1 }}>
+                  <View
+                    style={{
+                      width: 38,
+                      height: 38,
+                      borderRadius: 10,
+                      backgroundColor: '#52171B',
+                      justifyContent: 'center',
+                      alignItems: 'center',
+                    }}
+                  >
+                    <Ionicons name="phone-portrait-outline" size={20} color="#FDE68A" />
+                  </View>
+                  <View style={{ flex: 1 }}>
+                    <Text style={{ fontSize: 15, fontWeight: '800', color: '#420B0F' }}>
+                      Owner Mobile App Account (اونر ایپ آئی ڈی اور پاسورڈ)
+                    </Text>
+                    <Text style={{ fontSize: 12, color: '#78350F', marginTop: 2 }}>
+                      Alag Owner App ID & Password — Master ID/PIN se bilkul alag manage hoti hai (Sultan-Owner APK ke liye)
+                    </Text>
+                  </View>
+                </View>
+                <View
+                  style={{
+                    paddingHorizontal: 10,
+                    paddingVertical: 5,
+                    borderRadius: 999,
+                    backgroundColor:
+                      draft.ownerAppEnabled !== false && hasConfiguredOwnerAccount(draft)
+                        ? '#DCFCE7'
+                        : hasConfiguredOwnerAccount(draft)
+                          ? '#FEF3C7'
+                          : '#FEE2E2',
+                  }}
+                >
+                  <Text
+                    style={{
+                      fontSize: 11,
+                      fontWeight: '800',
+                      color:
+                        draft.ownerAppEnabled !== false && hasConfiguredOwnerAccount(draft)
+                          ? '#15803D'
+                          : hasConfiguredOwnerAccount(draft)
+                            ? '#92400E'
+                            : '#B91C1C',
+                    }}
+                  >
+                    {draft.ownerAppEnabled !== false && hasConfiguredOwnerAccount(draft)
+                      ? 'ACTIVE • SEPARATE ID'
+                      : hasConfiguredOwnerAccount(draft)
+                        ? 'PAUSED BY MASTER'
+                        : 'PASSWORD NOT SET'}
+                  </Text>
+                </View>
+              </View>
+
+              {isMasterAdmin ? (
+                <>
+                  <View
+                    style={{
+                      flexDirection: 'row',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      backgroundColor: '#FFFFFF',
+                      borderRadius: 10,
+                      paddingHorizontal: 12,
+                      paddingVertical: 10,
+                      borderWidth: 1,
+                      borderColor: '#E2E8F0',
+                    }}
+                  >
+                    <View style={{ flex: 1, paddingRight: 10 }}>
+                      <Text style={{ fontSize: 13.5, fontWeight: '700', color: '#1E293B' }}>
+                        Allow Owner Mobile App Login (Cloud & LAN)
+                      </Text>
+                      <Text style={{ fontSize: 11.5, color: '#64748B', marginTop: 2 }}>
+                        {hasConfiguredOwnerAccount(draft)
+                          ? `Active Owner ID: ${draft.ownerAppLoginId || 'owner'} • Display: ${draft.ownerAppDisplayName || 'Sultan Owner'}${
+                              draft.ownerAppPasswordUpdatedAt
+                                ? ` • Updated ${new Date(draft.ownerAppPasswordUpdatedAt).toLocaleString()}`
+                                : ''
+                            }`
+                          : 'Set Owner Login ID and Password below to activate Sultan-Owner APK login'}
+                      </Text>
+                    </View>
+                    <Switch
+                      value={draft.ownerAppEnabled !== false}
+                      onValueChange={handleToggleOwnerAppEnabled}
+                      trackColor={{ false: '#CBD5E1', true: '#16A34A' }}
+                      thumbColor="#FFFFFF"
+                    />
+                  </View>
+
+                  <View style={[styles.grid, isCompact && styles.gridCol]}>
+                    <View style={[styles.fieldBox, isCompact && styles.fieldBoxFull]}>
+                      <Text style={styles.label}>Owner App Login ID * (Master ID se alag)</Text>
+                      <TextInput
+                        style={[styles.input, { backgroundColor: '#FFFFFF' }]}
+                        autoCapitalize="none"
+                        autoCorrect={false}
+                        value={ownerAppIdInput}
+                        onChangeText={(t) => {
+                          setOwnerAppIdInput(t);
+                          if (ownerAppError) setOwnerAppError('');
+                        }}
+                        placeholder="e.g. owner, malik, muzamil"
+                        placeholderTextColor="#94A3B8"
+                      />
+                    </View>
+
+                    <View style={[styles.fieldBox, isCompact && styles.fieldBoxFull]}>
+                      <Text style={styles.label}>Owner Display Name (App Header)</Text>
+                      <TextInput
+                        style={[styles.input, { backgroundColor: '#FFFFFF' }]}
+                        value={ownerAppDisplayInput}
+                        onChangeText={(t) => {
+                          setOwnerAppDisplayInput(t);
+                          if (ownerAppError) setOwnerAppError('');
+                        }}
+                        placeholder="e.g. Sultan Owner"
+                        placeholderTextColor="#94A3B8"
+                      />
+                    </View>
+                  </View>
+
+                  <View style={[styles.grid, isCompact && styles.gridCol]}>
+                    <View style={[styles.fieldBox, isCompact && styles.fieldBoxFull]}>
+                      <Text style={styles.label}>
+                        {hasConfiguredOwnerAccount(draft)
+                          ? 'New Owner Password (leave blank to keep current)'
+                          : 'Set Owner App Password *'}
+                      </Text>
+                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                        <TextInput
+                          style={[styles.input, { flex: 1, backgroundColor: '#FFFFFF' }]}
+                          secureTextEntry={!showOwnerAppPwd}
+                          autoCapitalize="none"
+                          autoCorrect={false}
+                          value={ownerAppPwdInput}
+                          onChangeText={(t) => {
+                            setOwnerAppPwdInput(t);
+                            if (ownerAppError) setOwnerAppError('');
+                          }}
+                          placeholder="Min 4 chars (different from Master PIN)"
+                          placeholderTextColor="#94A3B8"
+                        />
+                        <TouchableOpacity
+                          style={{
+                            height: 44,
+                            width: 44,
+                            borderRadius: 10,
+                            borderWidth: 1,
+                            borderColor: '#CBD5E1',
+                            backgroundColor: '#FFFFFF',
+                            justifyContent: 'center',
+                            alignItems: 'center',
+                          }}
+                          onPress={() => setShowOwnerAppPwd((p) => !p)}
+                        >
+                          <Ionicons name={showOwnerAppPwd ? 'eye-off-outline' : 'eye-outline'} size={18} color="#475569" />
+                        </TouchableOpacity>
+                      </View>
+                    </View>
+
+                    <View style={[styles.fieldBox, isCompact && styles.fieldBoxFull]}>
+                      <Text style={styles.label}>Confirm Owner App Password</Text>
+                      <TextInput
+                        style={[styles.input, { backgroundColor: '#FFFFFF' }]}
+                        secureTextEntry={!showOwnerAppPwd}
+                        autoCapitalize="none"
+                        autoCorrect={false}
+                        value={ownerAppPwdConfirm}
+                        onChangeText={(t) => {
+                          setOwnerAppPwdConfirm(t);
+                          if (ownerAppError) setOwnerAppError('');
+                        }}
+                        placeholder="Re-enter Owner Password"
+                        placeholderTextColor="#94A3B8"
+                      />
+                    </View>
+                  </View>
+
+                  {Boolean(ownerAppError) && (
+                    <Text style={{ fontSize: 12.5, fontWeight: '700', color: '#DC2626' }}>
+                      {ownerAppError}
+                    </Text>
+                  )}
+
+                  <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10 }}>
+                    <Text style={{ fontSize: 11.5, color: '#78350F', flex: 1 }}>
+                      Note: Master ID se Owner App login aur Owner ID se POS login dono strict band hain. Update karne par purani Owner phones khud logout ho jati hain.
+                    </Text>
+                    <TouchableOpacity
+                      style={[styles.primaryBtn, { backgroundColor: '#52171B' }]}
+                      onPress={handleSaveOwnerAppAccount}
+                    >
+                      <Ionicons name="key-outline" size={16} color="#FDE68A" />
+                      <Text style={[styles.primaryBtnText, { color: '#FDE68A' }]}>
+                        {hasConfiguredOwnerAccount(draft) ? 'Update Owner App Account' : 'Save & Activate Owner Account'}
+                      </Text>
+                    </TouchableOpacity>
+                  </View>
+                </>
+              ) : (
+                <View
+                  style={{
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    gap: 8,
+                    backgroundColor: '#FFFFFF',
+                    borderRadius: 10,
+                    padding: 12,
+                    borderWidth: 1,
+                    borderColor: '#E2E8F0',
+                  }}
+                >
+                  <Ionicons name="lock-closed-outline" size={16} color="#64748B" />
+                  <Text style={{ fontSize: 12.5, color: '#475569', fontWeight: '600', flex: 1 }}>
+                    Only Master Admin can view or manage the separate Owner Mobile App ID & Password.
+                  </Text>
+                </View>
+              )}
+            </View>
+
             {renderSaveFooter()}
           </View>
         )}
@@ -4227,6 +4557,15 @@ export default function AdminSettingsScreen() {
                 </Text>
               </View>
               <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+                {isMasterAdmin && (
+                  <TouchableOpacity
+                    style={[styles.secondaryBtn, { borderColor: '#D4AF37', backgroundColor: '#FFFBEB' }]}
+                    onPress={() => setActiveTab('billing')}
+                  >
+                    <Ionicons name="phone-portrait-outline" size={15} color="#92400E" />
+                    <Text style={[styles.secondaryBtnText, { color: '#92400E' }]}>Owner App ID & Password</Text>
+                  </TouchableOpacity>
+                )}
                 <TouchableOpacity
                   style={styles.secondaryBtn}
                   onPress={() => setActiveTab('crud')}

@@ -17,13 +17,27 @@ export default function OwnerLayout() {
   const { summary, status, lastSyncedAt, refreshNow } = useOwnerLiveSync();
   const [otaAvailable, setOtaAvailable] = useState(false);
 
-  // Strict Owner/Admin auth gate
+  // Strict Owner-only auth gate + live revocation when Master pauses/changes Owner App ID or Password
   useEffect(() => {
     if (!hasHydrated) return;
-    if (!user || String(user.role || '').toLowerCase() !== 'admin') {
+    if (!user || String(user.role || '').toLowerCase() !== 'admin' || user.staffId !== 'owner-app-account') {
+      if (user) logout();
       router.replace('/' as Href);
+      return;
     }
-  }, [hasHydrated, user, router]);
+    const remoteAuth = summary?.ownerAuth;
+    if (remoteAuth) {
+      const revokedByDisable = remoteAuth.enabled === false;
+      const revokedByCredChange =
+        remoteAuth.configured &&
+        user.ownerAuthUpdatedAt !== undefined &&
+        Number(remoteAuth.updatedAt || 0) > Number(user.ownerAuthUpdatedAt || 0);
+      if (revokedByDisable || revokedByCredChange) {
+        logout();
+        router.replace('/' as Href);
+      }
+    }
+  }, [hasHydrated, user, summary?.ownerAuth, logout, router]);
 
   // Silent background OTA update check on launch (Expo Updates)
   useEffect(() => {

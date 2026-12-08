@@ -2,6 +2,8 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { doc, getDoc, onSnapshot, type Unsubscribe } from 'firebase/firestore';
 import { useEffect, useState } from 'react';
 import { firebaseConfig, getFirestoreDb, isFirebaseConfigured } from './firebase';
+import type { OwnerLiveAuthDescriptor } from '../utils/ownerAccountGuard';
+import { getActiveServerHttpUrl } from './syncService';
 
 export interface OwnerDrawerRow {
   name: string;
@@ -86,6 +88,7 @@ export interface OwnerLiveSummary {
   updatedAt: number;
   serverTime: number;
   webVersion: number;
+  ownerAuth?: OwnerLiveAuthDescriptor;
   printers: {
     kitchenOnline: boolean;
     juiceOnline: boolean;
@@ -260,6 +263,54 @@ export async function refreshOwnerLiveNow(): Promise<boolean> {
   }
   emitChange();
   return false;
+}
+
+/**
+ * Fetches the latest dedicated Owner App auth descriptor (`ownerAuth`) from:
+ * 1) Cloud Firestore (`sultan_restaurant/owner_live`) SDK or REST (~6 KB),
+ * 2) Local Restaurant LAN server (`/api/owner/live-summary`), if on same Wi-Fi,
+ * 3) AsyncStorage cache (`@sultan_owner_live_cache_v1`) as offline fallback.
+ */
+export async function fetchLatestOwnerAuthDescriptor(): Promise<OwnerLiveAuthDescriptor | null> {
+  // 1. Refresh from Firestore Cloud (SDK + REST)
+  await refreshOwnerLiveNow();
+  if (currentSummary?.ownerAuth) {
+    return currentSummary.ownerAuth;
+  }
+
+  // 2. LAN Server fallback (if Owner phone happens to be on restaurant Wi-Fi with no internet)
+  const baseUrl = getActiveServerHttpUrl();
+  if (baseUrl) {
+    try {
+      const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      const timer = controller ? setTimeout(() => controller.abort(), 3500) : null;
+      const res = await fetch(`${baseUrl}/api/owner/live-summary`, {
+        ...(controller ? { signal: controller.signal } : {}),
+      });
+      if (timer) clearTimeout(timer);
+      if (res.ok) {
+        const json = await res.json();
+        if (json && json.ownerAuth) {
+          acceptSummary(json as OwnerLiveSummary);
+          return json.ownerAuth as OwnerLiveAuthDescriptor;
+        }
+      }
+    } catch { }
+  }
+
+  // 3. Cached offline summary
+  try {
+    const raw = await AsyncStorage.getItem(OWNER_CACHE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as OwnerLiveSummary | null;
+      if (parsed?.ownerAuth) {
+        if (!currentSummary) currentSummary = parsed;
+        return parsed.ownerAuth;
+      }
+    }
+  } catch { }
+
+  return null;
 }
 
 export async function initOwnerLiveSync(): Promise<void> {
