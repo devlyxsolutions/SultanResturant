@@ -5645,7 +5645,7 @@ function readRequestBody(req) {
 // =========================================================================
 // READ-ONLY SERVER HEALTH TELEMETRY (Zero state mutation, ~0.1ms snapshot)
 // =========================================================================
-const SERVER_WEB_VERSION = 114;
+const SERVER_WEB_VERSION = 115;
 const MAX_HEALTH_HISTORY = 180; // 6 minutes @ 2s intervals (~15 KB RAM)
 const serverHealthMetrics = {
   startedAt: Date.now(),
@@ -15253,9 +15253,9 @@ function summarizeInvoicePayments(invs) {
         if (p?.type === 'cash') cash += amt;
         else if (p?.type === 'card') card += amt;
         else if (p?.type === 'online') online += amt;
-        else if (p?.type === 'reference') reference += amt;
+        else if (p?.type === 'reference' || p?.type === 'staff_khata') reference += amt;
       }
-    } else if (inv.referenceHeadId) {
+    } else if (inv.referenceHeadId || inv.staffAccountId) {
       reference += tot;
     } else {
       cash += tot;
@@ -15363,9 +15363,9 @@ function buildOwnerLiveSummary(nowTs = Date.now()) {
           if (p?.type === 'cash') row.cashSales += a;
           else if (p?.type === 'card') row.cardSales += a;
           else if (p?.type === 'online') row.onlineSales += a;
-          else if (p?.type === 'reference') row.referenceSales += a;
+          else if (p?.type === 'reference' || p?.type === 'staff_khata') row.referenceSales += a;
         }
-      } else if (inv.referenceHeadId) row.referenceSales += Number(inv.total || 0);
+      } else if (inv.referenceHeadId || inv.staffAccountId) row.referenceSales += Number(inv.total || 0);
       else row.cashSales += Number(inv.total || 0);
     }
   }

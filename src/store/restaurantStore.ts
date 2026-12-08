@@ -467,7 +467,7 @@ export type ReferenceHead = {
 };
 
 export type Payment = {
-  type: 'cash' | 'card' | 'online' | 'reference';
+  type: 'cash' | 'card' | 'online' | 'reference' | 'staff_khata';
   amount: number;
   tendered?: number;
   change?: number;
@@ -524,7 +524,12 @@ export type Invoice = {
   closedShiftOverrideAt?: number;
   closedShiftAdjustmentDate?: string;
   closedShiftOriginalId?: string;
-  // Reference / Owner / Management Account billing (included in sales, pending until Admin marks paid)
+  // Staff Khata / Employee Purchase Account billing (included in sales, debited directly to Staff Ledger)
+  staffAccountId?: string;
+  staffAccountName?: string;
+  staffAccountRole?: string;
+  staffAccountNote?: string;
+  // Reference / Owner / Management Account billing (legacy archival — pending until Admin marks paid)
   referenceHeadId?: string;
   referenceHeadName?: string;
   referencePaymentStatus?: 'pending' | 'paid';
@@ -597,6 +602,7 @@ export type SalaryPayment = {
 
 export type StaffLedgerEntryType =
   | 'advance'
+  | 'staff_purchase'
   | 'bonus'
   | 'fine_deduction'
   | 'advance_repayment'
@@ -618,6 +624,8 @@ export type StaffLedgerEntry = {
   voucherNumber?: string;
   linkedSalaryId?: string;
   linkedExpenseId?: string;
+  linkedInvoiceId?: string;
+  itemsSummary?: string;
   createdAt: number;
   updatedAt?: number;
 };
@@ -4587,6 +4595,17 @@ export const useRestaurantStore = create<RestaurantState>()(
           };
         }
 
+        const removedKhataIds = (state.staffLedgerEntries || [])
+          .filter((e) => e && e.linkedInvoiceId === invoiceId)
+          .map((e) => e.id);
+        if (removedKhataIds.length > 0) {
+          try {
+            // eslint-disable-next-line @typescript-eslint/no-require-imports
+            const { useOpsStore } = require('./opsStore');
+            useOpsStore.getState()?.markRecordsDeleted?.(removedKhataIds);
+          } catch { }
+        }
+
         notifySync();
         return {
           invoices: state.invoices.map(inv =>
@@ -4610,6 +4629,9 @@ export const useRestaurantStore = create<RestaurantState>()(
               }
               : inv
           ),
+          staffLedgerEntries: removedKhataIds.length > 0
+            ? (state.staffLedgerEntries || []).filter((e) => e && e.linkedInvoiceId !== invoiceId)
+            : state.staffLedgerEntries,
           cancelledOrderLogs: nextCancelledLogs,
           lastOrderCancelledAlert: nextCancelledAlert,
         };
@@ -5716,7 +5738,14 @@ export const useRestaurantStore = create<RestaurantState>()(
         const entryDate = entry.entryDate || new Date(now).toISOString().split('T')[0];
         const entryTime = entry.entryTime || new Date(now).toTimeString().slice(0, 5);
         const month = entry.month || entryDate.slice(0, 7);
-        const prefix = entry.entryType === 'advance' ? 'ADV' : entry.entryType === 'bonus' ? 'BNS' : 'KHT';
+        const prefix =
+          entry.entryType === 'advance'
+            ? 'ADV'
+            : entry.entryType === 'staff_purchase'
+              ? 'SKH'
+              : entry.entryType === 'bonus'
+                ? 'BNS'
+                : 'KHT';
         const voucherNumber = entry.voucherNumber || `${prefix}-${new Date(now).getFullYear()}-${Math.floor(1000 + Math.random() * 9000)}`;
         const safeAmt = Math.max(0, Math.round(Number(entry.amount || 0)));
 
@@ -5764,6 +5793,8 @@ export const useRestaurantStore = create<RestaurantState>()(
           voucherNumber,
           linkedSalaryId: entry.linkedSalaryId,
           linkedExpenseId,
+          linkedInvoiceId: entry.linkedInvoiceId,
+          itemsSummary: entry.itemsSummary,
           createdAt: now,
           updatedAt: now,
         };

@@ -103,10 +103,10 @@ export default function CashierOwnSalesReport() {
           const amt = Number(p?.amount || 0);
           if (p.type === 'card') cardSales += amt;
           else if (p.type === 'online') onlineSales += amt;
-          else if (p.type === 'reference') referenceSales += amt;
+          else if (p.type === 'reference' || p.type === 'staff_khata') referenceSales += amt;
           else cashSales += amt;
         }
-      } else if (inv.referenceHeadId) {
+      } else if (inv.referenceHeadId || inv.staffAccountId) {
         referenceSales += tot;
       } else {
         cashSales += tot;

@@ -456,10 +456,10 @@ export default function ReportsScreen() {
         if (Array.isArray(inv.payments) && inv.payments.length > 0) {
           for (const p of inv.payments) {
             if (p.type === 'cash') cashSales += Number(p.amount || 0);
-            else if (p.type === 'reference') referenceSales += Number(p.amount || 0);
+            else if (p.type === 'reference' || p.type === 'staff_khata') referenceSales += Number(p.amount || 0);
             else cardOnlineSales += Number(p.amount || 0);
           }
-        } else if (inv.referenceHeadId) {
+        } else if (inv.referenceHeadId || inv.staffAccountId) {
           referenceSales += Number(inv.total || 0);
         } else {
           cashSales += Number(inv.total || 0);

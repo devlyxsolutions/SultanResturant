@@ -236,7 +236,7 @@ export function computeAccountingSnapshot(input: AccountingSnapshotInput): Accou
           const amt = Number(p?.amount || 0);
           if (amt <= 0) continue;
           const pt = String(p?.type || 'cash').toLowerCase();
-          if (pt === 'reference') continue;
+          if (pt === 'reference' || pt === 'staff_khata') continue;
           if (pt === 'cash') {
             cashSalesInflow += amt;
             pushLedger({

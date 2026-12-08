@@ -13,6 +13,7 @@ export interface FraudCheckInput {
   discountVal: number;
   roundOffAmount: number;
   hasReferencePayment: boolean;
+  hasStaffKhataPayment?: boolean;
   tempBillPrintedTotal?: number;
   isSplitBill?: boolean;
   settings?: Partial<SystemSettings> | null;
@@ -56,7 +57,7 @@ export function evaluateBillFraudTriggers(input: FraudCheckInput): FraudCheckRes
   }
 
   const discPct = subTotal > 0 ? (discountVal / subTotal) * 100 : 0;
-  if (discountVal > 0 && (discountVal > maxDiscAmt || discPct > maxDiscPct)) {
+  if (!input.hasStaffKhataPayment && discountVal > 0 && (discountVal > maxDiscAmt || discPct > maxDiscPct)) {
     flags.push('HEAVY_DISCOUNT');
     reasons.push(
       `Manual Discount Rs. ${Math.round(discountVal).toLocaleString()} (${discPct.toFixed(1)}%) limit (Rs. ${maxDiscAmt} / ${maxDiscPct}%) se zyada hai.`
@@ -79,6 +80,11 @@ export function evaluateBillFraudTriggers(input: FraudCheckInput): FraudCheckRes
       reasons.push('Reference / Owner Account checkout ke liye Manager / Master authorization zaroori hai.');
       requiresAuth = true;
     }
+  }
+
+  if (input.hasStaffKhataPayment) {
+    // Staff Khata checkout uses on-spot discount without password prompt per store policy
+    flags.push('STAFF_KHATA_BILL');
   }
 
   return { requiresAuth, flags, reasons, tempBillDropAmount };

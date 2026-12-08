@@ -167,10 +167,10 @@ export default function ManagerDashboard() {
         inv.payments.forEach(p => {
           if (p.type === 'card') card += p.amount;
           else if (p.type === 'online') online += p.amount;
-          else if (p.type === 'reference') reference += p.amount;
+          else if (p.type === 'reference' || p.type === 'staff_khata') reference += p.amount;
           else cash += p.amount;
         });
-      } else if (inv.referenceHeadId) {
+      } else if (inv.referenceHeadId || inv.staffAccountId) {
         reference += inv.total || 0;
       } else {
         cash += inv.total || 0;

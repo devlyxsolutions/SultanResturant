@@ -353,11 +353,6 @@ export default function POSTerminalScreen({
   const menuItems = useRestaurantStore((state) => state.menuItems) || [];
   const regions = useRestaurantStore((state) => state.regions) || [];
   const customers = useRestaurantStore((state) => state.customers) || [];
-  const referenceHeads = useRestaurantStore((state) => state.referenceHeads) || [];
-  const activeReferenceHeads = useMemo(
-    () => (referenceHeads || []).filter((h) => h && h.isActive !== false),
-    [referenceHeads]
-  );
   const tables = useRestaurantStore((state) => state.tables) || [];
   const reservations = useRestaurantStore((state) => state.reservations) || [];
   const seatReservation = useRestaurantStore((state) => state.seatReservation);
@@ -365,6 +360,7 @@ export default function POSTerminalScreen({
   const addCustomer = useRestaurantStore((state) => state.addCustomer);
   const updateCustomer = useRestaurantStore((state) => state.updateCustomer);
   const saveInvoice = useRestaurantStore((state) => state.saveInvoice);
+  const recordStaffLedgerEntry = useRestaurantStore((state) => state.recordStaffLedgerEntry);
   const placeOrder = useRestaurantStore((state) => state.placeOrder);
   const settleBill = useRestaurantStore((state) => state.settleBill);
   const transferTable = useRestaurantStore((state) => state.transferTable);
@@ -619,8 +615,9 @@ export default function POSTerminalScreen({
   const [roundOffExpanded, setRoundOffExpanded] = useState(false);
   const [payments, setPayments] = useState<Payment[]>([{ type: 'cash', amount: 0 }]);
   const [activePaymentIndex, setActivePaymentIndex] = useState<number>(0);
-  const [selectedReferenceHeadId, setSelectedReferenceHeadId] = useState<string>('');
-  const [referenceNote, setReferenceNote] = useState<string>('');
+  const [selectedStaffKhataId, setSelectedStaffKhataId] = useState<string>('');
+  const [staffKhataNote, setStaffKhataNote] = useState<string>('');
+  const [staffKhataSearch, setStaffKhataSearch] = useState<string>('');
   // Phase 1 #2: Fraud / Discount / Temp-Bill Reduction Authorization Modal
   const [fraudAuthModal, setFraudAuthModal] = useState<{
     reasons: string[];
@@ -1249,8 +1246,9 @@ export default function POSTerminalScreen({
       setExtraChargeExpanded(false);
       setRoundOffAmount(0);
       setRoundOffExpanded(false);
-      setSelectedReferenceHeadId('');
-      setReferenceNote('');
+      setSelectedStaffKhataId('');
+      setStaffKhataNote('');
+      setStaffKhataSearch('');
       setActiveTakeawayPendingId(null);
       setActiveDeliverySessionId(null);
       setTakeawayCustomerName('');
@@ -1443,8 +1441,42 @@ export default function POSTerminalScreen({
     }
   };
 
-  const isReferenceCheckout = payments.some((p) => p.type === 'reference');
-  const selectedReferenceHeadObj = referenceHeads.find((h) => h.id === selectedReferenceHeadId);
+  const isStaffKhataCheckout = payments.some((p) => p.type === 'staff_khata');
+  const activeStaffForKhata = useMemo(
+    () =>
+      (staff || [])
+        .filter((s) => s && s.status !== 'Inactive')
+        .slice()
+        .sort((a, b) => a.name.localeCompare(b.name)),
+    [staff]
+  );
+  const filteredStaffForKhata = useMemo(() => {
+    const q = staffKhataSearch.trim().toLowerCase();
+    if (!q) return activeStaffForKhata;
+    return activeStaffForKhata.filter(
+      (s) =>
+        s.name.toLowerCase().includes(q) ||
+        String(s.designation || s.role || '').toLowerCase().includes(q) ||
+        String(s.phone || '').includes(q)
+    );
+  }, [activeStaffForKhata, staffKhataSearch]);
+  const selectedStaffKhataObj = activeStaffForKhata.find((s) => s.id === selectedStaffKhataId);
+
+  const applySpotDiscount = (rawNextDisc: number) => {
+    const safeDisc = Math.max(0, Math.min(Math.round(subTotal), Math.round(rawNextDisc)));
+    setDiscountAmount(String(safeDisc));
+    const nextAfter = Math.max(0, subTotal - safeDisc);
+    const nextSvc = systemSettings.serviceChargeEnabled
+      ? nextAfter * ((systemSettings.serviceChargePercent || 0) / 100)
+      : 0;
+    const nextTax = nextAfter * effectiveTaxRate;
+    const nextRaw = nextAfter + extraChargeVal + nextTax + nextSvc + deliveryCharges;
+    const nextBase = systemSettings.roundTotals ? Math.round(nextRaw) : nextRaw;
+    const nextTot = Math.max(0, nextBase + roundOffAmount);
+    if (checkoutModalVisible) {
+      setPayments((prev) => (prev.length === 1 ? [{ ...prev[0], amount: Math.round(nextTot) }] : prev));
+    }
+  };
 
   const totalPaid = payments.reduce((sum, p) => sum + (Number(p.amount) || 0), 0);
   const remaining = Math.max(0, total - totalPaid);
@@ -2144,8 +2176,9 @@ export default function POSTerminalScreen({
       setExtraChargeExpanded(false);
       setRoundOffAmount(0);
       setRoundOffExpanded(false);
-      setSelectedReferenceHeadId('');
-      setReferenceNote('');
+      setSelectedStaffKhataId('');
+      setStaffKhataNote('');
+      setStaffKhataSearch('');
       setActiveTakeawayPendingId(null);
       setActiveDeliverySessionId(null);
       setTakeawayCustomerName('');
@@ -3359,8 +3392,9 @@ export default function POSTerminalScreen({
     if (!ensureKotSentBeforeBilling('Pay & Generate Bill')) return;
     setPayments([{ type: 'cash', amount: Math.round(total) }]);
     setActivePaymentIndex(0);
-    setSelectedReferenceHeadId('');
-    setReferenceNote('');
+    setSelectedStaffKhataId('');
+    setStaffKhataNote('');
+    setStaffKhataSearch('');
     setCheckoutModalVisible(true);
   };
 
@@ -3433,14 +3467,16 @@ export default function POSTerminalScreen({
       return;
     }
 
-    const hasReferencePayment = payments.some((p) => p.type === 'reference' && (Number(p.amount) || 0) > 0);
-    const chosenRefHead = hasReferencePayment
-      ? referenceHeads.find((h) => h && h.id === selectedReferenceHeadId)
+    const hasStaffKhataPayment =
+      payments.some((p) => p.type === 'staff_khata' && (Number(p.amount) || 0) > 0) ||
+      (isStaffKhataCheckout && total <= 0);
+    const chosenKhataStaff = hasStaffKhataPayment
+      ? activeStaffForKhata.find((s) => s && s.id === selectedStaffKhataId)
       : undefined;
-    if (hasReferencePayment && !chosenRefHead) {
-      const msg = 'Please select a Reference Head (Owner / Management / VIP) before saving a Reference bill.';
+    if (hasStaffKhataPayment && !chosenKhataStaff) {
+      const msg = 'Please select a Hotel Staff Member before saving a Staff Khata bill.';
       if (Platform.OS === 'web') window.alert(msg);
-      else Alert.alert('Select Reference Head', msg);
+      else Alert.alert('Select Staff Member', msg);
       return;
     }
 
@@ -3470,7 +3506,8 @@ export default function POSTerminalScreen({
       total,
       discountVal,
       roundOffAmount,
-      hasReferencePayment,
+      hasReferencePayment: false,
+      hasStaffKhataPayment,
       tempBillPrintedTotal: printedTempTotal,
       isSplitBill: false,
       settings: systemSettings,
@@ -3581,12 +3618,12 @@ export default function POSTerminalScreen({
         payments: invoicePayments,
         tenderedAmount: totalCollected,
         changeReturned: changeDueAmount,
-        ...(chosenRefHead
+        ...(chosenKhataStaff
           ? {
-            referenceHeadId: chosenRefHead.id,
-            referenceHeadName: chosenRefHead.name,
-            referencePaymentStatus: 'pending' as const,
-            referenceNote: referenceNote.trim() || undefined,
+            staffAccountId: chosenKhataStaff.id,
+            staffAccountName: chosenKhataStaff.name,
+            staffAccountRole: chosenKhataStaff.designation || chosenKhataStaff.role,
+            staffAccountNote: staffKhataNote.trim() || undefined,
           }
           : {}),
         notes: resolvedInvoiceNotes,
@@ -3607,6 +3644,32 @@ export default function POSTerminalScreen({
       }
 
       saveInvoice(invoice);
+
+      if (chosenKhataStaff) {
+        const khataAmt = invoicePayments
+          .filter((p) => p.type === 'staff_khata')
+          .reduce((sum, p) => sum + Number(p.amount || 0), 0);
+        if (khataAmt > 0) {
+          const itemLine = resolvedInvoiceItems
+            .map((it) => `${it.qty}x ${it.name}`)
+            .join(', ')
+            .slice(0, 140);
+          recordStaffLedgerEntry({
+            staffId: chosenKhataStaff.id,
+            staffName: chosenKhataStaff.name,
+            entryType: 'staff_purchase',
+            amount: Math.round(khataAmt),
+            paymentMethod: 'cash',
+            entryDate: new Date().toISOString().split('T')[0],
+            note: [staffKhataNote.trim(), resolvedInvoiceTableName].filter(Boolean).join(' • ') || 'Staff POS Khata',
+            recordedBy: cashierName,
+            voucherNumber: invoice.dailyInvoiceNumber || invoice.id,
+            linkedInvoiceId: invoice.id,
+            itemsSummary: itemLine,
+            skipAutoExpense: true,
+          });
+        }
+      }
 
       if (wasDineIn && targetTableId) {
         settleBill(targetTableId);
@@ -3727,8 +3790,9 @@ export default function POSTerminalScreen({
       setExtraChargeExpanded(false);
       setRoundOffAmount(0);
       setRoundOffExpanded(false);
-      setSelectedReferenceHeadId('');
-      setReferenceNote('');
+      setSelectedStaffKhataId('');
+      setStaffKhataNote('');
+      setStaffKhataSearch('');
       setActiveTakeawayPendingId(null);
       setActiveDeliverySessionId(null);
       setTakeawayCustomerName('');
@@ -3757,11 +3821,8 @@ export default function POSTerminalScreen({
     const newP = payments.map((p) => ({ ...p }));
     if (field === 'type') {
       newP[idx].type = value as any;
-      if (value === 'reference' && newP.length === 1) {
+      if (value === 'staff_khata' && newP.length === 1) {
         newP[idx].amount = Math.round(total);
-        if (!selectedReferenceHeadId && activeReferenceHeads.length === 1) {
-          setSelectedReferenceHeadId(activeReferenceHeads[0].id);
-        }
       }
     } else {
       newP[idx].amount = parseFloat(value) || 0;
@@ -7446,7 +7507,7 @@ export default function POSTerminalScreen({
                 {payments.map((p, idx) => (
                   <View key={idx} style={styles.paymentLineCard}>
                     <View style={styles.paymentMethodTabs}>
-                      {(['cash', 'card', 'online', 'reference'] as const).map((method) => {
+                      {(['cash', 'card', 'online', 'staff_khata'] as const).map((method) => {
                         const active = p.type === method;
                         return (
                           <TouchableOpacity
@@ -7454,7 +7515,7 @@ export default function POSTerminalScreen({
                             style={[
                               styles.payMethodTab,
                               active && styles.payMethodTabActive,
-                              method === 'reference' && active && { backgroundColor: '#B45309', borderColor: '#B45309' },
+                              method === 'staff_khata' && active && { backgroundColor: '#B45309', borderColor: '#B45309' },
                             ]}
                             onPress={() => updatePayment(idx, 'type', method)}
                           >
@@ -7466,19 +7527,19 @@ export default function POSTerminalScreen({
                                     ? 'card-outline'
                                     : method === 'online'
                                       ? 'phone-portrait-outline'
-                                      : 'ribbon-outline'
+                                      : 'person-add-outline'
                               }
                               size={14}
-                              color={active ? '#FFFFFF' : method === 'reference' ? '#B45309' : '#475569'}
+                              color={active ? '#FFFFFF' : method === 'staff_khata' ? '#B45309' : '#475569'}
                             />
                             <Text
                               style={[
                                 styles.payMethodTabText,
-                                method === 'reference' && !active && { color: '#B45309' },
+                                method === 'staff_khata' && !active && { color: '#B45309' },
                                 active && { color: '#FFFFFF' },
                               ]}
                             >
-                              {method === 'reference' ? 'REF' : method.toUpperCase()}
+                              {method === 'staff_khata' ? 'STAFF KHATA' : method.toUpperCase()}
                             </Text>
                           </TouchableOpacity>
                         );
@@ -7487,7 +7548,7 @@ export default function POSTerminalScreen({
 
                     <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 10 }}>
                       <Text style={{ fontSize: 13, fontWeight: '700', color: '#475569' }}>
-                        {p.type === 'reference' ? 'Reference Rs.' : 'Tendered Rs.'}
+                        {p.type === 'staff_khata' ? 'Khata Debit Rs.' : 'Tendered Rs.'}
                       </Text>
                       <TextInput
                         style={[styles.textInputField, { flex: 1, fontSize: 18, fontWeight: '900' }]}
@@ -7507,75 +7568,105 @@ export default function POSTerminalScreen({
                   </View>
                 ))}
 
-                {/* Reference Head Picker (Owner / Management / VIP Accounts) */}
-                {isReferenceCheckout && (
+                {/* Direct Staff Khata Picker + On-Spot Discount (No Password) */}
+                {isStaffKhataCheckout && (
                   <View style={styles.referenceCheckoutCard}>
                     <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 }}>
                       <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                        <Ionicons name="ribbon" size={15} color="#B45309" />
+                        <Ionicons name="person-circle" size={16} color="#B45309" />
                         <Text style={{ fontSize: 12.5, fontWeight: '900', color: '#78350F' }}>
-                          Select Reference Head (Owner / VIP Account)
+                          Select Hotel Staff (Direct Khata Ledger)
                         </Text>
                       </View>
-                      {selectedReferenceHeadObj && (
+                      {selectedStaffKhataObj && (
                         <View style={{ backgroundColor: '#FEF3C7', paddingHorizontal: 8, paddingVertical: 2, borderRadius: 999, borderWidth: 1, borderColor: '#F59E0B' }}>
                           <Text style={{ fontSize: 10.5, fontWeight: '800', color: '#92400E' }}>
-                            PENDING UNTIL PAID
+                            NO PASSWORD • KHATA
                           </Text>
                         </View>
                       )}
                     </View>
 
-                    {activeReferenceHeads.length === 0 ? (
-                      <View style={{ backgroundColor: '#FFF7ED', borderRadius: 8, padding: 10, borderWidth: 1, borderColor: '#FDBA74' }}>
-                        <Text style={{ fontSize: 12, fontWeight: '700', color: '#9A3412' }}>
-                          No active Reference Heads found. Admin / Master can add Reference Heads under Invoices → Reference Bills.
-                        </Text>
-                      </View>
-                    ) : (
-                      <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 7, marginBottom: 8 }}>
-                        {activeReferenceHeads.map((head) => {
-                          const selected = selectedReferenceHeadId === head.id;
+                    <TextInput
+                      style={[styles.textInputField, { fontSize: 12.5, paddingVertical: 6, backgroundColor: '#FFFFFF', marginBottom: 8 }]}
+                      placeholder="Search staff name or role (e.g. Qasim, Bilal, Kitchen)..."
+                      placeholderTextColor="#94A3B8"
+                      value={staffKhataSearch}
+                      onChangeText={setStaffKhataSearch}
+                    />
+
+                    <ScrollView style={{ maxHeight: 145, marginBottom: 8 }} nestedScrollEnabled>
+                      <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+                        {filteredStaffForKhata.map((st) => {
+                          const selected = selectedStaffKhataId === st.id;
                           return (
                             <TouchableOpacity
-                              key={head.id}
+                              key={st.id}
                               style={[
                                 styles.refHeadChip,
                                 selected && styles.refHeadChipActive,
                               ]}
-                              onPress={() => setSelectedReferenceHeadId(head.id)}
+                              onPress={() => setSelectedStaffKhataId(st.id)}
                               activeOpacity={0.8}
                             >
                               <Ionicons
-                                name={selected ? 'checkmark-circle' : 'person-circle-outline'}
-                                size={14}
+                                name={selected ? 'checkmark-circle' : 'person-outline'}
+                                size={13}
                                 color={selected ? '#F3D179' : '#92400E'}
                               />
                               <View>
                                 <Text style={[styles.refHeadChipName, selected && { color: '#FFFFFF' }]}>
-                                  {head.name}
+                                  {st.name}
                                 </Text>
-                                {head.roleOrRelation ? (
-                                  <Text style={[styles.refHeadChipSub, selected && { color: '#FDE68A' }]}>
-                                    {head.roleOrRelation}
-                                  </Text>
-                                ) : null}
+                                <Text style={[styles.refHeadChipSub, selected && { color: '#FDE68A' }]}>
+                                  {st.designation || st.role}
+                                </Text>
                               </View>
                             </TouchableOpacity>
                           );
                         })}
                       </View>
-                    )}
+                    </ScrollView>
+
+                    {/* On-Spot Discount right inside Staff Khata checkout */}
+                    <View style={{ backgroundColor: '#FFFFFF', borderRadius: 8, padding: 8, borderWidth: 1, borderColor: '#FDE68A', marginBottom: 8, gap: 6 }}>
+                      <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                        <Text style={{ fontSize: 11.5, fontWeight: '800', color: '#78350F' }}>
+                          On-Spot Discount (Rs.)
+                        </Text>
+                        <TextInput
+                          style={[styles.textInputField, { width: 110, fontSize: 13, fontWeight: '900', paddingVertical: 4, textAlign: 'right' }]}
+                          keyboardType="numeric"
+                          value={discountAmount === '0' ? '' : discountAmount}
+                          placeholder="0"
+                          placeholderTextColor="#94A3B8"
+                          onChangeText={(v) => applySpotDiscount(parseFloat(v.replace(/[^0-9.]/g, '')) || 0)}
+                        />
+                      </View>
+                      <View style={{ flexDirection: 'row', gap: 6, flexWrap: 'wrap' }}>
+                        {[0, 10, 20, 50, 100].map((pct) => (
+                          <TouchableOpacity
+                            key={pct}
+                            onPress={() => applySpotDiscount(pct === 0 ? 0 : Math.round((subTotal * pct) / 100))}
+                            style={{ paddingHorizontal: 8, paddingVertical: 4, borderRadius: 6, backgroundColor: '#FEF3C7', borderWidth: 1, borderColor: '#F59E0B' }}
+                          >
+                            <Text style={{ fontSize: 10.5, fontWeight: '800', color: '#92400E' }}>
+                              {pct === 0 ? 'Full' : `${pct}% Off`}
+                            </Text>
+                          </TouchableOpacity>
+                        ))}
+                      </View>
+                    </View>
 
                     <TextInput
                       style={[styles.textInputField, { fontSize: 12.5, paddingVertical: 7, backgroundColor: '#FFFFFF' }]}
-                      placeholder="Optional note (e.g. Approved by Malik Sahib, Family Guest)..."
+                      placeholder="Optional note (e.g. Lunch, Staff Tea, Dinner)..."
                       placeholderTextColor="#94A3B8"
-                      value={referenceNote}
-                      onChangeText={setReferenceNote}
+                      value={staffKhataNote}
+                      onChangeText={setStaffKhataNote}
                     />
                     <Text style={{ fontSize: 10.5, fontWeight: '600', color: '#92400E', marginTop: 6 }}>
-                      • Included in Total Sales • Stays Pending until Admin marks Paid • Excluded from Cashier Cash Drawer
+                      • Included in Sales • Directly Debited to Employee Khata • Excluded from Cash Drawer
                     </Text>
                   </View>
                 )}
@@ -7596,7 +7687,7 @@ export default function POSTerminalScreen({
                   )}
 
                 {/* Quick Cash Denominations */}
-                {!isReferenceCheckout && (
+                {!isStaffKhataCheckout && (
                   <View style={styles.quickCashRow}>
                     <TouchableOpacity style={styles.quickCashPill} onPress={handleSetFullPayment}>
                       <Text style={styles.quickCashText}>Exact ({Math.round(total)})</Text>
@@ -7619,7 +7710,7 @@ export default function POSTerminalScreen({
                     styles.changeDueBanner,
                     remaining > 0
                       ? { backgroundColor: '#FEF2F2', borderColor: '#FCA5A5' }
-                      : isReferenceCheckout
+                      : isStaffKhataCheckout
                         ? { backgroundColor: '#FFFBEB', borderColor: '#F59E0B' }
                         : { backgroundColor: '#ECFDF5', borderColor: '#A7F3D0' },
                   ]}
@@ -7628,26 +7719,26 @@ export default function POSTerminalScreen({
                     style={{
                       fontSize: 13,
                       fontWeight: '800',
-                      color: remaining > 0 ? '#DC2626' : isReferenceCheckout ? '#92400E' : '#065F46',
+                      color: remaining > 0 ? '#DC2626' : isStaffKhataCheckout ? '#92400E' : '#065F46',
                     }}
                   >
                     {remaining > 0
                       ? 'REMAINING BALANCE DUE'
-                      : isReferenceCheckout
-                        ? `REFERENCE ACCOUNT (${selectedReferenceHeadObj?.name || 'SELECT HEAD'})`
+                      : isStaffKhataCheckout
+                        ? `STAFF KHATA (${selectedStaffKhataObj?.name || 'SELECT STAFF'})`
                         : 'CHANGE TO RETURN'}
                   </Text>
                   <Text
                     style={{
                       fontSize: 20,
                       fontWeight: '900',
-                      color: remaining > 0 ? '#DC2626' : isReferenceCheckout ? '#B45309' : '#059669',
+                      color: remaining > 0 ? '#DC2626' : isStaffKhataCheckout ? '#B45309' : '#059669',
                     }}
                   >
                     {remaining > 0
                       ? `Rs. ${Math.round(remaining).toLocaleString()}`
-                      : isReferenceCheckout
-                        ? 'PENDING'
+                      : isStaffKhataCheckout
+                        ? 'KHATA'
                         : `Rs. ${Math.round(changeDue).toLocaleString()}`}
                   </Text>
                 </View>
@@ -7667,14 +7758,14 @@ export default function POSTerminalScreen({
                 <TouchableOpacity
                   style={[
                     styles.confirmSettleBtn,
-                    (remaining > 0.01 || (isReferenceCheckout && !selectedReferenceHeadId)) && { opacity: 0.55 },
+                    (remaining > 0.01 || (isStaffKhataCheckout && !selectedStaffKhataId)) && { opacity: 0.55 },
                   ]}
                   onPress={handleFinalizeOrder}
                 >
-                  <Ionicons name={isReferenceCheckout ? 'ribbon' : 'checkmark-circle'} size={20} color="#24050A" />
+                  <Ionicons name={isStaffKhataCheckout ? 'person-circle' : 'checkmark-circle'} size={20} color="#24050A" />
                   <Text style={styles.confirmSettleBtnText}>
-                    {isReferenceCheckout
-                      ? 'SAVE REFERENCE BILL & PRINT (ENTER)'
+                    {isStaffKhataCheckout
+                      ? 'ADD TO STAFF KHATA & PRINT (ENTER)'
                       : 'CONFIRM & PRINT RECEIPT (ENTER)'}
                   </Text>
                 </TouchableOpacity>

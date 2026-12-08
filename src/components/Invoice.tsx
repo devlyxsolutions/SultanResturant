@@ -335,16 +335,21 @@ export async function printInvoiceReceipt(invoice: Invoice, precomputedQrCode?: 
     text += `================================\n`;
     text += `NET PAYABLE: ${currency} ${(invoice.total || 0).toLocaleString()}\n`;
     text += `================================\n`;
-    if (invoice.referenceHeadName || invoice.referenceHeadId) {
+    if (invoice.staffAccountName || invoice.staffAccountId) {
+      text += `STAFF KHATA: ${invoice.staffAccountName || invoice.staffAccountId}${invoice.staffAccountRole ? ` (${invoice.staffAccountRole})` : ''}\n`;
+      if (invoice.staffAccountNote) text += `KHATA NOTE: ${invoice.staffAccountNote}\n`;
+    } else if (invoice.referenceHeadName || invoice.referenceHeadId) {
       text += `REFERENCE HEAD: ${invoice.referenceHeadName || invoice.referenceHeadId}\n`;
       text += `REF STATUS: ${invoice.referencePaymentStatus === 'paid' ? 'PAID' : 'PENDING (UNPAID)'}\n`;
       if (invoice.referenceNote) text += `REF NOTE: ${invoice.referenceNote}\n`;
     }
     if (!isUnpaidBill && invoice.payments && invoice.payments.length > 0) {
       invoice.payments.forEach(p => {
-        const payLbl = p.type === 'reference'
-          ? `REFERENCE (${invoice.referenceHeadName || 'Account'})`
-          : p.type.toUpperCase();
+        const payLbl = p.type === 'staff_khata'
+          ? `STAFF KHATA (${invoice.staffAccountName || 'Staff'})`
+          : p.type === 'reference'
+            ? `REFERENCE (${invoice.referenceHeadName || 'Account'})`
+            : p.type.toUpperCase();
         text += `Paid via ${payLbl}: ${currency} ${(p.amount || 0).toLocaleString()}\n`;
       });
     }
@@ -386,7 +391,13 @@ export async function printInvoiceReceipt(invoice: Invoice, precomputedQrCode?: 
     </tr>
   `).join('');
 
-  const refAccountHtml = (invoice.referenceHeadName || invoice.referenceHeadId) ? `
+  const refAccountHtml = (invoice.staffAccountName || invoice.staffAccountId) ? `
+    <div style="border: 1.5px solid #000000; padding: 5px 6px; margin: 5px 0; text-align: center;">
+      <div style="font-size: 11px; font-weight: 900; letter-spacing: 0.4px;">STAFF KHATA: ${invoice.staffAccountName || invoice.staffAccountId}${invoice.staffAccountRole ? ` (${invoice.staffAccountRole})` : ''}</div>
+      <div style="font-size: 10px; font-weight: 800; margin-top: 2px;">ADDED TO EMPLOYEE KHATA LEDGER</div>
+      ${invoice.staffAccountNote ? `<div style="font-size: 9.5px; font-weight: 700; margin-top: 2px;">Note: ${invoice.staffAccountNote}</div>` : ''}
+    </div>
+  ` : (invoice.referenceHeadName || invoice.referenceHeadId) ? `
     <div style="border: 1.5px solid #000000; padding: 5px 6px; margin: 5px 0; text-align: center;">
       <div style="font-size: 11px; font-weight: 900; letter-spacing: 0.4px;">REFERENCE ACCOUNT: ${invoice.referenceHeadName || invoice.referenceHeadId}</div>
       <div style="font-size: 10.5px; font-weight: 800; margin-top: 2px;">STATUS: ${invoice.referencePaymentStatus === 'paid' ? `PAID${invoice.referencePaidMethod ? ` (${String(invoice.referencePaidMethod).toUpperCase()})` : ''}` : 'REFERENCE PENDING (UNPAID)'}</div>
@@ -397,7 +408,7 @@ export async function printInvoiceReceipt(invoice: Invoice, precomputedQrCode?: 
   const paymentsHtml = isUnpaidBill ? '' : (invoice.payments && invoice.payments.length > 0)
     ? invoice.payments.map(p => `
       <div class="summary-row">
-        <span>${p.type === 'reference' ? `Billed to REFERENCE (${invoice.referenceHeadName || 'Account'})` : `Paid via ${p.type.toUpperCase()}`}:</span>
+        <span>${p.type === 'staff_khata' ? `Debited to KHATA (${invoice.staffAccountName || 'Staff'})` : p.type === 'reference' ? `Billed to REFERENCE (${invoice.referenceHeadName || 'Account'})` : `Paid via ${p.type.toUpperCase()}`}:</span>
         <span style="font-weight: bold;">Rs. ${(p.amount || 0).toLocaleString()}</span>
       </div>
       ${p.tendered && p.tendered > p.amount ? `
@@ -1115,7 +1126,35 @@ export default function InvoiceComponent({ invoice, onClose }: InvoiceProps) {
 
         <Text style={styles.dashedLine}>================================</Text>
 
-        {(invoice.referenceHeadName || invoice.referenceHeadId) && (
+        {(invoice.staffAccountName || invoice.staffAccountId) && (
+          <View
+            style={{
+              backgroundColor: '#FFEDD5',
+              borderWidth: 1.5,
+              borderColor: '#EA580C',
+              borderRadius: 6,
+              paddingVertical: 6,
+              paddingHorizontal: 8,
+              marginBottom: 8,
+              alignItems: 'center',
+            }}
+          >
+            <Text style={{ fontSize: 12, fontWeight: '900', color: '#0F172A' }}>
+              STAFF KHATA: {invoice.staffAccountName || invoice.staffAccountId}
+              {invoice.staffAccountRole ? ` (${invoice.staffAccountRole})` : ''}
+            </Text>
+            <Text style={{ fontSize: 11, fontWeight: '800', color: '#9A3412', marginTop: 2 }}>
+              DEBITED TO EMPLOYEE KHATA LEDGER
+            </Text>
+            {invoice.staffAccountNote ? (
+              <Text style={{ fontSize: 10.5, color: '#475569', marginTop: 2 }}>
+                Note: {invoice.staffAccountNote}
+              </Text>
+            ) : null}
+          </View>
+        )}
+
+        {!(invoice.staffAccountName || invoice.staffAccountId) && (invoice.referenceHeadName || invoice.referenceHeadId) && (
           <View
             style={{
               backgroundColor: invoice.referencePaymentStatus === 'paid' ? '#ECFDF5' : '#FFFBEB',
@@ -1156,9 +1195,11 @@ export default function InvoiceComponent({ invoice, onClose }: InvoiceProps) {
             <React.Fragment key={idx}>
               <View style={styles.summaryRow}>
                 <Text style={styles.summaryKey}>
-                  {p.type === 'reference'
-                    ? `Reference (${invoice.referenceHeadName || 'Account'}):`
-                    : `Paid via ${p.type.toUpperCase()}:`}
+                  {p.type === 'staff_khata'
+                    ? `Staff Khata (${invoice.staffAccountName || 'Staff'}):`
+                    : p.type === 'reference'
+                      ? `Reference (${invoice.referenceHeadName || 'Account'}):`
+                      : `Paid via ${p.type.toUpperCase()}:`}
                 </Text>
                 <Text style={styles.summaryVal}>{currency} {(p.amount || 0).toLocaleString()}</Text>
               </View>

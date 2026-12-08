@@ -139,7 +139,7 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
   const [selectedShiftId, setSelectedShiftId] = useState<string>('');
   const [floorFilter, setFloorFilter] = useState<string>('all');
   const [orderTypeFilter, setOrderTypeFilter] = useState<'all' | 'dine-in' | 'takeaway' | 'delivery'>('all');
-  const [paymentFilter, setPaymentFilter] = useState<'all' | 'cash' | 'card' | 'online' | 'reference'>('all');
+  const [paymentFilter, setPaymentFilter] = useState<'all' | 'cash' | 'card' | 'online' | 'staff_khata' | 'reference'>('all');
   const [statusFilter, setStatusFilter] = useState<'all' | 'pending' | 'reference' | 'settled' | 'voided' | 'refunded'>(
     routeParams?.tab === 'pending' ? 'pending' : routeParams?.tab === 'reference' ? 'reference' : 'all'
   );
@@ -470,7 +470,7 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
   const [editServiceCharge, setEditServiceCharge] = useState('0');
   const [editExtraCharge, setEditExtraCharge] = useState('0');
   const [editExtraReason, setEditExtraReason] = useState('');
-  const [editPayMode, setEditPayMode] = useState<'cash' | 'card' | 'online' | 'reference'>('cash');
+  const [editPayMode, setEditPayMode] = useState<'cash' | 'card' | 'online' | 'staff_khata' | 'reference'>('cash');
   const [editOrderType, setEditOrderType] = useState<'dine-in' | 'takeaway' | 'delivery'>('dine-in');
   const [editTableName, setEditTableName] = useState('');
   const [editCashier, setEditCashier] = useState('');
@@ -812,6 +812,7 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
           inv.customer?.name?.toLowerCase().includes(q) ||
           inv.customer?.phone?.includes(q);
         const refMatch =
+          inv.staffAccountName?.toLowerCase().includes(q) ||
           inv.referenceHeadName?.toLowerCase().includes(q) ||
           inv.referenceNote?.toLowerCase().includes(q);
         const itemMatch = inv.items?.some((it) => it.name?.toLowerCase().includes(q));
@@ -858,10 +859,10 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
       if (inv.payments && inv.payments.length > 0) {
         inv.payments.forEach((p) => {
           if (p.type === 'cash') cashTotal += p.amount || 0;
-          else if (p.type === 'reference') referenceTotal += p.amount || 0;
+          else if (p.type === 'reference' || p.type === 'staff_khata') referenceTotal += p.amount || 0;
           else digitalTotal += p.amount || 0;
         });
-      } else if (inv.referenceHeadId) {
+      } else if (inv.referenceHeadId || inv.staffAccountId) {
         referenceTotal += inv.total || 0;
       } else {
         cashTotal += inv.total || 0;
@@ -1215,11 +1216,13 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
     setEditExtraReason(inv.extraChargeReason || '');
     const firstPayType = inv.payments?.[0]?.type;
     setEditPayMode(
-      firstPayType === 'card' || firstPayType === 'online' || firstPayType === 'reference'
+      firstPayType === 'card' || firstPayType === 'online' || firstPayType === 'staff_khata' || firstPayType === 'reference'
         ? firstPayType
-        : inv.referenceHeadId
-          ? 'reference'
-          : 'cash'
+        : inv.staffAccountId
+          ? 'staff_khata'
+          : inv.referenceHeadId
+            ? 'reference'
+            : 'cash'
     );
     setEditOrderType(inv.orderType || 'dine-in');
     setEditTableName(inv.tableName || '');
@@ -2532,7 +2535,8 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
                   { label: 'Cash', value: 'cash' },
                   { label: 'Card', value: 'card' },
                   { label: 'Online', value: 'online' },
-                  { label: 'Reference Account', value: 'reference' },
+                  { label: 'Staff Khata', value: 'staff_khata' },
+                  { label: 'Reference (Legacy)', value: 'reference' },
                 ]}
                 value={paymentFilter}
                 onSelect={(val) => setPaymentFilter(val as any)}
@@ -3082,6 +3086,14 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
                           )}
 
                           <Text style={styles.rowInvoiceIdText}>#{inv.dailyInvoiceNumber || inv.id}</Text>
+
+                          {(inv.staffAccountId || inv.staffAccountName || inv.payments?.some((p) => p?.type === 'staff_khata')) && (
+                            <View style={{ backgroundColor: '#FFEDD5', borderWidth: 1, borderColor: '#EA580C', paddingHorizontal: 6, paddingVertical: 1.5, borderRadius: 5 }}>
+                              <Text style={{ fontSize: 9.5, fontWeight: '900', color: '#9A3412' }}>
+                                KHATA: {inv.staffAccountName || 'Staff'}
+                              </Text>
+                            </View>
+                          )}
 
                           {isRefBill && (
                             <View style={{ backgroundColor: '#FFFBEB', borderWidth: 1, borderColor: '#F59E0B', paddingHorizontal: 6, paddingVertical: 1.5, borderRadius: 5 }}>
@@ -3862,17 +3874,21 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
                                     ? 'cash-outline'
                                     : p.type === 'card'
                                       ? 'card-outline'
-                                      : p.type === 'reference'
-                                        ? 'ribbon-outline'
-                                        : 'phone-portrait-outline'
+                                      : p.type === 'staff_khata'
+                                        ? 'person-circle-outline'
+                                        : p.type === 'reference'
+                                          ? 'ribbon-outline'
+                                          : 'phone-portrait-outline'
                                 }
                                 size={18}
-                                color={p.type === 'reference' ? '#B45309' : '#4a121a'}
+                                color={p.type === 'reference' || p.type === 'staff_khata' ? '#B45309' : '#4a121a'}
                               />
                               <Text style={[styles.paymentMethodName, isSmallMobile && { fontSize: 12 }]}>
-                                {p.type === 'reference'
-                                  ? `REFERENCE (${selectedInvoice.referenceHeadName || 'ACCOUNT'})`
-                                  : `${p.type.toUpperCase()} PAYMENT`}
+                                {p.type === 'staff_khata'
+                                  ? `STAFF KHATA (${selectedInvoice.staffAccountName || 'STAFF'})`
+                                  : p.type === 'reference'
+                                    ? `REFERENCE (${selectedInvoice.referenceHeadName || 'ACCOUNT'})`
+                                    : `${p.type.toUpperCase()} PAYMENT`}
                               </Text>
                             </View>
                             <Text style={[styles.paymentAmountVal, isSmallMobile && { fontSize: 13 }]}>Rs. {(p.amount || 0).toLocaleString()}</Text>
@@ -4509,7 +4525,7 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
                   <View style={{ gap: 5 }}>
                     <Text style={{ fontSize: 11, fontWeight: '800', color: '#475569' }}>Payment Method</Text>
                     <View style={{ flexDirection: 'row', gap: 8 }}>
-                      {(['cash', 'card', 'online', 'reference'] as const).map((pm) => {
+                      {(['cash', 'card', 'online', 'staff_khata', 'reference'] as const).map((pm) => {
                         const active = editPayMode === pm;
                         return (
                           <TouchableOpacity

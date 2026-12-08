@@ -10,8 +10,10 @@ export interface EmployeeKhataSummary {
   staffName: string;
   outstandingAdvanceBalance: number;
   totalAdvancesAllTime: number;
+  totalPurchasesAllTime: number;
   totalRecoveredAllTime: number;
   monthAdvancesTotal: number;
+  monthPurchasesTotal: number;
   monthRecoveredTotal: number;
   monthBonusTotal: number;
   monthFinesTotal: number;
@@ -59,8 +61,10 @@ export function computeEmployeeKhata(
 
   let running = 0;
   let totalAdvancesAllTime = 0;
+  let totalPurchasesAllTime = 0;
   let totalRecoveredAllTime = 0;
   let monthAdvancesTotal = 0;
+  let monthPurchasesTotal = 0;
   let monthRecoveredTotal = 0;
   let monthBonusTotal = 0;
   let monthFinesTotal = 0;
@@ -74,6 +78,9 @@ export function computeEmployeeKhata(
     if (e.entryType === 'advance') {
       deltaAdvance = amt;
       totalAdvancesAllTime += amt;
+    } else if (e.entryType === 'staff_purchase') {
+      deltaAdvance = amt;
+      totalPurchasesAllTime += amt;
     } else if (e.entryType === 'advance_repayment' || e.entryType === 'salary_advance_adjusted') {
       deltaAdvance = -amt;
       totalRecoveredAllTime += amt;
@@ -85,6 +92,7 @@ export function computeEmployeeKhata(
     const matchesMonth = !monthFilter || entryMonth === monthFilter;
     if (matchesMonth) {
       if (e.entryType === 'advance') monthAdvancesTotal += amt;
+      else if (e.entryType === 'staff_purchase') monthPurchasesTotal += amt;
       else if (e.entryType === 'advance_repayment' || e.entryType === 'salary_advance_adjusted') monthRecoveredTotal += amt;
       else if (e.entryType === 'bonus') monthBonusTotal += amt;
       else if (e.entryType === 'fine_deduction') monthFinesTotal += amt;
@@ -104,8 +112,10 @@ export function computeEmployeeKhata(
     staffName: mine[mine.length - 1]?.staffName || staffNameFallback,
     outstandingAdvanceBalance: running,
     totalAdvancesAllTime,
+    totalPurchasesAllTime,
     totalRecoveredAllTime,
     monthAdvancesTotal,
+    monthPurchasesTotal,
     monthRecoveredTotal,
     monthBonusTotal,
     monthFinesTotal,
@@ -125,6 +135,8 @@ export function getEntryTypeDisplay(type: StaffLedgerEntry['entryType']): {
   switch (type) {
     case 'advance':
       return { label: 'Advance Given', urdu: 'ایڈوانس دیا گیا', color: '#B45309', bg: '#FEF3C7', sign: '+' };
+    case 'staff_purchase':
+      return { label: 'POS Purchase (Khata)', urdu: 'اسٹاف خریداری کھاتہ', color: '#9A3412', bg: '#FFEDD5', sign: '+' };
     case 'advance_repayment':
       return { label: 'Advance Returned', urdu: 'ایڈوانس واپسی', color: '#047857', bg: '#ECFDF5', sign: '-' };
     case 'salary_advance_adjusted':
@@ -156,7 +168,7 @@ export function buildEmployeeKhataPrintHtml(params: {
             <td>${dateClock}</td>
             <td><strong>${meta.label}</strong><div style="font-size:10px;color:#64748B;">${meta.urdu}${r.voucherNumber ? ` • ${r.voucherNumber}` : ''}</div></td>
             <td>${(r.paymentMethod || 'cash').toUpperCase()}</td>
-            <td>${r.note ? r.note : '-'}</td>
+            <td>${[r.itemsSummary, r.note].filter(Boolean).join(' • ') || '-'}</td>
             <td style="text-align:right;font-weight:700;color:${meta.color};">${meta.sign === '+' ? '+' : meta.sign === '-' ? '-' : ''}Rs. ${r.amount.toLocaleString()}</td>
             <td style="text-align:right;font-weight:900;">Rs. ${r.runningAdvanceBalance.toLocaleString()}</td>
           </tr>`;
@@ -197,10 +209,10 @@ export function buildEmployeeKhataPrintHtml(params: {
     </div>
   </div>
   <div class="kpis">
-    <div class="kpi"><div class="kpi-lbl">Advances Taken (All Time)</div><div class="kpi-val">Rs. ${summary.totalAdvancesAllTime.toLocaleString()}</div></div>
+    <div class="kpi"><div class="kpi-lbl">POS Purchases (Khata)</div><div class="kpi-val" style="color:#9A3412;">Rs. ${summary.totalPurchasesAllTime.toLocaleString()}</div></div>
+    <div class="kpi"><div class="kpi-lbl">Cash Advances</div><div class="kpi-val">Rs. ${summary.totalAdvancesAllTime.toLocaleString()}</div></div>
     <div class="kpi"><div class="kpi-lbl">Recovered / Repaid</div><div class="kpi-val" style="color:#047857;">Rs. ${summary.totalRecoveredAllTime.toLocaleString()}</div></div>
-    <div class="kpi"><div class="kpi-lbl">Current Balance Due</div><div class="kpi-val" style="color:${summary.outstandingAdvanceBalance > 0 ? '#B45309' : '#047857'};">Rs. ${summary.outstandingAdvanceBalance.toLocaleString()}</div></div>
-    <div class="kpi"><div class="kpi-lbl">This Month Advances</div><div class="kpi-val">Rs. ${summary.monthAdvancesTotal.toLocaleString()}</div></div>
+    <div class="kpi"><div class="kpi-lbl">Net Balance Due</div><div class="kpi-val" style="color:${summary.outstandingAdvanceBalance > 0 ? '#B45309' : '#047857'};">Rs. ${summary.outstandingAdvanceBalance.toLocaleString()}</div></div>
   </div>
   <table>
     <thead>

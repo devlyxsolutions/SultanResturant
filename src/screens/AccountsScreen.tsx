@@ -34,7 +34,11 @@ import {
   computeAccountingSnapshot,
   ComputedChartAccountRow,
 } from '../utils/accountingEngine';
-import { computeEmployeeKhata } from '../utils/payrollLedgerHelpers';
+import {
+  buildEmployeeKhataPrintHtml,
+  computeEmployeeKhata,
+  getEntryTypeDisplay,
+} from '../utils/payrollLedgerHelpers';
 import { getEffectiveBusinessDayStart, printHtmlDocument } from '../utils/shiftReportHelpers';
 
 type AccountsTab = 'coa' | 'cashbook' | 'statements' | 'subledgers';
@@ -101,6 +105,7 @@ export default function AccountsScreen({ backRoute = '/admin/dashboard' }: { bac
   const localSalaryPayments = useRestaurantStore((s) => s.salaryPayments) || [];
   const localStaffLedgerEntries = useRestaurantStore((s) => s.staffLedgerEntries) || [];
   const localStaff = useRestaurantStore((s) => s.staff) || [];
+  const recordStaffLedgerEntry = useRestaurantStore((s) => s.recordStaffLedgerEntry);
   const localOperationalDayStartAt = useRestaurantStore((s) => s.operationalDayStartAt) || 0;
 
   const localPlaylandTickets = usePlaylandStore((s) => s.tickets) || [];
@@ -254,6 +259,16 @@ export default function AccountsScreen({ backRoute = '/admin/dashboard' }: { bac
   const [coaDesc, setCoaDesc] = useState('');
   const [coaError, setCoaError] = useState('');
 
+  // Staff Khata Ledger Search & Modal State
+  const [staffKhataSearch, setStaffKhataSearch] = useState('');
+  const [showAllStaffKhata, setShowAllStaffKhata] = useState(false);
+  const [selectedKhataStaffId, setSelectedKhataStaffId] = useState<string | null>(null);
+  const [khataEntryType, setKhataEntryType] = useState<'advance_repayment' | 'advance' | 'staff_purchase' | 'fine_deduction'>('advance_repayment');
+  const [khataAmountInput, setKhataAmountInput] = useState('');
+  const [khataMethod, setKhataMethod] = useState<'cash' | 'online'>('cash');
+  const [khataNoteInput, setKhataNoteInput] = useState('');
+  const [khataFormError, setKhataFormError] = useState('');
+
   const { fromTs, toTs } = useMemo(() => {
     const now = Date.now();
     if (period === 'today') {
@@ -284,14 +299,115 @@ export default function AccountsScreen({ backRoute = '/admin/dashboard' }: { bac
   );
 
   const staffAdvanceRows = useMemo(() => {
+    const q = staffKhataSearch.trim().toLowerCase();
     return mergedData.staff
+      .filter((st) => st && st.status !== 'Inactive')
       .map((st) => ({
         staff: st,
         khata: computeEmployeeKhata(st.id, mergedData.staffLedgerEntries, undefined, st.name),
       }))
-      .filter((x) => x.khata.outstandingAdvanceBalance > 0 || x.khata.entriesNewestFirst.length > 0)
-      .sort((a, b) => b.khata.outstandingAdvanceBalance - a.khata.outstandingAdvanceBalance);
+      .filter((x) => {
+        if (q) {
+          const hit =
+            x.staff.name.toLowerCase().includes(q) ||
+            String(x.staff.designation || x.staff.role || '').toLowerCase().includes(q);
+          if (!hit) return false;
+        }
+        return showAllStaffKhata || x.khata.outstandingAdvanceBalance > 0 || x.khata.entriesNewestFirst.length > 0;
+      })
+      .sort((a, b) => b.khata.outstandingAdvanceBalance - a.khata.outstandingAdvanceBalance || a.staff.name.localeCompare(b.staff.name));
+  }, [mergedData.staff, mergedData.staffLedgerEntries, staffKhataSearch, showAllStaffKhata]);
+
+  const staffKhataTotals = useMemo(() => {
+    const allRows = mergedData.staff
+      .filter((st) => st && st.status !== 'Inactive')
+      .map((st) => computeEmployeeKhata(st.id, mergedData.staffLedgerEntries, undefined, st.name));
+    return {
+      purchases: allRows.reduce((s, r) => s + r.totalPurchasesAllTime, 0),
+      advances: allRows.reduce((s, r) => s + r.totalAdvancesAllTime, 0),
+      recovered: allRows.reduce((s, r) => s + r.totalRecoveredAllTime, 0),
+      due: allRows.reduce((s, r) => s + r.outstandingAdvanceBalance, 0),
+    };
   }, [mergedData.staff, mergedData.staffLedgerEntries]);
+
+  const selectedKhataStaffData = useMemo(() => {
+    if (!selectedKhataStaffId) return null;
+    const member = mergedData.staff.find((s) => s && s.id === selectedKhataStaffId);
+    if (!member) return null;
+    const khata = computeEmployeeKhata(member.id, mergedData.staffLedgerEntries, undefined, member.name);
+    return { member, khata };
+  }, [selectedKhataStaffId, mergedData.staff, mergedData.staffLedgerEntries]);
+
+  const handleSaveKhataEntry = () => {
+    if (!selectedKhataStaffData) return;
+    const amt = Math.round(Number(khataAmountInput || 0));
+    if (!amt || amt <= 0) {
+      setKhataFormError('Valid amount (Rs. > 0) darj karein.');
+      return;
+    }
+    setKhataFormError('');
+    const todayDate = new Date().toISOString().split('T')[0];
+    recordStaffLedgerEntry({
+      staffId: selectedKhataStaffData.member.id,
+      staffName: selectedKhataStaffData.member.name,
+      entryType: khataEntryType,
+      amount: amt,
+      paymentMethod: khataMethod,
+      entryDate: todayDate,
+      note: khataNoteInput.trim() || undefined,
+      recordedBy: user?.name || 'Admin',
+      skipAutoExpense: khataEntryType === 'staff_purchase' || khataEntryType === 'advance_repayment' || khataEntryType === 'fine_deduction',
+    });
+    setKhataAmountInput('');
+    setKhataNoteInput('');
+    broadcastImmediately();
+    setTimeout(() => void fetchFullAccountsData(), 300);
+  };
+
+  const handlePrintAllStaffKhata = () => {
+    const allNonZero = mergedData.staff
+      .filter((st) => st && st.status !== 'Inactive')
+      .map((st) => ({ st, k: computeEmployeeKhata(st.id, mergedData.staffLedgerEntries, undefined, st.name) }))
+      .filter((x) => x.k.outstandingAdvanceBalance > 0 || x.k.entriesNewestFirst.length > 0)
+      .sort((a, b) => b.k.outstandingAdvanceBalance - a.k.outstandingAdvanceBalance);
+    const fmt = (n: number) => `Rs. ${Math.round(n || 0).toLocaleString()}`;
+    const rows = allNonZero
+      .map(
+        ({ st, k }) => `<tr>
+          <td><b>${st.name}</b><div style="font-size:10px;color:#64748B;">${st.designation || st.role}</div></td>
+          <td class="num">${fmt(k.totalPurchasesAllTime)}</td>
+          <td class="num">${fmt(k.totalAdvancesAllTime)}</td>
+          <td class="num">${fmt(k.totalRecoveredAllTime)}</td>
+          <td class="num"><b>${fmt(k.outstandingAdvanceBalance)}</b></td>
+        </tr>`
+      )
+      .join('');
+    const html = `<!DOCTYPE html><html><head><meta charset="utf-8"><title>Sultan Staff Khata Report</title><style>
+      body{font-family:Arial,sans-serif;padding:20px;color:#0F172A;font-size:12px;}
+      h1{color:#52141C;margin:0 0 4px 0;font-size:18px;}
+      .grid{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin:12px 0;}
+      .card{border:1px solid #CBD5E1;border-radius:8px;padding:10px;background:#F8FAFC;}
+      .lbl{font-size:10px;color:#64748B;font-weight:700;text-transform:uppercase;}
+      .val{font-size:15px;font-weight:900;margin-top:3px;}
+      table{width:100%;border-collapse:collapse;margin-top:10px;}
+      th{background:#52141C;color:#F3D179;padding:8px;text-align:left;font-size:11px;}
+      td{border-bottom:1px solid #E2E8F0;padding:8px;}
+      .num{text-align:right;}
+    </style></head><body>
+      <h1>SULTAN RESTAURANT — HOTEL STAFF KHATA REPORT</h1>
+      <div>Generated: ${new Date().toLocaleString()}</div>
+      <div class="grid">
+        <div class="card"><div class="lbl">POS Purchases</div><div class="val" style="color:#9A3412;">${fmt(staffKhataTotals.purchases)}</div></div>
+        <div class="card"><div class="lbl">Cash Advances</div><div class="val">${fmt(staffKhataTotals.advances)}</div></div>
+        <div class="card"><div class="lbl">Recovered / Salary Adj</div><div class="val" style="color:#047857;">${fmt(staffKhataTotals.recovered)}</div></div>
+        <div class="card"><div class="lbl">Total Staff Balance Due</div><div class="val" style="color:#B45309;">${fmt(staffKhataTotals.due)}</div></div>
+      </div>
+      <table><thead><tr><th>Employee</th><th class="num">POS Purchases</th><th class="num">Advances</th><th class="num">Recovered</th><th class="num">Balance Due</th></tr></thead>
+      <tbody>${rows || '<tr><td colspan="5" style="text-align:center;color:#64748B;">No staff khata records yet.</td></tr>'}</tbody></table>
+    </body></html>`;
+    const res = printHtmlDocument(html, 'sultan-all-staff-khata-print');
+    if (!res.ok && Platform.OS === 'web') window.alert(res.message);
+  };
 
   const referenceAccountRows = useMemo(() => {
     const map = new Map<string, { name: string; pending: number; paid: number; count: number }>();
@@ -662,7 +778,7 @@ export default function AccountsScreen({ backRoute = '/admin/dashboard' }: { bac
           { key: 'coa', label: '1. Account Heads', icon: 'list-outline' },
           { key: 'cashbook', label: `2. Cash & Bank Book (${filteredCashBook.length})`, icon: 'book-outline' },
           { key: 'statements', label: '3. Profit & Balance Sheet', icon: 'stats-chart-outline' },
-          { key: 'subledgers', label: '4. Reference & Staff Khata', icon: 'people-outline' },
+          { key: 'subledgers', label: '4. Staff Khata & Ledgers', icon: 'people-outline' },
         ].map((t) => {
           const active = activeTab === t.key;
           return (
@@ -990,48 +1106,99 @@ export default function AccountsScreen({ backRoute = '/admin/dashboard' }: { bac
       {activeTab === 'subledgers' && (
         <View style={{ gap: 14 }}>
           <View style={styles.card}>
-            <View style={styles.cardHeader}>
-              <Text style={styles.cardTitle}>Reference Accounts Receivable — Credit Heads</Text>
-            </View>
-            {referenceAccountRows.length === 0 ? (
-              <Text style={{ padding: 14, color: '#64748B', fontSize: 12.5 }}>No Reference Heads configured yet.</Text>
-            ) : (
-              referenceAccountRows.map((ref) => (
-                <View key={ref.id} style={styles.ledgerRow}>
-                  <View style={{ flex: 1 }}>
-                    <Text style={{ fontSize: 13, fontWeight: '900', color: '#0F172A' }}>{ref.name}</Text>
-                    <Text style={{ fontSize: 11, color: '#64748B' }}>{ref.count} bills • Recovered: Rs. {ref.paid.toLocaleString()}</Text>
-                  </View>
-                  <Text style={{ fontSize: 13.5, fontWeight: '900', color: ref.pending > 0 ? '#B45309' : '#047857' }}>
-                    Pending: Rs. {ref.pending.toLocaleString()}
+            <View style={[styles.cardHeader, { flexWrap: 'wrap', gap: 10 }]}>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.cardTitle}>Hotel Staff Khata &amp; Purchase Ledger • اسٹاف کھاتہ</Text>
+                <Text style={{ fontSize: 11.5, color: '#64748B', marginTop: 2 }}>
+                  POS Purchases: Rs. {staffKhataTotals.purchases.toLocaleString()} • Advances: Rs. {staffKhataTotals.advances.toLocaleString()} • Recovered: Rs. {staffKhataTotals.recovered.toLocaleString()} • Balance Due: Rs. {staffKhataTotals.due.toLocaleString()}
+                </Text>
+              </View>
+              <View style={{ flexDirection: 'row', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+                <TouchableOpacity
+                  onPress={() => setShowAllStaffKhata((v) => !v)}
+                  style={[styles.filterChip, showAllStaffKhata && styles.filterChipActive]}
+                >
+                  <Text style={[styles.filterChipText, showAllStaffKhata && styles.filterChipTextActive]}>
+                    {showAllStaffKhata ? 'Showing All Staff' : 'Show All Staff'}
                   </Text>
-                </View>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  onPress={handlePrintAllStaffKhata}
+                  style={{ flexDirection: 'row', alignItems: 'center', gap: 5, backgroundColor: '#52141C', paddingHorizontal: 11, paddingVertical: 6, borderRadius: 8 }}
+                >
+                  <Ionicons name="print-outline" size={14} color="#F3D179" />
+                  <Text style={{ fontSize: 11.5, fontWeight: '900', color: '#F3D179' }}>Print Report</Text>
+                </TouchableOpacity>
+              </View>
+            </View>
+
+            <View style={{ paddingHorizontal: 14, paddingTop: 10, paddingBottom: 6 }}>
+              <TextInput
+                style={styles.input}
+                value={staffKhataSearch}
+                onChangeText={setStaffKhataSearch}
+                placeholder="Search employee name or role..."
+                placeholderTextColor="#94A3B8"
+              />
+            </View>
+
+            {staffAdvanceRows.length === 0 ? (
+              <Text style={{ padding: 14, color: '#64748B', fontSize: 12.5 }}>
+                Abhi koi Staff Khata activity nahi hai. POS par &quot;STAFF KHATA&quot; se bill lagayen ya &quot;Show All Staff&quot; dabain.
+              </Text>
+            ) : (
+              staffAdvanceRows.map((item) => (
+                <TouchableOpacity
+                  key={item.staff.id}
+                  style={styles.ledgerRow}
+                  onPress={() => {
+                    setSelectedKhataStaffId(item.staff.id);
+                    setKhataEntryType('advance_repayment');
+                    setKhataAmountInput('');
+                    setKhataNoteInput('');
+                    setKhataFormError('');
+                  }}
+                  activeOpacity={0.75}
+                >
+                  <View style={{ flex: 1 }}>
+                    <Text style={{ fontSize: 13.5, fontWeight: '900', color: '#0F172A' }}>
+                      {item.staff.name} <Text style={{ fontSize: 11, fontWeight: '700', color: '#64748B' }}>({item.staff.designation || item.staff.role})</Text>
+                    </Text>
+                    <Text style={{ fontSize: 11, color: '#64748B', marginTop: 2 }}>
+                      POS Bills: Rs. {item.khata.totalPurchasesAllTime.toLocaleString()} • Advances: Rs. {item.khata.totalAdvancesAllTime.toLocaleString()} • Paid/Deducted: Rs. {item.khata.totalRecoveredAllTime.toLocaleString()} • {item.khata.entriesNewestFirst.length} entries
+                    </Text>
+                  </View>
+                  <View style={{ alignItems: 'flex-end', gap: 3 }}>
+                    <Text style={{ fontSize: 13.5, fontWeight: '900', color: item.khata.outstandingAdvanceBalance > 0 ? '#B45309' : '#047857' }}>
+                      Due: Rs. {item.khata.outstandingAdvanceBalance.toLocaleString()}
+                    </Text>
+                    <Text style={{ fontSize: 10.5, fontWeight: '800', color: '#52141C' }}>Open Khata →</Text>
+                  </View>
+                </TouchableOpacity>
               ))
             )}
           </View>
 
-          <View style={styles.card}>
-            <View style={styles.cardHeader}>
-              <Text style={styles.cardTitle}>Employee Advance Khata Balances</Text>
-            </View>
-            {staffAdvanceRows.length === 0 ? (
-              <Text style={{ padding: 14, color: '#64748B', fontSize: 12.5 }}>No employee advances active right now.</Text>
-            ) : (
-              staffAdvanceRows.map((item) => (
-                <View key={item.staff.id} style={styles.ledgerRow}>
-                  <View style={{ flex: 1 }}>
-                    <Text style={{ fontSize: 13, fontWeight: '900', color: '#0F172A' }}>{item.staff.name}</Text>
-                    <Text style={{ fontSize: 11, color: '#64748B' }}>
-                      Advances Taken: Rs. {item.khata.totalAdvancesAllTime.toLocaleString()} • Deducted/Repaid: Rs. {item.khata.totalRecoveredAllTime.toLocaleString()}
+          {referenceAccountRows.some((r) => r.pending > 0) && (
+            <View style={styles.card}>
+              <View style={styles.cardHeader}>
+                <Text style={styles.cardTitle}>Legacy Reference Bills (Archival Pending Only)</Text>
+              </View>
+              {referenceAccountRows
+                .filter((r) => r.pending > 0 || r.count > 0)
+                .map((ref) => (
+                  <View key={ref.id} style={styles.ledgerRow}>
+                    <View style={{ flex: 1 }}>
+                      <Text style={{ fontSize: 13, fontWeight: '900', color: '#0F172A' }}>{ref.name}</Text>
+                      <Text style={{ fontSize: 11, color: '#64748B' }}>{ref.count} bills • Recovered: Rs. {ref.paid.toLocaleString()}</Text>
+                    </View>
+                    <Text style={{ fontSize: 13.5, fontWeight: '900', color: ref.pending > 0 ? '#B45309' : '#047857' }}>
+                      Pending: Rs. {ref.pending.toLocaleString()}
                     </Text>
                   </View>
-                  <Text style={{ fontSize: 13.5, fontWeight: '900', color: item.khata.outstandingAdvanceBalance > 0 ? '#B45309' : '#047857' }}>
-                    Due: Rs. {item.khata.outstandingAdvanceBalance.toLocaleString()}
-                  </Text>
-                </View>
-              ))
-            )}
-          </View>
+                ))}
+            </View>
+          )}
 
           <View style={styles.card}>
             <View style={styles.cardHeader}>
@@ -1055,6 +1222,134 @@ export default function AccountsScreen({ backRoute = '/admin/dashboard' }: { bac
           </View>
         </View>
       )}
+
+      {/* ================================================================ */}
+      {/* MODAL: EMPLOYEE FULL KHATA STATEMENT & RECOVERY ENTRY            */}
+      {/* ================================================================ */}
+      <Modal
+        visible={Boolean(selectedKhataStaffData)}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setSelectedKhataStaffId(null)}
+      >
+        <View style={styles.modalOverlay}>
+          <View style={[styles.modalCard, { maxWidth: 640, maxHeight: '90%' }, isMobile && { width: '96%' }]}>
+            {selectedKhataStaffData && (
+              <>
+                <View style={styles.modalHdr}>
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.modalTitle}>
+                      {selectedKhataStaffData.member.name} — Staff Khata Statement
+                    </Text>
+                    <Text style={{ fontSize: 11.5, color: '#64748B', marginTop: 2 }}>
+                      {selectedKhataStaffData.member.designation || selectedKhataStaffData.member.role} • Due Balance: Rs. {selectedKhataStaffData.khata.outstandingAdvanceBalance.toLocaleString()}
+                    </Text>
+                  </View>
+                  <TouchableOpacity
+                    onPress={() => {
+                      const html = buildEmployeeKhataPrintHtml({
+                        member: selectedKhataStaffData.member,
+                        summary: selectedKhataStaffData.khata,
+                        monthLabel: 'All Time Statement',
+                      });
+                      const res = printHtmlDocument(html, 'sultan-staff-khata-statement');
+                      if (!res.ok && Platform.OS === 'web') window.alert(res.message);
+                    }}
+                    style={{ flexDirection: 'row', alignItems: 'center', gap: 4, backgroundColor: '#52141C', paddingHorizontal: 10, paddingVertical: 6, borderRadius: 8, marginRight: 8 }}
+                  >
+                    <Ionicons name="print-outline" size={14} color="#F3D179" />
+                    <Text style={{ fontSize: 11.5, fontWeight: '900', color: '#F3D179' }}>Print Statement</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity onPress={() => setSelectedKhataStaffId(null)}>
+                    <Ionicons name="close" size={22} color="#64748B" />
+                  </TouchableOpacity>
+                </View>
+
+                {/* Quick Entry Form inside Employee Statement */}
+                <View style={{ backgroundColor: '#F8FAFC', borderWidth: 1, borderColor: '#E2E8F0', borderRadius: 10, padding: 10, marginBottom: 10, gap: 8 }}>
+                  <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+                    {(
+                      [
+                        { k: 'advance_repayment', l: 'Cash Return / Jama (-)' },
+                        { k: 'staff_purchase', l: 'Manual Purchase (+)' },
+                        { k: 'advance', l: 'Cash Advance (+)' },
+                        { k: 'fine_deduction', l: 'Fine / Penalty' },
+                      ] as const
+                    ).map((opt) => (
+                      <TouchableOpacity
+                        key={opt.k}
+                        onPress={() => setKhataEntryType(opt.k)}
+                        style={[styles.filterChip, khataEntryType === opt.k && styles.filterChipActive]}
+                      >
+                        <Text style={[styles.filterChipText, khataEntryType === opt.k && styles.filterChipTextActive]}>
+                          {opt.l}
+                        </Text>
+                      </TouchableOpacity>
+                    ))}
+                  </View>
+                  {khataFormError ? <Text style={styles.errTxt}>{khataFormError}</Text> : null}
+                  <View style={{ flexDirection: 'row', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+                    <TextInput
+                      style={[styles.input, { width: 120, fontWeight: '900' }]}
+                      keyboardType="numeric"
+                      value={khataAmountInput}
+                      onChangeText={(t) => setKhataAmountInput(t.replace(/[^0-9]/g, ''))}
+                      placeholder="Amount Rs."
+                    />
+                    <TouchableOpacity
+                      onPress={() => setKhataMethod((m) => (m === 'cash' ? 'online' : 'cash'))}
+                      style={styles.filterChip}
+                    >
+                      <Text style={styles.filterChipText}>{khataMethod.toUpperCase()}</Text>
+                    </TouchableOpacity>
+                    <TextInput
+                      style={[styles.input, { flex: 1, minWidth: 140 }]}
+                      value={khataNoteInput}
+                      onChangeText={setKhataNoteInput}
+                      placeholder="Note / remarks..."
+                    />
+                    <TouchableOpacity style={styles.saveBtn} onPress={handleSaveKhataEntry}>
+                      <Text style={{ color: '#F3D179', fontWeight: '900', fontSize: 12 }}>Save</Text>
+                    </TouchableOpacity>
+                  </View>
+                </View>
+
+                <ScrollView style={{ maxHeight: 340 }}>
+                  {selectedKhataStaffData.khata.entriesNewestFirst.length === 0 ? (
+                    <Text style={{ padding: 16, textAlign: 'center', color: '#64748B', fontSize: 12.5 }}>
+                      No transactions in this staff khata yet.
+                    </Text>
+                  ) : (
+                    selectedKhataStaffData.khata.entriesNewestFirst.map((row) => {
+                      const meta = getEntryTypeDisplay(row.entryType);
+                      return (
+                        <View key={row.id} style={styles.ledgerRow}>
+                          <View style={{ flex: 1 }}>
+                            <Text style={{ fontSize: 12.5, fontWeight: '800', color: meta.color }}>
+                              {meta.label} {row.voucherNumber ? `• ${row.voucherNumber}` : ''}
+                            </Text>
+                            <Text style={{ fontSize: 11, color: '#475569' }}>
+                              {row.entryDate} {row.entryTime || ''} • {[row.itemsSummary, row.note].filter(Boolean).join(' — ') || 'Staff Ledger'}
+                            </Text>
+                          </View>
+                          <View style={{ alignItems: 'flex-end' }}>
+                            <Text style={{ fontSize: 13, fontWeight: '900', color: meta.color }}>
+                              {meta.sign}Rs. {row.amount.toLocaleString()}
+                            </Text>
+                            <Text style={{ fontSize: 10.5, fontWeight: '700', color: '#64748B' }}>
+                              Bal: Rs. {row.runningAdvanceBalance.toLocaleString()}
+                            </Text>
+                          </View>
+                        </View>
+                      );
+                    })
+                  )}
+                </ScrollView>
+              </>
+            )}
+          </View>
+        </View>
+      </Modal>
 
       {/* ================================================================ */}
       {/* MODAL: NEW FUND TRANSFER / CAPITAL / JOURNAL VOUCHER */}

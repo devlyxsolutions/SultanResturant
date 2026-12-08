@@ -49,6 +49,7 @@ import {
   buildFullShiftReportPrintHtml,
   CashierShiftSummaryRow,
   computeCashierWiseShiftReport,
+  computeShiftSlipSummary,
   doesCashierRowMatchIdentity,
   doesInvoiceBelongToShift,
   downloadHtmlAsPdf,
@@ -356,7 +357,7 @@ export default function ShiftManagementScreen() {
           pSum += amt;
           if (p.type === 'card') invCard += amt;
           else if (p.type === 'online') invOnline += amt;
-          else if (p.type === 'reference') invReference += amt;
+          else if (p.type === 'reference' || p.type === 'staff_khata') invReference += amt;
           else invCash += amt;
         });
         // Guard against any minor payment-array rounding discrepancy vs authoritative inv.total
@@ -364,7 +365,7 @@ export default function ShiftManagementScreen() {
           const singleType = inv.payments[0]?.type;
           if (singleType === 'card') cardSales += invNet;
           else if (singleType === 'online') onlineSales += invNet;
-          else if (singleType === 'reference') referenceSales += invNet;
+          else if (singleType === 'reference' || singleType === 'staff_khata') referenceSales += invNet;
           else cashSales += invNet;
         } else {
           cashSales += invCash;
@@ -372,7 +373,7 @@ export default function ShiftManagementScreen() {
           onlineSales += invOnline;
           referenceSales += invReference;
         }
-      } else if (inv.referenceHeadId) {
+      } else if (inv.referenceHeadId || inv.staffAccountId) {
         referenceSales += invNet;
       } else if (inv.status === 'settled' || !inv.status) {
         cashSales += invNet;
@@ -1034,11 +1035,7 @@ export default function ShiftManagementScreen() {
   const handlePrint = () => {
     if (Platform.OS === 'web' && typeof window !== 'undefined') {
       const targetShift = selectedShiftForDetail || activeShift;
-      const totalFloatNum = getTotalShiftOpeningFloat(targetShift);
-      const cashSales = ((selectedShiftForDetail ? selectedShiftForDetail.systemCashSales : shiftFinancials.cashSales) || 0).toLocaleString();
-      const cardSales = ((selectedShiftForDetail ? (selectedShiftForDetail.systemCardSales || 0) + (selectedShiftForDetail.systemOnlineSales || 0) : shiftFinancials.cardSales + shiftFinancials.onlineSales) || 0).toLocaleString();
-      const payouts = ((selectedShiftForDetail ? selectedShiftForDetail.cashPayouts : shiftFinancials.cashPayouts) || 0).toLocaleString();
-      const expected = ((selectedShiftForDetail ? selectedShiftForDetail.expectedCashInDrawer : shiftFinancials.expectedCash) || 0).toLocaleString();
+      const slipSummary = computeShiftSlipSummary(targetShift, invoices, shiftFinancials);
       const cashierRowsHtml = detailCashierReport.rows.length > 0
         ? `<div class="line"></div>
           <div class="center bold" style="font-size:11px;margin-bottom:3px;">CASHIER-WISE BREAKDOWN</div>
@@ -1047,7 +1044,8 @@ export default function ShiftManagementScreen() {
               (r) => `<div style="margin:3px 0;padding-bottom:3px;border-bottom:1px dotted #999;">
                 <div class="row"><span class="bold">${r.cashierName}${r.assignedFloors.length > 0 ? ` (${r.assignedFloors.join('/')})` : ''} [${r.drawerStatus.toUpperCase()}]</span><span class="bold">${r.ordersCount} ord</span></div>
                 <div class="row"><span>Open: Rs.${r.openingFloat.toLocaleString()}</span><span>Cash: Rs.${r.cashSales.toLocaleString()}</span></div>
-                <div class="row"><span>Card/Onl: Rs.${(r.cardSales + r.onlineSales).toLocaleString()}</span><span class="bold">Exp: Rs.${r.expectedCash.toLocaleString()}</span></div>
+                <div class="row"><span>Card: Rs.${r.cardSales.toLocaleString()}</span><span>Online: Rs.${r.onlineSales.toLocaleString()}</span></div>
+                <div class="row"><span class="bold">Total Sale: Rs.${r.totalSales.toLocaleString()}</span><span class="bold">Bal Cash: Rs.${r.expectedCash.toLocaleString()}</span></div>
                 ${typeof r.actualCountedCash === 'number' ? `<div class="row"><span class="bold">Counted: Rs.${r.actualCountedCash.toLocaleString()}</span><span class="bold">Var: ${(r.cashVariance || 0) >= 0 ? '+' : ''}Rs.${(r.cashVariance || 0).toLocaleString()}</span></div>` : ''}
                 ${hasAnyDenominationCount(r.denominations) ? `<div style="font-size:10px;margin-top:2px;">Notes: ${formatDenominationBreakdownLines(r.denominations).map((l) => `${l.label}x${l.count}`).join(', ')}</div>` : ''}
               </div>`
@@ -1074,14 +1072,20 @@ export default function ShiftManagementScreen() {
         <div class="line"></div>
         <div class="row"><span>Shift ID:</span><span class="bold">${targetShift?.id || 'N/A'}</span></div>
         <div class="row"><span>Cashier:</span><span class="bold">${targetShift?.cashierName || 'Staff'}</span></div>
+        <div class="row"><span>Orders:</span><span class="bold">${slipSummary.ordersCount} bills</span></div>
         <div class="row"><span>Printed:</span><span>${new Date().toLocaleString()}</span></div>
         <div class="line"></div>
-        <div class="row"><span>Total Opening Float:</span><span class="bold">Rs. ${totalFloatNum.toLocaleString()}</span></div>
-        <div class="row"><span>Cash Sales:</span><span class="bold">Rs. ${cashSales}</span></div>
-        <div class="row"><span>Card / Digital:</span><span class="bold">Rs. ${cardSales}</span></div>
-        <div class="row"><span>Cash Expenses:</span><span class="bold">-Rs. ${payouts}</span></div>
+        <div class="row" style="font-size:12px;"><span class="bold">Total Sale:</span><span class="bold">Rs. ${slipSummary.totalSale.toLocaleString()}</span></div>
+        <div class="row"><span>Total Cash Sales:</span><span class="bold">Rs. ${slipSummary.cashSales.toLocaleString()}</span></div>
+        <div class="row"><span>Total Card:</span><span class="bold">Rs. ${slipSummary.cardSales.toLocaleString()}</span></div>
+        <div class="row"><span>Total Online:</span><span class="bold">Rs. ${slipSummary.onlineSales.toLocaleString()}</span></div>
+        ${slipSummary.referenceSales > 0 ? `<div class="row"><span>Staff Khata / Ref:</span><span class="bold">Rs. ${slipSummary.referenceSales.toLocaleString()}</span></div>` : ''}
+        <div class="row"><span>Total Discounts:</span><span class="bold">Rs. ${slipSummary.totalDiscounts.toLocaleString()}</span></div>
         <div class="line"></div>
-        <div class="row" style="font-size:13px;"><span class="bold">Expected Cash:</span><span class="bold">Rs. ${expected}</span></div>
+        <div class="row"><span>Opening Float:</span><span class="bold">Rs. ${slipSummary.openingFloat.toLocaleString()}</span></div>
+        <div class="row"><span>Cash Expenses:</span><span class="bold">-Rs. ${slipSummary.cashPayouts.toLocaleString()}</span></div>
+        <div class="line"></div>
+        <div class="row" style="font-size:13px;"><span class="bold">Balance Cash:</span><span class="bold">Rs. ${slipSummary.balanceCash.toLocaleString()}</span></div>
         ${selectedShiftForDetail?.actualCountedCash !== undefined ? `<div class="row"><span class="bold">Counted Cash:</span><span class="bold">Rs. ${selectedShiftForDetail.actualCountedCash.toLocaleString()}</span></div>` : ''}
         ${cashierRowsHtml}
         <div class="line"></div>
@@ -2717,21 +2721,33 @@ export default function ShiftManagementScreen() {
 
                     {/* Financial Row */}
                     {isDedicatedCashier ? (
-                      <View style={styles.historyFinRow}>
+                      <View style={[styles.historyFinRow, { flexWrap: 'wrap', gap: 10 }]}>
                         <View style={styles.historyFinItem}>
                           <Text style={styles.finSmallLabel}>My Float</Text>
                           <Text style={styles.finSmallVal}>Rs. {Math.round(myHistRow?.openingFloat ?? 0).toLocaleString()}</Text>
                         </View>
                         <View style={styles.historyFinItem}>
-                          <Text style={styles.finSmallLabel}>My Sales</Text>
+                          <Text style={styles.finSmallLabel}>Cash Sales</Text>
                           <Text style={[styles.finSmallVal, { color: '#059669' }]}>
-                            +Rs. {Math.round(myHistRow?.totalSales ?? 0).toLocaleString()}
+                            Rs. {Math.round(myHistRow?.cashSales ?? 0).toLocaleString()}
                           </Text>
                         </View>
                         <View style={styles.historyFinItem}>
-                          <Text style={styles.finSmallLabel}>My Bills</Text>
-                          <Text style={[styles.finSmallVal, { fontWeight: '800' }]}>
-                            {myHistRow?.ordersCount ?? 0}
+                          <Text style={styles.finSmallLabel}>Card Sales</Text>
+                          <Text style={[styles.finSmallVal, { color: '#1D4ED8' }]}>
+                            Rs. {Math.round(myHistRow?.cardSales ?? 0).toLocaleString()}
+                          </Text>
+                        </View>
+                        <View style={styles.historyFinItem}>
+                          <Text style={styles.finSmallLabel}>Online Sales</Text>
+                          <Text style={[styles.finSmallVal, { color: '#7C3AED' }]}>
+                            Rs. {Math.round(myHistRow?.onlineSales ?? 0).toLocaleString()}
+                          </Text>
+                        </View>
+                        <View style={styles.historyFinItem}>
+                          <Text style={styles.finSmallLabel}>My Total ({myHistRow?.ordersCount ?? 0} bills)</Text>
+                          <Text style={[styles.finSmallVal, { fontWeight: '900', color: '#0F172A' }]}>
+                            Rs. {Math.round(myHistRow?.totalSales ?? 0).toLocaleString()}
                           </Text>
                         </View>
                       </View>
@@ -3036,39 +3052,73 @@ export default function ShiftManagementScreen() {
             <View style={styles.receiptDashed} />
 
             {/* Breakdown */}
-            <View style={styles.receiptRow}>
-              <Text style={styles.receiptLabel}>Opening Cash Float:</Text>
-              <Text style={styles.receiptVal}>
-                Rs. {getTotalShiftOpeningFloat(selectedShiftForDetail || activeShift).toLocaleString()}
-              </Text>
-            </View>
-            <View style={styles.receiptRow}>
-              <Text style={styles.receiptLabel}>Cash Sales Revenue:</Text>
-              <Text style={[styles.receiptVal, { color: '#059669', fontWeight: '700' }]}>
-                Rs. {((selectedShiftForDetail ? selectedShiftForDetail.systemCashSales : shiftFinancials.cashSales) || 0).toLocaleString()}
-              </Text>
-            </View>
-            <View style={styles.receiptRow}>
-              <Text style={styles.receiptLabel}>Card / Digital Sales:</Text>
-              <Text style={styles.receiptVal}>
-                Rs. {((selectedShiftForDetail ? (selectedShiftForDetail.systemCardSales || 0) + (selectedShiftForDetail.systemOnlineSales || 0) : shiftFinancials.cardSales + shiftFinancials.onlineSales) || 0).toLocaleString()}
-              </Text>
-            </View>
-            <View style={styles.receiptRow}>
-              <Text style={styles.receiptLabel}>Cash Expenses Payout:</Text>
-              <Text style={[styles.receiptVal, { color: '#DC2626' }]}>
-                -Rs. {((selectedShiftForDetail ? selectedShiftForDetail.cashPayouts : shiftFinancials.cashPayouts) || 0).toLocaleString()}
-              </Text>
-            </View>
+            {(() => {
+              const slip = computeShiftSlipSummary(selectedShiftForDetail || activeShift, invoices, shiftFinancials);
+              return (
+                <>
+                  <View style={styles.receiptRow}>
+                    <Text style={[styles.receiptLabel, { fontWeight: '800' }]}>Total Sale ({slip.ordersCount} bills):</Text>
+                    <Text style={[styles.receiptVal, { fontWeight: '900', color: '#0F172A' }]}>
+                      Rs. {slip.totalSale.toLocaleString()}
+                    </Text>
+                  </View>
+                  <View style={styles.receiptRow}>
+                    <Text style={styles.receiptLabel}>Cash Sales Revenue:</Text>
+                    <Text style={[styles.receiptVal, { color: '#059669', fontWeight: '700' }]}>
+                      Rs. {slip.cashSales.toLocaleString()}
+                    </Text>
+                  </View>
+                  <View style={styles.receiptRow}>
+                    <Text style={styles.receiptLabel}>Total Card Sales:</Text>
+                    <Text style={[styles.receiptVal, { color: '#1D4ED8', fontWeight: '700' }]}>
+                      Rs. {slip.cardSales.toLocaleString()}
+                    </Text>
+                  </View>
+                  <View style={styles.receiptRow}>
+                    <Text style={styles.receiptLabel}>Total Online Sales:</Text>
+                    <Text style={[styles.receiptVal, { color: '#7C3AED', fontWeight: '700' }]}>
+                      Rs. {slip.onlineSales.toLocaleString()}
+                    </Text>
+                  </View>
+                  {slip.referenceSales > 0 && (
+                    <View style={styles.receiptRow}>
+                      <Text style={styles.receiptLabel}>Staff Khata / Ref Bills:</Text>
+                      <Text style={[styles.receiptVal, { color: '#B45309', fontWeight: '700' }]}>
+                        Rs. {slip.referenceSales.toLocaleString()}
+                      </Text>
+                    </View>
+                  )}
+                  <View style={styles.receiptRow}>
+                    <Text style={styles.receiptLabel}>Total Discounts:</Text>
+                    <Text style={[styles.receiptVal, { color: '#B45309', fontWeight: '700' }]}>
+                      Rs. {slip.totalDiscounts.toLocaleString()}
+                    </Text>
+                  </View>
 
-            <View style={styles.receiptDashed} />
+                  <View style={styles.receiptDashed} />
 
-            <View style={styles.receiptRow}>
-              <Text style={[styles.receiptLabel, { fontWeight: '800' }]}>Expected Cash in Drawer:</Text>
-              <Text style={[styles.receiptVal, { fontWeight: '800' }]}>
-                Rs. {((selectedShiftForDetail ? selectedShiftForDetail.expectedCashInDrawer : shiftFinancials.expectedCash) || 0).toLocaleString()}
-              </Text>
-            </View>
+                  <View style={styles.receiptRow}>
+                    <Text style={styles.receiptLabel}>Opening Cash Float:</Text>
+                    <Text style={styles.receiptVal}>Rs. {slip.openingFloat.toLocaleString()}</Text>
+                  </View>
+                  <View style={styles.receiptRow}>
+                    <Text style={styles.receiptLabel}>Cash Expenses Payout:</Text>
+                    <Text style={[styles.receiptVal, { color: '#DC2626' }]}>
+                      -Rs. {slip.cashPayouts.toLocaleString()}
+                    </Text>
+                  </View>
+
+                  <View style={styles.receiptDashed} />
+
+                  <View style={styles.receiptRow}>
+                    <Text style={[styles.receiptLabel, { fontWeight: '900' }]}>Balance Cash (Expected):</Text>
+                    <Text style={[styles.receiptVal, { fontWeight: '900' }]}>
+                      Rs. {slip.balanceCash.toLocaleString()}
+                    </Text>
+                  </View>
+                </>
+              );
+            })()}
 
             {selectedShiftForDetail?.actualCountedCash !== undefined && (
               <>

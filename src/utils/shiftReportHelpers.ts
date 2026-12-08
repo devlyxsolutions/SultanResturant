@@ -718,14 +718,14 @@ export function computeCashierWiseShiftReport(
         pSum += amt;
         if (p.type === 'card') invCard += amt;
         else if (p.type === 'online') invOnline += amt;
-        else if (p.type === 'reference') invReference += amt;
+        else if (p.type === 'reference' || p.type === 'staff_khata') invReference += amt;
         else invCash += amt;
       }
       if (Math.abs(pSum - invNet) > 0.5 && inv.payments.length === 1) {
         const singleType = inv.payments[0]?.type;
         if (singleType === 'card') row.cardSales += invNet;
         else if (singleType === 'online') row.onlineSales += invNet;
-        else if (singleType === 'reference') row.referenceSales += invNet;
+        else if (singleType === 'reference' || singleType === 'staff_khata') row.referenceSales += invNet;
         else row.cashSales += invNet;
       } else {
         row.cashSales += invCash;
@@ -733,7 +733,7 @@ export function computeCashierWiseShiftReport(
         row.onlineSales += invOnline;
         row.referenceSales += invReference;
       }
-    } else if (inv.referenceHeadId) {
+    } else if (inv.referenceHeadId || inv.staffAccountId) {
       row.referenceSales += invNet;
     } else {
       row.cashSales += invNet;
@@ -1020,10 +1020,10 @@ export function buildFullShiftDetailedReport(params: {
         if (p.type === 'cash') cashSales += amt;
         else if (p.type === 'card') cardSales += amt;
         else if (p.type === 'online') onlineSales += amt;
-        else if (p.type === 'reference') referenceSales += amt;
+        else if (p.type === 'reference' || p.type === 'staff_khata') referenceSales += amt;
         else cashSales += amt;
       }
-    } else if (inv.referenceHeadId) {
+    } else if (inv.referenceHeadId || inv.staffAccountId) {
       referenceSales += Number(inv.total || 0);
     } else {
       cashSales += Number(inv.total || 0);
@@ -1279,13 +1279,13 @@ export function buildFullShiftReportPrintHtml(report: FullShiftDetailedReport): 
     </div>
 
     <div class="kpi-grid">
-      <div class="kpi"><div class="kpi-lbl">Net Revenue</div><div class="kpi-val">${fmtRs(report.netRevenue)}</div></div>
+      <div class="kpi"><div class="kpi-lbl">Total Sale (Net)</div><div class="kpi-val">${fmtRs(report.netRevenue)}</div></div>
       <div class="kpi"><div class="kpi-lbl">Cash Sales</div><div class="kpi-val" style="color:#047857">${fmtRs(report.cashSales)}</div></div>
-      <div class="kpi"><div class="kpi-lbl">Card & Online</div><div class="kpi-val" style="color:#1D4ED8">${fmtRs(report.cardSales + report.onlineSales)}</div></div>
-      <div class="kpi"><div class="kpi-lbl">Discounts / Returns</div><div class="kpi-val" style="color:#B45309">${fmtRs(report.totalDiscounts)} / ${fmtRs(report.returnsTotal)}</div></div>
-      <div class="kpi"><div class="kpi-lbl">Total Opening Float</div><div class="kpi-val">${fmtRs(report.totalOpeningFloat)}</div></div>
-      <div class="kpi"><div class="kpi-lbl">Cash Expenses</div><div class="kpi-val" style="color:#DC2626">-${fmtRs(report.cashPayouts)}</div></div>
-      <div class="kpi"><div class="kpi-lbl">Expected Cash</div><div class="kpi-val" style="color:#52171B">${fmtRs(report.expectedCash)}</div></div>
+      <div class="kpi"><div class="kpi-lbl">Total Card</div><div class="kpi-val" style="color:#1D4ED8">${fmtRs(report.cardSales)}</div></div>
+      <div class="kpi"><div class="kpi-lbl">Total Online</div><div class="kpi-val" style="color:#7C3AED">${fmtRs(report.onlineSales)}</div></div>
+      <div class="kpi"><div class="kpi-lbl">Total Discounts</div><div class="kpi-val" style="color:#B45309">${fmtRs(report.totalDiscounts)}${report.returnsTotal > 0 ? ` / Ret ${fmtRs(report.returnsTotal)}` : ''}</div></div>
+      <div class="kpi"><div class="kpi-lbl">Opening Float / Exp</div><div class="kpi-val">${fmtRs(report.totalOpeningFloat)} / -${fmtRs(report.cashPayouts)}</div></div>
+      <div class="kpi"><div class="kpi-lbl">Balance Cash (Expected)</div><div class="kpi-val" style="color:#52171B">${fmtRs(report.expectedCash)}</div></div>
       <div class="kpi"><div class="kpi-lbl">Counted / Variance</div><div class="kpi-val">${report.countedCash !== undefined ? `${fmtRs(report.countedCash)} (${(report.variance || 0) >= 0 ? '+' : ''}${fmtRs(report.variance || 0)})` : 'Live Shift'}</div></div>
     </div>
 
@@ -1596,5 +1596,109 @@ export async function downloadHtmlAsPdf(
     message: fallback.ok
       ? 'Print dialog opened — choose "Save as PDF" to save the report.'
       : fallback.message,
+  };
+}
+
+
+export interface ShiftSlipSummary {
+  totalSale: number;
+  cashSales: number;
+  cardSales: number;
+  onlineSales: number;
+  referenceSales: number;
+  totalDiscounts: number;
+  openingFloat: number;
+  cashPayouts: number;
+  balanceCash: number;
+  ordersCount: number;
+}
+
+/**
+ * Single authoritative breakdown for Thermal Z-Report / X-Report slip modal & print HTML.
+ * Guarantees Total Sale, Total Card, Total Online, Total Discounts, and Balance Cash match invoices + shift ledger.
+ */
+export function computeShiftSlipSummary(
+  shift: ShiftRecord | null | undefined,
+  invoices: Invoice[] = [],
+  fallbackFinancials?: {
+    cashSales?: number;
+    cardSales?: number;
+    onlineSales?: number;
+    referenceSales?: number;
+    cashPayouts?: number;
+    expectedCash?: number;
+    ordersCount?: number;
+  }
+): ShiftSlipSummary {
+  const openingFloat = getTotalShiftOpeningFloat(shift);
+  const cashPayouts = Math.round(Number(shift?.cashPayouts ?? fallbackFinancials?.cashPayouts ?? 0));
+  const shiftInvs = shift ? (invoices || []).filter((inv) => doesInvoiceBelongToShift(inv, shift)) : [];
+
+  if (shiftInvs.length === 0) {
+    const cashSales = Math.round(Number(shift?.systemCashSales ?? fallbackFinancials?.cashSales ?? 0));
+    const cardSales = Math.round(Number(shift?.systemCardSales ?? fallbackFinancials?.cardSales ?? 0));
+    const onlineSales = Math.round(Number(shift?.systemOnlineSales ?? fallbackFinancials?.onlineSales ?? 0));
+    const referenceSales = Math.round(Number(fallbackFinancials?.referenceSales ?? 0));
+    const balanceCash =
+      typeof shift?.expectedCashInDrawer === 'number' && shift?.status !== 'open'
+        ? Math.round(shift.expectedCashInDrawer)
+        : Math.round(openingFloat + cashSales - cashPayouts);
+    return {
+      totalSale: cashSales + cardSales + onlineSales + referenceSales,
+      cashSales,
+      cardSales,
+      onlineSales,
+      referenceSales,
+      totalDiscounts: 0,
+      openingFloat: Math.round(openingFloat),
+      cashPayouts,
+      balanceCash,
+      ordersCount: Math.round(Number(fallbackFinancials?.ordersCount ?? 0)),
+    };
+  }
+
+  let cashSales = 0;
+  let cardSales = 0;
+  let onlineSales = 0;
+  let referenceSales = 0;
+  let totalDiscounts = 0;
+  let totalSale = 0;
+
+  for (const inv of shiftInvs) {
+    const invNet = Number(inv.total || 0);
+    totalSale += invNet;
+    totalDiscounts += Number(inv.discount || 0);
+
+    if (Array.isArray(inv.payments) && inv.payments.length > 0) {
+      for (const p of inv.payments) {
+        const amt = Number(p?.amount || 0);
+        if (p.type === 'card') cardSales += amt;
+        else if (p.type === 'online') onlineSales += amt;
+        else if (p.type === 'reference' || p.type === 'staff_khata') referenceSales += amt;
+        else cashSales += amt;
+      }
+    } else if (inv.referenceHeadId || inv.staffAccountId) {
+      referenceSales += invNet;
+    } else {
+      cashSales += invNet;
+    }
+  }
+
+  cashSales = Math.round(cashSales);
+  cardSales = Math.round(cardSales);
+  onlineSales = Math.round(onlineSales);
+  referenceSales = Math.round(referenceSales);
+
+  return {
+    totalSale: Math.round(totalSale),
+    cashSales,
+    cardSales,
+    onlineSales,
+    referenceSales,
+    totalDiscounts: Math.round(totalDiscounts),
+    openingFloat: Math.round(openingFloat),
+    cashPayouts,
+    balanceCash: Math.round(openingFloat + cashSales - cashPayouts),
+    ordersCount: shiftInvs.length,
   };
 }
