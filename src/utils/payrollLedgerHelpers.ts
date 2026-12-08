@@ -201,7 +201,7 @@ export function buildEmployeeKhataPrintHtml(params: {
   <div class="hdr">
     <div>
       <div class="brand">SULTAN RESTAURANT — EMPLOYEE KHATA / LEDGER</div>
-      <div class="sub"><strong>${member.name}</strong> (${member.designation || member.role}) • Phone: ${member.phone || 'N/A'} • Base Salary: Rs. ${(member.monthlySalary || 30000).toLocaleString()}</div>
+      <div class="sub"><strong>${member.name}</strong> (${member.designation || member.role}) • Phone: ${member.phone || 'N/A'} • Base Salary: Rs. ${(typeof member.monthlySalary === 'number' ? member.monthlySalary : 30000).toLocaleString()}</div>
     </div>
     <div style="text-align:right;font-size:11px;color:#475569;">
       <div><strong>Period Filter:</strong> ${monthLabel}</div>

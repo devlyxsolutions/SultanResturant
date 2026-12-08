@@ -30,7 +30,7 @@ import { findClosedShiftForInvoice } from '../utils/billingGuards';
 import { usePagination } from '../hooks/usePagination';
 import { broadcastImmediately } from '../services/syncService';
 import { useAuthStore } from '../store/authStore';
-import { Invoice, OrderItem, Payment, ReferenceHead, useRestaurantStore } from '../store/restaurantStore';
+import { Invoice, OrderItem, Payment, StaffMember, useRestaurantStore } from '../store/restaurantStore';
 import { useRoleStore, useRolePermissions } from '../store/roleStore';
 import { useSettingsStore } from '../store/settingsStore';
 import { useShiftStore } from '../store/shiftStore';
@@ -52,6 +52,7 @@ import {
   printHtmlDocument,
 } from '../utils/shiftReportHelpers';
 import { matchesDateAndTimeBounds } from '../utils/invoiceFilterHelpers';
+import { buildEmployeeKhataPrintHtml, computeEmployeeKhata } from '../utils/payrollLedgerHelpers';
 
 interface InvoicesScreenProps {
   userRole: 'admin' | 'manager';
@@ -119,13 +120,9 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
   const menuItems = useRestaurantStore((state) => state.menuItems) || [];
   const voidInvoice = useRestaurantStore((state) => state.voidInvoice);
   const updateInvoice = useRestaurantStore((state) => state.updateInvoice);
-  const rawReferenceHeads = useRestaurantStore((state) => state.referenceHeads);
-  const referenceHeads = useMemo(() => rawReferenceHeads || [], [rawReferenceHeads]);
-  const addReferenceHead = useRestaurantStore((state) => state.addReferenceHead);
-  const updateReferenceHead = useRestaurantStore((state) => state.updateReferenceHead);
-  const deleteReferenceHead = useRestaurantStore((state) => state.deleteReferenceHead);
-  const markReferenceInvoicePaid = useRestaurantStore((state) => state.markReferenceInvoicePaid);
-  const markReferenceInvoicePending = useRestaurantStore((state) => state.markReferenceInvoicePending);
+  const rawStaffLedgerEntries = useRestaurantStore((state) => state.staffLedgerEntries);
+  const staffLedgerEntries = useMemo(() => rawStaffLedgerEntries || [], [rawStaffLedgerEntries]);
+  const recordStaffLedgerEntry = useRestaurantStore((state) => state.recordStaffLedgerEntry);
   const shifts = useShiftStore((state) => state.shifts) || [];
   const activeShiftId = useShiftStore((state) => state.activeShiftId);
 
@@ -139,23 +136,21 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
   const [selectedShiftId, setSelectedShiftId] = useState<string>('');
   const [floorFilter, setFloorFilter] = useState<string>('all');
   const [orderTypeFilter, setOrderTypeFilter] = useState<'all' | 'dine-in' | 'takeaway' | 'delivery'>('all');
-  const [paymentFilter, setPaymentFilter] = useState<'all' | 'cash' | 'card' | 'online' | 'staff_khata' | 'reference'>('all');
-  const [statusFilter, setStatusFilter] = useState<'all' | 'pending' | 'reference' | 'settled' | 'voided' | 'refunded'>(
-    routeParams?.tab === 'pending' ? 'pending' : routeParams?.tab === 'reference' ? 'reference' : 'all'
+  const [paymentFilter, setPaymentFilter] = useState<'all' | 'cash' | 'card' | 'online' | 'staff_khata'>('all');
+  const [statusFilter, setStatusFilter] = useState<'all' | 'pending' | 'staff_khata' | 'settled' | 'voided' | 'refunded'>(
+    routeParams?.tab === 'pending'
+      ? 'pending'
+      : routeParams?.tab === 'staff_khata' || routeParams?.tab === 'reference'
+        ? 'staff_khata'
+        : 'all'
   );
-  // Reference Heads Management & Settlement Modal State
-  const [selectedRefHeadFilter, setSelectedRefHeadFilter] = useState<string>('all');
-  const [refSubStatusFilter, setRefSubStatusFilter] = useState<'all' | 'pending' | 'paid'>('all');
-  const [refHeadModalVisible, setRefHeadModalVisible] = useState(false);
-  const [editingRefHead, setEditingRefHead] = useState<ReferenceHead | null>(null);
-  const [refHeadNameInput, setRefHeadNameInput] = useState('');
-  const [refHeadRoleInput, setRefHeadRoleInput] = useState('Owner');
-  const [refHeadPhoneInput, setRefHeadPhoneInput] = useState('');
-  const [refHeadNotesInput, setRefHeadNotesInput] = useState('');
-  const [refHeadActiveInput, setRefHeadActiveInput] = useState(true);
-  const [markPaidInvoice, setMarkPaidInvoice] = useState<Invoice | null>(null);
-  const [markPaidMethod, setMarkPaidMethod] = useState<'cash' | 'card' | 'online' | 'adjustment'>('cash');
-  const [markPaidNote, setMarkPaidNote] = useState('');
+  // Staff Khata Filter & Quick Payment (Jama) Modal State
+  const [selectedStaffKhataFilter, setSelectedStaffKhataFilter] = useState<string>('all');
+  const [khataPayTarget, setKhataPayTarget] = useState<{ staffId: string; staffName: string; dueAmount: number } | null>(null);
+  const [khataPayAmount, setKhataPayAmount] = useState('');
+  const [khataPayMethod, setKhataPayMethod] = useState<'cash' | 'online' | 'salary_advance_adjusted'>('cash');
+  const [khataPayNote, setKhataPayNote] = useState('');
+  const [khataPayError, setKhataPayError] = useState('');
   const [selectedPendingBill, setSelectedPendingBill] = useState<PendingBillItem | null>(null);
   const [pendingPanelExpanded, setPendingPanelExpanded] = useState(true);
   const [selectedCashiers, setSelectedCashiers] = useState<string[]>([]);
@@ -167,261 +162,193 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
     if (routeParams?.tab === 'pending') {
       setStatusFilter('pending');
       setPendingPanelExpanded(true);
-    } else if (routeParams?.tab === 'reference') {
-      setStatusFilter('reference');
+    } else if (routeParams?.tab === 'staff_khata' || routeParams?.tab === 'reference') {
+      setStatusFilter('staff_khata');
     }
   }, [routeParams?.tab]);
 
-  // Reference Accounts & Ledger Summary (all non-voided Reference invoices across all time)
-  const isInvoiceReference = (inv?: Invoice | null) =>
+  // Staff Khata Bills & Ledger Summary (replaces legacy Reference Heads right inside InvoicesScreen)
+  const isInvoiceStaffKhata = (inv?: Invoice | null) =>
     Boolean(
       inv &&
-      (inv.referenceHeadId ||
-        inv.referenceHeadName ||
-        (Array.isArray(inv.payments) && inv.payments.some((p) => p?.type === 'reference')))
+      (inv.staffAccountId ||
+        inv.staffAccountName ||
+        (Array.isArray(inv.payments) && inv.payments.some((p) => p?.type === 'staff_khata')))
     );
 
-  const referenceSummary = useMemo(() => {
-    const validRefInvoices = invoices.filter(
-      (inv) => inv && inv.status !== 'voided' && inv.status !== 'refunded' && isInvoiceReference(inv)
+  const staffKhataSummary = useMemo(() => {
+    const validKhataInvoices = invoices.filter(
+      (inv) => inv && inv.status !== 'voided' && inv.status !== 'refunded' && isInvoiceStaffKhata(inv)
     );
-    let totalAmount = 0;
-    let pendingAmount = 0;
-    let paidAmount = 0;
-    let pendingCount = 0;
-    let paidCount = 0;
-
-    const headStatsMap = new Map<
-      string,
-      {
-        id: string;
-        name: string;
-        roleOrRelation?: string;
-        phone?: string;
-        notes?: string;
-        isActive: boolean;
-        headObj?: ReferenceHead;
-        totalCount: number;
-        totalAmount: number;
-        pendingCount: number;
-        pendingAmount: number;
-        paidCount: number;
-        paidAmount: number;
-      }
-    >();
-
-    for (const h of referenceHeads) {
-      if (!h || !h.id) continue;
-      headStatsMap.set(h.id, {
-        id: h.id,
-        name: h.name,
-        roleOrRelation: h.roleOrRelation,
-        phone: h.phone,
-        notes: h.notes,
-        isActive: h.isActive !== false,
-        headObj: h,
-        totalCount: 0,
-        totalAmount: 0,
-        pendingCount: 0,
-        pendingAmount: 0,
-        paidCount: 0,
-        paidAmount: 0,
-      });
+    const staffById = new Map<string, StaffMember>();
+    const staffByName = new Map<string, StaffMember>();
+    for (const s of staff) {
+      if (!s || !s.id) continue;
+      staffById.set(s.id, s);
+      if (s.name) staffByName.set(s.name.trim().toLowerCase(), s);
     }
 
-    for (const inv of validRefInvoices) {
-      const amt = Number(inv.total || 0);
-      const isPaid = inv.referencePaymentStatus === 'paid';
-      totalAmount += amt;
-      if (isPaid) {
-        paidAmount += amt;
-        paidCount += 1;
-      } else {
-        pendingAmount += amt;
-        pendingCount += 1;
-      }
-      const key = inv.referenceHeadId || `name:${(inv.referenceHeadName || 'Reference').trim().toLowerCase()}`;
-      let entry = headStatsMap.get(key);
-      if (!entry) {
-        entry = {
-          id: key,
-          name: inv.referenceHeadName || 'Reference Account',
-          isActive: true,
-          totalCount: 0,
-          totalAmount: 0,
-          pendingCount: 0,
-          pendingAmount: 0,
-          paidCount: 0,
-          paidAmount: 0,
+    type StaffKhataAccountRow = {
+      key: string;
+      staffId: string;
+      name: string;
+      roleLabel: string;
+      memberObj?: StaffMember;
+      billsCount: number;
+      billsAmount: number;
+      purchasesTotal: number;
+      advancesTotal: number;
+      recoveredTotal: number;
+      balanceDue: number;
+      entriesCount: number;
+    };
+
+    const rowMap = new Map<string, StaffKhataAccountRow>();
+    const ensureRow = (member: StaffMember) => {
+      let row = rowMap.get(member.id);
+      if (!row) {
+        const khata = computeEmployeeKhata(member.id, staffLedgerEntries, undefined, member.name);
+        row = {
+          key: member.id,
+          staffId: member.id,
+          name: member.name,
+          roleLabel: member.designation || member.role || 'Staff',
+          memberObj: member,
+          billsCount: 0,
+          billsAmount: 0,
+          purchasesTotal: khata.totalPurchasesAllTime,
+          advancesTotal: khata.totalAdvancesAllTime,
+          recoveredTotal: khata.totalRecoveredAllTime,
+          balanceDue: khata.outstandingAdvanceBalance,
+          entriesCount: khata.entriesNewestFirst.length,
         };
-        headStatsMap.set(key, entry);
+        rowMap.set(member.id, row);
       }
-      entry.totalCount += 1;
-      entry.totalAmount += amt;
-      if (isPaid) {
-        entry.paidCount += 1;
-        entry.paidAmount += amt;
-      } else {
-        entry.pendingCount += 1;
-        entry.pendingAmount += amt;
+      return row;
+    };
+
+    // Always include active staff who have ledger entries, Khata bills, or are Owners/Khata holders
+    for (const member of staff) {
+      if (!member || !member.id) continue;
+      const khata = computeEmployeeKhata(member.id, staffLedgerEntries, undefined, member.name);
+      const isOwnerAccount = String(member.role || '').toLowerCase() === 'owner';
+      if (khata.entriesNewestFirst.length > 0 || khata.outstandingAdvanceBalance > 0 || isOwnerAccount) {
+        ensureRow(member);
       }
     }
 
-    const heads = Array.from(headStatsMap.values()).sort(
-      (a, b) => b.pendingAmount - a.pendingAmount || b.totalAmount - a.totalAmount || a.name.localeCompare(b.name)
+    let totalBillsAmount = 0;
+    for (const inv of validKhataInvoices) {
+      const amt = Number(inv.total || 0);
+      totalBillsAmount += amt;
+      const matchedMember =
+        (inv.staffAccountId ? staffById.get(inv.staffAccountId) : undefined) ||
+        (inv.staffAccountName ? staffByName.get(inv.staffAccountName.trim().toLowerCase()) : undefined);
+
+      if (matchedMember) {
+        const row = ensureRow(matchedMember);
+        row.billsCount += 1;
+        row.billsAmount += amt;
+      } else {
+        const fallbackKey = inv.staffAccountId || `name:${(inv.staffAccountName || 'Staff Khata').trim().toLowerCase()}`;
+        let row = rowMap.get(fallbackKey);
+        if (!row) {
+          row = {
+            key: fallbackKey,
+            staffId: inv.staffAccountId || fallbackKey,
+            name: inv.staffAccountName || 'Staff Khata',
+            roleLabel: inv.staffAccountRole || 'Staff',
+            billsCount: 0,
+            billsAmount: 0,
+            purchasesTotal: 0,
+            advancesTotal: 0,
+            recoveredTotal: 0,
+            balanceDue: 0,
+            entriesCount: 0,
+          };
+          rowMap.set(fallbackKey, row);
+        }
+        row.billsCount += 1;
+        row.billsAmount += amt;
+        row.purchasesTotal += amt;
+        row.balanceDue += amt;
+      }
+    }
+
+    const accounts = Array.from(rowMap.values()).sort(
+      (a, b) => b.balanceDue - a.balanceDue || b.billsAmount - a.billsAmount || a.name.localeCompare(b.name)
     );
+
+    const totalRecovered = accounts.reduce((s, r) => s + r.recoveredTotal, 0);
+    const totalBalanceDue = accounts.reduce((s, r) => s + r.balanceDue, 0);
 
     return {
-      totalCount: validRefInvoices.length,
-      totalAmount,
-      pendingCount,
-      pendingAmount,
-      paidCount,
-      paidAmount,
-      heads,
+      totalBillsCount: validKhataInvoices.length,
+      totalBillsAmount,
+      totalRecovered,
+      totalBalanceDue,
+      accounts,
     };
-  }, [invoices, referenceHeads]);
+  }, [invoices, staff, staffLedgerEntries]);
 
-  const handleOpenAddRefHead = () => {
-    setEditingRefHead(null);
-    setRefHeadNameInput('');
-    setRefHeadRoleInput('Owner');
-    setRefHeadPhoneInput('');
-    setRefHeadNotesInput('');
-    setRefHeadActiveInput(true);
-    setRefHeadModalVisible(true);
+  const handleOpenKhataPayment = (acc: { staffId: string; name: string; balanceDue: number }) => {
+    setKhataPayTarget({ staffId: acc.staffId, staffName: acc.name, dueAmount: acc.balanceDue });
+    setKhataPayAmount(acc.balanceDue > 0 ? String(Math.round(acc.balanceDue)) : '');
+    setKhataPayMethod('cash');
+    setKhataPayNote('');
+    setKhataPayError('');
   };
 
-  const handleOpenEditRefHead = (head: ReferenceHead) => {
-    setEditingRefHead(head);
-    setRefHeadNameInput(head.name || '');
-    setRefHeadRoleInput(head.roleOrRelation || 'Owner');
-    setRefHeadPhoneInput(head.phone || '');
-    setRefHeadNotesInput(head.notes || '');
-    setRefHeadActiveInput(head.isActive !== false);
-    setRefHeadModalVisible(true);
-  };
-
-  const handleSaveRefHead = () => {
-    const cleanName = refHeadNameInput.trim();
-    if (!cleanName) {
-      if (Platform.OS === 'web') window.alert('Please enter a Reference Head name (e.g. Malik Sahib, Owner Family).');
-      else Alert.alert('Required', 'Please enter a Reference Head name.');
+  const handleSaveKhataPayment = () => {
+    if (!khataPayTarget) return;
+    const amt = Math.round(Number(khataPayAmount || 0));
+    if (!amt || amt <= 0) {
+      setKhataPayError('Valid amount (Rs. > 0) darj karein.');
       return;
     }
-    if (editingRefHead) {
-      updateReferenceHead(editingRefHead.id, {
-        name: cleanName,
-        roleOrRelation: refHeadRoleInput.trim() || undefined,
-        phone: refHeadPhoneInput.trim() || undefined,
-        notes: refHeadNotesInput.trim() || undefined,
-        isActive: refHeadActiveInput,
-      });
-      showToast(`✅ Reference Head "${cleanName}" updated!`);
-    } else {
-      addReferenceHead({
-        name: cleanName,
-        roleOrRelation: refHeadRoleInput.trim() || undefined,
-        phone: refHeadPhoneInput.trim() || undefined,
-        notes: refHeadNotesInput.trim() || undefined,
-        isActive: refHeadActiveInput,
-        createdBy: user?.name || 'Master Admin',
-      });
-      showToast(`✅ Reference Head "${cleanName}" added!`);
-    }
-    broadcastImmediately();
-    setRefHeadModalVisible(false);
-  };
-
-  const handleDeleteRefHead = (head: ReferenceHead) => {
-    const confirmMsg = `Delete Reference Head "${head.name}"?\n\nPast invoices linked to this head will remain safe in the ledger, and this head will no longer appear for new POS bills.`;
-    const executeDelete = () => {
-      deleteReferenceHead(head.id);
-      if (selectedRefHeadFilter === head.id) setSelectedRefHeadFilter('all');
-      broadcastImmediately();
-      showToast(`🗑️ Reference Head "${head.name}" removed.`);
-    };
-    if (Platform.OS === 'web') {
-      if (window.confirm(confirmMsg)) executeDelete();
-    } else {
-      Alert.alert('Delete Reference Head', confirmMsg, [
-        { text: 'Cancel', style: 'cancel' },
-        { text: 'Delete', style: 'destructive', onPress: executeDelete },
-      ]);
-    }
-  };
-
-  const handleOpenMarkRefPaid = (inv: Invoice) => {
-    setMarkPaidInvoice(inv);
-    setMarkPaidMethod('cash');
-    setMarkPaidNote('');
-  };
-
-  const handleConfirmMarkRefPaid = () => {
-    if (!markPaidInvoice) return;
-    const actorName = user?.name || 'Master Admin';
-    const updated = markReferenceInvoicePaid(markPaidInvoice.id, {
-      paidMethod: markPaidMethod,
-      paidNote: markPaidNote.trim() || undefined,
-      paidBy: actorName,
+    const todayDate = new Date().toISOString().split('T')[0];
+    const actorName = user?.name || 'Admin';
+    const isSalaryAdj = khataPayMethod === 'salary_advance_adjusted';
+    const created = recordStaffLedgerEntry({
+      staffId: khataPayTarget.staffId,
+      staffName: khataPayTarget.staffName,
+      entryType: isSalaryAdj ? 'salary_advance_adjusted' : 'advance_repayment',
+      amount: amt,
+      paymentMethod: khataPayMethod === 'online' ? 'online' : 'cash',
+      entryDate: todayDate,
+      note: khataPayNote.trim() || `Received in Invoices/Khata (${isSalaryAdj ? 'Salary Adjusted' : khataPayMethod})`,
+      recordedBy: actorName,
+      skipAutoExpense: true,
     });
-    if (updated) {
-      try {
-        recordSystemLog({
-          actorOverride: {
-            id: user?.id || 'admin',
-            name: actorName,
-            role: user?.role || 'Admin',
-          },
-          page: '/admin/invoices',
-          module: 'INVOICES_BILLING',
-          action: 'MARK_REFERENCE_INVOICE_PAID',
-          actionType: 'UPDATE',
-          severity: 'info',
-          entityType: 'Invoice',
-          entityId: updated.id,
-          entityName: `${updated.dailyInvoiceNumber || updated.id} (${updated.referenceHeadName || 'Reference'})`,
-          amount: Number(updated.total || 0),
-          summary: `Marked Reference Invoice #${updated.dailyInvoiceNumber || updated.id} (${updated.referenceHeadName || 'Reference'}) as PAID via ${markPaidMethod.toUpperCase()} — Rs. ${Math.round(updated.total || 0).toLocaleString()}`,
-          details: {
-            invoiceId: updated.id,
-            referenceHeadId: updated.referenceHeadId,
-            referenceHeadName: updated.referenceHeadName,
-            paidMethod: markPaidMethod,
-            paidNote: markPaidNote.trim() || undefined,
-          },
-        });
-      } catch { }
-      if (selectedInvoice && selectedInvoice.id === updated.id) {
-        setSelectedInvoice(updated);
-      }
-      broadcastImmediately();
-      showToast(`✅ Reference Invoice #${updated.dailyInvoiceNumber || updated.id} marked PAID!`);
-    }
-    setMarkPaidInvoice(null);
+    try {
+      recordSystemLog({
+        actorOverride: { id: user?.id || 'admin', name: actorName, role: user?.role || 'Admin' },
+        page: '/admin/invoices',
+        module: 'INVOICES_BILLING',
+        action: 'STAFF_KHATA_PAYMENT_RECEIVED',
+        actionType: 'UPDATE',
+        severity: 'info',
+        entityType: 'StaffLedgerEntry',
+        entityId: created.id,
+        entityName: khataPayTarget.staffName,
+        amount: amt,
+        summary: `Received Staff Khata payment Rs. ${amt.toLocaleString()} from ${khataPayTarget.staffName} (${khataPayMethod})`,
+      });
+    } catch { }
+    broadcastImmediately();
+    showToast(`✅ Rs. ${amt.toLocaleString()} received in ${khataPayTarget.staffName} Khata!`);
+    setKhataPayTarget(null);
   };
 
-  const handleRevertRefPending = (inv: Invoice) => {
-    const actorName = user?.name || 'Master Admin';
-    const confirmMsg = `Mark Reference Invoice #${inv.dailyInvoiceNumber || inv.id} (${inv.referenceHeadName || 'Reference'}) back as PENDING?`;
-    const exec = () => {
-      const updated = markReferenceInvoicePending(inv.id, actorName);
-      if (updated) {
-        if (selectedInvoice && selectedInvoice.id === updated.id) {
-          setSelectedInvoice(updated);
-        }
-        broadcastImmediately();
-        showToast(`⏳ Reference Invoice #${updated.dailyInvoiceNumber || updated.id} set back to PENDING.`);
-      }
-    };
-    if (Platform.OS === 'web') {
-      if (window.confirm(confirmMsg)) exec();
-    } else {
-      Alert.alert('Revert to Pending', confirmMsg, [
-        { text: 'Cancel', style: 'cancel' },
-        { text: 'Set Pending', onPress: exec },
-      ]);
-    }
+  const handlePrintMemberKhata = (member: StaffMember) => {
+    const khata = computeEmployeeKhata(member.id, staffLedgerEntries, undefined, member.name);
+    const html = buildEmployeeKhataPrintHtml({
+      member,
+      summary: khata,
+      monthLabel: 'All Time',
+    });
+    const res = printHtmlDocument(html, `sultan-khata-${member.name}`);
+    if (!res.ok && Platform.OS === 'web') window.alert(res.message);
   };
 
   const posBaseRoute = userRole === 'admin' ? '/admin/pos' : '/manager/pos';
@@ -470,7 +397,7 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
   const [editServiceCharge, setEditServiceCharge] = useState('0');
   const [editExtraCharge, setEditExtraCharge] = useState('0');
   const [editExtraReason, setEditExtraReason] = useState('');
-  const [editPayMode, setEditPayMode] = useState<'cash' | 'card' | 'online' | 'staff_khata' | 'reference'>('cash');
+  const [editPayMode, setEditPayMode] = useState<'cash' | 'card' | 'online' | 'staff_khata'>('cash');
   const [editOrderType, setEditOrderType] = useState<'dine-in' | 'takeaway' | 'delivery'>('dine-in');
   const [editTableName, setEditTableName] = useState('');
   const [editCashier, setEditCashier] = useState('');
@@ -694,27 +621,29 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
 
     // Payment Filter
     if (paymentFilter !== 'all') {
-      result = result.filter((inv) =>
-        inv.payments?.some((p) => p.type?.toLowerCase() === paymentFilter)
-      );
+      result = result.filter((inv) => {
+        if (paymentFilter === 'staff_khata') return isInvoiceStaffKhata(inv);
+        return inv.payments?.some((p) => p.type?.toLowerCase() === paymentFilter);
+      });
     }
 
     // Status Filter
     if (statusFilter === 'pending') {
       return [];
-    } else if (statusFilter === 'reference') {
+    } else if (statusFilter === 'staff_khata') {
       result = result.filter((inv) => {
-        if (inv.status === 'voided') return false;
-        if (!isInvoiceReference(inv)) return false;
-        if (selectedRefHeadFilter !== 'all') {
-          const headKey = inv.referenceHeadId || `name:${(inv.referenceHeadName || 'Reference').trim().toLowerCase()}`;
-          if (headKey !== selectedRefHeadFilter) return false;
-        }
-        if (refSubStatusFilter === 'pending') {
-          return inv.referencePaymentStatus !== 'paid';
-        }
-        if (refSubStatusFilter === 'paid') {
-          return inv.referencePaymentStatus === 'paid';
+        if (inv.status === 'voided' || inv.status === 'refunded') return false;
+        if (!isInvoiceStaffKhata(inv)) return false;
+        if (selectedStaffKhataFilter !== 'all') {
+          const staffKey = inv.staffAccountId || `name:${(inv.staffAccountName || 'Staff Khata').trim().toLowerCase()}`;
+          const selectedAccount = staffKhataSummary.accounts.find((a) => a.key === selectedStaffKhataFilter);
+          const matchesId = inv.staffAccountId && inv.staffAccountId === selectedStaffKhataFilter;
+          const matchesKey = staffKey === selectedStaffKhataFilter;
+          const matchesName =
+            selectedAccount &&
+            inv.staffAccountName &&
+            inv.staffAccountName.trim().toLowerCase() === selectedAccount.name.trim().toLowerCase();
+          if (!matchesId && !matchesKey && !matchesName) return false;
         }
         return true;
       });
@@ -740,8 +669,8 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
     orderTypeFilter,
     paymentFilter,
     statusFilter,
-    selectedRefHeadFilter,
-    refSubStatusFilter,
+    selectedStaffKhataFilter,
+    staffKhataSummary.accounts,
     dateRanges,
   ]);
 
@@ -1216,13 +1145,11 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
     setEditExtraReason(inv.extraChargeReason || '');
     const firstPayType = inv.payments?.[0]?.type;
     setEditPayMode(
-      firstPayType === 'card' || firstPayType === 'online' || firstPayType === 'staff_khata' || firstPayType === 'reference'
+      firstPayType === 'card' || firstPayType === 'online' || firstPayType === 'staff_khata'
         ? firstPayType
         : inv.staffAccountId
           ? 'staff_khata'
-          : inv.referenceHeadId
-            ? 'reference'
-            : 'cash'
+          : 'cash'
     );
     setEditOrderType(inv.orderType || 'dine-in');
     setEditTableName(inv.tableName || '');
@@ -1683,20 +1610,20 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
                 badgeAmount: allPendingBills.length > 0 ? `Rs. ${pendingBillsTotal.toLocaleString()}` : undefined,
               },
               {
-                key: 'reference',
-                label: `Reference Bills (${referenceSummary.totalCount})`,
-                icon: 'ribbon-outline' as const,
+                key: 'staff_khata',
+                label: `Staff Khata (${staffKhataSummary.totalBillsCount})`,
+                icon: 'person-circle-outline' as const,
                 badgeAmount:
-                  referenceSummary.pendingCount > 0
-                    ? `${referenceSummary.pendingCount} Pending • Rs. ${Math.round(referenceSummary.pendingAmount).toLocaleString()}`
-                    : `${referenceHeads.length} Heads`,
+                  staffKhataSummary.totalBalanceDue > 0
+                    ? `Due Rs. ${Math.round(staffKhataSummary.totalBalanceDue).toLocaleString()}`
+                    : `${staffKhataSummary.accounts.length} Staff`,
               },
               { key: 'settled', label: 'Settled / Paid', icon: 'checkmark-circle-outline' as const },
             ] as const
           ).map((tab) => {
             const active = statusFilter === tab.key;
             const isPendingTab = tab.key === 'pending';
-            const isRefTab = tab.key === 'reference';
+            const isKhataTab = tab.key === 'staff_khata';
             return (
               <TouchableOpacity
                 key={tab.key}
@@ -1715,24 +1642,24 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
                   backgroundColor: active
                     ? isPendingTab
                       ? '#C2410C'
-                      : isRefTab
+                      : isKhataTab
                         ? '#B45309'
                         : '#52141C'
                     : isPendingTab && allPendingBills.length > 0
                       ? '#FFF7ED'
-                      : isRefTab && referenceSummary.pendingCount > 0
+                      : isKhataTab && staffKhataSummary.totalBalanceDue > 0
                         ? '#FFFBEB'
                         : '#FFFFFF',
                   borderWidth: 1.5,
                   borderColor: active
                     ? isPendingTab
                       ? '#C2410C'
-                      : isRefTab
+                      : isKhataTab
                         ? '#B45309'
                         : '#52141C'
                     : isPendingTab && allPendingBills.length > 0
                       ? '#FB923C'
-                      : isRefTab && referenceSummary.pendingCount > 0
+                      : isKhataTab && staffKhataSummary.totalBalanceDue > 0
                         ? '#F59E0B'
                         : '#CBD5E1',
                 }}
@@ -1745,7 +1672,7 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
                       ? '#FFFFFF'
                       : isPendingTab && allPendingBills.length > 0
                         ? '#C2410C'
-                        : isRefTab
+                        : isKhataTab
                           ? '#B45309'
                           : '#475569'
                   }
@@ -1758,7 +1685,7 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
                       ? '#FFFFFF'
                       : isPendingTab && allPendingBills.length > 0
                         ? '#9A3412'
-                        : isRefTab
+                        : isKhataTab
                           ? '#92400E'
                           : '#334155',
                   }}
@@ -1768,7 +1695,7 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
                 {'badgeAmount' in tab && tab.badgeAmount ? (
                   <View
                     style={{
-                      backgroundColor: active ? 'rgba(255,255,255,0.22)' : isRefTab ? '#FEF3C7' : '#FFEDD5',
+                      backgroundColor: active ? 'rgba(255,255,255,0.22)' : isKhataTab ? '#FEF3C7' : '#FFEDD5',
                       paddingHorizontal: 7,
                       paddingVertical: 1.5,
                       borderRadius: 999,
@@ -1778,7 +1705,7 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
                       style={{
                         fontSize: 10.5,
                         fontWeight: '900',
-                        color: active ? '#FEF3C7' : isRefTab ? '#B45309' : '#C2410C',
+                        color: active ? '#FEF3C7' : isKhataTab ? '#B45309' : '#C2410C',
                       }}
                     >
                       {tab.badgeAmount}
@@ -1790,8 +1717,8 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
           })}
         </View>
 
-        {/* REFERENCE HEADS & ACCOUNTS LEDGER PANEL (SHOWN ON 'REFERENCE' TAB) */}
-        {statusFilter === 'reference' && (
+        {/* STAFF KHATA — BILLS & PAYMENTS LEDGER PANEL (SHOWN ON 'STAFF_KHATA' TAB) */}
+        {statusFilter === 'staff_khata' && (
           <View
             style={{
               marginHorizontal: 16,
@@ -1808,7 +1735,7 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
               elevation: 2,
             }}
           >
-            {/* Reference Panel Header */}
+            {/* Staff Khata Panel Header */}
             <View
               style={{
                 flexDirection: 'row',
@@ -1829,214 +1756,185 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
                     width: 36,
                     height: 36,
                     borderRadius: 10,
-                    backgroundColor: '#FEF3C7',
+                    backgroundColor: '#FFEDD5',
                     borderWidth: 1,
-                    borderColor: '#F59E0B',
+                    borderColor: '#EA580C',
                     alignItems: 'center',
                     justifyContent: 'center',
                   }}
                 >
-                  <Ionicons name="ribbon" size={19} color="#B45309" />
+                  <Ionicons name="person-circle" size={20} color="#9A3412" />
                 </View>
                 <View style={{ flex: 1 }}>
                   <Text style={{ fontSize: 14.5, fontWeight: '900', color: '#78350F' }}>
-                    Reference Heads & Owner Accounts Ledger
+                    Staff Khata — Bills & Payments Ledger
                   </Text>
                   <Text style={{ fontSize: 11.5, fontWeight: '600', color: '#92400E', marginTop: 1 }}>
-                    Included in Total Sales • Stays Pending until Admin / Master marks Paid
+                    Direct Staff & Owner Khata • Tap any account to filter invoices or record payment (Jama)
                   </Text>
                 </View>
               </View>
 
               <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                <View style={{ backgroundColor: '#FEF2F2', borderWidth: 1, borderColor: '#FCA5A5', borderRadius: 8, paddingHorizontal: 10, paddingVertical: 5 }}>
-                  <Text style={{ fontSize: 10, fontWeight: '800', color: '#991B1B' }}>PENDING ({referenceSummary.pendingCount})</Text>
-                  <Text style={{ fontSize: 13.5, fontWeight: '900', color: '#DC2626' }}>
-                    Rs. {Math.round(referenceSummary.pendingAmount).toLocaleString()}
+                <View style={{ backgroundColor: '#FFEDD5', borderWidth: 1, borderColor: '#FDBA74', borderRadius: 8, paddingHorizontal: 10, paddingVertical: 5 }}>
+                  <Text style={{ fontSize: 10, fontWeight: '800', color: '#9A3412' }}>KHATA BILLS ({staffKhataSummary.totalBillsCount})</Text>
+                  <Text style={{ fontSize: 13.5, fontWeight: '900', color: '#C2410C' }}>
+                    Rs. {Math.round(staffKhataSummary.totalBillsAmount).toLocaleString()}
                   </Text>
                 </View>
                 <View style={{ backgroundColor: '#ECFDF5', borderWidth: 1, borderColor: '#A7F3D0', borderRadius: 8, paddingHorizontal: 10, paddingVertical: 5 }}>
-                  <Text style={{ fontSize: 10, fontWeight: '800', color: '#065F46' }}>PAID ({referenceSummary.paidCount})</Text>
+                  <Text style={{ fontSize: 10, fontWeight: '800', color: '#065F46' }}>PAID / RECOVERED</Text>
                   <Text style={{ fontSize: 13.5, fontWeight: '900', color: '#059669' }}>
-                    Rs. {Math.round(referenceSummary.paidAmount).toLocaleString()}
+                    Rs. {Math.round(staffKhataSummary.totalRecovered).toLocaleString()}
+                  </Text>
+                </View>
+                <View style={{ backgroundColor: '#FEF2F2', borderWidth: 1, borderColor: '#FCA5A5', borderRadius: 8, paddingHorizontal: 10, paddingVertical: 5 }}>
+                  <Text style={{ fontSize: 10, fontWeight: '800', color: '#991B1B' }}>NET BALANCE DUE</Text>
+                  <Text style={{ fontSize: 13.5, fontWeight: '900', color: '#DC2626' }}>
+                    Rs. {Math.round(staffKhataSummary.totalBalanceDue).toLocaleString()}
                   </Text>
                 </View>
                 {isActualAdmin && (
                   <TouchableOpacity
-                    onPress={handleOpenAddRefHead}
+                    onPress={() => router.push('/admin/accounts' as any)}
                     activeOpacity={0.85}
                     style={{
                       flexDirection: 'row',
                       alignItems: 'center',
-                      gap: 6,
+                      gap: 5,
                       backgroundColor: '#52141C',
-                      paddingHorizontal: 13,
+                      paddingHorizontal: 12,
                       paddingVertical: 9,
                       borderRadius: 9,
                       borderWidth: 1,
                       borderColor: '#D4AF37',
                     }}
                   >
-                    <Ionicons name="add-circle" size={16} color="#F3D179" />
-                    <Text style={{ fontSize: 12.5, fontWeight: '900', color: '#F3D179' }}>
-                      Add Reference Head
+                    <Ionicons name="book-outline" size={15} color="#F3D179" />
+                    <Text style={{ fontSize: 12, fontWeight: '900', color: '#F3D179' }}>
+                      Full Accounts Khata
                     </Text>
                   </TouchableOpacity>
                 )}
               </View>
             </View>
 
-            {/* Reference Heads Cards Strip */}
+            {/* Staff Khata Accounts Grid */}
             <View style={{ padding: 12, gap: 10 }}>
-              {/* Sub-status filter row */}
-              <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
-                <View style={{ flexDirection: 'row', gap: 6, flexWrap: 'wrap' }}>
-                  {(
-                    [
-                      { key: 'all', label: `All Ref Bills (${referenceSummary.totalCount})` },
-                      { key: 'pending', label: `Pending Only (${referenceSummary.pendingCount})` },
-                      { key: 'paid', label: `Paid Only (${referenceSummary.paidCount})` },
-                    ] as const
-                  ).map((st) => {
-                    const active = refSubStatusFilter === st.key;
-                    return (
-                      <TouchableOpacity
-                        key={st.key}
-                        onPress={() => setRefSubStatusFilter(st.key)}
-                        style={{
-                          paddingHorizontal: 10,
-                          paddingVertical: 5,
-                          borderRadius: 8,
-                          backgroundColor: active
-                            ? st.key === 'pending'
-                              ? '#DC2626'
-                              : st.key === 'paid'
-                                ? '#059669'
-                                : '#52141C'
-                            : '#F8FAFC',
-                          borderWidth: 1,
-                          borderColor: active
-                            ? 'transparent'
-                            : '#CBD5E1',
-                        }}
-                      >
-                        <Text
-                          style={{
-                            fontSize: 11.5,
-                            fontWeight: '800',
-                            color: active ? '#FFFFFF' : '#334155',
-                          }}
-                        >
-                          {st.label}
-                        </Text>
-                      </TouchableOpacity>
-                    );
-                  })}
-                </View>
-
-                {selectedRefHeadFilter !== 'all' && (
+              {selectedStaffKhataFilter !== 'all' && (
+                <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
+                  <Text style={{ fontSize: 12, fontWeight: '800', color: '#92400E' }}>
+                    Showing invoices for selected Staff Khata account
+                  </Text>
                   <TouchableOpacity
-                    onPress={() => setSelectedRefHeadFilter('all')}
+                    onPress={() => setSelectedStaffKhataFilter('all')}
                     style={{ flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 9, paddingVertical: 4, borderRadius: 7, backgroundColor: '#FEF2F2', borderWidth: 1, borderColor: '#FCA5A5' }}
                   >
                     <Ionicons name="close-circle" size={13} color="#DC2626" />
-                    <Text style={{ fontSize: 11, fontWeight: '800', color: '#DC2626' }}>Show All Heads</Text>
+                    <Text style={{ fontSize: 11, fontWeight: '800', color: '#DC2626' }}>Show All Staff Bills</Text>
                   </TouchableOpacity>
-                )}
-              </View>
+                </View>
+              )}
 
-              {referenceSummary.heads.length === 0 ? (
+              {staffKhataSummary.accounts.length === 0 ? (
                 <View style={{ padding: 16, borderRadius: 10, backgroundColor: '#F8FAFC', borderWidth: 1, borderColor: '#E2E8F0', alignItems: 'center' }}>
                   <Ionicons name="people-outline" size={26} color="#94A3B8" />
                   <Text style={{ fontSize: 13, fontWeight: '800', color: '#334155', marginTop: 6 }}>
-                    No Reference Heads Configured Yet
+                    No Staff Khata Bills or Entries Yet
                   </Text>
                   <Text style={{ fontSize: 11.5, color: '#64748B', marginTop: 2, textAlign: 'center' }}>
-                    {isActualAdmin
-                      ? 'Click "Add Reference Head" above to add Owner, Partner, or VIP reference accounts for POS billing.'
-                      : 'Ask Master / Admin to add Reference Heads so cashiers can bill under them.'}
+                    When cashiers bill a table to Staff Khata in POS, the employee balance and bills appear here automatically.
                   </Text>
                 </View>
               ) : (
                 <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 10 }}>
-                  {referenceSummary.heads.map((h) => {
-                    const isSelected = selectedRefHeadFilter === h.id;
+                  {staffKhataSummary.accounts.map((acc) => {
+                    const isSelected = selectedStaffKhataFilter === acc.key;
                     return (
                       <TouchableOpacity
-                        key={h.id}
+                        key={acc.key}
                         activeOpacity={0.85}
-                        onPress={() => setSelectedRefHeadFilter(isSelected ? 'all' : h.id)}
+                        onPress={() => setSelectedStaffKhataFilter(isSelected ? 'all' : acc.key)}
                         style={{
-                          minWidth: 215,
+                          minWidth: 230,
                           flexGrow: 1,
-                          maxWidth: 320,
+                          maxWidth: 340,
                           backgroundColor: isSelected ? '#FFFBEB' : '#F8FAFC',
                           borderRadius: 11,
                           padding: 11,
                           borderWidth: isSelected ? 2 : 1,
-                          borderColor: isSelected ? '#B45309' : h.pendingAmount > 0 ? '#FDE68A' : '#E2E8F0',
+                          borderColor: isSelected ? '#B45309' : acc.balanceDue > 0 ? '#FDBA74' : '#E2E8F0',
                         }}
                       >
                         <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
                           <View style={{ flex: 1 }}>
                             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5, flexWrap: 'wrap' }}>
                               <Text style={{ fontSize: 13.5, fontWeight: '900', color: '#0F172A' }} numberOfLines={1}>
-                                {h.name}
+                                {acc.name}
                               </Text>
-                              {h.roleOrRelation ? (
-                                <View style={{ backgroundColor: '#FEF3C7', paddingHorizontal: 6, paddingVertical: 1, borderRadius: 5 }}>
-                                  <Text style={{ fontSize: 9.5, fontWeight: '800', color: '#92400E' }}>
-                                    {h.roleOrRelation}
-                                  </Text>
-                                </View>
-                              ) : null}
-                              {!h.isActive && (
-                                <View style={{ backgroundColor: '#E2E8F0', paddingHorizontal: 5, paddingVertical: 1, borderRadius: 5 }}>
-                                  <Text style={{ fontSize: 9, fontWeight: '800', color: '#475569' }}>INACTIVE</Text>
-                                </View>
-                              )}
+                              <View style={{ backgroundColor: '#FFEDD5', paddingHorizontal: 6, paddingVertical: 1, borderRadius: 5 }}>
+                                <Text style={{ fontSize: 9.5, fontWeight: '800', color: '#9A3412' }}>
+                                  {acc.roleLabel}
+                                </Text>
+                              </View>
                             </View>
                             <Text style={{ fontSize: 11, color: '#64748B', fontWeight: '600', marginTop: 2 }}>
-                              {h.totalCount} bill(s) • Total Sale: Rs. {Math.round(h.totalAmount).toLocaleString()}
+                              {acc.billsCount} POS bill(s) • Rs. {Math.round(acc.billsAmount).toLocaleString()}
+                              {acc.advancesTotal > 0 ? ` • Adv: Rs. ${Math.round(acc.advancesTotal).toLocaleString()}` : ''}
                             </Text>
                           </View>
 
-                          {isActualAdmin && h.headObj && (
-                            <View style={{ flexDirection: 'row', gap: 4 }}>
-                              <TouchableOpacity
-                                onPress={() => handleOpenEditRefHead(h.headObj!)}
-                                style={{ padding: 5, borderRadius: 6, backgroundColor: '#FFFFFF', borderWidth: 1, borderColor: '#CBD5E1' }}
-                              >
-                                <Ionicons name="create-outline" size={13} color="#334155" />
-                              </TouchableOpacity>
-                              <TouchableOpacity
-                                onPress={() => handleDeleteRefHead(h.headObj!)}
-                                style={{ padding: 5, borderRadius: 6, backgroundColor: '#FEF2F2', borderWidth: 1, borderColor: '#FECACA' }}
-                              >
-                                <Ionicons name="trash-outline" size={13} color="#DC2626" />
-                              </TouchableOpacity>
-                            </View>
+                          {acc.memberObj && (
+                            <TouchableOpacity
+                              onPress={() => handlePrintMemberKhata(acc.memberObj!)}
+                              style={{ padding: 5, borderRadius: 6, backgroundColor: '#FFFFFF', borderWidth: 1, borderColor: '#CBD5E1' }}
+                            >
+                              <Ionicons name="print-outline" size={14} color="#334155" />
+                            </TouchableOpacity>
                           )}
                         </View>
 
                         <View style={{ flexDirection: 'row', gap: 8, marginTop: 8 }}>
-                          <View style={{ flex: 1, backgroundColor: '#FEF2F2', borderRadius: 7, padding: 6, borderWidth: 1, borderColor: '#FECACA' }}>
-                            <Text style={{ fontSize: 9.5, fontWeight: '800', color: '#991B1B' }}>
-                              PENDING ({h.pendingCount})
+                          <View style={{ flex: 1, backgroundColor: acc.balanceDue > 0 ? '#FEF2F2' : '#ECFDF5', borderRadius: 7, padding: 6, borderWidth: 1, borderColor: acc.balanceDue > 0 ? '#FECACA' : '#A7F3D0' }}>
+                            <Text style={{ fontSize: 9.5, fontWeight: '800', color: acc.balanceDue > 0 ? '#991B1B' : '#065F46' }}>
+                              NET BALANCE DUE
                             </Text>
-                            <Text style={{ fontSize: 12.5, fontWeight: '900', color: '#DC2626' }}>
-                              Rs. {Math.round(h.pendingAmount).toLocaleString()}
+                            <Text style={{ fontSize: 12.5, fontWeight: '900', color: acc.balanceDue > 0 ? '#DC2626' : '#059669' }}>
+                              Rs. {Math.round(acc.balanceDue).toLocaleString()}
                             </Text>
                           </View>
                           <View style={{ flex: 1, backgroundColor: '#ECFDF5', borderRadius: 7, padding: 6, borderWidth: 1, borderColor: '#A7F3D0' }}>
                             <Text style={{ fontSize: 9.5, fontWeight: '800', color: '#065F46' }}>
-                              PAID ({h.paidCount})
+                              PAID / RECOVERED
                             </Text>
                             <Text style={{ fontSize: 12.5, fontWeight: '900', color: '#059669' }}>
-                              Rs. {Math.round(h.paidAmount).toLocaleString()}
+                              Rs. {Math.round(acc.recoveredTotal).toLocaleString()}
                             </Text>
                           </View>
                         </View>
+
+                        {!isDedicatedCashier && (
+                          <View style={{ flexDirection: 'row', gap: 6, marginTop: 8 }}>
+                            <TouchableOpacity
+                              onPress={() => handleOpenKhataPayment(acc)}
+                              style={{
+                                flex: 1,
+                                flexDirection: 'row',
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                                gap: 4,
+                                backgroundColor: '#059669',
+                                paddingVertical: 6,
+                                borderRadius: 7,
+                              }}
+                            >
+                              <Ionicons name="cash-outline" size={13} color="#FFFFFF" />
+                              <Text style={{ fontSize: 11, fontWeight: '900', color: '#FFFFFF' }}>
+                                + Receive Payment (Jama)
+                              </Text>
+                            </TouchableOpacity>
+                          </View>
+                        )}
                       </TouchableOpacity>
                     );
                   })}
@@ -2536,7 +2434,6 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
                   { label: 'Card', value: 'card' },
                   { label: 'Online', value: 'online' },
                   { label: 'Staff Khata', value: 'staff_khata' },
-                  { label: 'Reference (Legacy)', value: 'reference' },
                 ]}
                 value={paymentFilter}
                 onSelect={(val) => setPaymentFilter(val as any)}
@@ -2550,7 +2447,7 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
                 options={[
                   { label: 'All Statuses', value: 'all' },
                   { label: `Pending Bills (${allPendingBills.length})`, value: 'pending' },
-                  { label: `Reference Bills (${referenceSummary.totalCount})`, value: 'reference' },
+                  { label: `Staff Khata (${staffKhataSummary.totalBillsCount})`, value: 'staff_khata' },
                   { label: 'Settled', value: 'settled' },
                   { label: 'Refunded', value: 'refunded' },
                   { label: 'Voided', value: 'voided' },
@@ -2973,8 +2870,7 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
                 setOrderTypeFilter('all');
                 setPaymentFilter('all');
                 setStatusFilter('all');
-                setSelectedRefHeadFilter('all');
-                setRefSubStatusFilter('all');
+                setSelectedStaffKhataFilter('all');
                 setSelectedCashiers([]);
               }}
               style={styles.clearFilterBtn}
@@ -3025,9 +2921,7 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
                 const isVoided = inv.status === 'voided';
                 const isRefunded = inv.status === 'refunded' || inv.returnStatus === 'full';
                 const isPartialReturn = inv.returnStatus === 'partial';
-                const isRefBill = isInvoiceReference(inv);
-                const isRefPending = isRefBill && inv.referencePaymentStatus !== 'paid' && !isVoided && !isRefunded;
-                const isRefPaid = isRefBill && inv.referencePaymentStatus === 'paid' && !isVoided && !isRefunded;
+                const isKhataBill = isInvoiceStaffKhata(inv);
                 const isClosedShiftLocked = Boolean(findClosedShiftForInvoice(inv, shifts));
                 const highRiskFraudFlags = (Array.isArray(inv.fraudFlags) ? inv.fraudFlags : []).filter(
                   (f) => f === 'TEMP_BILL_REDUCED' || f === 'HEAVY_DISCOUNT' || f === 'HEAVY_NEGATIVE_ROUNDOFF'
@@ -3068,16 +2962,6 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
                               <Ionicons name="alert-circle" size={10} color="#EA580C" />
                               <Text style={[styles.statusBadgeText, styles.statusBadgeTextPartial]}>PARTIAL</Text>
                             </View>
-                          ) : isRefPending ? (
-                            <View style={[styles.statusBadge, { backgroundColor: '#FEF3C7', borderColor: '#F59E0B' }]}>
-                              <Ionicons name="time" size={10} color="#B45309" />
-                              <Text style={[styles.statusBadgeText, { color: '#92400E' }]}>REF PENDING</Text>
-                            </View>
-                          ) : isRefPaid ? (
-                            <View style={[styles.statusBadge, styles.statusBadgeSettled]}>
-                              <Ionicons name="checkmark-done-circle" size={10} color="#059669" />
-                              <Text style={[styles.statusBadgeText, styles.statusBadgeTextSettled]}>REF PAID</Text>
-                            </View>
                           ) : (
                             <View style={[styles.statusBadge, styles.statusBadgeSettled]}>
                               <Ionicons name="checkmark-circle" size={10} color="#059669" />
@@ -3087,18 +2971,10 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
 
                           <Text style={styles.rowInvoiceIdText}>#{inv.dailyInvoiceNumber || inv.id}</Text>
 
-                          {(inv.staffAccountId || inv.staffAccountName || inv.payments?.some((p) => p?.type === 'staff_khata')) && (
+                          {isKhataBill && (
                             <View style={{ backgroundColor: '#FFEDD5', borderWidth: 1, borderColor: '#EA580C', paddingHorizontal: 6, paddingVertical: 1.5, borderRadius: 5 }}>
                               <Text style={{ fontSize: 9.5, fontWeight: '900', color: '#9A3412' }}>
                                 KHATA: {inv.staffAccountName || 'Staff'}
-                              </Text>
-                            </View>
-                          )}
-
-                          {isRefBill && (
-                            <View style={{ backgroundColor: '#FFFBEB', borderWidth: 1, borderColor: '#F59E0B', paddingHorizontal: 6, paddingVertical: 1.5, borderRadius: 5 }}>
-                              <Text style={{ fontSize: 9.5, fontWeight: '900', color: '#92400E' }}>
-                                REF: {inv.referenceHeadName || 'Account'}
                               </Text>
                             </View>
                           )}
@@ -3180,25 +3056,6 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
                           <Ionicons name="print-outline" size={13} color="#FFFFFF" />
                           <Text style={styles.actionBtnReceiptText}>Receipt</Text>
                         </TouchableOpacity>
-
-                        {isActualAdmin && isRefPending && (
-                          <TouchableOpacity
-                            style={{
-                              flexDirection: 'row',
-                              alignItems: 'center',
-                              gap: 4,
-                              paddingHorizontal: 9,
-                              paddingVertical: 6,
-                              borderRadius: 8,
-                              backgroundColor: '#059669',
-                            }}
-                            onPress={() => handleOpenMarkRefPaid(inv)}
-                            activeOpacity={0.8}
-                          >
-                            <Ionicons name="checkmark-circle" size={13} color="#FFFFFF" />
-                            <Text style={{ fontSize: 11, fontWeight: '900', color: '#FFFFFF' }}>Mark Paid</Text>
-                          </TouchableOpacity>
-                        )}
 
                         {isActualAdmin && !isVoided && (
                           <TouchableOpacity
@@ -3291,16 +3148,6 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
                             <Ionicons name="alert-circle" size={11} color="#EA580C" />
                             <Text style={[styles.statusBadgeText, styles.statusBadgeTextPartial]}>PARTIAL</Text>
                           </View>
-                        ) : isRefPending ? (
-                          <View style={[styles.statusBadge, { backgroundColor: '#FEF3C7', borderColor: '#F59E0B' }]}>
-                            <Ionicons name="time" size={11} color="#B45309" />
-                            <Text style={[styles.statusBadgeText, { color: '#92400E' }]}>REF PENDING</Text>
-                          </View>
-                        ) : isRefPaid ? (
-                          <View style={[styles.statusBadge, styles.statusBadgeSettled]}>
-                            <Ionicons name="checkmark-done-circle" size={11} color="#059669" />
-                            <Text style={[styles.statusBadgeText, styles.statusBadgeTextSettled]}>REF PAID</Text>
-                          </View>
                         ) : (
                           <View style={[styles.statusBadge, styles.statusBadgeSettled]}>
                             <Ionicons name="checkmark-circle" size={11} color="#059669" />
@@ -3329,11 +3176,11 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
                       </View>
 
                       <View style={styles.tableChipRow}>
-                        {isRefBill && (
-                          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 3, backgroundColor: '#FFFBEB', borderWidth: 1, borderColor: '#F59E0B', paddingHorizontal: 6, paddingVertical: 2, borderRadius: 6 }}>
-                            <Ionicons name="ribbon" size={10} color="#B45309" />
-                            <Text style={{ fontSize: 10, fontWeight: '900', color: '#92400E' }}>
-                              {inv.referenceHeadName || 'Reference'}
+                        {isKhataBill && (
+                          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 3, backgroundColor: '#FFEDD5', borderWidth: 1, borderColor: '#EA580C', paddingHorizontal: 6, paddingVertical: 2, borderRadius: 6 }}>
+                            <Ionicons name="person-circle" size={10} color="#9A3412" />
+                            <Text style={{ fontSize: 10, fontWeight: '900', color: '#9A3412' }}>
+                              KHATA: {inv.staffAccountName || 'Staff'}
                             </Text>
                           </View>
                         )}
@@ -3445,27 +3292,6 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
                         <Ionicons name="print-outline" size={13} color="#FFFFFF" />
                         <Text style={styles.actionBtnReceiptText}>Receipt</Text>
                       </TouchableOpacity>
-
-                      {/* Admin Mark Reference Paid Button */}
-                      {isActualAdmin && isRefPending && (
-                        <TouchableOpacity
-                          style={{
-                            flexDirection: 'row',
-                            alignItems: 'center',
-                            gap: 4,
-                            paddingHorizontal: 9,
-                            paddingVertical: 6,
-                            borderRadius: 7,
-                            backgroundColor: '#059669',
-                          }}
-                          onPress={() => handleOpenMarkRefPaid(inv)}
-                          activeOpacity={0.75}
-                          {...(Platform.OS === 'web' ? ({ className: 'interactive-btn', title: 'Mark Reference Bill as Paid (Admin)' } as any) : {})}
-                        >
-                          <Ionicons name="checkmark-circle" size={13} color="#FFFFFF" />
-                          <Text style={{ fontSize: 11, fontWeight: '900', color: '#FFFFFF' }}>Mark Paid</Text>
-                        </TouchableOpacity>
-                      )}
 
                       {/* Admin Edit Button */}
                       {isActualAdmin && !isVoided && (
@@ -3763,102 +3589,42 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
                         </View>
                       </View>
 
-                      {/* Reference Account Status Box */}
-                      {isInvoiceReference(selectedInvoice) && (
+                      {/* Staff Khata Account Info Box */}
+                      {isInvoiceStaffKhata(selectedInvoice) && (
                         <View
                           style={{
                             marginBottom: 14,
                             padding: 12,
                             borderRadius: 12,
-                            backgroundColor: selectedInvoice.referencePaymentStatus === 'paid' ? '#ECFDF5' : '#FFFBEB',
+                            backgroundColor: '#FFF7ED',
                             borderWidth: 1.5,
-                            borderColor: selectedInvoice.referencePaymentStatus === 'paid' ? '#10B981' : '#F59E0B',
+                            borderColor: '#EA580C',
                             gap: 6,
                           }}
                         >
                           <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
                             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                              <Ionicons
-                                name="ribbon"
-                                size={17}
-                                color={selectedInvoice.referencePaymentStatus === 'paid' ? '#047857' : '#B45309'}
-                              />
+                              <Ionicons name="person-circle" size={18} color="#9A3412" />
                               <Text style={{ fontSize: 13.5, fontWeight: '900', color: '#0F172A' }}>
-                                Reference Head: {selectedInvoice.referenceHeadName || 'Reference Account'}
+                                Staff Khata: {selectedInvoice.staffAccountName || 'Staff Member'}
                               </Text>
                             </View>
-                            <View
-                              style={{
-                                paddingHorizontal: 9,
-                                paddingVertical: 3,
-                                borderRadius: 999,
-                                backgroundColor: selectedInvoice.referencePaymentStatus === 'paid' ? '#059669' : '#D97706',
-                              }}
-                            >
-                              <Text style={{ fontSize: 10.5, fontWeight: '900', color: '#FFFFFF' }}>
-                                {selectedInvoice.referencePaymentStatus === 'paid' ? 'PAID / SETTLED' : 'PENDING PAYMENT'}
-                              </Text>
-                            </View>
+                            {selectedInvoice.staffAccountRole ? (
+                              <View style={{ paddingHorizontal: 9, paddingVertical: 3, borderRadius: 999, backgroundColor: '#EA580C' }}>
+                                <Text style={{ fontSize: 10.5, fontWeight: '900', color: '#FFFFFF' }}>
+                                  {selectedInvoice.staffAccountRole}
+                                </Text>
+                              </View>
+                            ) : null}
                           </View>
-
-                          {selectedInvoice.referenceNote ? (
-                            <Text style={{ fontSize: 12, color: '#475569', fontWeight: '600' }}>
-                              Ref Note: {selectedInvoice.referenceNote}
+                          {selectedInvoice.staffAccountNote ? (
+                            <Text style={{ fontSize: 12, color: '#7C2D12', fontWeight: '600' }}>
+                              Note: {selectedInvoice.staffAccountNote}
                             </Text>
                           ) : null}
-
-                          {selectedInvoice.referencePaymentStatus === 'paid' && (
-                            <Text style={{ fontSize: 11.5, color: '#065F46', fontWeight: '700' }}>
-                              Settled via {(selectedInvoice.referencePaidMethod || 'cash').toUpperCase()}
-                              {selectedInvoice.referencePaidBy ? ` by ${selectedInvoice.referencePaidBy}` : ''}
-                              {selectedInvoice.referencePaidAt ? ` on ${formatDateTime(selectedInvoice.referencePaidAt)}` : ''}
-                              {selectedInvoice.referencePaidNote ? ` • ${selectedInvoice.referencePaidNote}` : ''}
-                            </Text>
-                          )}
-
-                          {isActualAdmin && selectedInvoice.status !== 'voided' && (
-                            <View style={{ flexDirection: 'row', gap: 8, marginTop: 4 }}>
-                              {selectedInvoice.referencePaymentStatus !== 'paid' ? (
-                                <TouchableOpacity
-                                  onPress={() => handleOpenMarkRefPaid(selectedInvoice)}
-                                  style={{
-                                    flexDirection: 'row',
-                                    alignItems: 'center',
-                                    gap: 6,
-                                    backgroundColor: '#059669',
-                                    paddingHorizontal: 14,
-                                    paddingVertical: 8,
-                                    borderRadius: 8,
-                                  }}
-                                >
-                                  <Ionicons name="checkmark-circle" size={15} color="#FFFFFF" />
-                                  <Text style={{ fontSize: 12.5, fontWeight: '900', color: '#FFFFFF' }}>
-                                    Mark Reference Bill as Paid
-                                  </Text>
-                                </TouchableOpacity>
-                              ) : (
-                                <TouchableOpacity
-                                  onPress={() => handleRevertRefPending(selectedInvoice)}
-                                  style={{
-                                    flexDirection: 'row',
-                                    alignItems: 'center',
-                                    gap: 5,
-                                    backgroundColor: '#FFFFFF',
-                                    borderWidth: 1,
-                                    borderColor: '#F59E0B',
-                                    paddingHorizontal: 12,
-                                    paddingVertical: 7,
-                                    borderRadius: 8,
-                                  }}
-                                >
-                                  <Ionicons name="refresh-outline" size={14} color="#B45309" />
-                                  <Text style={{ fontSize: 12, fontWeight: '800', color: '#B45309' }}>
-                                    Revert to Pending
-                                  </Text>
-                                </TouchableOpacity>
-                              )}
-                            </View>
-                          )}
+                          <Text style={{ fontSize: 11.5, color: '#9A3412', fontWeight: '700' }}>
+                            Posted directly to Employee Khata Ledger (POS Purchase) • Settle via Cash or Payroll Deduction in Staff Khata tab.
+                          </Text>
                         </View>
                       )}
 
@@ -3876,19 +3642,15 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
                                       ? 'card-outline'
                                       : p.type === 'staff_khata'
                                         ? 'person-circle-outline'
-                                        : p.type === 'reference'
-                                          ? 'ribbon-outline'
-                                          : 'phone-portrait-outline'
+                                        : 'phone-portrait-outline'
                                 }
                                 size={18}
-                                color={p.type === 'reference' || p.type === 'staff_khata' ? '#B45309' : '#4a121a'}
+                                color={p.type === 'staff_khata' ? '#B45309' : '#4a121a'}
                               />
                               <Text style={[styles.paymentMethodName, isSmallMobile && { fontSize: 12 }]}>
                                 {p.type === 'staff_khata'
                                   ? `STAFF KHATA (${selectedInvoice.staffAccountName || 'STAFF'})`
-                                  : p.type === 'reference'
-                                    ? `REFERENCE (${selectedInvoice.referenceHeadName || 'ACCOUNT'})`
-                                    : `${p.type.toUpperCase()} PAYMENT`}
+                                  : `${p.type.toUpperCase()} PAYMENT`}
                               </Text>
                             </View>
                             <Text style={[styles.paymentAmountVal, isSmallMobile && { fontSize: 13 }]}>Rs. {(p.amount || 0).toLocaleString()}</Text>
@@ -4525,7 +4287,7 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
                   <View style={{ gap: 5 }}>
                     <Text style={{ fontSize: 11, fontWeight: '800', color: '#475569' }}>Payment Method</Text>
                     <View style={{ flexDirection: 'row', gap: 8 }}>
-                      {(['cash', 'card', 'online', 'staff_khata', 'reference'] as const).map((pm) => {
+                      {(['cash', 'card', 'online', 'staff_khata'] as const).map((pm) => {
                         const active = editPayMode === pm;
                         return (
                           <TouchableOpacity
@@ -4890,12 +4652,12 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
           )}
         </View>
       </Modal>
-      {/* ADD / EDIT REFERENCE HEAD MODAL (ADMIN / MASTER) */}
+      {/* RECORD STAFF KHATA PAYMENT (JAMA) MODAL */}
       <Modal
-        visible={refHeadModalVisible}
+        visible={Boolean(khataPayTarget)}
         transparent
         animationType="fade"
-        onRequestClose={() => setRefHeadModalVisible(false)}
+        onRequestClose={() => setKhataPayTarget(null)}
       >
         <View
           style={{
@@ -4906,220 +4668,7 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
             padding: 16,
           }}
         >
-          <View
-            style={{
-              width: '100%',
-              maxWidth: 480,
-              backgroundColor: '#FFFFFF',
-              borderRadius: 16,
-              overflow: 'hidden',
-              borderWidth: 1.5,
-              borderColor: '#D4AF37',
-            }}
-          >
-            <View
-              style={{
-                backgroundColor: '#52141C',
-                paddingHorizontal: 18,
-                paddingVertical: 14,
-                flexDirection: 'row',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-              }}
-            >
-              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-                <Ionicons name="ribbon" size={20} color="#F3D179" />
-                <Text style={{ fontSize: 16, fontWeight: '900', color: '#FFFFFF' }}>
-                  {editingRefHead ? 'Edit Reference Head' : 'Add Reference Head'}
-                </Text>
-              </View>
-              <TouchableOpacity onPress={() => setRefHeadModalVisible(false)}>
-                <Ionicons name="close" size={22} color="#F3D179" />
-              </TouchableOpacity>
-            </View>
-
-            <View style={{ padding: 16, gap: 12 }}>
-              <View style={{ gap: 4 }}>
-                <Text style={{ fontSize: 12, fontWeight: '800', color: '#334155' }}>Reference Head Name *</Text>
-                <TextInput
-                  style={{
-                    borderWidth: 1.5,
-                    borderColor: '#CBD5E1',
-                    borderRadius: 9,
-                    paddingHorizontal: 12,
-                    paddingVertical: 9,
-                    fontSize: 14,
-                    fontWeight: '700',
-                    color: '#0F172A',
-                    backgroundColor: '#F8FAFC',
-                  }}
-                  value={refHeadNameInput}
-                  onChangeText={setRefHeadNameInput}
-                  placeholder="e.g. Malik Sahib, Haji Sahib, Owner Family"
-                  placeholderTextColor="#94A3B8"
-                />
-              </View>
-
-              <View style={{ gap: 6 }}>
-                <Text style={{ fontSize: 12, fontWeight: '800', color: '#334155' }}>Category / Relation</Text>
-                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
-                  {['Owner', 'Partner', 'Management', 'VIP Guest', 'Corporate'].map((preset) => {
-                    const active = refHeadRoleInput.trim().toLowerCase() === preset.toLowerCase();
-                    return (
-                      <TouchableOpacity
-                        key={preset}
-                        onPress={() => setRefHeadRoleInput(preset)}
-                        style={{
-                          paddingHorizontal: 10,
-                          paddingVertical: 5,
-                          borderRadius: 8,
-                          backgroundColor: active ? '#52141C' : '#F1F5F9',
-                          borderWidth: 1,
-                          borderColor: active ? '#D4AF37' : '#CBD5E1',
-                        }}
-                      >
-                        <Text style={{ fontSize: 11.5, fontWeight: '800', color: active ? '#F3D179' : '#334155' }}>
-                          {preset}
-                        </Text>
-                      </TouchableOpacity>
-                    );
-                  })}
-                </View>
-                <TextInput
-                  style={{
-                    borderWidth: 1,
-                    borderColor: '#CBD5E1',
-                    borderRadius: 9,
-                    paddingHorizontal: 12,
-                    paddingVertical: 8,
-                    fontSize: 13,
-                    color: '#0F172A',
-                  }}
-                  value={refHeadRoleInput}
-                  onChangeText={setRefHeadRoleInput}
-                  placeholder="Custom label (optional)..."
-                  placeholderTextColor="#94A3B8"
-                />
-              </View>
-
-              <View style={{ flexDirection: 'row', gap: 10 }}>
-                <View style={{ flex: 1, gap: 4 }}>
-                  <Text style={{ fontSize: 12, fontWeight: '800', color: '#334155' }}>Phone (Optional)</Text>
-                  <TextInput
-                    style={{
-                      borderWidth: 1,
-                      borderColor: '#CBD5E1',
-                      borderRadius: 9,
-                      paddingHorizontal: 12,
-                      paddingVertical: 8,
-                      fontSize: 13,
-                      color: '#0F172A',
-                    }}
-                    value={refHeadPhoneInput}
-                    onChangeText={setRefHeadPhoneInput}
-                    placeholder="03XX-XXXXXXX"
-                    placeholderTextColor="#94A3B8"
-                  />
-                </View>
-                <View style={{ gap: 4 }}>
-                  <Text style={{ fontSize: 12, fontWeight: '800', color: '#334155' }}>POS Status</Text>
-                  <TouchableOpacity
-                    onPress={() => setRefHeadActiveInput((v) => !v)}
-                    style={{
-                      paddingHorizontal: 12,
-                      paddingVertical: 9,
-                      borderRadius: 9,
-                      backgroundColor: refHeadActiveInput ? '#ECFDF5' : '#F1F5F9',
-                      borderWidth: 1.5,
-                      borderColor: refHeadActiveInput ? '#10B981' : '#94A3B8',
-                      flexDirection: 'row',
-                      alignItems: 'center',
-                      gap: 6,
-                    }}
-                  >
-                    <Ionicons
-                      name={refHeadActiveInput ? 'checkmark-circle' : 'pause-circle'}
-                      size={15}
-                      color={refHeadActiveInput ? '#059669' : '#64748B'}
-                    />
-                    <Text style={{ fontSize: 12, fontWeight: '900', color: refHeadActiveInput ? '#047857' : '#475569' }}>
-                      {refHeadActiveInput ? 'Active' : 'Inactive'}
-                    </Text>
-                  </TouchableOpacity>
-                </View>
-              </View>
-
-              <View style={{ gap: 4 }}>
-                <Text style={{ fontSize: 12, fontWeight: '800', color: '#334155' }}>Notes (Optional)</Text>
-                <TextInput
-                  style={{
-                    borderWidth: 1,
-                    borderColor: '#CBD5E1',
-                    borderRadius: 9,
-                    paddingHorizontal: 12,
-                    paddingVertical: 8,
-                    fontSize: 13,
-                    color: '#0F172A',
-                  }}
-                  value={refHeadNotesInput}
-                  onChangeText={setRefHeadNotesInput}
-                  placeholder="Monthly settlement / Owner family reference..."
-                  placeholderTextColor="#94A3B8"
-                />
-              </View>
-
-              <View style={{ flexDirection: 'row', gap: 10, marginTop: 6 }}>
-                <TouchableOpacity
-                  onPress={() => setRefHeadModalVisible(false)}
-                  style={{
-                    flex: 1,
-                    paddingVertical: 11,
-                    borderRadius: 10,
-                    backgroundColor: '#F1F5F9',
-                    alignItems: 'center',
-                  }}
-                >
-                  <Text style={{ fontSize: 13, fontWeight: '800', color: '#475569' }}>Cancel</Text>
-                </TouchableOpacity>
-                <TouchableOpacity
-                  onPress={handleSaveRefHead}
-                  style={{
-                    flex: 1.5,
-                    paddingVertical: 11,
-                    borderRadius: 10,
-                    backgroundColor: '#52141C',
-                    borderWidth: 1,
-                    borderColor: '#D4AF37',
-                    alignItems: 'center',
-                  }}
-                >
-                  <Text style={{ fontSize: 13.5, fontWeight: '900', color: '#F3D179' }}>
-                    {editingRefHead ? 'Save Changes' : 'Create Reference Head'}
-                  </Text>
-                </TouchableOpacity>
-              </View>
-            </View>
-          </View>
-        </View>
-      </Modal>
-
-      {/* MARK REFERENCE INVOICE PAID MODAL (ADMIN / MASTER) */}
-      <Modal
-        visible={Boolean(markPaidInvoice)}
-        transparent
-        animationType="fade"
-        onRequestClose={() => setMarkPaidInvoice(null)}
-      >
-        <View
-          style={{
-            flex: 1,
-            backgroundColor: 'rgba(15, 23, 42, 0.58)',
-            justifyContent: 'center',
-            alignItems: 'center',
-            padding: 16,
-          }}
-        >
-          {markPaidInvoice && (
+          {khataPayTarget && (
             <View
               style={{
                 width: '100%',
@@ -5142,12 +4691,12 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
                 }}
               >
                 <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-                  <Ionicons name="checkmark-done-circle" size={20} color="#A7F3D0" />
+                  <Ionicons name="cash-outline" size={20} color="#A7F3D0" />
                   <Text style={{ fontSize: 15.5, fontWeight: '900', color: '#FFFFFF' }}>
-                    Mark Reference Bill Paid
+                    Receive Staff Khata Payment (Jama)
                   </Text>
                 </View>
-                <TouchableOpacity onPress={() => setMarkPaidInvoice(null)}>
+                <TouchableOpacity onPress={() => setKhataPayTarget(null)}>
                   <Ionicons name="close" size={22} color="#A7F3D0" />
                 </TouchableOpacity>
               </View>
@@ -5155,29 +4704,50 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
               <View style={{ padding: 16, gap: 12 }}>
                 <View style={{ backgroundColor: '#FFFBEB', borderRadius: 10, padding: 11, borderWidth: 1, borderColor: '#FDE68A' }}>
                   <Text style={{ fontSize: 12, fontWeight: '800', color: '#92400E' }}>
-                    Invoice #{markPaidInvoice.dailyInvoiceNumber || markPaidInvoice.id} • {markPaidInvoice.referenceHeadName || 'Reference'}
+                    Account: {khataPayTarget.staffName}
                   </Text>
-                  <Text style={{ fontSize: 20, fontWeight: '900', color: '#0F172A', marginTop: 2 }}>
-                    Rs. {Math.round(markPaidInvoice.total || 0).toLocaleString()}
+                  <Text style={{ fontSize: 18, fontWeight: '900', color: '#0F172A', marginTop: 2 }}>
+                    Current Due: Rs. {Math.round(khataPayTarget.dueAmount).toLocaleString()}
                   </Text>
                 </View>
 
+                <View style={{ gap: 4 }}>
+                  <Text style={{ fontSize: 12, fontWeight: '800', color: '#334155' }}>Amount Received (Rs.) *</Text>
+                  <TextInput
+                    style={{
+                      borderWidth: 1.5,
+                      borderColor: '#CBD5E1',
+                      borderRadius: 9,
+                      paddingHorizontal: 12,
+                      paddingVertical: 9,
+                      fontSize: 15,
+                      fontWeight: '800',
+                      color: '#0F172A',
+                      backgroundColor: '#F8FAFC',
+                    }}
+                    keyboardType="numeric"
+                    value={khataPayAmount}
+                    onChangeText={(t) => setKhataPayAmount(t.replace(/[^0-9]/g, ''))}
+                    placeholder="Enter amount received..."
+                    placeholderTextColor="#94A3B8"
+                  />
+                </View>
+
                 <View style={{ gap: 6 }}>
-                  <Text style={{ fontSize: 12, fontWeight: '800', color: '#334155' }}>Payment Received Mode</Text>
+                  <Text style={{ fontSize: 12, fontWeight: '800', color: '#334155' }}>Settlement Mode</Text>
                   <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 7 }}>
                     {(
                       [
                         { key: 'cash', label: 'Cash Received', icon: 'cash-outline' as const },
                         { key: 'online', label: 'Bank / Online', icon: 'phone-portrait-outline' as const },
-                        { key: 'card', label: 'Card', icon: 'card-outline' as const },
-                        { key: 'adjustment', label: 'Owner Adjustment', icon: 'ribbon-outline' as const },
+                        { key: 'salary_advance_adjusted', label: 'Salary Adjusted', icon: 'cut-outline' as const },
                       ] as const
                     ).map((m) => {
-                      const active = markPaidMethod === m.key;
+                      const active = khataPayMethod === m.key;
                       return (
                         <TouchableOpacity
                           key={m.key}
-                          onPress={() => setMarkPaidMethod(m.key)}
+                          onPress={() => setKhataPayMethod(m.key)}
                           style={{
                             flexDirection: 'row',
                             alignItems: 'center',
@@ -5201,7 +4771,7 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
                 </View>
 
                 <View style={{ gap: 4 }}>
-                  <Text style={{ fontSize: 12, fontWeight: '800', color: '#334155' }}>Settlement Note (Optional)</Text>
+                  <Text style={{ fontSize: 12, fontWeight: '800', color: '#334155' }}>Note / Reference (Optional)</Text>
                   <TextInput
                     style={{
                       borderWidth: 1,
@@ -5212,16 +4782,20 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
                       fontSize: 13,
                       color: '#0F172A',
                     }}
-                    value={markPaidNote}
-                    onChangeText={setMarkPaidNote}
-                    placeholder="e.g. Paid by Malik Sahib in office / Bank ref #..."
+                    value={khataPayNote}
+                    onChangeText={setKhataPayNote}
+                    placeholder="e.g. Received cash in office / Bank ref..."
                     placeholderTextColor="#94A3B8"
                   />
                 </View>
 
+                {khataPayError ? (
+                  <Text style={{ fontSize: 12, fontWeight: '800', color: '#DC2626' }}>{khataPayError}</Text>
+                ) : null}
+
                 <View style={{ flexDirection: 'row', gap: 10, marginTop: 4 }}>
                   <TouchableOpacity
-                    onPress={() => setMarkPaidInvoice(null)}
+                    onPress={() => setKhataPayTarget(null)}
                     style={{
                       flex: 1,
                       paddingVertical: 11,
@@ -5233,7 +4807,7 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
                     <Text style={{ fontSize: 13, fontWeight: '800', color: '#475569' }}>Cancel</Text>
                   </TouchableOpacity>
                   <TouchableOpacity
-                    onPress={handleConfirmMarkRefPaid}
+                    onPress={handleSaveKhataPayment}
                     style={{
                       flex: 1.5,
                       paddingVertical: 11,
@@ -5247,7 +4821,7 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
                   >
                     <Ionicons name="checkmark-circle" size={17} color="#FFFFFF" />
                     <Text style={{ fontSize: 13.5, fontWeight: '900', color: '#FFFFFF' }}>
-                      Confirm Paid
+                      Confirm Jama
                     </Text>
                   </TouchableOpacity>
                 </View>

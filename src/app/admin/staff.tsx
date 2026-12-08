@@ -341,7 +341,7 @@ export default function StaffManagementScreen({
     setFormCnic(member.cnic || '');
     setFormDesignation(member.designation || '');
     setFormJoinedDate(member.joinedDate || '');
-    setFormMonthlySalary(member.monthlySalary ? member.monthlySalary.toString() : '');
+    setFormMonthlySalary(typeof member.monthlySalary === 'number' ? member.monthlySalary.toString() : '');
     setFormHourlyRate(member.hourlyRate ? member.hourlyRate.toString() : '');
     setFormEmergencyContact(member.emergencyContact || '');
     setFormAddress(member.address || '');
@@ -461,7 +461,7 @@ export default function StaffManagementScreen({
       cnic: formCnic.trim() || undefined,
       designation: formDesignation.trim() || undefined,
       joinedDate: formJoinedDate.trim() || new Date().toISOString().split('T')[0],
-      monthlySalary: parseFloat(formMonthlySalary) || undefined,
+      monthlySalary: !Number.isNaN(parseFloat(formMonthlySalary)) ? parseFloat(formMonthlySalary) : undefined,
       hourlyRate: parseFloat(formHourlyRate) || undefined,
       emergencyContact: formEmergencyContact.trim() || undefined,
       address: formAddress.trim() || undefined,

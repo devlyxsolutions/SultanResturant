@@ -409,27 +409,6 @@ export default function AccountsScreen({ backRoute = '/admin/dashboard' }: { bac
     if (!res.ok && Platform.OS === 'web') window.alert(res.message);
   };
 
-  const referenceAccountRows = useMemo(() => {
-    const map = new Map<string, { name: string; pending: number; paid: number; count: number }>();
-    for (const h of mergedData.referenceHeads) {
-      if (h?.id) map.set(h.id, { name: h.name, pending: 0, paid: 0, count: 0 });
-    }
-    for (const inv of mergedData.invoices) {
-      if (!inv || inv.status === 'voided' || inv.status === 'refunded') continue;
-      const isRef = Boolean(inv.referenceHeadId || inv.referenceHeadName || inv.payments?.some((p) => p?.type === 'reference'));
-      if (!isRef) continue;
-      const key = inv.referenceHeadId || `name:${(inv.referenceHeadName || 'Reference').trim().toLowerCase()}`;
-      const row = map.get(key) || { name: inv.referenceHeadName || 'Reference Account', pending: 0, paid: 0, count: 0 };
-      row.count += 1;
-      if (inv.referencePaymentStatus === 'paid') row.paid += Number(inv.total || 0);
-      else row.pending += Number(inv.total || 0);
-      map.set(key, row);
-    }
-    return Array.from(map.entries())
-      .map(([id, v]) => ({ id, ...v }))
-      .sort((a, b) => b.pending - a.pending);
-  }, [mergedData.referenceHeads, mergedData.invoices]);
-
   const filteredCashBook = useMemo(() => {
     let rows = snapshot.cashBankLedger;
     if (cashbookFilter !== 'all') {
@@ -1178,27 +1157,6 @@ export default function AccountsScreen({ backRoute = '/admin/dashboard' }: { bac
               ))
             )}
           </View>
-
-          {referenceAccountRows.some((r) => r.pending > 0) && (
-            <View style={styles.card}>
-              <View style={styles.cardHeader}>
-                <Text style={styles.cardTitle}>Legacy Reference Bills (Archival Pending Only)</Text>
-              </View>
-              {referenceAccountRows
-                .filter((r) => r.pending > 0 || r.count > 0)
-                .map((ref) => (
-                  <View key={ref.id} style={styles.ledgerRow}>
-                    <View style={{ flex: 1 }}>
-                      <Text style={{ fontSize: 13, fontWeight: '900', color: '#0F172A' }}>{ref.name}</Text>
-                      <Text style={{ fontSize: 11, color: '#64748B' }}>{ref.count} bills • Recovered: Rs. {ref.paid.toLocaleString()}</Text>
-                    </View>
-                    <Text style={{ fontSize: 13.5, fontWeight: '900', color: ref.pending > 0 ? '#B45309' : '#047857' }}>
-                      Pending: Rs. {ref.pending.toLocaleString()}
-                    </Text>
-                  </View>
-                ))}
-            </View>
-          )}
 
           <View style={styles.card}>
             <View style={styles.cardHeader}>

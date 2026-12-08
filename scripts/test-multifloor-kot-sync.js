@@ -2639,7 +2639,7 @@ async function runTests() {
     assert.strictEqual(h47Res.status, 200, '/api/server/health returns 200');
     const h47 = await h47Res.json();
     assert.ok(['HEALTHY', 'WARNING', 'CRITICAL'].includes(h47.status), 'Health status is valid enum');
-    assert.strictEqual(h47.server?.webVersion, 115, 'Health reports live webVersion 115');
+    assert.strictEqual(h47.server?.webVersion, 116, 'Health reports live webVersion 116');
     assert.strictEqual(typeof h47.performance?.cpuPercent, 'number', 'Health reports numeric cpuPercent');
     assert.strictEqual(typeof h47.performance?.ramRssMb, 'number', 'Health reports numeric ramRssMb');
     assert.strictEqual(typeof h47.performance?.broadcastsPerMin, 'number', 'Health reports broadcastsPerMin');
@@ -3728,7 +3728,13 @@ async function runTests() {
     assert.ok(shScreen65.includes("p.type === 'reference'") && shScreen65.includes('referenceSales'), 'ShiftManagementScreen isolates referenceSales from expectedCash');
     assert.ok(adminDash65.includes("p.type === 'reference'") && mgrDash65.includes("p.type === 'reference'") && reports65.includes("p.type === 'reference'"), 'Dashboards & Reports isolate Reference payments from Cash totals');
     assert.ok(pos65.includes('applyRoundOffMode') && pos65.includes('roundOffBtn') && pos65.includes('mobileFloatingBarWrap') && pos65.includes('isStaffKhataCheckout'), 'POSTerminalScreen has Round Off button, centered bottom cart bar, and Direct Staff Khata checkout');
-    assert.ok(invScreen65.includes('Reference Heads & Owner Accounts Ledger') && invScreen65.includes('markReferenceInvoicePaid') && invScreen65.includes('addReferenceHead'), 'InvoicesScreen has Reference Heads CRUD and Pending/Paid ledger');
+    assert.ok(
+      invScreen65.includes('Staff Khata — Bills & Payments Ledger') &&
+      invScreen65.includes('handleSaveKhataPayment') &&
+      invScreen65.includes('staff_khata') &&
+      !invScreen65.includes('Reference Heads & Owner Accounts Ledger'),
+      'InvoicesScreen replaces legacy Reference UI with Staff Khata filter & payment ledger'
+    );
     assert.ok(invComp65.includes('Round Off:') && invComp65.includes('REFERENCE ACCOUNT:') && prHelper65.includes('Round Off:') && prHelper65.includes('REFERENCE :'), 'Web & ESC/POS receipt printers render Round Off and Reference Account status');
 
     // =========================================================================

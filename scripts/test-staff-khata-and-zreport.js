@@ -120,5 +120,13 @@ const html = khataHelpers.buildEmployeeKhataPrintHtml({
 });
 assert(html.includes('POS Purchases (Khata)') && html.includes('1x Biryani, 1x Chai'), 'Printable Khata HTML contains POS Purchases & itemsSummary');
 
+console.log('4. Verifying monthlySalary: 0 Owner Khata profile prints Rs. 0 (not Rs. 30,000)...');
+const ownerKhataHtml = khataHelpers.buildEmployeeKhataPrintHtml({
+  member: { id: 'st_khata_muzamil', name: 'MUZAMIL SB', role: 'Owner', designation: 'Owner (Management)', monthlySalary: 0, hasSystemAccess: false, status: 'Active' },
+  summary: khataHelpers.computeEmployeeKhata('st_khata_muzamil', [], '2026-12', 'MUZAMIL SB'),
+  monthLabel: '2026-12',
+});
+assert(ownerKhataHtml.includes('Base Salary: Rs. 0'), 'Owner Khata with monthlySalary: 0 renders Base Salary: Rs. 0 instead of Rs. 30,000');
+
 console.log(`\nSummary: ${passed} passed, ${failed} failed`);
 process.exit(failed > 0 ? 1 : 0);

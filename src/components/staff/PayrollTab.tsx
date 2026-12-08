@@ -119,8 +119,13 @@ export default function PayrollTab({ canViewSalaries = true }: PayrollTabProps) 
   const staffPayrollRows = useMemo(() => {
     const stdHours = systemSettings.standardShiftHours || 8;
     return staff.map((member) => {
-      const baseSalary = member.monthlySalary || 30000;
-      const hourlyRate = member.hourlyRate || Math.round(baseSalary / (30 * stdHours));
+      const baseSalary = typeof member.monthlySalary === 'number' ? member.monthlySalary : 30000;
+      const hourlyRate =
+        typeof member.hourlyRate === 'number'
+          ? member.hourlyRate
+          : baseSalary > 0
+            ? Math.round(baseSalary / (30 * stdHours))
+            : 0;
 
       // Attendance records for this member in selectedMonth
       const monthAttendance = attendance.filter((a) => {
