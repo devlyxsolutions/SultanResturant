@@ -1185,9 +1185,12 @@ export default function InventoryScreen({ backRoute = '/manager/dashboard' }: Pr
       return;
     }
     const item = presetItem || inventory[0];
-    const defaultSup = item?.supplier || (suppliers[0]?.name ?? '');
+    const matchedRegistered = presetItem?.supplier
+      ? suppliers.find((s) => s.name.trim().toLowerCase() === presetItem.supplier!.trim().toLowerCase())
+      : undefined;
+    const defaultSup = matchedRegistered?.name || suppliers[0]?.name || presetItem?.supplier || '';
     setRecSupplier(defaultSup);
-    setRecCustomSupplier(suppliers.length === 0 || (Boolean(defaultSup) && !suppliers.some((s) => s.name === defaultSup)));
+    setRecCustomSupplier(suppliers.length === 0);
     setRecInvoiceNo(`INV-${Date.now().toString().slice(-4)}`);
     const defaultStaff = user?.name || staffList[0]?.name || 'Storekeeper';
     setRecReceivedBy(defaultStaff);
