@@ -5645,7 +5645,7 @@ function readRequestBody(req) {
 // =========================================================================
 // READ-ONLY SERVER HEALTH TELEMETRY (Zero state mutation, ~0.1ms snapshot)
 // =========================================================================
-const SERVER_WEB_VERSION = 117;
+const SERVER_WEB_VERSION = 118;
 const MAX_HEALTH_HISTORY = 180; // 6 minutes @ 2s intervals (~15 KB RAM)
 const serverHealthMetrics = {
   startedAt: Date.now(),
@@ -15478,6 +15478,7 @@ function buildOwnerLiveSummary(nowTs = Date.now()) {
     const sInvs = validInvs.filter((i) => i.shiftId === sh.id || (!i.shiftId && Number(i.timeSettled || i.timePlaced || 0) >= sStart && Number(i.timeSettled || i.timePlaced || 0) <= sEnd));
     const st = summarizeInvoicePayments(sInvs);
     const sExp = sumExpWindow(sStart, sEnd);
+    const sPlay = sumPlayWindow(sStart, sEnd);
     const sFloat = computeOwnerFloatSum(sh);
     const expCash = sFloat + st.cashSales - sExp.cash;
     return {
@@ -15488,11 +15489,21 @@ function buildOwnerLiveSummary(nowTs = Date.now()) {
       closedAt: sh.closedAt || null,
       cashierName: sh.cashierName || 'Cashier',
       openingFloat: Math.round(sFloat),
+      grossSales: st.grossSales,
+      discounts: st.discounts,
       totalSales: st.netSales,
       cashSales: st.cashSales,
       cardSales: st.cardSales,
       onlineSales: st.onlineSales,
       referenceSales: st.referenceSales,
+      dineInSales: st.dineInSales,
+      dineInOrders: st.dineInOrders,
+      takeawaySales: st.takeawaySales,
+      takeawayOrders: st.takeawayOrders,
+      deliverySales: st.deliverySales,
+      deliveryOrders: st.deliveryOrders,
+      playlandRevenue: Math.round(sPlay.rev),
+      playlandCount: sPlay.cnt,
       cashExpenses: Math.round(sExp.cash),
       totalExpenses: Math.round(sExp.total),
       expectedCash: Math.round(expCash),
