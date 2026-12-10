@@ -4,7 +4,7 @@
             "outputFile": "com.sultan.calldetector.call-detector-mergeReleaseResources-48:/values-lv/values-lv.xml",
             "map": [
                 {
-                    "source": "C:\\Users\\M JUNAID AHSAN\\.gradle\\caches\\9.4.1\\transforms\\1bb0f55fcb3d4df668a3081d885e0ed4\\transformed\\appcompat-1.7.0\\res\\values-lv\\values-lv.xml",
+                    "source": "C:\\Users\\Nizaam Digital Sol\\.gradle\\caches\\9.4.1\\transforms\\6b63773fe03df118df31f41188a72332\\transformed\\appcompat-1.7.0\\res\\values-lv\\values-lv.xml",
                     "from": {
                         "startLines": "2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29",
                         "startColumns": "4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4",
@@ -21,7 +21,7 @@
                     }
                 },
                 {
-                    "source": "C:\\Users\\M JUNAID AHSAN\\.gradle\\caches\\9.4.1\\transforms\\93e6bb7cebe495fa97a9683e72c20764\\transformed\\ui-release\\res\\values-lv\\values-lv.xml",
+                    "source": "C:\\Users\\Nizaam Digital Sol\\.gradle\\caches\\9.4.1\\transforms\\b30bbd21f883e6c43db3b6545ac4168c\\transformed\\ui-release\\res\\values-lv\\values-lv.xml",
                     "from": {
                         "startLines": "2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19",
                         "startColumns": "4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4",
@@ -38,24 +38,7 @@
                     }
                 },
                 {
-                    "source": "C:\\Users\\M JUNAID AHSAN\\.gradle\\caches\\9.4.1\\transforms\\b0adc4c64e70a08d131f9ede103b8629\\transformed\\react-android-0.88.0-release\\res\\values-lv\\values-lv.xml",
-                    "from": {
-                        "startLines": "2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26",
-                        "startColumns": "4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4",
-                        "startOffsets": "55,129,215,290,360,442,510,580,659,741,825,908,978,1063,1144,1221,1303,1384,1460,1536,1611,1698,1776,1856,1928",
-                        "endColumns": "73,85,74,69,81,67,69,78,81,83,82,69,84,80,76,81,80,75,75,74,86,77,79,71,73",
-                        "endOffsets": "124,210,285,355,437,505,575,654,736,820,903,973,1058,1139,1216,1298,1379,1455,1531,1606,1693,1771,1851,1923,1997"
-                    },
-                    "to": {
-                        "startLines": "29,39,43,44,45,48,49,50,51,54,55,58,59,62,63,64,66,67,69,71,72,74,77,79,80",
-                        "startColumns": "4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4",
-                        "startOffsets": "2989,3981,4356,4431,4501,4757,4825,4895,4974,5233,5317,5572,5642,5883,5964,6041,6199,6280,6433,6585,6660,6848,7072,7274,7346",
-                        "endColumns": "73,85,74,69,81,67,69,78,81,83,82,69,84,80,76,81,80,75,75,74,86,77,79,71,73",
-                        "endOffsets": "3058,4062,4426,4496,4578,4820,4890,4969,5051,5312,5395,5637,5722,5959,6036,6118,6275,6351,6504,6655,6742,6921,7147,7341,7415"
-                    }
-                },
-                {
-                    "source": "C:\\Users\\M JUNAID AHSAN\\.gradle\\caches\\9.4.1\\transforms\\d39e42a804c49a1d52501601d6b7ae2c\\transformed\\core-1.17.0\\res\\values-lv\\values-lv.xml",
+                    "source": "C:\\Users\\Nizaam Digital Sol\\.gradle\\caches\\9.4.1\\transforms\\acdeaff2fe78a5e6c5e5ef3fb0c316ea\\transformed\\core-1.17.0\\res\\values-lv\\values-lv.xml",
                     "from": {
                         "startLines": "2,3,4,5,6,7,8,9",
                         "startColumns": "4,4,4,4,4,4,4,4",
@@ -72,7 +55,24 @@
                     }
                 },
                 {
-                    "source": "C:\\Users\\M JUNAID AHSAN\\.gradle\\caches\\9.4.1\\transforms\\19a0c5dbce1002d168be8d580b5043f4\\transformed\\foundation-release\\res\\values-lv\\values-lv.xml",
+                    "source": "C:\\Users\\Nizaam Digital Sol\\.gradle\\caches\\9.4.1\\transforms\\bd59f7e0a0aa78991721aa01da57ecfa\\transformed\\react-android-0.88.0-release\\res\\values-lv\\values-lv.xml",
+                    "from": {
+                        "startLines": "2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26",
+                        "startColumns": "4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4",
+                        "startOffsets": "55,129,215,290,360,442,510,580,659,741,825,908,978,1063,1144,1221,1303,1384,1460,1536,1611,1698,1776,1856,1928",
+                        "endColumns": "73,85,74,69,81,67,69,78,81,83,82,69,84,80,76,81,80,75,75,74,86,77,79,71,73",
+                        "endOffsets": "124,210,285,355,437,505,575,654,736,820,903,973,1058,1139,1216,1298,1379,1455,1531,1606,1693,1771,1851,1923,1997"
+                    },
+                    "to": {
+                        "startLines": "29,39,43,44,45,48,49,50,51,54,55,58,59,62,63,64,66,67,69,71,72,74,77,79,80",
+                        "startColumns": "4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4",
+                        "startOffsets": "2989,3981,4356,4431,4501,4757,4825,4895,4974,5233,5317,5572,5642,5883,5964,6041,6199,6280,6433,6585,6660,6848,7072,7274,7346",
+                        "endColumns": "73,85,74,69,81,67,69,78,81,83,82,69,84,80,76,81,80,75,75,74,86,77,79,71,73",
+                        "endOffsets": "3058,4062,4426,4496,4578,4820,4890,4969,5051,5312,5395,5637,5722,5959,6036,6118,6275,6351,6504,6655,6742,6921,7147,7341,7415"
+                    }
+                },
+                {
+                    "source": "C:\\Users\\Nizaam Digital Sol\\.gradle\\caches\\9.4.1\\transforms\\d4e34d5dd44bdbbd41cfeb6a147224f3\\transformed\\foundation-release\\res\\values-lv\\values-lv.xml",
                     "from": {
                         "startLines": "2,3",
                         "startColumns": "4,4",
@@ -94,7 +94,7 @@
             "outputFile": "com.sultan.calldetector.call-detector-release-50:/values-lv/values-lv.xml",
             "map": [
                 {
-                    "source": "C:\\Users\\M JUNAID AHSAN\\.gradle\\caches\\9.4.1\\transforms\\1bb0f55fcb3d4df668a3081d885e0ed4\\transformed\\appcompat-1.7.0\\res\\values-lv\\values-lv.xml",
+                    "source": "C:\\Users\\Nizaam Digital Sol\\.gradle\\caches\\9.4.1\\transforms\\6b63773fe03df118df31f41188a72332\\transformed\\appcompat-1.7.0\\res\\values-lv\\values-lv.xml",
                     "from": {
                         "startLines": "2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29",
                         "startColumns": "4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4",
@@ -111,7 +111,7 @@
                     }
                 },
                 {
-                    "source": "C:\\Users\\M JUNAID AHSAN\\.gradle\\caches\\9.4.1\\transforms\\93e6bb7cebe495fa97a9683e72c20764\\transformed\\ui-release\\res\\values-lv\\values-lv.xml",
+                    "source": "C:\\Users\\Nizaam Digital Sol\\.gradle\\caches\\9.4.1\\transforms\\b30bbd21f883e6c43db3b6545ac4168c\\transformed\\ui-release\\res\\values-lv\\values-lv.xml",
                     "from": {
                         "startLines": "2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19",
                         "startColumns": "4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4",
@@ -128,24 +128,7 @@
                     }
                 },
                 {
-                    "source": "C:\\Users\\M JUNAID AHSAN\\.gradle\\caches\\9.4.1\\transforms\\b0adc4c64e70a08d131f9ede103b8629\\transformed\\react-android-0.88.0-release\\res\\values-lv\\values-lv.xml",
-                    "from": {
-                        "startLines": "2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26",
-                        "startColumns": "4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4",
-                        "startOffsets": "55,129,215,290,360,442,510,580,659,741,825,908,978,1063,1144,1221,1303,1384,1460,1536,1611,1698,1776,1856,1928",
-                        "endColumns": "73,85,74,69,81,67,69,78,81,83,82,69,84,80,76,81,80,75,75,74,86,77,79,71,73",
-                        "endOffsets": "124,210,285,355,437,505,575,654,736,820,903,973,1058,1139,1216,1298,1379,1455,1531,1606,1693,1771,1851,1923,1997"
-                    },
-                    "to": {
-                        "startLines": "29,39,43,44,45,48,49,50,51,54,55,58,59,62,63,64,66,67,69,71,72,74,77,79,80",
-                        "startColumns": "4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4",
-                        "startOffsets": "2989,3981,4356,4431,4501,4757,4825,4895,4974,5233,5317,5572,5642,5883,5964,6041,6199,6280,6433,6585,6660,6848,7072,7274,7346",
-                        "endColumns": "73,85,74,69,81,67,69,78,81,83,82,69,84,80,76,81,80,75,75,74,86,77,79,71,73",
-                        "endOffsets": "3058,4062,4426,4496,4578,4820,4890,4969,5051,5312,5395,5637,5722,5959,6036,6118,6275,6351,6504,6655,6742,6921,7147,7341,7415"
-                    }
-                },
-                {
-                    "source": "C:\\Users\\M JUNAID AHSAN\\.gradle\\caches\\9.4.1\\transforms\\d39e42a804c49a1d52501601d6b7ae2c\\transformed\\core-1.17.0\\res\\values-lv\\values-lv.xml",
+                    "source": "C:\\Users\\Nizaam Digital Sol\\.gradle\\caches\\9.4.1\\transforms\\acdeaff2fe78a5e6c5e5ef3fb0c316ea\\transformed\\core-1.17.0\\res\\values-lv\\values-lv.xml",
                     "from": {
                         "startLines": "2,3,4,5,6,7,8,9",
                         "startColumns": "4,4,4,4,4,4,4,4",
@@ -162,7 +145,24 @@
                     }
                 },
                 {
-                    "source": "C:\\Users\\M JUNAID AHSAN\\.gradle\\caches\\9.4.1\\transforms\\19a0c5dbce1002d168be8d580b5043f4\\transformed\\foundation-release\\res\\values-lv\\values-lv.xml",
+                    "source": "C:\\Users\\Nizaam Digital Sol\\.gradle\\caches\\9.4.1\\transforms\\bd59f7e0a0aa78991721aa01da57ecfa\\transformed\\react-android-0.88.0-release\\res\\values-lv\\values-lv.xml",
+                    "from": {
+                        "startLines": "2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26",
+                        "startColumns": "4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4",
+                        "startOffsets": "55,129,215,290,360,442,510,580,659,741,825,908,978,1063,1144,1221,1303,1384,1460,1536,1611,1698,1776,1856,1928",
+                        "endColumns": "73,85,74,69,81,67,69,78,81,83,82,69,84,80,76,81,80,75,75,74,86,77,79,71,73",
+                        "endOffsets": "124,210,285,355,437,505,575,654,736,820,903,973,1058,1139,1216,1298,1379,1455,1531,1606,1693,1771,1851,1923,1997"
+                    },
+                    "to": {
+                        "startLines": "29,39,43,44,45,48,49,50,51,54,55,58,59,62,63,64,66,67,69,71,72,74,77,79,80",
+                        "startColumns": "4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4",
+                        "startOffsets": "2989,3981,4356,4431,4501,4757,4825,4895,4974,5233,5317,5572,5642,5883,5964,6041,6199,6280,6433,6585,6660,6848,7072,7274,7346",
+                        "endColumns": "73,85,74,69,81,67,69,78,81,83,82,69,84,80,76,81,80,75,75,74,86,77,79,71,73",
+                        "endOffsets": "3058,4062,4426,4496,4578,4820,4890,4969,5051,5312,5395,5637,5722,5959,6036,6118,6275,6351,6504,6655,6742,6921,7147,7341,7415"
+                    }
+                },
+                {
+                    "source": "C:\\Users\\Nizaam Digital Sol\\.gradle\\caches\\9.4.1\\transforms\\d4e34d5dd44bdbbd41cfeb6a147224f3\\transformed\\foundation-release\\res\\values-lv\\values-lv.xml",
                     "from": {
                         "startLines": "2,3",
                         "startColumns": "4,4",

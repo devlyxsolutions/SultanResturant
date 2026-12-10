@@ -21,7 +21,7 @@ import {
   DenominationCounterGrid,
 } from '../components/DenominationCounterBox';
 import { TouchNumericKeypad } from '../components/TouchNumericKeypad';
-import { broadcastImmediately, getActiveServerHttpUrl } from '../services/syncService';
+import { broadcastImmediately, flushPosSettleOutbox, getActiveServerHttpUrl } from '../services/syncService';
 import { useAuthStore } from '../store/authStore';
 import { useKitchenStore } from '../store/kitchenStore';
 import { useOpsStore } from '../store/opsStore';
@@ -943,9 +943,10 @@ export default function ShiftManagementScreen() {
       return;
     }
 
-    // STRICT RULE 2: Live authoritative check against Master Server (catches any order just punched on another floor)
+    // STRICT RULE 2: Flush any offline queued settlements first, then live check Master Server
     setIsCheckingCloseShift(true);
     try {
+      await flushPosSettleOutbox().catch(() => 0);
       const base = getActiveServerHttpUrl().replace(/\/+$/, '');
       if (base) {
         const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;

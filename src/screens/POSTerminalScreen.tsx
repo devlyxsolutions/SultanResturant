@@ -50,7 +50,7 @@ import {
   publishCustomerDisplayState,
   subscribeToCustomerDisplay,
 } from '../services/customerDisplaySync';
-import { broadcastImmediately, getActiveServerHttpUrl, postPosAtomicEndpoint, subscribeKotDeliveryUpdate } from '../services/syncService';
+import { broadcastImmediately, getActiveServerHttpUrl, postPosAtomicEndpoint, postPosSettleWithOutbox, subscribeKotDeliveryUpdate } from '../services/syncService';
 import {
   EventDiscount,
   Invoice,
@@ -1235,8 +1235,13 @@ export default function POSTerminalScreen({
     const tblName = targetTable ? targetTable.name : 'this table';
     const confirmMsg = `Release ${tblName} and reset running bill?`;
     const executeRelease = () => {
-      clearTableTickets(selectedTableId);
-      settleBill(selectedTableId);
+      const releaseTargetId = selectedTableId;
+      clearTableTickets(releaseTargetId);
+      settleBill(releaseTargetId);
+      postPosAtomicEndpoint('/api/pos/release-table', {
+        tableId: releaseTargetId,
+        reason: 'Table released without billing',
+      }).catch(() => { });
       setCart([]);
       setLoadedCart([]);
       setOrderNotes('');
@@ -3695,8 +3700,8 @@ export default function POSTerminalScreen({
         new Set([...(settledPendingTwObj?.ticketIds || [])])
       );
 
-      // Phase 1 #1: Check server Double-Settle Lock (fast 450ms LAN race before thermal print so duplicate bills never print!)
-      const settlePromise = postPosAtomicEndpoint('/api/pos/settle-bill', {
+      // Phase 1 #1: Durable Settle Outbox + Server Double-Settle Lock (persisted locally before network send!)
+      const settlePromise = postPosSettleWithOutbox({
         invoice,
         tableId: wasDineIn && targetTableId ? targetTableId : undefined,
         tableOccupiedSince: selectedTableObj?.occupiedSince || undefined,
@@ -4300,7 +4305,7 @@ export default function POSTerminalScreen({
       setExtraChargeExpanded(false);
       setSelectedTableId('');
     }
-    const handoverSettlePromise = postPosAtomicEndpoint('/api/pos/settle-bill', {
+    const handoverSettlePromise = postPosSettleWithOutbox({
       invoice,
       tableId: targetTable.id,
       tableOccupiedSince: targetTable.occupiedSince || undefined,
@@ -9148,7 +9153,7 @@ export default function POSTerminalScreen({
                           tempBillPrintedTotal: undefined,
                           ordersUpdatedAt: Date.now(),
                         });
-                        postPosAtomicEndpoint('/api/pos/settle-bill', {
+                        postPosSettleWithOutbox({
                           invoice: splitInv,
                           tableId: selectedTableObj.id,
                           isSplitBill: true,

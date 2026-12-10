@@ -1321,15 +1321,23 @@ export function reconcileTablesWithTickets(
 
   const paidInvoiceById = new Map<string, Invoice>();
   const latestPaidTsByTableId = new Map<string, number>();
+  const putPaidIfNewer = (key: string, inv: Invoice, invTs: number) => {
+    const prev = paidInvoiceById.get(key);
+    const prevTs = prev ? Number(prev.timeSettled || prev.timePlaced || 0) : -1;
+    if (!prev || invTs >= prevTs) {
+      paidInvoiceById.set(key, inv);
+    }
+  };
   for (const inv of safeInvoices) {
     if (!inv || inv.isUnpaidBill || inv.status === 'unpaid' || inv.status === 'voided') continue;
     const invTs = Number(inv.timeSettled || inv.timePlaced || 0);
-    if (inv.id) paidInvoiceById.set(String(inv.id), inv);
+    if (inv.id) putPaidIfNewer(String(inv.id), inv, invTs);
+    if (inv.dailyInvoiceNumber) putPaidIfNewer(String(inv.dailyInvoiceNumber), inv, invTs);
     if (inv.tableId) {
       const prevTs = latestPaidTsByTableId.get(inv.tableId) || 0;
       if (invTs > prevTs) latestPaidTsByTableId.set(inv.tableId, invTs);
       if (inv.dailyInvoiceNumber) {
-        paidInvoiceById.set(`${inv.tableId}::${inv.dailyInvoiceNumber}`, inv);
+        putPaidIfNewer(`${inv.tableId}::${inv.dailyInvoiceNumber}`, inv, invTs);
       }
     }
   }
@@ -3696,17 +3704,33 @@ export const useRestaurantStore = create<RestaurantState>()(
           : (state.tickets || []).filter(t => t.tableId !== tableId);
         return {
           tables: state.tables.map(t =>
-            t.id === tableId && t.status !== 'billed'
+            t.id === tableId && (t.status !== 'billed' || !isSettlement)
               ? {
                 ...t,
                 status: 'available',
                 billTotal: 0,
                 server: undefined,
+                serverId: undefined,
                 orders: [],
+                extraCharge: undefined,
+                extraChargeReason: undefined,
                 isPaid: false,
                 lastInvoiceId: undefined,
                 occupiedSince: undefined,
-                lastSettledAt: now,
+                billedAt: undefined,
+                ordersUpdatedAt: undefined,
+                tempBillPrintedTotal: undefined,
+                tempBillPrintedAt: undefined,
+                tempBillPrintedBy: undefined,
+                tempBillPrintCount: undefined,
+                splitBillCount: undefined,
+                lastSettledAt: Math.max(
+                  now,
+                  Number(t.lastSettledAt || 0) + 1,
+                  Number(t.billedAt || 0) + 1,
+                  Number(t.ordersUpdatedAt || 0) + 1,
+                  Number(t.occupiedSince || 0) + 1
+                ),
                 waiterPaymentCollection: null,
                 lastMoveNote: undefined,
                 lastMovedFrom: undefined,
@@ -6206,13 +6230,19 @@ export const useRestaurantStore = create<RestaurantState>()(
                 }
                 const localReleaseTs = Math.max(lt.lastSettledAt || 0, lt.lastMovedAt || 0);
                 const remoteOccTs = Math.max(rt.occupiedSince || 0, rt.ordersUpdatedAt || 0, rt.billedAt || 0, rt.lastMovedAt || 0);
+                let pendingOutboxSettle = false;
+                try {
+                  // eslint-disable-next-line @typescript-eslint/no-require-imports
+                  const { hasPendingPosSettleForTable } = require('../services/syncService');
+                  pendingOutboxSettle = typeof hasPendingPosSettleForTable === 'function' && hasPendingPosSettleForTable(rt.id);
+                } catch { }
                 if (
-                  isRecentLocalMutation &&
                   lt.status === 'available' &&
                   rt.status !== 'available' &&
-                  localReleaseTs > 0 &&
-                  localReleaseTs >= remoteOccTs &&
-                  localReleaseTs > remoteReleaseTs
+                  (pendingOutboxSettle ||
+                    (localReleaseTs > 0 &&
+                      localReleaseTs >= remoteOccTs &&
+                      localReleaseTs > remoteReleaseTs))
                 ) {
                   return lt;
                 }
@@ -6239,7 +6269,18 @@ export const useRestaurantStore = create<RestaurantState>()(
           }
 
           const finalTickets = mergedTickets || state.tickets || [];
+          let outboxPendingInvoices: Invoice[] = [];
+          try {
+            // eslint-disable-next-line @typescript-eslint/no-require-imports
+            const { getPendingPosSettleJobs } = require('../services/syncService');
+            if (typeof getPendingPosSettleJobs === 'function') {
+              outboxPendingInvoices = getPendingPosSettleJobs()
+                .map((j: any) => j?.payload?.invoice)
+                .filter((inv: any) => inv && inv.id);
+            }
+          } catch { }
           const combinedInvoicesForReconcile = [
+            ...outboxPendingInvoices,
             ...(Array.isArray(remoteState.invoices) ? remoteState.invoices : []),
             ...(state.invoices || []),
           ];
@@ -6325,7 +6366,18 @@ export const useRestaurantStore = create<RestaurantState>()(
                     return rem;
                   });
                 const remoteMap = new Map(remoteList.map(i => [i.id, i]));
-                const localUnsynced = state.invoices.filter(i => i && i.id && !remoteMap.has(i.id) && !deletedRecSet.has(i.id));
+                const localUnsyncedMap = new Map<string, Invoice>();
+                for (const i of state.invoices) {
+                  if (i && i.id && !remoteMap.has(i.id) && !deletedRecSet.has(i.id)) {
+                    localUnsyncedMap.set(i.id, i);
+                  }
+                }
+                for (const outInv of outboxPendingInvoices) {
+                  if (outInv && outInv.id && !remoteMap.has(outInv.id) && !deletedRecSet.has(outInv.id) && !localUnsyncedMap.has(outInv.id)) {
+                    localUnsyncedMap.set(outInv.id, outInv);
+                  }
+                }
+                const localUnsynced = Array.from(localUnsyncedMap.values());
                 // Cloud Firestore sends the newest 350 invoices (slim window). Old local archived bills older
                 // than remoteOldestTs are NOT unsynced new orders — never echo them back over live cloud state!
                 const remoteOldestTs = remoteList.reduce((mn, i) => {

@@ -896,6 +896,9 @@ async function pollLocalLanFallback(forcePull = false) {
       isLanConnected = false;
       return;
     }
+    if (getPendingPosSettleJobs().length > 0) {
+      await flushPosSettleOutbox().catch(() => 0);
+    }
     if (hasUnsyncedLocalChanges && !isApplyingRemoteUpdate) {
       broadcastLocalState(true);
     }
@@ -1020,7 +1023,10 @@ function openVerifiedWebSocket(wsUrl: string) {
         } catch { }
       }
 
-      // Flush any offline local orders immediately upon reconnection
+      // Flush any offline local orders & queued settle-bill settlements immediately upon reconnection
+      if (getPendingPosSettleJobs().length > 0) {
+        flushPosSettleOutbox().catch(() => { });
+      }
       if (hasUnsyncedLocalChanges) {
         broadcastLocalState(true);
       }
@@ -1643,6 +1649,7 @@ export async function initSyncService() {
     currentServerAddress = await resolveDefaultServerIp();
   } catch { }
   if (!isPublicCloudHost()) {
+    ensurePosSettleOutboxAutoFlush();
     connectWebSocket();
     if (IS_CLOUD_FIREBASE_DISABLED) {
       // Immediate LAN-only bootstrap for Waiter APKs & LAN PC/Chrome browsers (ZERO Firebase reads/writes!)
@@ -1801,11 +1808,109 @@ export async function forceSyncNow(): Promise<boolean> {
   return false;
 }
 
-/** Sends an atomic POS command (e.g. /api/pos/mark-billed or /api/pos/settle-bill) directly to the Master LAN Hub */
-export async function postPosAtomicEndpoint(path: string, body: Record<string, any>): Promise<boolean> {
-  if (isCustomerPortalRoute() && isPublicCloudHost()) return false;
+const POS_SETTLE_OUTBOX_KEY = '@sultan_pos_settle_outbox_v1';
+const POS_SETTLE_OUTBOX_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+
+export interface PosSettleOutboxJob {
+  jobId: string;
+  createdAt: number;
+  payload: Record<string, any>;
+}
+
+let memoryPosSettleOutbox: PosSettleOutboxJob[] = [];
+let activeFlushSettlePromise: Promise<number> | null = null;
+let settleOutboxIntervalStarted = false;
+
+function readPosSettleOutbox(): PosSettleOutboxJob[] {
+  const now = Date.now();
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      const raw = window.localStorage.getItem(POS_SETTLE_OUTBOX_KEY);
+      if (!raw) return memoryPosSettleOutbox;
+      const arr = JSON.parse(raw);
+      if (!Array.isArray(arr)) return [];
+      const fresh = arr.filter((x: any) => {
+        if (!x || !x.jobId || !x.payload?.invoice?.id) return false;
+        const ts = Number(x.createdAt || x.payload?.invoice?.timeSettled || 0);
+        return ts > 0 && now - ts < POS_SETTLE_OUTBOX_MAX_AGE_MS;
+      });
+      if (fresh.length !== arr.length) {
+        try {
+          window.localStorage.setItem(POS_SETTLE_OUTBOX_KEY, JSON.stringify(fresh));
+        } catch { }
+      }
+      memoryPosSettleOutbox = fresh;
+      return fresh;
+    }
+  } catch { }
+  return memoryPosSettleOutbox.filter((x) => {
+    const ts = Number(x?.createdAt || x?.payload?.invoice?.timeSettled || 0);
+    return Boolean(x && x.jobId && x.payload?.invoice?.id && ts > 0 && now - ts < POS_SETTLE_OUTBOX_MAX_AGE_MS);
+  });
+}
+
+function writePosSettleOutbox(jobs: PosSettleOutboxJob[]) {
+  const clean = (jobs || []).slice(-100);
+  memoryPosSettleOutbox = clean;
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.setItem(POS_SETTLE_OUTBOX_KEY, JSON.stringify(clean));
+    }
+  } catch { }
+}
+
+export function getPendingPosSettleJobs(): PosSettleOutboxJob[] {
+  return readPosSettleOutbox();
+}
+
+export function hasPendingPosSettleForTable(tableId?: string | null): boolean {
+  if (!tableId) return false;
+  return readPosSettleOutbox().some(
+    (j) => j?.payload && !j.payload.isSplitBill && String(j.payload.tableId || '') === String(tableId)
+  );
+}
+
+function enqueuePosSettleJob(payload: Record<string, any>): PosSettleOutboxJob {
+  const invoiceId = String(payload?.invoice?.id || '').trim();
+  const job: PosSettleOutboxJob = {
+    jobId: `settle_${invoiceId || Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    createdAt: Date.now(),
+    payload,
+  };
+  const existing = readPosSettleOutbox().filter(
+    (j) => j && String(j.payload?.invoice?.id || '') !== invoiceId
+  );
+  writePosSettleOutbox([...existing, job]);
+  ensurePosSettleOutboxAutoFlush();
+  return job;
+}
+
+function removePosSettleJobByInvoiceId(invoiceId?: string) {
+  if (!invoiceId) return;
+  const current = readPosSettleOutbox();
+  const next = current.filter((j) => j && String(j.payload?.invoice?.id || '') !== String(invoiceId));
+  if (next.length !== current.length) {
+    writePosSettleOutbox(next);
+  }
+}
+
+export function ensurePosSettleOutboxAutoFlush() {
+  if (settleOutboxIntervalStarted) return;
+  if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') return;
+  settleOutboxIntervalStarted = true;
+  window.addEventListener('online', () => {
+    flushPosSettleOutbox().catch(() => 0);
+  });
+  setInterval(() => {
+    if (readPosSettleOutbox().length > 0) {
+      flushPosSettleOutbox().catch(() => 0);
+    }
+  }, 3000);
+}
+
+function buildLanCandidateUrls(): string[] {
   const { httpUrl } = parseServerEndpoints(currentServerAddress);
-  const candidates = Array.from(
+  return Array.from(
     new Set(
       [
         httpUrl,
@@ -1816,6 +1921,123 @@ export async function postPosAtomicEndpoint(path: string, body: Record<string, a
       ].filter(Boolean)
     )
   );
+}
+
+export interface PosSettleResult {
+  reachedServer: boolean;
+  ok: boolean;
+  duplicateBlocked?: boolean;
+  message?: string;
+  invoice?: any;
+  table?: any;
+  rejected?: boolean;
+  offlineQueued?: boolean;
+}
+
+async function sendSettleBillRequest(payload: Record<string, any>): Promise<PosSettleResult> {
+  if (isCustomerPortalRoute() && isPublicCloudHost()) {
+    return { reachedServer: false, ok: false, offlineQueued: true };
+  }
+  const candidates = buildLanCandidateUrls();
+  for (const base of candidates) {
+    try {
+      const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      const timer = controller ? setTimeout(() => controller.abort(), 4500) : null;
+      const res = await fetch(`${base.replace(/\/+$/, '')}/api/pos/settle-bill`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+        ...(controller ? { signal: controller.signal } : {}),
+      });
+      if (timer) clearTimeout(timer);
+      const data = await res.json().catch(() => null);
+      if (res.ok || res.status === 409) {
+        if (data?.timestamp && Number(data.timestamp) > lastServerKnownUpdated) {
+          lastServerKnownUpdated = Number(data.timestamp);
+        }
+        return {
+          reachedServer: true,
+          ok: !data?.duplicateBlocked && Boolean(data?.success !== false),
+          duplicateBlocked: Boolean(data?.duplicateBlocked),
+          message: data?.message,
+          invoice: data?.invoice,
+          table: data?.table,
+        };
+      }
+      if (res.status === 400 || res.status === 422) {
+        return {
+          reachedServer: true,
+          ok: false,
+          rejected: true,
+          message: data?.error || data?.message || 'Rejected by server',
+        };
+      }
+    } catch { }
+  }
+  return { reachedServer: false, ok: false, offlineQueued: true };
+}
+
+/** Flush any offline queued POS bill settlements to Master Server in chronological order */
+export async function flushPosSettleOutbox(): Promise<number> {
+  if (activeFlushSettlePromise) return activeFlushSettlePromise;
+  const run = async (): Promise<number> => {
+    const queue = readPosSettleOutbox().sort((a, b) => Number(a.createdAt || 0) - Number(b.createdAt || 0));
+    if (queue.length === 0) return 0;
+    for (const job of queue) {
+      const res = await sendSettleBillRequest(job.payload);
+      if (!res.reachedServer) {
+        break;
+      }
+      const origId = String(job.payload?.invoice?.id || '');
+      removePosSettleJobByInvoiceId(origId);
+      if (res.duplicateBlocked && origId) {
+        try {
+          useRestaurantStore.getState().removeRejectedInvoice(origId);
+        } catch { }
+      } else if (res.ok && res.invoice && res.invoice.id && origId && res.invoice.id !== origId) {
+        // Server re-minted collision ID (e.g. two cashiers offline picked same daily sequence)
+        try {
+          useRestaurantStore.setState((s) => ({
+            invoices: [
+              res.invoice,
+              ...(s.invoices || []).filter((inv) => inv && inv.id !== origId && inv.id !== res.invoice.id),
+            ],
+          }));
+        } catch { }
+      }
+    }
+    return readPosSettleOutbox().length;
+  };
+  activeFlushSettlePromise = run().finally(() => {
+    activeFlushSettlePromise = null;
+  });
+  return activeFlushSettlePromise;
+}
+
+/** Enqueues settlement in durable local outbox BEFORE sending so router drops NEVER lose paid invoices */
+export async function postPosSettleWithOutbox(payload: Record<string, any>): Promise<PosSettleResult> {
+  enqueuePosSettleJob(payload);
+  const res = await sendSettleBillRequest(payload);
+  if (res.reachedServer) {
+    removePosSettleJobByInvoiceId(String(payload?.invoice?.id || ''));
+    if (res.ok && res.invoice && res.invoice.id && payload?.invoice?.id && res.invoice.id !== payload.invoice.id) {
+      try {
+        useRestaurantStore.setState((s) => ({
+          invoices: [
+            res.invoice,
+            ...(s.invoices || []).filter((inv) => inv && inv.id !== payload.invoice.id && inv.id !== res.invoice.id),
+          ],
+        }));
+      } catch { }
+    }
+  }
+  return res;
+}
+
+/** Sends an atomic POS command (e.g. /api/pos/mark-billed or /api/pos/release-table) directly to the Master LAN Hub */
+export async function postPosAtomicEndpoint(path: string, body: Record<string, any>): Promise<boolean> {
+  if (isCustomerPortalRoute() && isPublicCloudHost()) return false;
+  const candidates = buildLanCandidateUrls();
   for (const base of candidates) {
     try {
       const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;

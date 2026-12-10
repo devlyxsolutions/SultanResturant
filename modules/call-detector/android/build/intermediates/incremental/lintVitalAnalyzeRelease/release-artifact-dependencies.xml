@@ -228,7 +228,7 @@
         simpleName="io.github.expo:expo-modules-v2-react"/>
     <dependency
         name=":@@:react-native-worklets::release"
-        simpleName="Sultan POS:react-native-worklets"/>
+        simpleName="Sultan Owner:react-native-worklets"/>
     <dependency
         name="com.facebook.react:react-android:0.88.0:release@aar"
         simpleName="com.facebook.react:react-android"/>

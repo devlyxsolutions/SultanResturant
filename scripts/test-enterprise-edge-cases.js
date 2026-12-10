@@ -1468,6 +1468,165 @@ async function main() {
       '#28B Genuine duplicate settle of moved table order IS still strictly blocked'
     );
 
+    // #29A-C: INV-272 Offline Settle Recovery + Old Daily-Number Collision + Release-Table Anti-Resurrection (R-19 fix!)
+    const now29 = Date.now();
+    const oldDec02Ts29 = now29 - 8 * 24 * 3600 * 1000;
+    const billedAt29 = now29 - 240000; // 4 min ago (beyond 12s!)
+    const occAt29 = now29 - 480000;
+    await postSync({
+      tables: [
+        {
+          id: 't-rm01-29',
+          name: 'R-M-01-T29',
+          floor: 'Rooftop',
+          zone: 'Rooftop',
+          status: 'billed',
+          billTotal: 4595,
+          lastInvoiceId: 'INV-272',
+          billedAt: billedAt29,
+          occupiedSince: occAt29,
+          ordersUpdatedAt: billedAt29,
+          orders: [{ id: 'i29-1', name: 'Special Chicken Karahi', price: 4595, qty: 1 }],
+        },
+        {
+          id: 't-r19-29',
+          name: 'R-19-T29',
+          floor: 'Rooftop',
+          zone: 'Rooftop',
+          status: 'occupied',
+          billTotal: 150,
+          occupiedSince: occAt29,
+          ordersUpdatedAt: occAt29 + 5000,
+          orders: [{ id: 'i29-raita', name: 'Zeera Raita', price: 150, qty: 1 }],
+        },
+      ],
+      tickets: [
+        {
+          id: 'KOT-29-RM01',
+          tableId: 't-rm01-29',
+          tableName: 'R-M-01-T29',
+          status: 'served',
+          timePlaced: occAt29,
+          items: [{ id: 'i29-1', name: 'Special Chicken Karahi', price: 4595, qty: 1 }],
+        },
+        {
+          id: 'KOT-29-R19',
+          tableId: 't-r19-29',
+          tableName: 'R-19-T29',
+          status: 'pending',
+          timePlaced: occAt29,
+          items: [{ id: 'i29-raita', name: 'Zeera Raita', price: 150, qty: 1 }],
+        },
+      ],
+      invoices: [
+        {
+          id: 'INV-272',
+          dailyInvoiceNumber: 'INV-272',
+          invoiceSeq: 272,
+          orderType: 'dine-in',
+          tableId: 't-old-r11',
+          tableName: 'R-11',
+          total: 4738,
+          subTotal: 4738,
+          timePlaced: oldDec02Ts29,
+          timeSettled: oldDec02Ts29,
+          status: 'settled',
+          items: [{ id: 'i-old', name: 'Old Bill', price: 4738, qty: 1 }],
+          payments: [{ type: 'cash', amount: 4738 }],
+        },
+      ],
+    }, 'TEST_29_SETUP');
+
+    // Offline cashier delayed settle-bill replay arrives AFTER 4-min Wi-Fi outage while stale billed R-M-01 existed on server
+    const delayedSettleTs = billedAt29 + 180000;
+    const r29Settle = await httpJson('POST', '/api/pos/settle-bill', {
+      invoice: {
+        id: 'INV-20261210-272',
+        dailyInvoiceNumber: 'INV-272',
+        invoiceSeq: 272,
+        orderType: 'dine-in',
+        tableId: 't-rm01-29',
+        tableName: 'R-M-01',
+        tableOccupiedSince: occAt29,
+        kotNumbers: ['#272'],
+        server: 'Ahsan',
+        cashier: 'Tanveer (Cashier)',
+        timePlaced: delayedSettleTs,
+        timeSettled: delayedSettleTs,
+        items: [{ id: 'i29-1', name: 'Special Chicken Karahi', price: 4595, qty: 1 }],
+        subTotal: 4595,
+        discount: 0,
+        tax: 0,
+        total: 4600,
+        payments: [{ type: 'cash', amount: 4600 }],
+        status: 'settled',
+      },
+      tableId: 't-rm01-29',
+      tableOccupiedSince: occAt29,
+      settleBeforeMs: delayedSettleTs,
+    });
+    assert(
+      r29Settle.status === 200 && !r29Settle.json?.duplicateBlocked,
+      '#29A Delayed offline settle-bill with same daily number INV-272 (old day) settles cleanly'
+    );
+
+    // Another stale terminal sends R-M-01 still marked 'billed' from before settlement
+    await postSync({
+      tables: [
+        {
+          id: 't-rm01-29',
+          name: 'R-M-01-T29',
+          floor: 'Rooftop',
+          zone: 'Rooftop',
+          status: 'billed',
+          billTotal: 4595,
+          lastInvoiceId: 'INV-272',
+          billedAt: billedAt29,
+          occupiedSince: occAt29,
+          ordersUpdatedAt: billedAt29,
+          orders: [{ id: 'i29-1', name: 'Special Chicken Karahi', price: 4595, qty: 1 }],
+        },
+      ],
+    }, 'TEST_29_STALE_TERMINAL');
+    const st29After = await getState();
+    const rm01After = (st29After.tables || []).find((t) => t.id === 't-rm01-29');
+    const has272Today = (st29After.invoices || []).some((i) => i.id === 'INV-20261210-272' && i.total === 4600);
+    assert(
+      has272Today && rm01After && rm01After.status === 'available',
+      '#29B Stale terminal sync after offline settlement CANNOT revert R-M-01 to billed or drop INV-20261210-272',
+      JSON.stringify({ has272Today, status: rm01After?.status })
+    );
+
+    // #29C Atomic /api/pos/release-table releases cancelled R-19 and blocks stale tablet resurrection
+    const r29Release = await httpJson('POST', '/api/pos/release-table', {
+      tableId: 't-r19-29',
+      reason: 'Punched item cancelled at POS billing',
+    });
+    await postSync({
+      tables: [
+        {
+          id: 't-r19-29',
+          name: 'R-19-T29',
+          floor: 'Rooftop',
+          zone: 'Rooftop',
+          status: 'occupied',
+          billTotal: 150,
+          occupiedSince: occAt29,
+          ordersUpdatedAt: occAt29 + 5000,
+          orders: [{ id: 'i29-raita', name: 'Zeera Raita', price: 150, qty: 1 }],
+        },
+      ],
+    }, 'TEST_29_STALE_WAITER');
+    const st29ReleaseCheck = await getState();
+    const r19After29 = (st29ReleaseCheck.tables || []).find((t) => t.id === 't-r19-29');
+    const pb29 = await httpJson('GET', '/api/shift/pending-bills');
+    const pb29Tables = (pb29.json?.items || []).filter((it) => it.tableId === 't-rm01-29' || it.tableId === 't-r19-29');
+    assert(
+      r29Release.status === 200 && r29Release.json?.success === true && r19After29 && r19After29.status === 'available' && pb29Tables.length === 0,
+      '#29C Atomic /api/pos/release-table keeps R-19 released despite stale tablet sync (0 pending blockers)',
+      JSON.stringify({ releaseOk: r29Release.json?.success, r19Status: r19After29?.status, pb29Tables })
+    );
+
     console.log('\n=================================================');
     console.log(`ENTERPRISE 16-EDGE-CASE SUITE RESULT: ${passed}/${passed + failed} PASSED (${failed} FAILED)`);
     console.log('=================================================');

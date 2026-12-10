@@ -4,24 +4,7 @@
             "outputFile": "com.sultan.calldetector.call-detector-mergeReleaseResources-48:/values-b+sr+Latn/values-b+sr+Latn.xml",
             "map": [
                 {
-                    "source": "C:\\Users\\M JUNAID AHSAN\\.gradle\\caches\\9.4.1\\transforms\\19a0c5dbce1002d168be8d580b5043f4\\transformed\\foundation-release\\res\\values-b+sr+Latn\\values-b+sr+Latn.xml",
-                    "from": {
-                        "startLines": "2,3",
-                        "startColumns": "4,4",
-                        "startOffsets": "55,145",
-                        "endColumns": "89,91",
-                        "endOffsets": "140,232"
-                    },
-                    "to": {
-                        "startLines": "56,57",
-                        "startColumns": "4,4",
-                        "startOffsets": "5301,5391",
-                        "endColumns": "89,91",
-                        "endOffsets": "5386,5478"
-                    }
-                },
-                {
-                    "source": "C:\\Users\\M JUNAID AHSAN\\.gradle\\caches\\9.4.1\\transforms\\1bb0f55fcb3d4df668a3081d885e0ed4\\transformed\\appcompat-1.7.0\\res\\values-b+sr+Latn\\values-b+sr+Latn.xml",
+                    "source": "C:\\Users\\Nizaam Digital Sol\\.gradle\\caches\\9.4.1\\transforms\\6b63773fe03df118df31f41188a72332\\transformed\\appcompat-1.7.0\\res\\values-b+sr+Latn\\values-b+sr+Latn.xml",
                     "from": {
                         "startLines": "2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29",
                         "startColumns": "4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4",
@@ -38,7 +21,7 @@
                     }
                 },
                 {
-                    "source": "C:\\Users\\M JUNAID AHSAN\\.gradle\\caches\\9.4.1\\transforms\\93e6bb7cebe495fa97a9683e72c20764\\transformed\\ui-release\\res\\values-b+sr+Latn\\values-b+sr+Latn.xml",
+                    "source": "C:\\Users\\Nizaam Digital Sol\\.gradle\\caches\\9.4.1\\transforms\\b30bbd21f883e6c43db3b6545ac4168c\\transformed\\ui-release\\res\\values-b+sr+Latn\\values-b+sr+Latn.xml",
                     "from": {
                         "startLines": "2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19",
                         "startColumns": "4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4",
@@ -55,7 +38,24 @@
                     }
                 },
                 {
-                    "source": "C:\\Users\\M JUNAID AHSAN\\.gradle\\caches\\9.4.1\\transforms\\d39e42a804c49a1d52501601d6b7ae2c\\transformed\\core-1.17.0\\res\\values-b+sr+Latn\\values-b+sr+Latn.xml",
+                    "source": "C:\\Users\\Nizaam Digital Sol\\.gradle\\caches\\9.4.1\\transforms\\d4e34d5dd44bdbbd41cfeb6a147224f3\\transformed\\foundation-release\\res\\values-b+sr+Latn\\values-b+sr+Latn.xml",
+                    "from": {
+                        "startLines": "2,3",
+                        "startColumns": "4,4",
+                        "startOffsets": "55,145",
+                        "endColumns": "89,91",
+                        "endOffsets": "140,232"
+                    },
+                    "to": {
+                        "startLines": "56,57",
+                        "startColumns": "4,4",
+                        "startOffsets": "5301,5391",
+                        "endColumns": "89,91",
+                        "endOffsets": "5386,5478"
+                    }
+                },
+                {
+                    "source": "C:\\Users\\Nizaam Digital Sol\\.gradle\\caches\\9.4.1\\transforms\\acdeaff2fe78a5e6c5e5ef3fb0c316ea\\transformed\\core-1.17.0\\res\\values-b+sr+Latn\\values-b+sr+Latn.xml",
                     "from": {
                         "startLines": "2,3,4,5,6,7,8,9",
                         "startColumns": "4,4,4,4,4,4,4,4",
@@ -77,24 +77,7 @@
             "outputFile": "com.sultan.calldetector.call-detector-release-50:/values-b+sr+Latn/values-b+sr+Latn.xml",
             "map": [
                 {
-                    "source": "C:\\Users\\M JUNAID AHSAN\\.gradle\\caches\\9.4.1\\transforms\\19a0c5dbce1002d168be8d580b5043f4\\transformed\\foundation-release\\res\\values-b+sr+Latn\\values-b+sr+Latn.xml",
-                    "from": {
-                        "startLines": "2,3",
-                        "startColumns": "4,4",
-                        "startOffsets": "55,145",
-                        "endColumns": "89,91",
-                        "endOffsets": "140,232"
-                    },
-                    "to": {
-                        "startLines": "56,57",
-                        "startColumns": "4,4",
-                        "startOffsets": "5301,5391",
-                        "endColumns": "89,91",
-                        "endOffsets": "5386,5478"
-                    }
-                },
-                {
-                    "source": "C:\\Users\\M JUNAID AHSAN\\.gradle\\caches\\9.4.1\\transforms\\1bb0f55fcb3d4df668a3081d885e0ed4\\transformed\\appcompat-1.7.0\\res\\values-b+sr+Latn\\values-b+sr+Latn.xml",
+                    "source": "C:\\Users\\Nizaam Digital Sol\\.gradle\\caches\\9.4.1\\transforms\\6b63773fe03df118df31f41188a72332\\transformed\\appcompat-1.7.0\\res\\values-b+sr+Latn\\values-b+sr+Latn.xml",
                     "from": {
                         "startLines": "2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29",
                         "startColumns": "4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4",
@@ -111,7 +94,7 @@
                     }
                 },
                 {
-                    "source": "C:\\Users\\M JUNAID AHSAN\\.gradle\\caches\\9.4.1\\transforms\\93e6bb7cebe495fa97a9683e72c20764\\transformed\\ui-release\\res\\values-b+sr+Latn\\values-b+sr+Latn.xml",
+                    "source": "C:\\Users\\Nizaam Digital Sol\\.gradle\\caches\\9.4.1\\transforms\\b30bbd21f883e6c43db3b6545ac4168c\\transformed\\ui-release\\res\\values-b+sr+Latn\\values-b+sr+Latn.xml",
                     "from": {
                         "startLines": "2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19",
                         "startColumns": "4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4",
@@ -128,7 +111,24 @@
                     }
                 },
                 {
-                    "source": "C:\\Users\\M JUNAID AHSAN\\.gradle\\caches\\9.4.1\\transforms\\d39e42a804c49a1d52501601d6b7ae2c\\transformed\\core-1.17.0\\res\\values-b+sr+Latn\\values-b+sr+Latn.xml",
+                    "source": "C:\\Users\\Nizaam Digital Sol\\.gradle\\caches\\9.4.1\\transforms\\d4e34d5dd44bdbbd41cfeb6a147224f3\\transformed\\foundation-release\\res\\values-b+sr+Latn\\values-b+sr+Latn.xml",
+                    "from": {
+                        "startLines": "2,3",
+                        "startColumns": "4,4",
+                        "startOffsets": "55,145",
+                        "endColumns": "89,91",
+                        "endOffsets": "140,232"
+                    },
+                    "to": {
+                        "startLines": "56,57",
+                        "startColumns": "4,4",
+                        "startOffsets": "5301,5391",
+                        "endColumns": "89,91",
+                        "endOffsets": "5386,5478"
+                    }
+                },
+                {
+                    "source": "C:\\Users\\Nizaam Digital Sol\\.gradle\\caches\\9.4.1\\transforms\\acdeaff2fe78a5e6c5e5ef3fb0c316ea\\transformed\\core-1.17.0\\res\\values-b+sr+Latn\\values-b+sr+Latn.xml",
                     "from": {
                         "startLines": "2,3,4,5,6,7,8,9",
                         "startColumns": "4,4,4,4,4,4,4,4",

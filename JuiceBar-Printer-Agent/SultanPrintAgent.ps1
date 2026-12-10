@@ -1,4 +1,4 @@
-﻿# ==============================================================================
+# ==============================================================================
 # SULTAN RESTAURANT - DEDICATED STATION THERMAL PRINT AGENT (v3.0 Pure PS GUI)
 # 100% Pure Microsoft-signed Windows PowerShell WinForms Desktop App:
 # - Zero unsigned .exe files (Windows 11 Smart App Control safe)

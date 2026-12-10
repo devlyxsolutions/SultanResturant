@@ -5747,7 +5747,7 @@ function readRequestBody(req) {
 // =========================================================================
 // READ-ONLY SERVER HEALTH TELEMETRY (Zero state mutation, ~0.1ms snapshot)
 // =========================================================================
-const SERVER_WEB_VERSION = 125;
+const SERVER_WEB_VERSION = 126;
 const MAX_HEALTH_HISTORY = 180; // 6 minutes @ 2s intervals (~15 KB RAM)
 const serverHealthMetrics = {
   startedAt: Date.now(),
@@ -11442,6 +11442,101 @@ async function handleRequest(req, res) {
     return;
   }
 
+  // Atomic Table Release / Cancellation (releases table cleanly without billing & prevents stale terminal ping-pong)
+  if (url.pathname === '/api/pos/release-table' && req.method === 'POST') {
+    try {
+      const body = await readRequestBody(req);
+      const tableId = String(body?.tableId || '').trim();
+      if (!tableId) {
+        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ success: false, error: 'Missing tableId' }));
+        return;
+      }
+      const now = Date.now();
+      const tbl = Array.isArray(serverState.tables) ? serverState.tables.find((t) => t && t.id === tableId) : null;
+      const releaseTs = Math.max(
+        now,
+        Number(tbl?.lastSettledAt || 0) + 1,
+        Number(tbl?.billedAt || 0) + 1,
+        Number(tbl?.ordersUpdatedAt || 0) + 1,
+        Number(tbl?.occupiedSince || 0) + 1
+      );
+      if (Array.isArray(serverState.tables)) {
+        serverState.tables = serverState.tables.map((t) =>
+          t && t.id === tableId
+            ? {
+                ...t,
+                status: 'available',
+                billTotal: 0,
+                orders: [],
+                extraCharge: undefined,
+                extraChargeReason: undefined,
+                isPaid: false,
+                server: undefined,
+                serverId: undefined,
+                lastInvoiceId: undefined,
+                occupiedSince: undefined,
+                billedAt: undefined,
+                ordersUpdatedAt: undefined,
+                tempBillPrintedTotal: undefined,
+                tempBillPrintedAt: undefined,
+                tempBillPrintedBy: undefined,
+                tempBillPrintCount: undefined,
+                splitBillCount: undefined,
+                reservationId: undefined,
+                waiterPaymentCollection: null,
+                lastMoveNote: undefined,
+                lastMovedFrom: undefined,
+                lastMovedAt: undefined,
+                lastMovedBy: undefined,
+                lastSettledAt: releaseTs,
+              }
+            : t
+        );
+      }
+      const removedTicketIds = [];
+      if (Array.isArray(serverState.tickets)) {
+        serverState.tickets = serverState.tickets.filter((tk) => {
+          if (tk && !tk.isSettled && tk.tableId === tableId) {
+            removedTicketIds.push(tk.id);
+            return false;
+          }
+          return true;
+        });
+      }
+      if (removedTicketIds.length > 0) {
+        serverState.deletedTicketIds = Array.from(
+          new Set([...(Array.isArray(serverState.deletedTicketIds) ? serverState.deletedTicketIds : []), ...removedTicketIds])
+        ).slice(-400);
+      }
+      if (serverState.invoiceSequenceState?.pendingByTableId?.[tableId]) {
+        delete serverState.invoiceSequenceState.pendingByTableId[tableId];
+      }
+      serverState.lastUpdated = releaseTs;
+      lastStateFingerprint = computeStateFingerprint(serverState);
+      persistState();
+      broadcastToClients({
+        type: 'SERVER_BROADCAST',
+        senderId: 'POS_RELEASE_TABLE',
+        timestamp: releaseTs,
+        state: buildLeanBroadcastState(serverState, {
+          includeInvoices: false,
+          includeTickets: true,
+          includeKitchenConsumption: false,
+        }),
+      });
+      pushStateToLanPeers();
+      pushToFirestoreCloud();
+      res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+      res.end(JSON.stringify({ success: true, timestamp: releaseTs }));
+    } catch (err) {
+      console.error('[Sultan Hub] /api/pos/release-table error:', err.message);
+      res.writeHead(500, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ success: false, error: err.message }));
+    }
+    return;
+  }
+
   // Atomic Bill Settlement & Invoice Persistence (saves invoice, settles table tickets, clears pending/table state)
   if (url.pathname === '/api/pos/settle-bill' && req.method === 'POST') {
     try {
@@ -14203,15 +14298,23 @@ function applyStateUpdate(partialState, senderId, originWs = null, options = {})
           ];
           const paidInvoiceById = new Map();
           const latestPaidTsByTableId = new Map();
+          const putPaidIfNewer = (key, inv, invTs) => {
+            const prev = paidInvoiceById.get(key);
+            const prevTs = prev ? Number(prev.timeSettled || prev.timePlaced || 0) : -1;
+            if (!prev || invTs >= prevTs) {
+              paidInvoiceById.set(key, inv);
+            }
+          };
           for (const inv of allKnownInvoices) {
             if (!inv || inv.isUnpaidBill || inv.status === 'unpaid' || inv.status === 'voided') continue;
             const invTs = Number(inv.timeSettled || inv.timePlaced || 0);
-            if (inv.id) paidInvoiceById.set(String(inv.id), inv);
+            if (inv.id) putPaidIfNewer(String(inv.id), inv, invTs);
+            if (inv.dailyInvoiceNumber) putPaidIfNewer(String(inv.dailyInvoiceNumber), inv, invTs);
             if (inv.tableId) {
               const prevTs = latestPaidTsByTableId.get(inv.tableId) || 0;
               if (invTs > prevTs) latestPaidTsByTableId.set(inv.tableId, invTs);
               if (inv.dailyInvoiceNumber) {
-                paidInvoiceById.set(`${inv.tableId}::${inv.dailyInvoiceNumber}`, inv);
+                putPaidIfNewer(`${inv.tableId}::${inv.dailyInvoiceNumber}`, inv, invTs);
               }
             }
           }

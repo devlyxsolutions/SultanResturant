@@ -4,58 +4,7 @@
             "outputFile": "com.sultan.calldetector.call-detector-release-50:/values-en-rGB/values-en-rGB.xml",
             "map": [
                 {
-                    "source": "C:\\Users\\M JUNAID AHSAN\\.gradle\\caches\\9.4.1\\transforms\\d39e42a804c49a1d52501601d6b7ae2c\\transformed\\core-1.17.0\\res\\values-en-rGB\\values-en-rGB.xml",
-                    "from": {
-                        "startLines": "2,3,4,5,6,7,8,9",
-                        "startColumns": "4,4,4,4,4,4,4,4",
-                        "startOffsets": "55,151,253,352,451,555,658,774",
-                        "endColumns": "95,101,98,98,103,102,115,100",
-                        "endOffsets": "146,248,347,446,550,653,769,870"
-                    },
-                    "to": {
-                        "startLines": "29,30,31,32,33,34,35,60",
-                        "startColumns": "4,4,4,4,4,4,4,4",
-                        "startOffsets": "2762,2858,2960,3059,3158,3262,3365,5442",
-                        "endColumns": "95,101,98,98,103,102,115,100",
-                        "endOffsets": "2853,2955,3054,3153,3257,3360,3476,5538"
-                    }
-                },
-                {
-                    "source": "C:\\Users\\M JUNAID AHSAN\\.gradle\\caches\\9.4.1\\transforms\\19a0c5dbce1002d168be8d580b5043f4\\transformed\\foundation-release\\res\\values-en-rGB\\values-en-rGB.xml",
-                    "from": {
-                        "startLines": "2,3",
-                        "startColumns": "4,4",
-                        "startOffsets": "55,141",
-                        "endColumns": "85,84",
-                        "endOffsets": "136,221"
-                    },
-                    "to": {
-                        "startLines": "66,67",
-                        "startColumns": "4,4",
-                        "startOffsets": "5955,6041",
-                        "endColumns": "85,84",
-                        "endOffsets": "6036,6121"
-                    }
-                },
-                {
-                    "source": "C:\\Users\\M JUNAID AHSAN\\.gradle\\caches\\9.4.1\\transforms\\93e6bb7cebe495fa97a9683e72c20764\\transformed\\ui-release\\res\\values-en-rGB\\values-en-rGB.xml",
-                    "from": {
-                        "startLines": "2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19",
-                        "startColumns": "4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4",
-                        "startOffsets": "105,197,279,373,472,559,641,730,819,903,981,1063,1136,1212,1284,1354,1431,1497",
-                        "endColumns": "91,81,93,98,86,81,88,88,83,77,81,72,75,71,69,76,65,120",
-                        "endOffsets": "192,274,368,467,554,636,725,814,898,976,1058,1131,1207,1279,1349,1426,1492,1613"
-                    },
-                    "to": {
-                        "startLines": "36,37,39,40,41,43,44,47,48,51,52,55,57,58,59,61,62,64",
-                        "startColumns": "4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4",
-                        "startOffsets": "3481,3573,3731,3825,3924,4094,4176,4415,4504,4750,4828,5071,5224,5300,5372,5543,5620,5760",
-                        "endColumns": "91,81,93,98,86,81,88,88,83,77,81,72,75,71,69,76,65,120",
-                        "endOffsets": "3568,3650,3820,3919,4006,4171,4260,4499,4583,4823,4905,5139,5295,5367,5437,5615,5681,5876"
-                    }
-                },
-                {
-                    "source": "C:\\Users\\M JUNAID AHSAN\\.gradle\\caches\\9.4.1\\transforms\\1bb0f55fcb3d4df668a3081d885e0ed4\\transformed\\appcompat-1.7.0\\res\\values-en-rGB\\values-en-rGB.xml",
+                    "source": "C:\\Users\\Nizaam Digital Sol\\.gradle\\caches\\9.4.1\\transforms\\6b63773fe03df118df31f41188a72332\\transformed\\appcompat-1.7.0\\res\\values-en-rGB\\values-en-rGB.xml",
                     "from": {
                         "startLines": "2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29",
                         "startColumns": "4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4",
@@ -72,7 +21,7 @@
                     }
                 },
                 {
-                    "source": "C:\\Users\\M JUNAID AHSAN\\.gradle\\caches\\9.4.1\\transforms\\b0adc4c64e70a08d131f9ede103b8629\\transformed\\react-android-0.88.0-release\\res\\values-en-rGB\\values-en-rGB.xml",
+                    "source": "C:\\Users\\Nizaam Digital Sol\\.gradle\\caches\\9.4.1\\transforms\\bd59f7e0a0aa78991721aa01da57ecfa\\transformed\\react-android-0.88.0-release\\res\\values-en-rGB\\values-en-rGB.xml",
                     "from": {
                         "startLines": "2,3,4,5,6,7,8,9,10,11",
                         "startColumns": "4,4,4,4,4,4,4,4,4,4",
@@ -86,6 +35,57 @@
                         "startOffsets": "3655,4011,4265,4339,4588,4670,4910,5144,5686,5881",
                         "endColumns": "75,82,73,75,81,79,77,79,73,73",
                         "endOffsets": "3726,4089,4334,4410,4665,4745,4983,5219,5755,5950"
+                    }
+                },
+                {
+                    "source": "C:\\Users\\Nizaam Digital Sol\\.gradle\\caches\\9.4.1\\transforms\\b30bbd21f883e6c43db3b6545ac4168c\\transformed\\ui-release\\res\\values-en-rGB\\values-en-rGB.xml",
+                    "from": {
+                        "startLines": "2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19",
+                        "startColumns": "4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4",
+                        "startOffsets": "105,197,279,373,472,559,641,730,819,903,981,1063,1136,1212,1284,1354,1431,1497",
+                        "endColumns": "91,81,93,98,86,81,88,88,83,77,81,72,75,71,69,76,65,120",
+                        "endOffsets": "192,274,368,467,554,636,725,814,898,976,1058,1131,1207,1279,1349,1426,1492,1613"
+                    },
+                    "to": {
+                        "startLines": "36,37,39,40,41,43,44,47,48,51,52,55,57,58,59,61,62,64",
+                        "startColumns": "4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4",
+                        "startOffsets": "3481,3573,3731,3825,3924,4094,4176,4415,4504,4750,4828,5071,5224,5300,5372,5543,5620,5760",
+                        "endColumns": "91,81,93,98,86,81,88,88,83,77,81,72,75,71,69,76,65,120",
+                        "endOffsets": "3568,3650,3820,3919,4006,4171,4260,4499,4583,4823,4905,5139,5295,5367,5437,5615,5681,5876"
+                    }
+                },
+                {
+                    "source": "C:\\Users\\Nizaam Digital Sol\\.gradle\\caches\\9.4.1\\transforms\\acdeaff2fe78a5e6c5e5ef3fb0c316ea\\transformed\\core-1.17.0\\res\\values-en-rGB\\values-en-rGB.xml",
+                    "from": {
+                        "startLines": "2,3,4,5,6,7,8,9",
+                        "startColumns": "4,4,4,4,4,4,4,4",
+                        "startOffsets": "55,151,253,352,451,555,658,774",
+                        "endColumns": "95,101,98,98,103,102,115,100",
+                        "endOffsets": "146,248,347,446,550,653,769,870"
+                    },
+                    "to": {
+                        "startLines": "29,30,31,32,33,34,35,60",
+                        "startColumns": "4,4,4,4,4,4,4,4",
+                        "startOffsets": "2762,2858,2960,3059,3158,3262,3365,5442",
+                        "endColumns": "95,101,98,98,103,102,115,100",
+                        "endOffsets": "2853,2955,3054,3153,3257,3360,3476,5538"
+                    }
+                },
+                {
+                    "source": "C:\\Users\\Nizaam Digital Sol\\.gradle\\caches\\9.4.1\\transforms\\d4e34d5dd44bdbbd41cfeb6a147224f3\\transformed\\foundation-release\\res\\values-en-rGB\\values-en-rGB.xml",
+                    "from": {
+                        "startLines": "2,3",
+                        "startColumns": "4,4",
+                        "startOffsets": "55,141",
+                        "endColumns": "85,84",
+                        "endOffsets": "136,221"
+                    },
+                    "to": {
+                        "startLines": "66,67",
+                        "startColumns": "4,4",
+                        "startOffsets": "5955,6041",
+                        "endColumns": "85,84",
+                        "endOffsets": "6036,6121"
                     }
                 }
             ]
@@ -94,58 +94,7 @@
             "outputFile": "com.sultan.calldetector.call-detector-mergeReleaseResources-48:/values-en-rGB/values-en-rGB.xml",
             "map": [
                 {
-                    "source": "C:\\Users\\M JUNAID AHSAN\\.gradle\\caches\\9.4.1\\transforms\\d39e42a804c49a1d52501601d6b7ae2c\\transformed\\core-1.17.0\\res\\values-en-rGB\\values-en-rGB.xml",
-                    "from": {
-                        "startLines": "2,3,4,5,6,7,8,9",
-                        "startColumns": "4,4,4,4,4,4,4,4",
-                        "startOffsets": "55,151,253,352,451,555,658,774",
-                        "endColumns": "95,101,98,98,103,102,115,100",
-                        "endOffsets": "146,248,347,446,550,653,769,870"
-                    },
-                    "to": {
-                        "startLines": "29,30,31,32,33,34,35,60",
-                        "startColumns": "4,4,4,4,4,4,4,4",
-                        "startOffsets": "2762,2858,2960,3059,3158,3262,3365,5442",
-                        "endColumns": "95,101,98,98,103,102,115,100",
-                        "endOffsets": "2853,2955,3054,3153,3257,3360,3476,5538"
-                    }
-                },
-                {
-                    "source": "C:\\Users\\M JUNAID AHSAN\\.gradle\\caches\\9.4.1\\transforms\\19a0c5dbce1002d168be8d580b5043f4\\transformed\\foundation-release\\res\\values-en-rGB\\values-en-rGB.xml",
-                    "from": {
-                        "startLines": "2,3",
-                        "startColumns": "4,4",
-                        "startOffsets": "55,141",
-                        "endColumns": "85,84",
-                        "endOffsets": "136,221"
-                    },
-                    "to": {
-                        "startLines": "66,67",
-                        "startColumns": "4,4",
-                        "startOffsets": "5955,6041",
-                        "endColumns": "85,84",
-                        "endOffsets": "6036,6121"
-                    }
-                },
-                {
-                    "source": "C:\\Users\\M JUNAID AHSAN\\.gradle\\caches\\9.4.1\\transforms\\93e6bb7cebe495fa97a9683e72c20764\\transformed\\ui-release\\res\\values-en-rGB\\values-en-rGB.xml",
-                    "from": {
-                        "startLines": "2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19",
-                        "startColumns": "4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4",
-                        "startOffsets": "105,197,279,373,472,559,641,730,819,903,981,1063,1136,1212,1284,1354,1431,1497",
-                        "endColumns": "91,81,93,98,86,81,88,88,83,77,81,72,75,71,69,76,65,120",
-                        "endOffsets": "192,274,368,467,554,636,725,814,898,976,1058,1131,1207,1279,1349,1426,1492,1613"
-                    },
-                    "to": {
-                        "startLines": "36,37,39,40,41,43,44,47,48,51,52,55,57,58,59,61,62,64",
-                        "startColumns": "4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4",
-                        "startOffsets": "3481,3573,3731,3825,3924,4094,4176,4415,4504,4750,4828,5071,5224,5300,5372,5543,5620,5760",
-                        "endColumns": "91,81,93,98,86,81,88,88,83,77,81,72,75,71,69,76,65,120",
-                        "endOffsets": "3568,3650,3820,3919,4006,4171,4260,4499,4583,4823,4905,5139,5295,5367,5437,5615,5681,5876"
-                    }
-                },
-                {
-                    "source": "C:\\Users\\M JUNAID AHSAN\\.gradle\\caches\\9.4.1\\transforms\\1bb0f55fcb3d4df668a3081d885e0ed4\\transformed\\appcompat-1.7.0\\res\\values-en-rGB\\values-en-rGB.xml",
+                    "source": "C:\\Users\\Nizaam Digital Sol\\.gradle\\caches\\9.4.1\\transforms\\6b63773fe03df118df31f41188a72332\\transformed\\appcompat-1.7.0\\res\\values-en-rGB\\values-en-rGB.xml",
                     "from": {
                         "startLines": "2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29",
                         "startColumns": "4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4",
@@ -162,7 +111,7 @@
                     }
                 },
                 {
-                    "source": "C:\\Users\\M JUNAID AHSAN\\.gradle\\caches\\9.4.1\\transforms\\b0adc4c64e70a08d131f9ede103b8629\\transformed\\react-android-0.88.0-release\\res\\values-en-rGB\\values-en-rGB.xml",
+                    "source": "C:\\Users\\Nizaam Digital Sol\\.gradle\\caches\\9.4.1\\transforms\\bd59f7e0a0aa78991721aa01da57ecfa\\transformed\\react-android-0.88.0-release\\res\\values-en-rGB\\values-en-rGB.xml",
                     "from": {
                         "startLines": "2,3,4,5,6,7,8,9,10,11",
                         "startColumns": "4,4,4,4,4,4,4,4,4,4",
@@ -176,6 +125,57 @@
                         "startOffsets": "3655,4011,4265,4339,4588,4670,4910,5144,5686,5881",
                         "endColumns": "75,82,73,75,81,79,77,79,73,73",
                         "endOffsets": "3726,4089,4334,4410,4665,4745,4983,5219,5755,5950"
+                    }
+                },
+                {
+                    "source": "C:\\Users\\Nizaam Digital Sol\\.gradle\\caches\\9.4.1\\transforms\\b30bbd21f883e6c43db3b6545ac4168c\\transformed\\ui-release\\res\\values-en-rGB\\values-en-rGB.xml",
+                    "from": {
+                        "startLines": "2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19",
+                        "startColumns": "4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4",
+                        "startOffsets": "105,197,279,373,472,559,641,730,819,903,981,1063,1136,1212,1284,1354,1431,1497",
+                        "endColumns": "91,81,93,98,86,81,88,88,83,77,81,72,75,71,69,76,65,120",
+                        "endOffsets": "192,274,368,467,554,636,725,814,898,976,1058,1131,1207,1279,1349,1426,1492,1613"
+                    },
+                    "to": {
+                        "startLines": "36,37,39,40,41,43,44,47,48,51,52,55,57,58,59,61,62,64",
+                        "startColumns": "4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4",
+                        "startOffsets": "3481,3573,3731,3825,3924,4094,4176,4415,4504,4750,4828,5071,5224,5300,5372,5543,5620,5760",
+                        "endColumns": "91,81,93,98,86,81,88,88,83,77,81,72,75,71,69,76,65,120",
+                        "endOffsets": "3568,3650,3820,3919,4006,4171,4260,4499,4583,4823,4905,5139,5295,5367,5437,5615,5681,5876"
+                    }
+                },
+                {
+                    "source": "C:\\Users\\Nizaam Digital Sol\\.gradle\\caches\\9.4.1\\transforms\\acdeaff2fe78a5e6c5e5ef3fb0c316ea\\transformed\\core-1.17.0\\res\\values-en-rGB\\values-en-rGB.xml",
+                    "from": {
+                        "startLines": "2,3,4,5,6,7,8,9",
+                        "startColumns": "4,4,4,4,4,4,4,4",
+                        "startOffsets": "55,151,253,352,451,555,658,774",
+                        "endColumns": "95,101,98,98,103,102,115,100",
+                        "endOffsets": "146,248,347,446,550,653,769,870"
+                    },
+                    "to": {
+                        "startLines": "29,30,31,32,33,34,35,60",
+                        "startColumns": "4,4,4,4,4,4,4,4",
+                        "startOffsets": "2762,2858,2960,3059,3158,3262,3365,5442",
+                        "endColumns": "95,101,98,98,103,102,115,100",
+                        "endOffsets": "2853,2955,3054,3153,3257,3360,3476,5538"
+                    }
+                },
+                {
+                    "source": "C:\\Users\\Nizaam Digital Sol\\.gradle\\caches\\9.4.1\\transforms\\d4e34d5dd44bdbbd41cfeb6a147224f3\\transformed\\foundation-release\\res\\values-en-rGB\\values-en-rGB.xml",
+                    "from": {
+                        "startLines": "2,3",
+                        "startColumns": "4,4",
+                        "startOffsets": "55,141",
+                        "endColumns": "85,84",
+                        "endOffsets": "136,221"
+                    },
+                    "to": {
+                        "startLines": "66,67",
+                        "startColumns": "4,4",
+                        "startOffsets": "5955,6041",
+                        "endColumns": "85,84",
+                        "endOffsets": "6036,6121"
                     }
                 }
             ]
