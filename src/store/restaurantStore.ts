@@ -858,6 +858,13 @@ type RestaurantState = {
       orderTakenBy?: string;
       notes?: string;
       customer?: Customer;
+      status?: 'settled' | 'voided' | 'refunded' | 'unpaid';
+      isUnpaidBill?: boolean;
+      timeSettled?: number;
+      staffAccountId?: string;
+      staffAccountName?: string;
+      staffAccountRole?: string;
+      staffAccountNote?: string;
       editReason?: string;
       closedShiftOverride?: {
         authorized: boolean;
@@ -4516,6 +4523,13 @@ export const useRestaurantStore = create<RestaurantState>()(
             ...(patch.orderTakenBy !== undefined ? { orderTakenBy: patch.orderTakenBy } : {}),
             ...(patch.notes !== undefined ? { notes: patch.notes } : {}),
             ...(patch.customer !== undefined ? { customer: patch.customer } : {}),
+            ...(patch.status !== undefined ? { status: patch.status } : {}),
+            ...(patch.isUnpaidBill !== undefined ? { isUnpaidBill: patch.isUnpaidBill } : {}),
+            ...(patch.timeSettled !== undefined ? { timeSettled: patch.timeSettled } : {}),
+            ...(patch.staffAccountId !== undefined ? { staffAccountId: patch.staffAccountId || undefined } : {}),
+            ...(patch.staffAccountName !== undefined ? { staffAccountName: patch.staffAccountName || undefined } : {}),
+            ...(patch.staffAccountRole !== undefined ? { staffAccountRole: patch.staffAccountRole || undefined } : {}),
+            ...(patch.staffAccountNote !== undefined ? { staffAccountNote: patch.staffAccountNote || undefined } : {}),
             updatedAt: now,
             editedAt: now,
             editedBy: editorName,

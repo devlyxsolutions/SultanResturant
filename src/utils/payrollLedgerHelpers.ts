@@ -1,4 +1,4 @@
-import type { SalaryPayment, StaffLedgerEntry, StaffMember } from '../store/restaurantStore';
+import type { Invoice, SalaryPayment, StaffLedgerEntry, StaffMember } from '../store/restaurantStore';
 
 export interface StaffKhataRow extends StaffLedgerEntry {
   deltaAdvance: number;
@@ -52,10 +52,79 @@ export function computeEmployeeKhata(
   staffId: string,
   entries: StaffLedgerEntry[] = [],
   monthFilter?: string,
-  staffNameFallback = ''
+  staffNameFallback = '',
+  extraInvoices: Invoice[] = []
 ): EmployeeKhataSummary {
-  const mine = (entries || [])
-    .filter((e) => e && e.staffId === staffId)
+  const normFallback = String(staffNameFallback || '').trim().toLowerCase();
+  const baseEntries = (entries || []).filter((e) => e && e.staffId === staffId);
+
+  const linkedIds = new Set<string>();
+  const linkedVouchers = new Set<string>();
+  for (const e of baseEntries) {
+    if (e.linkedInvoiceId) linkedIds.add(String(e.linkedInvoiceId));
+    if (e.voucherNumber) linkedVouchers.add(String(e.voucherNumber));
+  }
+
+  const extraInvoiceEntries: StaffLedgerEntry[] = [];
+  for (const inv of extraInvoices || []) {
+    if (!inv || !inv.id || inv.status === 'voided' || inv.status === 'refunded') continue;
+    const isKhataInv = Boolean(
+      inv.staffAccountId ||
+        inv.staffAccountName ||
+        (Array.isArray(inv.payments) && inv.payments.some((p) => p?.type === 'staff_khata'))
+    );
+    if (!isKhataInv) continue;
+    const matchesStaff =
+      (inv.staffAccountId && inv.staffAccountId === staffId) ||
+      (!inv.staffAccountId && normFallback && String(inv.staffAccountName || '').trim().toLowerCase() === normFallback);
+    if (!matchesStaff) continue;
+    const refId = String(inv.dailyInvoiceNumber || inv.id);
+    if (linkedIds.has(String(inv.id)) || linkedIds.has(refId) || linkedVouchers.has(refId)) continue;
+
+    const khataPayAmt = Array.isArray(inv.payments)
+      ? inv.payments
+          .filter((p) => p?.type === 'staff_khata')
+          .reduce((sum, p) => sum + Number(p?.amount || 0), 0)
+      : 0;
+    const amt = Math.round(khataPayAmt > 0 ? khataPayAmt : Number(inv.total || 0));
+    if (amt <= 0) continue;
+
+    const ts = Number(inv.timeSettled || inv.timePlaced || Date.now());
+    const pktIso = new Date(ts + 5 * 60 * 60 * 1000).toISOString();
+    const entryDate = pktIso.slice(0, 10);
+    const entryTime = pktIso.slice(11, 16);
+    const itemsSummary = (Array.isArray(inv.items) ? inv.items : [])
+      .map((it) => `${it.qty}x ${it.name}`)
+      .join(', ')
+      .slice(0, 140);
+    const isUnpaid = inv.isUnpaidBill === true || inv.status === 'unpaid';
+
+    extraInvoiceEntries.push({
+      id: `inv_khata_${inv.id}`,
+      staffId,
+      staffName: inv.staffAccountName || staffNameFallback || 'Staff',
+      entryType: 'staff_purchase',
+      amount: amt,
+      paymentMethod: 'cash',
+      entryDate,
+      entryTime,
+      month: entryDate.slice(0, 7),
+      voucherNumber: refId,
+      linkedInvoiceId: inv.id,
+      itemsSummary,
+      note: [
+        isUnpaid ? 'Pending Staff Bill (Unpaid)' : 'Staff POS Bill (Khata)',
+        inv.staffAccountNote,
+        inv.tableName,
+      ]
+        .filter(Boolean)
+        .join(' • '),
+      recordedBy: inv.cashier || inv.server || 'POS',
+      createdAt: ts,
+    });
+  }
+
+  const mine = [...baseEntries, ...extraInvoiceEntries]
     .slice()
     .sort((a, b) => getStaffLedgerTimestamp(a) - getStaffLedgerTimestamp(b));
 

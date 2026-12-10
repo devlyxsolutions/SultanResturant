@@ -38,9 +38,12 @@ import {
 import { findActiveStaffMember } from '../utils/orderTakerScope';
 import {
   collectPendingBills,
+  filterShiftBlockingPendingBills,
+  filterStaffKhataPendingBills,
   getPendingBillsTotal,
   PendingBillItem,
 } from '../utils/pendingBillsHelper';
+import StaffKhataParkModal from '../components/StaffKhataParkModal';
 import { computeWaiterHandoverSummary } from '../utils/billingGuards';
 import { usePlaylandStore } from '../store/playlandStore';
 import {
@@ -113,12 +116,22 @@ export default function ShiftManagementScreen() {
     items: PendingBillItem[];
     totalAmount: number;
   } | null>(null);
+  const [staffKhataParkTarget, setStaffKhataParkTarget] = useState<PendingBillItem | null>(null);
 
-  const pendingBills = useMemo(
+  const allPendingBills = useMemo(
     () => collectPendingBills({ tables, pendingTakeaways, tickets, invoices }),
     [tables, pendingTakeaways, tickets, invoices]
   );
+  const pendingBills = useMemo(
+    () => filterShiftBlockingPendingBills(allPendingBills),
+    [allPendingBills]
+  );
+  const staffPendingBills = useMemo(
+    () => filterStaffKhataPendingBills(allPendingBills),
+    [allPendingBills]
+  );
   const pendingBillsTotal = useMemo(() => getPendingBillsTotal(pendingBills), [pendingBills]);
+  const staffPendingBillsTotal = useMemo(() => getPendingBillsTotal(staffPendingBills), [staffPendingBills]);
   // Phase 1 #4: Live Per-Waiter Pending Cash Handover Ledger
   const waiterHandoverSummary = useMemo(
     () => computeWaiterHandoverSummary(tables, invoices),
@@ -2160,6 +2173,54 @@ export default function ShiftManagementScreen() {
                       </Text>
                     </View>
                   </View>
+
+                  {/* STAFF KHATA PENDING BILLS INFO BANNER (NON-BLOCKING) */}
+                  {staffPendingBills.length > 0 && (
+                    <View
+                      style={{
+                        backgroundColor: '#FFFBEB',
+                        borderWidth: 1.5,
+                        borderColor: '#F59E0B',
+                        borderRadius: 12,
+                        padding: 12,
+                        gap: 6,
+                      }}
+                    >
+                      <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
+                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flex: 1 }}>
+                          <Ionicons name="checkmark-done-circle" size={20} color="#D97706" />
+                          <View style={{ flex: 1 }}>
+                            <Text style={{ fontSize: 13.5, fontWeight: '900', color: '#92400E' }}>
+                              {staffPendingBills.length} Staff Khata Pending Bill(s) — Rs. {staffPendingBillsTotal.toLocaleString()} (Shift Close Allowed ✓)
+                            </Text>
+                            <Text style={{ fontSize: 11.5, color: '#78350F', marginTop: 1 }}>
+                              Staff Khata ki pending invoices ke hotay hue bhi shift close ho sakti hai — har staff member ka remaining hisaab Ledger main mehfooz rahega.
+                            </Text>
+                          </View>
+                        </View>
+                        <TouchableOpacity
+                          onPress={() => router.push(`${invoicesBaseRoute}?tab=staff_khata` as any)}
+                          style={{
+                            flexDirection: 'row',
+                            alignItems: 'center',
+                            gap: 5,
+                            backgroundColor: '#FFFFFF',
+                            borderWidth: 1,
+                            borderColor: '#F59E0B',
+                            paddingHorizontal: 10,
+                            paddingVertical: 6,
+                            borderRadius: 8,
+                          }}
+                          activeOpacity={0.8}
+                        >
+                          <Ionicons name="book-outline" size={14} color="#B45309" />
+                          <Text style={{ fontSize: 11.5, fontWeight: '800', color: '#B45309' }}>
+                            View Staff Ledger
+                          </Text>
+                        </TouchableOpacity>
+                      </View>
+                    </View>
+                  )}
 
                   {/* PENDING BILLS BLOCKER BANNER */}
                   {pendingBills.length > 0 && (
@@ -4633,25 +4694,41 @@ export default function ShiftManagementScreen() {
                       <Text style={{ fontSize: 14, fontWeight: '900', color: '#B91C1C' }}>
                         Rs. {pb.amount.toLocaleString()}
                       </Text>
-                      <TouchableOpacity
-                        onPress={() => {
-                          setPendingBlockerModal(null);
-                          router.push(
-                            (pb.tableId
-                              ? `${posBaseRoute}?tableId=${encodeURIComponent(pb.tableId)}`
-                              : posBaseRoute) as any
-                          );
-                        }}
-                        style={{
-                          backgroundColor: '#52171B',
-                          paddingHorizontal: 10,
-                          paddingVertical: 5,
-                          borderRadius: 7,
-                        }}
-                        activeOpacity={0.85}
-                      >
-                        <Text style={{ fontSize: 11, fontWeight: '800', color: '#F3D179' }}>Open in POS</Text>
-                      </TouchableOpacity>
+                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                        <TouchableOpacity
+                          onPress={() => setStaffKhataParkTarget(pb)}
+                          style={{
+                            backgroundColor: '#FFF7ED',
+                            borderWidth: 1,
+                            borderColor: '#EA580C',
+                            paddingHorizontal: 8,
+                            paddingVertical: 5,
+                            borderRadius: 7,
+                          }}
+                          activeOpacity={0.85}
+                        >
+                          <Text style={{ fontSize: 10.5, fontWeight: '800', color: '#9A3412' }}>Staff Khata</Text>
+                        </TouchableOpacity>
+                        <TouchableOpacity
+                          onPress={() => {
+                            setPendingBlockerModal(null);
+                            router.push(
+                              (pb.tableId
+                                ? `${posBaseRoute}?tableId=${encodeURIComponent(pb.tableId)}`
+                                : posBaseRoute) as any
+                            );
+                          }}
+                          style={{
+                            backgroundColor: '#52171B',
+                            paddingHorizontal: 10,
+                            paddingVertical: 5,
+                            borderRadius: 7,
+                          }}
+                          activeOpacity={0.85}
+                        >
+                          <Text style={{ fontSize: 11, fontWeight: '800', color: '#F3D179' }}>Open in POS</Text>
+                        </TouchableOpacity>
+                      </View>
                     </View>
                   </View>
                 ))}
@@ -4706,6 +4783,28 @@ export default function ShiftManagementScreen() {
           )}
         </View>
       </Modal>
+
+      <StaffKhataParkModal
+        visible={Boolean(staffKhataParkTarget)}
+        pendingBill={staffKhataParkTarget}
+        onClose={() => setStaffKhataParkTarget(null)}
+        onParked={() => {
+          const parkedId = staffKhataParkTarget?.id;
+          if (parkedId && pendingBlockerModal) {
+            const remaining = pendingBlockerModal.items.filter((x) => x.id !== parkedId);
+            if (remaining.length === 0) {
+              setPendingBlockerModal(null);
+            } else {
+              setPendingBlockerModal({
+                ...pendingBlockerModal,
+                items: remaining,
+                totalAmount: getPendingBillsTotal(remaining),
+              });
+            }
+          }
+          setStaffKhataParkTarget(null);
+        }}
+      />
     </View>
   );
 }

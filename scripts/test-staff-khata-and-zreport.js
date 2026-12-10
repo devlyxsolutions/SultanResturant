@@ -24,7 +24,12 @@ function loadTsModule(relPath) {
   const mod = { exports: {} };
   const wrapper = `(function(exports, require, module, __filename, __dirname) {\n${transpiled.outputText}\n})`;
   const fn = vm.runInThisContext(wrapper, { filename: fullPath });
-  const stubRequire = () => ({});
+  const stubRequire = (modPath) => {
+    if (String(modPath).includes('floors')) {
+      return { getTableFloor: (t) => t?.floor || t?.zone || 'Dine-In' };
+    }
+    return {};
+  };
   fn(mod.exports, stubRequire, mod, fullPath, path.dirname(fullPath));
   return mod.exports;
 }
@@ -44,6 +49,7 @@ function assert(cond, label, detail = '') {
 const shiftHelpers = loadTsModule('src/utils/shiftReportHelpers.ts');
 const khataHelpers = loadTsModule('src/utils/payrollLedgerHelpers.ts');
 const billingGuards = loadTsModule('src/utils/billingGuards.ts');
+const pendingHelpers = loadTsModule('src/utils/pendingBillsHelper.ts');
 
 console.log('1. Verifying Z-Report Slip Summary (Total Sale, Card, Online, Discounts, Balance Cash)...');
 const mockShift = {
@@ -127,6 +133,75 @@ const ownerKhataHtml = khataHelpers.buildEmployeeKhataPrintHtml({
   monthLabel: '2026-12',
 });
 assert(ownerKhataHtml.includes('Base Salary: Rs. 0'), 'Owner Khata with monthlySalary: 0 renders Base Salary: Rs. 0 instead of Rs. 30,000');
+
+console.log('5. Verifying Staff Khata pending invoices allow Shift Close & track remaining balance in Staff Ledger...');
+const mixedPendingInvoices = [
+  {
+    id: 'INV-STAFF-PEND-1',
+    dailyInvoiceNumber: 'INV-88',
+    orderType: 'dine-in',
+    tableName: 'F-03',
+    total: 1450,
+    isUnpaidBill: true,
+    status: 'unpaid',
+    staffAccountId: 'st-emp-f22',
+    staffAccountName: 'Qasim',
+    payments: [{ type: 'staff_khata', amount: 1450 }],
+    items: [{ id: 'm1', name: 'Chicken Biryani', price: 1450, qty: 1 }],
+    timePlaced: 10000,
+    timeSettled: 10000,
+  },
+  {
+    id: 'INV-GUEST-PEND-1',
+    dailyInvoiceNumber: 'INV-89',
+    orderType: 'dine-in',
+    tableName: 'R-05',
+    total: 3200,
+    isUnpaidBill: true,
+    status: 'unpaid',
+    payments: [],
+    items: [{ id: 'm2', name: 'Mutton Karahi', price: 3200, qty: 1 }],
+    timePlaced: 11000,
+    timeSettled: 11000,
+  },
+];
+const collectedAll = pendingHelpers.collectPendingBills({
+  tables: [{ id: 't-r5', name: 'R-05', status: 'available' }],
+  invoices: mixedPendingInvoices,
+});
+const staffOnlyPending = pendingHelpers.filterStaffKhataPendingBills(collectedAll);
+const blockingPending = pendingHelpers.filterShiftBlockingPendingBills(collectedAll);
+assert(collectedAll.length === 2, `Total pending items collected = 2 (got ${collectedAll.length})`);
+assert(staffOnlyPending.length === 1 && staffOnlyPending[0].invoiceId === 'INV-STAFF-PEND-1', 'Staff Khata unpaid bill tagged as non-blocking Staff Khata pending');
+assert(blockingPending.length === 1 && blockingPending[0].invoiceId === 'INV-GUEST-PEND-1', 'Guest unpaid bill STILL blocks Shift Close while Staff Khata bill does not');
+
+const onlyStaffCollected = pendingHelpers.collectPendingBills({
+  tables: [],
+  invoices: [mixedPendingInvoices[0]],
+});
+assert(pendingHelpers.filterShiftBlockingPendingBills(onlyStaffCollected).length === 0, 'Shift Close unblocked when ONLY Staff Khata bills are pending');
+
+const khataWithPending = khataHelpers.computeEmployeeKhata(
+  'st-emp-f22',
+  ledgerEntries,
+  '2026-12',
+  'Qasim',
+  mixedPendingInvoices
+);
+assert(khataWithPending.totalPurchasesAllTime === 2350, `POS Purchases include unlinked pending Staff Bill (900 + 1450 = 2350, got ${khataWithPending.totalPurchasesAllTime})`);
+assert(khataWithPending.outstandingAdvanceBalance === 3850, `Remaining balance due reflects pending Staff Bill (2400 + 1450 = 3850, got ${khataWithPending.outstandingAdvanceBalance})`);
+
+const khataNoDouble = khataHelpers.computeEmployeeKhata(
+  'st-emp-f22',
+  [
+    ...ledgerEntries,
+    { id: '4', staffId: 'st-emp-f22', staffName: 'Qasim', entryType: 'staff_purchase', amount: 1450, paymentMethod: 'cash', entryDate: '2026-12-09', month: '2026-12', voucherNumber: 'INV-88', linkedInvoiceId: 'INV-STAFF-PEND-1', createdAt: 10500 },
+  ],
+  '2026-12',
+  'Qasim',
+  mixedPendingInvoices
+);
+assert(khataNoDouble.outstandingAdvanceBalance === 3850, `Already-linked Staff Khata pending invoice is NEVER double-counted (expected 3850, got ${khataNoDouble.outstandingAdvanceBalance})`);
 
 console.log(`\nSummary: ${passed} passed, ${failed} failed`);
 process.exit(failed > 0 ? 1 : 0);

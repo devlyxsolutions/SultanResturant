@@ -547,7 +547,8 @@ export function computeAccountingSnapshot(input: AccountingSnapshotInput): Accou
     ...staffLedgerEntries.map((e) => e?.staffId).filter(Boolean),
   ]);
   for (const sid of staffIds) {
-    staffAdvancesReceivable += computeEmployeeKhata(sid, staffLedgerEntries).outstandingAdvanceBalance;
+    const memberObj = staff.find((s) => s && s.id === sid);
+    staffAdvancesReceivable += computeEmployeeKhata(sid, staffLedgerEntries, undefined, memberObj?.name || '', invoices).outstandingAdvanceBalance;
   }
 
   // 7. Supplier Payments NOT already linked into Expenses

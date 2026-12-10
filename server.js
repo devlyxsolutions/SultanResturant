@@ -2989,6 +2989,7 @@ function loadBestAvailableStateOnBoot() {
 }
 
 // Load or create state (with automatic recovery from mirrors/vault/backups if power cut corrupted server-data.json!)
+const recentPendingAllocations = new Map(); // ownerKey -> { seq, at }
 let serverState = { ...INITIAL_STATE };
 try {
   const loadedBoot = loadBestAvailableStateOnBoot();
@@ -4579,7 +4580,7 @@ function getEffectiveOperationalDayStartAt() {
   return Math.max(startOfToday, explicitDay, latestClosedAfterMidnight);
 }
 
-const recentPendingAllocations = new Map(); // ownerKey -> { seq, at }
+// recentPendingAllocations declared prior to boot recovery above
 
 function sanitizeServerPendingByTableMap(rawPending, dayStartAt) {
   const clean = {};
@@ -9759,6 +9760,7 @@ async function handleRequest(req, res) {
       seenTableIds.add(t.id);
       if (t.lastInvoiceId) seenInvoiceIds.add(t.lastInvoiceId);
       const wpc = t.waiterPaymentCollection && t.waiterPaymentCollection.status === 'pending_cashier' ? t.waiterPaymentCollection : null;
+      const isTblStaff = Boolean(t.staffAccountId || t.staffAccountName);
       items.push({
         id: `table:${t.id}`,
         kind: t.status === 'billed' ? 'billed_table' : 'running_table',
@@ -9771,7 +9773,12 @@ async function handleRequest(req, res) {
         itemsCount: effItems.reduce((s, it) => s + Math.max(0, Number(it?.qty || 0)), 0),
         amount: amt,
         openedAt: Number(t.billedAt || t.occupiedSince || tks[0]?.timePlaced || Date.now()),
-        statusLabel: wpc ? 'WAITER HANDOVER' : t.status === 'billed' ? 'PENDING BILL' : 'RUNNING TABLE',
+        statusLabel: isTblStaff ? 'STAFF KHATA PENDING' : wpc ? 'WAITER HANDOVER' : t.status === 'billed' ? 'PENDING BILL' : 'RUNNING TABLE',
+        ...(isTblStaff ? {
+          isStaffKhata: true,
+          staffAccountId: t.staffAccountId,
+          staffAccountName: t.staffAccountName,
+        } : {}),
         ...(wpc ? {
           waiterCollected: true,
           waiterCollectedBy: wpc.collectedByWaiter || t.server || 'Order Taker',
@@ -9786,6 +9793,7 @@ async function handleRequest(req, res) {
       if (findSettledInvoiceForPendingTakeawayServer(p, invoicesList)) continue;
       const safeItems = Array.isArray(p.items) ? p.items.filter((it) => it && Number(it.qty || 0) > 0) : [];
       if (p.pendingBillId) seenInvoiceIds.add(p.pendingBillId);
+      const isTwStaff = Boolean(p.staffAccountId || p.staffAccountName);
       items.push({
         id: `takeaway:${p.id}`,
         kind: 'pending_takeaway',
@@ -9798,13 +9806,23 @@ async function handleRequest(req, res) {
         itemsCount: safeItems.reduce((s, it) => s + Math.max(0, Number(it?.qty || 0)), 0),
         amount: Math.round(Number(p.total || p.subTotal || calcItemsTotal(safeItems))),
         openedAt: Number(p.createdAt || p.updatedAt || Date.now()),
-        statusLabel: p.status === 'billed' || p.isBillPrinted ? 'PENDING TAKEAWAY' : 'TAKEAWAY KOT',
+        statusLabel: isTwStaff ? 'STAFF KHATA PENDING' : p.status === 'billed' || p.isBillPrinted ? 'PENDING TAKEAWAY' : 'TAKEAWAY KOT',
+        ...(isTwStaff ? {
+          isStaffKhata: true,
+          staffAccountId: p.staffAccountId,
+          staffAccountName: p.staffAccountName,
+        } : {}),
       });
     }
     for (const inv of invoicesList) {
       if (!inv || !inv.id || inv.status === 'voided' || inv.status === 'refunded') continue;
       if (!(inv.isUnpaidBill === true || inv.status === 'unpaid')) continue;
       if (seenInvoiceIds.has(inv.id) || (inv.tableId && seenTableIds.has(inv.tableId))) continue;
+      const isInvStaffKhata = Boolean(
+        inv.staffAccountId ||
+          inv.staffAccountName ||
+          (Array.isArray(inv.payments) && inv.payments.some((p) => p?.type === 'staff_khata'))
+      );
       items.push({
         id: `invoice:${inv.id}`,
         kind: 'unpaid_invoice',
@@ -9817,13 +9835,23 @@ async function handleRequest(req, res) {
         itemsCount: (Array.isArray(inv.items) ? inv.items : []).reduce((s, it) => s + Math.max(0, Number(it?.qty || 0)), 0),
         amount: Math.round(Number(inv.total || 0)),
         openedAt: Number(inv.timePlaced || inv.timeSettled || Date.now()),
-        statusLabel: 'UNPAID INVOICE',
+        statusLabel: isInvStaffKhata ? 'STAFF KHATA PENDING' : 'UNPAID INVOICE',
+        ...(isInvStaffKhata
+          ? {
+              isStaffKhata: true,
+              staffAccountId: inv.staffAccountId,
+              staffAccountName: inv.staffAccountName,
+            }
+          : {}),
       });
     }
-    const totalAmount = items.reduce((s, it) => s + Math.round(Number(it.amount || 0)), 0);
+    const blockingItems = items.filter((it) => !it.isStaffKhata);
+    const staffKhataItems = items.filter((it) => Boolean(it.isStaffKhata));
+    const totalAmount = blockingItems.reduce((s, it) => s + Math.round(Number(it.amount || 0)), 0);
+    const staffKhataPendingTotal = staffKhataItems.reduce((s, it) => s + Math.round(Number(it.amount || 0)), 0);
     // Group pending waiter cash/payment handovers (Phase 1 #4)
     const waiterMap = new Map();
-    for (const it of items) {
+    for (const it of blockingItems) {
       if (!it.waiterCollected) continue;
       const wName = String(it.waiterCollectedBy || it.server || 'Order Taker').trim();
       const k = wName.toLowerCase();
@@ -9845,9 +9873,12 @@ async function handleRequest(req, res) {
     const playlandPendingTotal = unpaidPlayland.reduce((s, pt) => s + Math.round(Number(pt.totalAmount || 0)), 0);
 
     return {
-      items,
-      count: items.length,
+      items: blockingItems,
+      count: blockingItems.length,
       totalAmount,
+      staffKhataItems,
+      staffKhataPendingCount: staffKhataItems.length,
+      staffKhataPendingTotal,
       waiterHandovers,
       waiterHandoverTotal,
       playlandPendingCount,
@@ -11802,6 +11833,9 @@ function normalizeServerInvoicePaymentsToTotal(payments, invoiceTotal) {
       count: summary.count,
       totalAmount: summary.totalAmount,
       items: summary.items,
+      staffKhataItems: summary.staffKhataItems || [],
+      staffKhataPendingCount: summary.staffKhataPendingCount || 0,
+      staffKhataPendingTotal: summary.staffKhataPendingTotal || 0,
       waiterHandovers: summary.waiterHandovers || [],
       waiterHandoverTotal: summary.waiterHandoverTotal || 0,
       playlandPendingCount: summary.playlandPendingCount || 0,
