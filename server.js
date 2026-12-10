@@ -5747,7 +5747,7 @@ function readRequestBody(req) {
 // =========================================================================
 // READ-ONLY SERVER HEALTH TELEMETRY (Zero state mutation, ~0.1ms snapshot)
 // =========================================================================
-const SERVER_WEB_VERSION = 124;
+const SERVER_WEB_VERSION = 125;
 const MAX_HEALTH_HISTORY = 180; // 6 minutes @ 2s intervals (~15 KB RAM)
 const serverHealthMetrics = {
   startedAt: Date.now(),
@@ -11495,11 +11495,18 @@ async function handleRequest(req, res) {
           }
         }
 
-        // Check C: Same table sitting settled within 120s (table already cleared OR same occupiedSince OR overlapping KOTs)
+        // Check C: Same table sitting settled within 120s — NEVER block a distinct order moved onto a recently settled table!
         if (!duplicateCanonical && tableId) {
           const tableAlreadyCleared = liveTableBeforeSettle &&
             liveTableBeforeSettle.status === 'available' &&
             (!Array.isArray(liveTableBeforeSettle.orders) || liveTableBeforeSettle.orders.length === 0);
+          const activeUnsettledKotsOnServer = (Array.isArray(serverState.tickets) ? serverState.tickets : [])
+            .filter((tk) => tk && !tk.isSettled && !isCancelOrMinusTicket(tk));
+          const hasUnsettledMatchingIncomingKots = incomingKots.size > 0 && activeUnsettledKotsOnServer.some((tk) => {
+            const tkSeqLabel = tk.unifiedOrderSeq ? `#${tk.unifiedOrderSeq}` : '';
+            const tkInvLabel = tk.invoiceNumber ? String(tk.invoiceNumber).replace(/^INV-/i, '#') : '';
+            return (tkSeqLabel && incomingKots.has(tkSeqLabel)) || (tkInvLabel && incomingKots.has(tkInvLabel));
+          });
           const dupT = serverState.invoices.find((ex) => {
             if (!ex || !ex.id || ex.id === invoice.id) return false;
             if (ex.status === 'voided' || ex.status === 'refunded' || ex.isSplitBill) return false;
@@ -11508,9 +11515,29 @@ async function handleRequest(req, res) {
             if (!exTs || Math.abs(now - exTs) > 120000) return false;
             if (!tableAlreadyCleared && incomingOccupiedSince > exTs + 500) return false;
             const exOcc = Number(ex.tableOccupiedSince || 0);
-            const sameSittingTs = incomingOccupiedSince > 0 && ((exOcc > 0 && exOcc === incomingOccupiedSince) || exTs >= incomingOccupiedSince);
+            const sameExactOcc = exOcc > 0 && incomingOccupiedSince > 0 && exOcc === incomingOccupiedSince;
+            const differentKnownSittings = exOcc > 0 && incomingOccupiedSince > 0 && exOcc !== incomingOccupiedSince;
             const exKots = Array.isArray(ex.kotNumbers) ? ex.kotNumbers.map((k) => String(k).trim()).filter(Boolean) : [];
             const sharesKot = incomingKots.size > 0 && exKots.some((k) => incomingKots.has(k));
+            const disjointKots = incomingKots.size > 0 && exKots.length > 0 && !sharesKot;
+            const movedOntoAfterEx =
+              (Number(liveTableBeforeSettle?.lastMovedAt || 0) > exTs) ||
+              (Number(liveTableBeforeSettle?.ordersUpdatedAt || 0) > exTs) ||
+              (Array.isArray(serverState.tableMoveLogs) && serverState.tableMoveLogs.some(
+                (l) => l && l.toTableId === tableId && Number(l.timestamp || 0) > exTs
+              )) ||
+              activeUnsettledKotsOnServer.some(
+                (tk) => tk.tableId === tableId && Number(tk.lastMovedAt || 0) > exTs
+              );
+
+            if (!sharesKot && !sameExactOcc && (movedOntoAfterEx || (differentKnownSittings && disjointKots) || hasUnsettledMatchingIncomingKots)) {
+              return false;
+            }
+
+            const sameSittingTs = incomingOccupiedSince > 0 && (
+              sameExactOcc ||
+              (exOcc === 0 && exTs >= incomingOccupiedSince)
+            );
             return tableAlreadyCleared || sameSittingTs || sharesKot;
           });
           if (dupT) {

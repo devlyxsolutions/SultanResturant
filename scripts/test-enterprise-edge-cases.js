@@ -1332,6 +1332,142 @@ async function main() {
       JSON.stringify({ mvRes: mvRes.json, src: src27Srv?.status, dst: dst27Srv?.status, tkTbl: tk27Srv?.tableId })
     );
 
+    // #28A-B: Moved Old Order onto Recently Settled Table MUST NOT Be False-Blocked by Check C (#INV-61 incident fix!)
+    const f04OccTs = Date.now() - 180000;
+    const r16OccTs = Date.now() - 3600000; // Older sitting from 1 hour earlier (before F-04 settled!)
+    await postSync({
+      tables: [
+        { id: 't-f04-28', name: 'F-04', floor: 'Family Floor', zone: 'Family Floor', status: 'available', billTotal: 0, orders: [] },
+        { id: 't-r16-28', name: 'R-16', floor: 'Rooftop', zone: 'Rooftop', status: 'available', billTotal: 0, orders: [] },
+      ],
+    });
+    await httpJson('POST', '/api/pos/send-kot', {
+      tableId: 't-f04-28',
+      ticket: {
+        id: 'KOT-28-F04',
+        tableId: 't-f04-28',
+        tableName: 'F-04',
+        unifiedOrderSeq: 720,
+        items: [{ id: 'd72', name: 'Mutton Karahi', price: 2299, qty: 1 }],
+        timePlaced: f04OccTs,
+        server: 'Ahsan',
+      },
+      orders: [{ id: 'd72', name: 'Mutton Karahi', price: 2299, qty: 1 }],
+      subTotal: 2299,
+    });
+    await httpJson('POST', '/api/pos/send-kot', {
+      tableId: 't-r16-28',
+      ticket: {
+        id: 'KOT-28-R16',
+        tableId: 't-r16-28',
+        tableName: 'R-16',
+        unifiedOrderSeq: 610,
+        items: [{ id: 'd61', name: 'Fish Steak', price: 3100, qty: 1 }],
+        timePlaced: r16OccTs,
+        server: 'Zulfiqar',
+      },
+      orders: [{ id: 'd61', name: 'Fish Steak', price: 3100, qty: 1 }],
+      subTotal: 3100,
+    });
+    const r28SettleF04 = await httpJson('POST', '/api/pos/settle-bill', {
+      invoice: {
+        id: 'INV-28-F04-720',
+        dailyInvoiceNumber: 'INV-720',
+        orderType: 'dine-in',
+        tableId: 't-f04-28',
+        tableName: 'F-04',
+        tableOccupiedSince: f04OccTs,
+        kotNumbers: ['#720'],
+        server: 'Ahsan',
+        cashier: 'Sharjeel (Cashier)',
+        timePlaced: f04OccTs,
+        timeSettled: Date.now(),
+        items: [{ id: 'd72', name: 'Mutton Karahi', price: 2299, qty: 1 }],
+        subTotal: 2299,
+        discount: 0,
+        tax: 0,
+        total: 2299,
+        payments: [{ type: 'card', amount: 2299 }],
+        status: 'settled',
+      },
+      tableId: 't-f04-28',
+      tableOccupiedSince: f04OccTs,
+      settleBeforeMs: Date.now(),
+    });
+    const r28MoveR16ToF04 = await httpJson('POST', '/api/pos/move-table', {
+      fromTableId: 't-r16-28',
+      toTableId: 't-f04-28',
+      note: 'Guest shifted',
+      movedBy: 'Sharjeel',
+    });
+    const r28SettleMoved = await httpJson('POST', '/api/pos/settle-bill', {
+      invoice: {
+        id: 'INV-28-R16-610',
+        dailyInvoiceNumber: 'INV-610',
+        orderType: 'dine-in',
+        tableId: 't-f04-28',
+        tableName: 'F-04',
+        tableOccupiedSince: r16OccTs,
+        kotNumbers: ['#610'],
+        server: 'Zulfiqar',
+        cashier: 'Sharjeel (Cashier)',
+        timePlaced: r16OccTs,
+        timeSettled: Date.now(),
+        items: [{ id: 'd61', name: 'Fish Steak', price: 3100, qty: 1 }],
+        subTotal: 3100,
+        discount: 0,
+        tax: 0,
+        total: 3100,
+        payments: [{ type: 'card', amount: 3100 }],
+        status: 'settled',
+      },
+      tableId: 't-f04-28',
+      tableOccupiedSince: r16OccTs,
+      settleBeforeMs: Date.now(),
+    });
+    const st28After = await getState();
+    const hasBoth28 = (st28After.invoices || []).some((i) => i.id === 'INV-28-F04-720') &&
+      (st28After.invoices || []).some((i) => i.id === 'INV-28-R16-610');
+    assert(
+      r28SettleF04.status === 200 && !r28SettleF04.json?.duplicateBlocked &&
+      r28MoveR16ToF04.status === 200 &&
+      r28SettleMoved.status === 200 && !r28SettleMoved.json?.duplicateBlocked &&
+      hasBoth28,
+      '#28A Older sitting moved onto freshly settled table within 120s MUST settle cleanly (zero false duplicate block)',
+      JSON.stringify({ blocked: r28SettleMoved.json?.duplicateBlocked, reason: r28SettleMoved.json?.message, hasBoth28 })
+    );
+
+    // Ensure a genuine double-settle of that JUST-SETTLED moved order IS still blocked!
+    const r28DupRetry = await httpJson('POST', '/api/pos/settle-bill', {
+      invoice: {
+        id: 'INV-28-R16-610-DUP',
+        dailyInvoiceNumber: 'INV-611',
+        orderType: 'dine-in',
+        tableId: 't-f04-28',
+        tableName: 'F-04',
+        tableOccupiedSince: r16OccTs,
+        kotNumbers: ['#610'],
+        server: 'Zulfiqar',
+        cashier: 'Tanveer (Cashier)',
+        timePlaced: r16OccTs,
+        timeSettled: Date.now(),
+        items: [{ id: 'd61', name: 'Fish Steak', price: 3100, qty: 1 }],
+        subTotal: 3100,
+        discount: 0,
+        tax: 0,
+        total: 3100,
+        payments: [{ type: 'card', amount: 3100 }],
+        status: 'settled',
+      },
+      tableId: 't-f04-28',
+      tableOccupiedSince: r16OccTs,
+      settleBeforeMs: Date.now(),
+    });
+    assert(
+      r28DupRetry.status === 200 && r28DupRetry.json?.duplicateBlocked === true && r28DupRetry.json?.invoiceId === 'INV-28-R16-610',
+      '#28B Genuine duplicate settle of moved table order IS still strictly blocked'
+    );
+
     console.log('\n=================================================');
     console.log(`ENTERPRISE 16-EDGE-CASE SUITE RESULT: ${passed}/${passed + failed} PASSED (${failed} FAILED)`);
     console.log('=================================================');
