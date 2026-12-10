@@ -3322,6 +3322,17 @@ try {
         }
       }
 
+      // Boot-time Paid-vs-Pending Takeaway Reconcile: mark any zombie pendingTakeaway as 'settled' if already backed by a paid invoice
+      if (Array.isArray(serverState.pendingTakeaways) && Array.isArray(serverState.invoices)) {
+        const cleanedTakeaways = reconcileZombiePendingTakeawaysServer(serverState);
+        if (cleanedTakeaways > 0) {
+          console.log(`[Sultan Hub Startup] Reconciled ${cleanedTakeaways} zombie pending takeaway(s) already backed by paid invoices.`);
+          try {
+            fs.writeFileSync(DATA_FILE, JSON.stringify(serverState, null, 2));
+          } catch (_) { }
+        }
+      }
+
       // Boot-time Open Shift Auto-Heal: if an open shift exists in shifts[], ensure activeShiftId stays linked
       if (Array.isArray(serverState.shifts)) {
         const curOpen = serverState.activeShiftId
@@ -5645,7 +5656,7 @@ function readRequestBody(req) {
 // =========================================================================
 // READ-ONLY SERVER HEALTH TELEMETRY (Zero state mutation, ~0.1ms snapshot)
 // =========================================================================
-const SERVER_WEB_VERSION = 120;
+const SERVER_WEB_VERSION = 121;
 const MAX_HEALTH_HISTORY = 180; // 6 minutes @ 2s intervals (~15 KB RAM)
 const serverHealthMetrics = {
   startedAt: Date.now(),
@@ -9772,6 +9783,7 @@ async function handleRequest(req, res) {
     }
     for (const p of takeawaysList) {
       if (!p || !p.id || p.status === 'settled' || p.status === 'cancelled') continue;
+      if (findSettledInvoiceForPendingTakeawayServer(p, invoicesList)) continue;
       const safeItems = Array.isArray(p.items) ? p.items.filter((it) => it && Number(it.qty || 0) > 0) : [];
       if (p.pendingBillId) seenInvoiceIds.add(p.pendingBillId);
       items.push({
@@ -12946,6 +12958,67 @@ function computeStateFingerprint(st) {
   }
 }
 
+function normalizeTakeawayGuestNameServer(raw) {
+  return String(raw || '')
+    .replace(/^Takeaway\s*[•·\-–]?\s*/i, '')
+    .trim()
+    .toLowerCase();
+}
+
+function findSettledInvoiceForPendingTakeawayServer(pt, invoicesList = []) {
+  if (!pt || !pt.id) return null;
+  const ptCreated = Number(pt.createdAt || pt.updatedAt || 0);
+  const ptGuest = normalizeTakeawayGuestNameServer(pt.customerName);
+  const ptBillRef = String(pt.pendingBillId || '').trim().toUpperCase();
+  const ptItems = Array.isArray(pt.items) ? pt.items.filter((it) => it && Number(it?.qty || 0) > 0) : [];
+  const ptItemsSum = Math.round(ptItems.reduce((s, it) => s + Math.max(0, Number(it?.price || 0)) * Math.max(0, Number(it?.qty || 0)), 0));
+  const ptTotal = Math.round(Number(pt.total || pt.subTotal || ptItemsSum));
+
+  for (const inv of (Array.isArray(invoicesList) ? invoicesList : [])) {
+    if (!inv || !inv.id) continue;
+    if (inv.status === 'voided' || inv.status === 'refunded' || inv.isUnpaidBill === true || inv.status === 'unpaid') continue;
+    if (inv.pendingTakeawayId && inv.pendingTakeawayId === pt.id) return inv;
+    if (inv.orderType !== 'takeaway' && inv.orderType !== 'delivery') continue;
+    const invSettled = Number(inv.timeSettled || inv.timePlaced || 0);
+    if (!ptCreated || !invSettled) continue;
+    if (invSettled < ptCreated - 120000 || invSettled - ptCreated > 36 * 3600 * 1000) continue;
+    const invTotal = Math.round(Number(inv.total || 0));
+    if (ptTotal > 0 && Math.abs(invTotal - ptTotal) > 2) continue;
+
+    const invGuest = normalizeTakeawayGuestNameServer(inv.customer?.name || inv.tableName);
+    const invBillNo = String(inv.dailyInvoiceNumber || '').trim().toUpperCase();
+    if ((ptGuest && invGuest && ptGuest === invGuest) || (ptBillRef && invBillNo && ptBillRef === invBillNo)) {
+      return inv;
+    }
+  }
+  return null;
+}
+
+function reconcileZombiePendingTakeawaysServer(st) {
+  if (!st || !Array.isArray(st.pendingTakeaways) || !Array.isArray(st.invoices)) return 0;
+  let fixedCount = 0;
+  const now = Date.now();
+  const updated = st.pendingTakeaways.map((pt) => {
+    if (!pt || !pt.id || pt.status === 'settled' || pt.status === 'cancelled') return pt;
+    const matched = findSettledInvoiceForPendingTakeawayServer(pt, st.invoices);
+    if (!matched) return pt;
+    fixedCount++;
+    return {
+      ...pt,
+      status: 'settled',
+      settledInvoiceId: matched.id,
+      updatedAt: Math.max(now, Number(matched.timeSettled || 0), Number(pt.updatedAt || 0) + 1),
+    };
+  });
+  if (fixedCount > 0) {
+    const isTerminal = (s) => s === 'settled' || s === 'cancelled';
+    const active = updated.filter((p) => p && !isTerminal(p.status)).sort((a, b) => Number(b.updatedAt || 0) - Number(a.updatedAt || 0));
+    const archived = updated.filter((p) => p && isTerminal(p.status)).sort((a, b) => Number(b.updatedAt || 0) - Number(a.updatedAt || 0)).slice(0, 80);
+    st.pendingTakeaways = [...active, ...archived];
+  }
+  return fixedCount;
+}
+
 function applyStateUpdate(partialState, senderId, originWs = null, options = {}) {
   if (!partialState || typeof partialState !== 'object') return;
 
@@ -14117,8 +14190,10 @@ function applyStateUpdate(partialState, senderId, originWs = null, options = {})
           for (const c of currList) {
             if (c && c.id) twMap.set(c.id, c);
           }
+          const curDayStart = Number(serverState.operationalDayStartAt || 0);
           for (const rawInc of incList) {
             if (!rawInc || !rawInc.id) continue;
+            if (deletedRecSet.has(rawInc.id) || deletedTicketSet.has(rawInc.id)) continue;
             const inc = {
               ...rawInc,
               createdAt: clampTs(rawInc.createdAt),
@@ -14126,6 +14201,24 @@ function applyStateUpdate(partialState, senderId, originWs = null, options = {})
             };
             const prev = twMap.get(inc.id);
             if (!prev) {
+              if (!isTerminal(inc.status)) {
+                const matchedPaid = findSettledInvoiceForPendingTakeawayServer(inc, serverState.invoices || []);
+                if (matchedPaid) {
+                  // Zombie pendingTakeaway already settled by an earlier paid invoice -> lock as settled so old tablet never resurrects it
+                  twMap.set(inc.id, {
+                    ...inc,
+                    status: 'settled',
+                    settledInvoiceId: matchedPaid.id,
+                    updatedAt: Math.max(Date.now(), Number(matchedPaid.timeSettled || 0), Number(inc.updatedAt || 0) + 1),
+                  });
+                  continue;
+                }
+                const incActivityTs = Number(inc.updatedAt || inc.createdAt || 0);
+                if (curDayStart > 0 && incActivityTs > 0 && incActivityTs < curDayStart - 60000 && (Date.now() - incActivityTs) > 24 * 3600 * 1000) {
+                  // Dormant offline tablet syncing stale pre-cutover pendingTakeaway (>24h old) -> reject resurrection!
+                  continue;
+                }
+              }
               twMap.set(inc.id, inc);
               continue;
             }

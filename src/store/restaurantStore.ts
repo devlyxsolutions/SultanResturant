@@ -548,6 +548,7 @@ export type Invoice = {
   returnIds?: string[];
   feedback?: InvoiceFeedback;
   feedbackSubmitted?: boolean;
+  pendingTakeawayId?: string;
   updatedAt?: number;
   editedAt?: number;
   editedBy?: string;

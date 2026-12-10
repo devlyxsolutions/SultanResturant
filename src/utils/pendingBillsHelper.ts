@@ -54,6 +54,59 @@ function computeItemsTotal(items: OrderItem[]): number {
   );
 }
 
+function normalizeTakeawayGuestName(raw?: string): string {
+  return String(raw || '')
+    .replace(/^Takeaway\s*[•·\-–]?\s*/i, '')
+    .trim()
+    .toLowerCase();
+}
+
+export function findSettledInvoiceForPendingTakeaway(
+  p: PendingTakeawayOrder,
+  invoices: Invoice[] = []
+): Invoice | undefined {
+  if (!p || !p.id) return undefined;
+  const ptCreated = Number(p.createdAt || p.updatedAt || 0);
+  const ptGuest = normalizeTakeawayGuestName(p.customerName);
+  const ptBillRef = String(p.pendingBillId || '').trim().toUpperCase();
+  const ptItems = Array.isArray(p.items) ? p.items.filter((it) => it && Number(it.qty || 0) > 0) : [];
+  const ptTotal = Math.round(
+    Number(p.total || 0) > 0
+      ? Number(p.total || 0)
+      : Number(p.subTotal || 0) > 0
+        ? Number(p.subTotal || 0)
+        : computeItemsTotal(ptItems)
+  );
+
+  for (const inv of invoices) {
+    if (!inv || !inv.id) continue;
+    if (inv.status === 'voided' || inv.status === 'refunded' || inv.isUnpaidBill === true || inv.status === 'unpaid') {
+      continue;
+    }
+    if (inv.pendingTakeawayId && inv.pendingTakeawayId === p.id) {
+      return inv;
+    }
+    if (inv.orderType !== 'takeaway' && inv.orderType !== 'delivery') continue;
+    const invSettled = Number(inv.timeSettled || inv.timePlaced || 0);
+    if (ptCreated > 0 && invSettled > 0) {
+      if (invSettled < ptCreated - 120_000 || invSettled - ptCreated > 36 * 3600 * 1000) continue;
+    } else {
+      continue;
+    }
+    const invTotal = Math.round(Number(inv.total || 0));
+    if (ptTotal > 0 && Math.abs(invTotal - ptTotal) > 2) continue;
+
+    const invGuest = normalizeTakeawayGuestName(inv.customer?.name || inv.tableName);
+    const invBillNo = String(inv.dailyInvoiceNumber || '').trim().toUpperCase();
+    const guestMatched = Boolean(ptGuest && invGuest && ptGuest === invGuest);
+    const billNoMatched = Boolean(ptBillRef && invBillNo && ptBillRef === invBillNo);
+    if (guestMatched || billNoMatched) {
+      return inv;
+    }
+  }
+  return undefined;
+}
+
 /**
  * Collects every live unsettled / pending bill across the restaurant:
  * 1. Tables in `billed` (temporary bill printed, awaiting payment) or `occupied` (running dine-in order) status
@@ -162,9 +215,10 @@ export function collectPendingBills(input: CollectPendingBillsInput): PendingBil
     });
   }
 
-  // 2. Active / Unsettled Pending Takeaways
+  // 2. Active / Unsettled Pending Takeaways (skip zombie records already backed by a paid invoice)
   for (const p of pendingTakeaways) {
     if (!p || !p.id || p.status === 'settled' || p.status === 'cancelled') continue;
+    if (findSettledInvoiceForPendingTakeaway(p, invoices)) continue;
     const safeItems = Array.isArray(p.items) ? p.items.filter((it) => it && Number(it.qty || 0) > 0) : [];
     const { count, summary } = summarizeItems(safeItems);
     const amount = Math.round(

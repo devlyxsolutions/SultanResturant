@@ -913,9 +913,9 @@ async function main() {
       const js = ts.transpileModule(src, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 } }).outputText;
       const mod = { exports: {} };
       const reqFn = (id) => {
-        if (id.startsWith('./')) {
-          const sibPath = path.join(path.dirname(fullPath), id.slice(2) + '.ts');
-          if (fs.existsSync(sibPath)) return loadTsHelper(path.relative(repoRoot, sibPath));
+        if (id.startsWith('.')) {
+          const targetTs = path.resolve(path.dirname(fullPath), id + '.ts');
+          if (fs.existsSync(targetTs)) return loadTsHelper(path.relative(repoRoot, targetTs));
         }
         return Module.createRequire(fullPath)(id);
       };
@@ -1085,6 +1085,48 @@ async function main() {
       Array.isArray(ownerLiveRes.json?.recentBills),
       '#24A /api/owner/live-summary returns compact real-time financial summary with 7-day trend',
       JSON.stringify({ status: ownerLiveRes.status, keys: Object.keys(ownerLiveRes.json || {}) })
+    );
+
+    // #25A-B: Zombie Pending Takeaway Resurrection Prevention (Dec-04 settled Chawal Home Service case)
+    const { collectPendingBills } = loadTsHelper('src/utils/pendingBillsHelper.ts');
+    const oldDec04Created = Date.now() - 6 * 24 * 3600 * 1000;
+    const oldDec04Settled = oldDec04Created + 45 * 60 * 1000;
+    const paidDec04Inv = {
+      id: 'INV-20261204-21-ZOMBIE',
+      dailyInvoiceNumber: 'INV-21',
+      orderType: 'takeaway',
+      tableName: 'Takeaway • chawal home services',
+      customer: { id: 'c-chawal', name: 'chawal home services', totalOrders: 1, totalSpent: 1439 },
+      total: 1439,
+      subTotal: 1439,
+      timePlaced: oldDec04Created,
+      timeSettled: oldDec04Settled,
+      payments: [{ type: 'cash', amount: 1439 }],
+      items: [{ id: 'm1', name: 'Jalfrezi Handi', price: 1439, qty: 1 }],
+    };
+    const zombieTw = {
+      id: 'TW-ZOMBIE-FF04',
+      orderSeq: 21,
+      customerName: 'chawal home services',
+      status: 'billed',
+      pendingBillId: 'INV-21',
+      total: 1439,
+      subTotal: 1439,
+      createdAt: oldDec04Created,
+      updatedAt: oldDec04Created,
+      items: [{ id: 'm1', name: 'Jalfrezi Handi', price: 1439, qty: 1 }],
+    };
+    assert(
+      collectPendingBills({ tables: [], pendingTakeaways: [zombieTw], tickets: [], invoices: [paidDec04Inv] }).length === 0,
+      '#25A Frontend collectPendingBills suppresses zombie billed takeaway already backed by paid invoice'
+    );
+    await postSync({ operationalDayStartAt: Date.now() - 12 * 3600 * 1000, invoices: [paidDec04Inv] });
+    await postSync({ pendingTakeaways: [zombieTw] });
+    const pendAfter25 = await httpJson('GET', '/api/shift/pending-bills');
+    const zombieInPend = (pendAfter25.json?.pendingBills || []).some((pb) => pb.takeawayId === 'TW-ZOMBIE-FF04');
+    assert(
+      !zombieInPend,
+      '#25B Server /api/sync blocks stale billed zombie takeaway resurrection when already paid'
     );
 
     console.log('\n=================================================');
