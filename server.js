@@ -8584,6 +8584,38 @@ async function handleRequest(req, res) {
     }
   }
 
+  // Direct PDF Audit Report Download (forces clean browser/mobile attachment download)
+  if ((url.pathname === '/ceo-report.pdf' || url.pathname === '/api/audit-reports/ceo-report-09dec.pdf') && req.method === 'GET') {
+    const pdfCandidates = [
+      path.join(__dirname, 'Audit-Reports', 'Sultan_CEO_Cash_Report_09Dec_Shift.pdf'),
+      path.join(process.cwd(), 'Audit-Reports', 'Sultan_CEO_Cash_Report_09Dec_Shift.pdf'),
+    ];
+    const pdfPath = pdfCandidates.find((p) => {
+      try { return fs.existsSync(p); } catch { return false; }
+    });
+    if (!pdfPath) {
+      res.writeHead(404, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ success: false, error: 'CEO PDF report not found on server' }));
+      return;
+    }
+    try {
+      const st = fs.statSync(pdfPath);
+      const isInline = url.searchParams.get('inline') === '1';
+      res.writeHead(200, {
+        'Content-Type': 'application/pdf',
+        'Content-Length': st.size,
+        'Content-Disposition': `${isInline ? 'inline' : 'attachment'}; filename="Sultan_CEO_Cash_Report_09Dec_Shift.pdf"`,
+        'Cache-Control': 'no-store',
+      });
+      fs.createReadStream(pdfPath).pipe(res);
+      return;
+    } catch (err) {
+      res.writeHead(500, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ success: false, error: err.message }));
+      return;
+    }
+  }
+
   // -------------------------------------------------------------
   // PUBLIC MENU, DEALS & ORDERING ENDPOINTS
   // -------------------------------------------------------------
