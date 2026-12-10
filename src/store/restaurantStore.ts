@@ -2149,10 +2149,15 @@ export const useRestaurantStore = create<RestaurantState>()(
                   const exactTotal = typeof options?.exactTableSubTotal === 'number'
                     ? options!.exactTableSubTotal!
                     : exactOrders.reduce((s, it) => s + (it.price * it.qty), 0);
+                  const existingOcc = Number(t.occupiedSince || 0);
+                  const settledTs = Number(t.lastSettledAt || 0);
+                  const nextOccupiedSince = existingOcc > 0 && existingOcc > settledTs
+                    ? existingOcc
+                    : Math.max(safeOrderTs, settledTs > 0 ? settledTs + 1000 : 0);
                   return {
                     ...t,
                     status: t.status === 'billed' ? 'billed' : 'occupied',
-                    occupiedSince: Math.max(t.occupiedSince || 0, (t.lastSettledAt || 0) + 1000, Date.now()),
+                    occupiedSince: nextOccupiedSince,
                     ordersUpdatedAt: safeOrderTs,
                     isPaid: false,
                     server: serverName,
@@ -2184,10 +2189,15 @@ export const useRestaurantStore = create<RestaurantState>()(
                     });
                   }
                 });
+                const existingOcc2 = Number(t.occupiedSince || 0);
+                const settledTs2 = Number(t.lastSettledAt || 0);
+                const nextOccupiedSince2 = existingOcc2 > 0 && existingOcc2 > settledTs2
+                  ? existingOcc2
+                  : Math.max(safeOrderTs, settledTs2 > 0 ? settledTs2 + 1000 : 0);
                 return {
                   ...t,
                   status: 'occupied',
-                  occupiedSince: Math.max(t.occupiedSince || 0, (t.lastSettledAt || 0) + 1000, Date.now()),
+                  occupiedSince: nextOccupiedSince2,
                   ordersUpdatedAt: safeOrderTs,
                   isPaid: false,
                   server: serverName,

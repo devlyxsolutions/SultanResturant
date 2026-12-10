@@ -30,6 +30,7 @@ import {
 } from '../../../store';
 import { useSettingsStore } from '../../../store/settingsStore';
 import { findActiveStaffMember } from '../../../utils/orderTakerScope';
+import { formatOrderClockTime, resolveTableOrderTakenAt } from '../../../utils/tableOrderTime';
 
 interface CartEntry {
   item: MenuItem;
@@ -439,6 +440,28 @@ export default function TableOrderScreen() {
   const isExistingOrderActive =
     activeTickets.length > 0 || table?.status === 'occupied' || table?.status === 'billed';
 
+  const sortedActiveTickets = useMemo(
+    () => [...activeTickets].sort((a, b) => Number(a.timePlaced || 0) - Number(b.timePlaced || 0)),
+    [activeTickets]
+  );
+
+  const earliestTicketTimePlaced = useMemo(() => {
+    let earliest = 0;
+    for (const tk of sortedActiveTickets) {
+      const tp = Number(tk.timePlaced || 0);
+      if (Number.isFinite(tp) && tp > 0 && (earliest === 0 || tp < earliest)) {
+        earliest = tp;
+      }
+    }
+    return earliest;
+  }, [sortedActiveTickets]);
+
+  const orderTakenAt = useMemo(
+    () => (isExistingOrderActive ? resolveTableOrderTakenAt(table, earliestTicketTimePlaced) : null),
+    [isExistingOrderActive, table, earliestTicketTimePlaced]
+  );
+  const orderTakenLabel = useMemo(() => formatOrderClockTime(orderTakenAt), [orderTakenAt]);
+
   // Category list with dish counts
   const categoriesWithCounts = useMemo(() => {
     const countMap = new Map<string, number>();
@@ -681,7 +704,7 @@ export default function TableOrderScreen() {
           table.id,
           {
             ...(table.status !== 'occupied' && table.status !== 'billed'
-              ? { status: 'occupied', occupiedSince: Math.max(Number(table.occupiedSince || 0), safeNow) }
+              ? { status: 'occupied', occupiedSince: safeNow }
               : {}),
             ordersUpdatedAt: safeNow,
             server: orderServerName,
@@ -956,7 +979,7 @@ export default function TableOrderScreen() {
             {tableName}
           </Text>
           <Text style={styles.tableFloorSub} numberOfLines={1}>
-            {floorName}
+            {orderTakenLabel ? `${floorName} • Order: ${orderTakenLabel}` : floorName}
           </Text>
         </View>
 
@@ -1488,6 +1511,32 @@ export default function TableOrderScreen() {
             </View>
 
             <ScrollView style={{ maxHeight: 340 }} contentContainerStyle={{ padding: 16, gap: 8 }}>
+              {(orderTakenLabel || sortedActiveTickets.length > 0) && (
+                <View style={styles.kotTimesCard}>
+                  <View style={styles.kotTimesHeaderRow}>
+                    <Ionicons name="time-outline" size={15} color="#7F1D1D" />
+                    <Text style={styles.kotTimesTitle}>
+                      {orderTakenLabel ? `First Order: ${orderTakenLabel}` : 'Order Times'}
+                    </Text>
+                  </View>
+                  {sortedActiveTickets.length > 0 && (
+                    <View style={styles.kotTimesChipsWrap}>
+                      {sortedActiveTickets.map((tk, idx) => {
+                        const tkTime = formatOrderClockTime(tk.timePlaced);
+                        const kotNum = tk.kitchenKotSeq || tk.juiceKotSeq || tk.roundNumber || idx + 1;
+                        const label = `KOT #${kotNum}`;
+                        return (
+                          <View key={tk.id || idx} style={styles.kotTimeChip}>
+                            <Text style={styles.kotTimeChipText}>
+                              {tkTime ? `${label} • ${tkTime}` : label}
+                            </Text>
+                          </View>
+                        );
+                      })}
+                    </View>
+                  )}
+                </View>
+              )}
               {runningItems.map((it, idx) => (
                 <View key={`${it.name}_${idx}`} style={styles.billLineRow}>
                   <Text style={styles.billLineName}>
@@ -2002,4 +2051,25 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   closeBillBtnText: { color: '#F3D179', fontSize: 14, fontWeight: '900' },
+  kotTimesCard: {
+    backgroundColor: '#FDF2F4',
+    borderWidth: 1,
+    borderColor: '#E9A8B3',
+    borderRadius: 10,
+    padding: 10,
+    gap: 6,
+    marginBottom: 4,
+  },
+  kotTimesHeaderRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  kotTimesTitle: { fontSize: 12.5, fontWeight: '900', color: '#7F1D1D' },
+  kotTimesChipsWrap: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
+  kotTimeChip: {
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1,
+    borderColor: '#F3C4CD',
+    borderRadius: 999,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+  },
+  kotTimeChipText: { fontSize: 11, fontWeight: '800', color: '#52171B' },
 });

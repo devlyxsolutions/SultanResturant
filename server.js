@@ -5657,7 +5657,7 @@ function readRequestBody(req) {
 // =========================================================================
 // READ-ONLY SERVER HEALTH TELEMETRY (Zero state mutation, ~0.1ms snapshot)
 // =========================================================================
-const SERVER_WEB_VERSION = 122;
+const SERVER_WEB_VERSION = 123;
 const MAX_HEALTH_HISTORY = 180; // 6 minutes @ 2s intervals (~15 KB RAM)
 const serverHealthMetrics = {
   startedAt: Date.now(),
@@ -10831,11 +10831,16 @@ async function handleRequest(req, res) {
           const nextTotal = typeof body.subTotal === 'number'
             ? body.subTotal
             : nextOrders.reduce((s, it) => s + Number(it?.price || 0) * Number(it?.qty || 1), 0);
+          const existingOcc = Number(t.occupiedSince || 0);
+          const settledAt = Number(t.lastSettledAt || 0);
+          const preservedOcc = existingOcc > 0 && existingOcc > settledAt
+            ? existingOcc
+            : Math.max(now, settledAt > 0 ? settledAt + 1000 : 0);
           return {
             ...t,
             status: t.status === 'billed' ? 'billed' : 'occupied',
             isPaid: false,
-            occupiedSince: Math.max(Number(t.occupiedSince || 0), Number(t.lastSettledAt || 0) + 1000) || now,
+            occupiedSince: preservedOcc,
             ordersUpdatedAt: now,
             server: rawTicket?.server || t.server,
             orders: nextOrders,
@@ -10939,12 +10944,17 @@ async function handleRequest(req, res) {
         const resolvedReason = hasExtraArg
           ? (resolvedExtra > 0 ? String(body.extraChargeReason || '').trim() || undefined : undefined)
           : t.extraChargeReason;
+        const existingBilledOcc = Number(t.occupiedSince || 0);
+        const billedSettledAt = Number(t.lastSettledAt || 0);
+        const preservedBilledOcc = existingBilledOcc > 0 && existingBilledOcc > billedSettledAt
+          ? existingBilledOcc
+          : Math.max(now, billedSettledAt > 0 ? billedSettledAt + 1000 : 0);
         updatedTable = {
           ...t,
           status: 'billed',
           isPaid: false,
           lastInvoiceId: body.invoiceId || body.dailyInvoiceNumber || t.lastInvoiceId,
-          occupiedSince: Math.max(Number(t.occupiedSince || 0), (Number(t.lastSettledAt || 0) + 1000)) || now,
+          occupiedSince: preservedBilledOcc,
           billedAt: now,
           tempBillPrintedTotal: Math.max(resolveCurrentSittingTempBillTotal(t), Number(nextBillTotal || 0)),
           tempBillPrintedAt: now,
@@ -11583,7 +11593,11 @@ function normalizeServerInvoicePaymentsToTotal(payments, invoiceTotal) {
               );
               serverState.tables = serverState.tables.map((t) => {
                 if (!t || t.id !== kotTblId || t.status === 'billed') return t;
-                const safeOcc = Math.max(Number(t.occupiedSince || 0), Number(t.lastSettledAt || 0) + 1000, nowKot);
+                const existingOccKot = Number(t.occupiedSince || 0);
+                const settledKot = Number(t.lastSettledAt || 0);
+                const safeOcc = existingOccKot > 0 && existingOccKot > settledKot
+                  ? existingOccKot
+                  : Math.max(nowKot, settledKot > 0 ? settledKot + 1000 : 0);
                 return {
                   ...t,
                   status: 'occupied',

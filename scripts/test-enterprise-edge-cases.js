@@ -1129,6 +1129,85 @@ async function main() {
       '#25B Server /api/sync blocks stale billed zombie takeaway resurrection when already paid'
     );
 
+    // #26A-B: Order Taker Order Time Helper & occupiedSince Add-On Preservation
+    const { resolveTableOrderTakenAt, formatOrderClockTime } = loadTsHelper('src/utils/tableOrderTime.ts');
+    const baseHour = new Date(2026, 11, 10, 16, 15, 0).getTime(); // 4:15 PM local
+    const laterHour = baseHour + 35 * 60 * 1000; // 4:50 PM add-on
+    const priorSettle = baseHour - 120 * 60 * 1000; // 2:15 PM old settlement
+    assert(
+      resolveTableOrderTakenAt({ id: 't-avail', status: 'available', orders: [], occupiedSince: baseHour }, null) === null,
+      '#26A-1 Available table returns null orderTakenAt (never shows stale time)'
+    );
+    assert(
+      resolveTableOrderTakenAt(
+        { id: 't-occ', status: 'occupied', lastSettledAt: priorSettle, occupiedSince: priorSettle + 1000, ordersUpdatedAt: laterHour },
+        baseHour
+      ) === baseHour,
+      '#26A-2 Earliest active KOT timePlaced wins over legacy lastSettledAt+1000 sentinel & add-on bump'
+    );
+    assert(
+      formatOrderClockTime(baseHour) === '4:15 PM' && formatOrderClockTime(0) === '',
+      '#26A-3 formatOrderClockTime outputs deterministic 12-hour clock time (4:15 PM)'
+    );
+
+    const t26Id = 't-time-26';
+    await postSync({
+      tables: [{
+        id: t26Id,
+        name: 'T-26',
+        floor: 'Ground Floor',
+        zone: 'Ground Floor',
+        status: 'available',
+        billTotal: 0,
+        orders: [],
+        lastSettledAt: priorSettle,
+      }],
+    });
+    const r26Kot1 = await httpJson('POST', '/api/pos/send-kot', {
+      tableId: t26Id,
+      ticket: {
+        id: 'KOT-26-1',
+        tableId: t26Id,
+        tableName: 'T-26',
+        floor: 'Ground Floor',
+        items: [{ id: 'm1', name: 'Tea', price: 150, qty: 1 }],
+        timePlaced: Date.now() - 1000,
+        server: 'Ahsan',
+      },
+      orders: [{ id: 'm1', name: 'Tea', price: 150, qty: 1 }],
+      subTotal: 150,
+    });
+    const st26Mid = await getState();
+    const tbl26Mid = (st26Mid.tables || []).find((t) => t && t.id === t26Id);
+    const firstOcc26 = Number(tbl26Mid?.occupiedSince || 0);
+    await new Promise((r) => setTimeout(r, 60));
+    await httpJson('POST', '/api/pos/send-kot', {
+      tableId: t26Id,
+      ticket: {
+        id: 'KOT-26-2',
+        tableId: t26Id,
+        tableName: 'T-26',
+        floor: 'Ground Floor',
+        items: [{ id: 'm2', name: 'Naan', price: 60, qty: 2 }],
+        timePlaced: Date.now(),
+        server: 'Ahsan',
+      },
+      orders: [
+        { id: 'm1', name: 'Tea', price: 150, qty: 1 },
+        { id: 'm2', name: 'Naan', price: 60, qty: 2 },
+      ],
+      subTotal: 270,
+    });
+    const st26After = await getState();
+    const tbl26After = (st26After.tables || []).find((t) => t && t.id === t26Id);
+    assert(
+      r26Kot1.status === 200 &&
+      firstOcc26 > priorSettle + 5000 &&
+      Number(tbl26After?.occupiedSince || 0) === firstOcc26,
+      '#26B Server /api/pos/send-kot sets fresh occupiedSince > lastSettledAt and preserves it across add-on KOTs',
+      JSON.stringify({ priorSettle, firstOcc26, afterOcc26: tbl26After?.occupiedSince })
+    );
+
     console.log('\n=================================================');
     console.log(`ENTERPRISE 16-EDGE-CASE SUITE RESULT: ${passed}/${passed + failed} PASSED (${failed} FAILED)`);
     console.log('=================================================');

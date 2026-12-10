@@ -24,6 +24,7 @@ import { useAuthStore, useRestaurantStore } from '../../store';
 import type { Table } from '../../store/restaurantStore';
 import { useShiftStore } from '../../store/shiftStore';
 import { findActiveStaffMember } from '../../utils/orderTakerScope';
+import { formatOrderClockTime, resolveTableOrderTakenAt } from '../../utils/tableOrderTime';
 
 const FLOOR_CHANGE_PRESETS = [
   { id: 'floor_manager', label: 'Floor Manager ke kehne pe', short: 'Floor Manager', icon: 'person-circle-outline' as const },
@@ -40,6 +41,7 @@ interface TableCardItem {
   isBilled: boolean;
   billAmount: number;
   itemsCount: number;
+  orderTimeText: string;
 }
 
 const CleanTableCard = memo(function CleanTableCard({
@@ -49,7 +51,7 @@ const CleanTableCard = memo(function CleanTableCard({
   item: TableCardItem;
   onPress: (tableId: string) => void;
 }) {
-  const { table, isOccupied, isBilled, billAmount, itemsCount } = item;
+  const { table, isOccupied, isBilled, billAmount, itemsCount, orderTimeText } = item;
 
   const accentColor = isBilled ? '#D97706' : isOccupied ? '#52171B' : '#059669';
   const cardBg = isBilled ? '#FFFBEB' : isOccupied ? '#FDF2F4' : '#FFFFFF';
@@ -86,6 +88,21 @@ const CleanTableCard = memo(function CleanTableCard({
                 {itemsCount} {itemsCount === 1 ? 'item' : 'items'}
               </Text>
             )}
+            {orderTimeText ? (
+              <View style={[styles.orderTimePill, isBilled && styles.orderTimePillBilled]}>
+                <Ionicons
+                  name="time-outline"
+                  size={12}
+                  color={isBilled ? '#B45309' : '#7F1D1D'}
+                />
+                <Text
+                  style={[styles.orderTimePillText, isBilled && styles.orderTimePillTextBilled]}
+                  numberOfLines={1}
+                >
+                  Order: {orderTimeText}
+                </Text>
+              </View>
+            ) : null}
           </View>
         ) : (
           <Text style={styles.tapToOrderText}>Tap to Order</Text>
@@ -283,14 +300,18 @@ export default function OrderTakerScreen() {
     } catch {}
   };
 
-  // Pre-compute active ticket items/totals per table in O(N) once
+  // Pre-compute active ticket items/totals + earliest KOT order timestamp per table in O(N) once
   const activeTicketTotalsByTable = useMemo(() => {
-    const map = new Map<string, { total: number; itemsCount: number }>();
+    const map = new Map<string, { total: number; itemsCount: number; earliestTimePlaced: number }>();
     for (const tk of tickets || []) {
       if (!tk || tk.isSettled || !tk.tableId) continue;
       if (tk.tableId === 'SETTLED-HISTORY' || tk.tableId === 'SETTLED-ORDER') continue;
       if (tk.isMinusKot || tk.kotType === 'MINUS') continue;
-      const prev = map.get(tk.tableId) || { total: 0, itemsCount: 0 };
+      const prev = map.get(tk.tableId) || { total: 0, itemsCount: 0, earliestTimePlaced: 0 };
+      const tkTime = Number(tk.timePlaced || 0);
+      if (Number.isFinite(tkTime) && tkTime > 0 && (prev.earliestTimePlaced === 0 || tkTime < prev.earliestTimePlaced)) {
+        prev.earliestTimePlaced = tkTime;
+      }
       for (const it of tk.items || []) {
         if (!it) continue;
         const q = Math.max(0, Number(it.qty || 1));
@@ -321,7 +342,9 @@ export default function OrderTakerScreen() {
         const isOccupied = t.status === 'occupied' || isBilled || (tkInfo ? tkInfo.itemsCount > 0 : false) || orderItemsCount > 0;
         const billAmount = Math.max(Number(t.billTotal || 0), orderSubTotal, tkInfo?.total || 0);
         const itemsCount = Math.max(orderItemsCount, tkInfo?.itemsCount || 0);
-        return { table: t, isOccupied, isBilled, billAmount, itemsCount };
+        const orderTakenAt = isOccupied ? resolveTableOrderTakenAt(t, tkInfo?.earliestTimePlaced) : null;
+        const orderTimeText = orderTakenAt ? formatOrderClockTime(orderTakenAt) : '';
+        return { table: t, isOccupied, isBilled, billAmount, itemsCount, orderTimeText };
       });
   }, [tables, selectedFloor, activeTicketTotalsByTable]);
 
@@ -820,6 +843,30 @@ const styles = StyleSheet.create({
   billReadOnlyBox: { alignItems: 'center', marginTop: 2 },
   billReadOnlyAmount: { fontSize: 16, fontWeight: '900', color: '#52171B' },
   billReadOnlyItems: { fontSize: 11.5, fontWeight: '700', color: '#64748B', marginTop: 1 },
+  orderTimePill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: '#FCE7EB',
+    borderWidth: 1,
+    borderColor: '#E9A8B3',
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 999,
+    marginTop: 5,
+  },
+  orderTimePillBilled: {
+    backgroundColor: '#FEF3C7',
+    borderColor: '#F59E0B',
+  },
+  orderTimePillText: {
+    fontSize: 11,
+    fontWeight: '800',
+    color: '#7F1D1D',
+  },
+  orderTimePillTextBilled: {
+    color: '#B45309',
+  },
   tapToOrderText: { fontSize: 12, fontWeight: '700', color: '#64748B', marginTop: 2 },
   centerBox: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: 32, gap: 12 },
   emptyTitle: { fontSize: 16, fontWeight: '800', color: '#475569' },
