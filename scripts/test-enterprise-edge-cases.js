@@ -1208,6 +1208,130 @@ async function main() {
       JSON.stringify({ priorSettle, firstOcc26, afterOcc26: tbl26After?.occupiedSince })
     );
 
+    // #27A-C: Move Table Ghost Duplication Prevention (F-M-24 -> F-06 incident fix)
+    const { vacateMovedGhostTables } = loadTsHelper('src/utils/tableMoveReconcile.ts');
+    const moveOrigTs = Date.now() - 300000;
+    const moveActionTs = Date.now() - 60000;
+    const ghostSrcTbl = {
+      id: 't-fm24-test',
+      name: 'F-M-24',
+      floor: 'Family Floor',
+      zone: 'Family Floor',
+      status: 'occupied',
+      billTotal: 19903,
+      occupiedSince: moveOrigTs,
+      ordersUpdatedAt: moveOrigTs,
+      orders: [{ id: 'dish1', name: 'Dumba Karahi', price: 4499, qty: 1, completed: false }],
+    };
+    const movedDstTbl = {
+      id: 't-f06-test',
+      name: 'F-06',
+      floor: 'Family Floor',
+      zone: 'Family Floor',
+      status: 'occupied',
+      billTotal: 19903,
+      occupiedSince: moveOrigTs,
+      ordersUpdatedAt: moveActionTs,
+      orders: [{ id: 'dish1', name: 'Dumba Karahi', price: 4499, qty: 1, completed: false }],
+    };
+    const movedTk27 = {
+      id: 'KOT-27-MOVED',
+      tableId: 't-f06-test',
+      tableName: 'F-06 (from F-M-24)',
+      movedFromTableId: 't-fm24-test',
+      lastMovedAt: moveActionTs,
+      timePlaced: moveOrigTs,
+      status: 'pending',
+      server: 'Bilal',
+      items: [{ id: 'dish1', name: 'Dumba Karahi', price: 4499, qty: 1, completed: false }],
+    };
+    const reconciled27 = vacateMovedGhostTables([ghostSrcTbl, movedDstTbl], [movedTk27]);
+    const srcAfterRec = reconciled27.find((t) => t.id === 't-fm24-test');
+    const dstAfterRec = reconciled27.find((t) => t.id === 't-f06-test');
+    assert(
+      srcAfterRec?.status === 'available' &&
+      (srcAfterRec?.orders || []).length === 0 &&
+      srcAfterRec?.billTotal === 0 &&
+      dstAfterRec?.status === 'occupied' &&
+      dstAfterRec?.billTotal === 19903,
+      '#27A vacateMovedGhostTables vacates ghost source table while preserving moved destination table'
+    );
+
+    const newGuestTs = moveActionTs + 30000;
+    const newGuestOnSrc = {
+      ...ghostSrcTbl,
+      occupiedSince: newGuestTs,
+      ordersUpdatedAt: newGuestTs,
+      billTotal: 1499,
+      orders: [{ id: 'dish2', name: 'Biryani', price: 1499, qty: 1, completed: false }],
+    };
+    const reconciled27Fresh = vacateMovedGhostTables([newGuestOnSrc, movedDstTbl], [movedTk27]);
+    const freshSrcAfter = reconciled27Fresh.find((t) => t.id === 't-fm24-test');
+    assert(
+      freshSrcAfter?.status === 'occupied' && freshSrcAfter?.billTotal === 1499,
+      '#27A-2 Fresh table sitting after prior move is NEVER cleared falsely'
+    );
+
+    await postSync({
+      tables: [
+        { id: 't-mv-src', name: 'F-M-24', floor: 'Family Floor', zone: 'Family Floor', status: 'available', billTotal: 0, orders: [] },
+        { id: 't-mv-dst', name: 'F-06', floor: 'Family Floor', zone: 'Family Floor', status: 'available', billTotal: 0, orders: [] },
+      ],
+    });
+    const mvKotTs = Date.now() - 10000;
+    await httpJson('POST', '/api/pos/send-kot', {
+      tableId: 't-mv-src',
+      ticket: {
+        id: 'KOT-27B-1',
+        tableId: 't-mv-src',
+        tableName: 'F-M-24',
+        floor: 'Family Floor',
+        items: [{ id: 'd99', name: 'Dumba Karahi', price: 4499, qty: 1 }],
+        timePlaced: mvKotTs,
+        server: 'Bilal',
+      },
+      orders: [{ id: 'd99', name: 'Dumba Karahi', price: 4499, qty: 1 }],
+      subTotal: 4499,
+    });
+    const mvRes = await httpJson('POST', '/api/pos/move-table', {
+      fromTableId: 't-mv-src',
+      toTableId: 't-mv-dst',
+      note: 'Guest shifted',
+      movedBy: 'Sharjeel',
+    });
+    // Now replay a stale /api/sync packet claiming old t-mv-src is STILL occupied!
+    await postSync({
+      tables: [
+        {
+          id: 't-mv-src',
+          name: 'F-M-24',
+          floor: 'Family Floor',
+          zone: 'Family Floor',
+          status: 'occupied',
+          billTotal: 4499,
+          occupiedSince: mvKotTs,
+          ordersUpdatedAt: mvKotTs,
+          orders: [{ id: 'd99', name: 'Dumba Karahi', price: 4499, qty: 1 }],
+        },
+      ],
+    });
+    const st27After = await getState();
+    const src27Srv = (st27After.tables || []).find((t) => t && t.id === 't-mv-src');
+    const dst27Srv = (st27After.tables || []).find((t) => t && t.id === 't-mv-dst');
+    const tk27Srv = (st27After.tickets || []).find((t) => t && t.id === 'KOT-27B-1');
+    assert(
+      mvRes.status === 200 &&
+      mvRes.json?.success === true &&
+      src27Srv?.status === 'available' &&
+      src27Srv?.billTotal === 0 &&
+      (src27Srv?.orders || []).length === 0 &&
+      dst27Srv?.status === 'occupied' &&
+      dst27Srv?.billTotal === 4499 &&
+      tk27Srv?.tableId === 't-mv-dst',
+      '#27B/C Atomic /api/pos/move-table vacates source table & anti-ghost sync guard blocks stale duplicate resurrection',
+      JSON.stringify({ mvRes: mvRes.json, src: src27Srv?.status, dst: dst27Srv?.status, tkTbl: tk27Srv?.tableId })
+    );
+
     console.log('\n=================================================');
     console.log(`ENTERPRISE 16-EDGE-CASE SUITE RESULT: ${passed}/${passed + failed} PASSED (${failed} FAILED)`);
     console.log('=================================================');

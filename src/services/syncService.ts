@@ -1349,6 +1349,8 @@ function broadcastLocalState(force = false) {
         tickets: state.tickets,
         pendingTakeaways: state.pendingTakeaways || [],
         deletedTicketIds: state.deletedTicketIds || [],
+        tableMoveLogs: (state.tableMoveLogs || []).slice(0, 50),
+        lastTableMoveAlert: state.lastTableMoveAlert || null,
         operationalDayStartAt: state.operationalDayStartAt || 0,
         invoiceSequenceState: state.invoiceSequenceState,
         invoices: state.invoices,

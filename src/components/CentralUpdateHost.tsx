@@ -16,7 +16,7 @@ import { isCustomerPortalRoute } from '../services/cloudMenuBridge';
 import { getActiveServerHttpUrl } from '../services/syncService';
 
 export const INSTALLED_APK_VERSION = 47;
-export const INSTALLED_WEB_VERSION = 123;
+export const INSTALLED_WEB_VERSION = 124;
 export const APP_VERSION_LABEL = IS_MASTER_ADMIN_APP
   ? MASTER_APP_VERSION_LABEL
   : Platform.OS === 'web'

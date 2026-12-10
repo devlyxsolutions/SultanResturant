@@ -7,6 +7,7 @@ import type { SalesReturn } from '../types/returns';
 import { normalizeMenuItemImage } from '../utils/menuImage';
 import { resolveMenuCatalogStation } from '../utils/stationRouting';
 import { resolveCurrentSittingTempBillTotal, scrubStaleTableTempBill } from '../utils/billingGuards';
+import { buildMovedOutSourceMap } from '../utils/tableMoveReconcile';
 import type { RolePermissions } from './roleStore';
 import { useSettingsStore } from './settingsStore';
 import { appStorage } from './storage';
@@ -1333,6 +1334,10 @@ export function reconcileTablesWithTickets(
     }
   }
 
+  // Build map of active unsettled tickets that were explicitly moved away from a source table,
+  // so a ghost copy can NEVER remain on the vacated source table alongside the destination table.
+  const movedOutMaxAtBySource = buildMovedOutSourceMap(tables, safeTickets);
+
   // Guarantee every table has a unique ID across the application and strip any legacy dummy seed tables
   const seenIds = new Map<string, number>();
   const sanitizedTables = tables.filter((t) => t && !isLegacyDummyTable(t)).map((t, idx) => {
@@ -1359,6 +1364,41 @@ export function reconcileTablesWithTickets(
         t.tableId !== 'SETTLED-HISTORY' &&
         t.tableId !== 'SETTLED-ORDER'
     );
+
+    const movedOutAt = movedOutMaxAtBySource.get(table.id) || 0;
+    const srcOrdersTs = Number(table.ordersUpdatedAt || table.occupiedSince || 0);
+    if (
+      (table.status === 'occupied' || table.status === 'billed') &&
+      tableTickets.length === 0 &&
+      movedOutAt > 0 &&
+      (srcOrdersTs === 0 || movedOutAt >= srcOrdersTs)
+    ) {
+      return {
+        ...table,
+        status: 'available',
+        billTotal: 0,
+        orders: [],
+        server: undefined,
+        serverId: undefined,
+        isPaid: false,
+        lastInvoiceId: undefined,
+        billedAt: undefined,
+        occupiedSince: undefined,
+        ordersUpdatedAt: undefined,
+        tempBillPrintedTotal: undefined,
+        tempBillPrintedAt: undefined,
+        tempBillPrintedBy: undefined,
+        tempBillPrintCount: undefined,
+        splitBillCount: undefined,
+        reservationId: undefined,
+        waiterPaymentCollection: null,
+        lastMoveNote: undefined,
+        lastMovedFrom: undefined,
+        lastMovedBy: undefined,
+        lastMovedAt: movedOutAt,
+        lastSettledAt: Math.max(Number(table.lastSettledAt || 0), movedOutAt),
+      };
+    }
 
     // If table is marked 'billed' (Pending Bill), verify it is NOT already in Paid Invoices!
     if (table.status === 'billed') {
@@ -4045,6 +4085,34 @@ export const useRestaurantStore = create<RestaurantState>()(
             lastTableMoveAlert: moveAlert,
           };
         });
+        try {
+          const movedState = useRestaurantStore.getState();
+          const movedToTbl = movedState.tables.find(t => t.id === toTableId);
+          const movedLog = (movedState.tableMoveLogs || [])[0];
+          const movedAlert = movedState.lastTableMoveAlert;
+          const { getActiveServerHttpUrl } = require('../services/syncService');
+          const apiBase = typeof getActiveServerHttpUrl === 'function' ? getActiveServerHttpUrl() : '';
+          if (apiBase && typeof fetch === 'function' && movedToTbl) {
+            fetch(`${apiBase.replace(/\/+$/, '')}/api/pos/move-table`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                fromTableId,
+                toTableId,
+                movedAt: now,
+                note: cleanNote || 'Table shifted',
+                movedBy: movedLog?.movedBy || movedBy || 'Staff',
+                movedByRole: movedLog?.movedByRole || 'Staff',
+                orders: movedToTbl.orders || [],
+                billTotal: movedToTbl.billTotal || 0,
+                occupiedSince: movedToTbl.occupiedSince || now,
+                ticketIds: movedLog?.ticketIds || [],
+                moveLog: movedLog,
+                moveAlert: movedAlert,
+              }),
+            }).catch(() => { });
+          }
+        } catch { }
         notifySync();
       },
 
@@ -5898,6 +5966,23 @@ export const useRestaurantStore = create<RestaurantState>()(
                 let finalTicket = localRank > remoteRank
                   ? { ...local!, items: Array.isArray(local!.items) ? local!.items : [] }
                   : { ...rt, items: Array.isArray(rt.items) ? rt.items : [] };
+
+                // Preserve whichever side has the latest Move Table relocation regardless of KDS status rank
+                const localMovedAt = Number(local?.lastMovedAt || 0);
+                const remoteMovedAt = Number(rt.lastMovedAt || 0);
+                if (localMovedAt > remoteMovedAt && local) {
+                  finalTicket.tableId = local.tableId;
+                  finalTicket.tableName = local.tableName;
+                  finalTicket.notes = local.notes;
+                  finalTicket.lastMovedAt = localMovedAt;
+                  finalTicket.movedFromTableId = local.movedFromTableId || rt.tableId;
+                } else if (remoteMovedAt > localMovedAt) {
+                  finalTicket.tableId = rt.tableId;
+                  finalTicket.tableName = rt.tableName;
+                  finalTicket.notes = rt.notes;
+                  finalTicket.lastMovedAt = remoteMovedAt;
+                  finalTicket.movedFromTableId = rt.movedFromTableId || local?.tableId;
+                }
 
                 finalTicket.stationStatuses = mergedStationStatuses;
                 if ((rt.unifiedOrderSeq ?? local?.unifiedOrderSeq) !== undefined) {

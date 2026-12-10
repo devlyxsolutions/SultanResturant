@@ -3398,6 +3398,7 @@ try {
         return t;
       });
       pruneStalePendingSeqs();
+      reconcileMovedTablesAndTicketsOnServer();
     }
     serverState.lastUpdated = Date.now();
     fs.writeFileSync(DATA_FILE, JSON.stringify(serverState, null, 2));
@@ -3422,6 +3423,95 @@ function pruneStalePendingSeqs() {
     serverState.invoiceSequenceState.pendingByTableId,
     dayStartAt
   );
+}
+
+/**
+ * Guarantees a table whose active tickets were moved to another active table can NEVER remain
+ * duplicated on the old source table after a stale sync echo or restart.
+ */
+function reconcileMovedTablesAndTicketsOnServer() {
+  if (!Array.isArray(serverState.tables)) return false;
+  let changed = false;
+  const activeTickets = (Array.isArray(serverState.tickets) ? serverState.tickets : []).filter(
+    (tk) => tk && !tk.isSettled && tk.tableId && tk.tableId !== 'SETTLED-HISTORY' && tk.tableId !== 'SETTLED-ORDER' && !isCancelOrMinusTicket(tk)
+  );
+  const activeTicketTableIds = new Set(activeTickets.map((tk) => tk.tableId));
+  const tableById = new Map(serverState.tables.filter((t) => t && t.id).map((t) => [t.id, t]));
+
+  const movedOutBySource = new Map();
+  for (const tk of activeTickets) {
+    const fromId = tk.movedFromTableId;
+    const movedAt = Number(tk.lastMovedAt || 0);
+    if (!fromId || fromId === tk.tableId || movedAt <= 0) continue;
+    const dst = tableById.get(tk.tableId);
+    if (!dst || (dst.status !== 'occupied' && dst.status !== 'billed')) continue;
+    const prev = movedOutBySource.get(fromId);
+    if (!prev || movedAt > prev.movedAt) {
+      movedOutBySource.set(fromId, { movedAt, toTableId: tk.tableId });
+    }
+  }
+
+  const nowMove = Date.now();
+  for (const log of (Array.isArray(serverState.tableMoveLogs) ? serverState.tableMoveLogs : [])) {
+    if (!log || !log.fromTableId || !log.toTableId || log.fromTableId === log.toTableId) continue;
+    const ts = Number(log.timestamp || 0);
+    if (ts <= 0 || nowMove - ts > 4 * 3600 * 1000) continue;
+    const dst = tableById.get(log.toTableId);
+    if (!dst || (dst.status !== 'occupied' && dst.status !== 'billed')) continue;
+    if (!activeTicketTableIds.has(log.toTableId)) continue;
+    const prev = movedOutBySource.get(log.fromTableId);
+    if (!prev || ts > prev.movedAt) {
+      movedOutBySource.set(log.fromTableId, { movedAt: ts, toTableId: log.toTableId });
+    }
+  }
+
+  if (movedOutBySource.size === 0) return false;
+
+  serverState.tables = serverState.tables.map((t) => {
+    if (!t || !t.id) return t;
+    const moveOut = movedOutBySource.get(t.id);
+    if (moveOut && (t.status === 'occupied' || t.status === 'billed') && !activeTicketTableIds.has(t.id)) {
+      const srcOrdersTs = Number(t.ordersUpdatedAt || t.occupiedSince || 0);
+      if (srcOrdersTs === 0 || moveOut.movedAt >= srcOrdersTs) {
+        changed = true;
+        const pMap = serverState.invoiceSequenceState?.pendingByTableId;
+        if (pMap && typeof pMap === 'object' && pMap[t.id]) {
+          if (!pMap[moveOut.toTableId]) pMap[moveOut.toTableId] = pMap[t.id];
+          delete pMap[t.id];
+        }
+        return {
+          ...t,
+          status: 'available',
+          billTotal: 0,
+          orders: [],
+          extraCharge: undefined,
+          extraChargeReason: undefined,
+          server: undefined,
+          serverId: undefined,
+          isPaid: false,
+          lastInvoiceId: undefined,
+          occupiedSince: undefined,
+          billedAt: undefined,
+          tempBillPrintedTotal: undefined,
+          tempBillPrintedAt: undefined,
+          tempBillPrintedBy: undefined,
+          tempBillPrintCount: undefined,
+          splitBillCount: undefined,
+          ordersUpdatedAt: undefined,
+          reservationId: undefined,
+          waiterPaymentCollection: null,
+          lastMoveNote: undefined,
+          lastMovedFrom: undefined,
+          lastMovedBy: undefined,
+          lastMovedAt: moveOut.movedAt,
+          lastSettledAt: Math.max(Number(t.lastSettledAt || 0), moveOut.movedAt),
+        };
+      }
+    }
+    return t;
+  });
+
+  return changed;
 }
 
 function recordSettledTicketId(ticketId) {
@@ -5657,7 +5747,7 @@ function readRequestBody(req) {
 // =========================================================================
 // READ-ONLY SERVER HEALTH TELEMETRY (Zero state mutation, ~0.1ms snapshot)
 // =========================================================================
-const SERVER_WEB_VERSION = 123;
+const SERVER_WEB_VERSION = 124;
 const MAX_HEALTH_HISTORY = 180; // 6 minutes @ 2s intervals (~15 KB RAM)
 const serverHealthMetrics = {
   startedAt: Date.now(),
@@ -8584,38 +8674,6 @@ async function handleRequest(req, res) {
     }
   }
 
-  // Direct PDF Audit Report Download (forces clean browser/mobile attachment download)
-  if ((url.pathname === '/ceo-report.pdf' || url.pathname === '/api/audit-reports/ceo-report-09dec.pdf') && req.method === 'GET') {
-    const pdfCandidates = [
-      path.join(__dirname, 'Audit-Reports', 'Sultan_CEO_Cash_Report_09Dec_Shift.pdf'),
-      path.join(process.cwd(), 'Audit-Reports', 'Sultan_CEO_Cash_Report_09Dec_Shift.pdf'),
-    ];
-    const pdfPath = pdfCandidates.find((p) => {
-      try { return fs.existsSync(p); } catch { return false; }
-    });
-    if (!pdfPath) {
-      res.writeHead(404, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ success: false, error: 'CEO PDF report not found on server' }));
-      return;
-    }
-    try {
-      const st = fs.statSync(pdfPath);
-      const isInline = url.searchParams.get('inline') === '1';
-      res.writeHead(200, {
-        'Content-Type': 'application/pdf',
-        'Content-Length': st.size,
-        'Content-Disposition': `${isInline ? 'inline' : 'attachment'}; filename="Sultan_CEO_Cash_Report_09Dec_Shift.pdf"`,
-        'Cache-Control': 'no-store',
-      });
-      fs.createReadStream(pdfPath).pipe(res);
-      return;
-    } catch (err) {
-      res.writeHead(500, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ success: false, error: err.message }));
-      return;
-    }
-  }
-
   // -------------------------------------------------------------
   // PUBLIC MENU, DEALS & ORDERING ENDPOINTS
   // -------------------------------------------------------------
@@ -11037,6 +11095,229 @@ async function handleRequest(req, res) {
       }));
     } catch (err) {
       console.error('[Sultan Hub] /api/pos/mark-billed error:', err.message);
+      res.writeHead(500, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ success: false, error: err.message }));
+    }
+    return;
+  }
+
+  // Atomic Table Move / Transfer (relocates KOTs, orders, and pending seq & vacates source atomically)
+  if (url.pathname === '/api/pos/move-table' && req.method === 'POST') {
+    try {
+      const body = await readRequestBody(req);
+      const fromTableId = String(body?.fromTableId || '').trim();
+      const toTableId = String(body?.toTableId || '').trim();
+      if (!fromTableId || !toTableId || fromTableId === toTableId) {
+        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ success: false, error: 'Missing or identical fromTableId/toTableId' }));
+        return;
+      }
+      if (!Array.isArray(serverState.tables)) serverState.tables = [];
+      const fromTable = serverState.tables.find((t) => t && t.id === fromTableId);
+      const toTable = serverState.tables.find((t) => t && t.id === toTableId);
+      if (!fromTable || !toTable) {
+        res.writeHead(404, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ success: false, error: 'Source or destination table not found' }));
+        return;
+      }
+
+      const activeTks = (Array.isArray(serverState.tickets) ? serverState.tickets : []).filter(
+        (tk) => tk && !tk.isSettled && !isCancelOrMinusTicket(tk)
+      );
+      const reqTicketIds = new Set(Array.isArray(body?.ticketIds) ? body.ticketIds.map(String) : []);
+      const alreadyMovedToDst = activeTks.some(
+        (tk) => tk.tableId === toTableId && (tk.movedFromTableId === fromTableId || reqTicketIds.has(tk.id))
+      );
+
+      if ((toTable.status === 'occupied' || toTable.status === 'billed') && !alreadyMovedToDst) {
+        res.writeHead(409, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ success: false, conflict: true, error: `Destination table ${toTable.name} is already occupied` }));
+        return;
+      }
+
+      const serverMoveNow = Math.max(
+        Date.now(),
+        Number(body?.movedAt || 0),
+        Number(fromTable.ordersUpdatedAt || 0) + 1,
+        Number(fromTable.occupiedSince || 0) + 1,
+        Number(toTable.lastSettledAt || 0) + 1
+      );
+      const cleanNote = String(body?.note || '').trim();
+      const movedBy = String(body?.movedBy || fromTable.server || 'Staff').trim();
+      const movedByRole = String(body?.movedByRole || 'Staff').trim();
+      const moveBannerNote = cleanNote ? `[Moved from ${fromTable.name}: ${cleanNote}]` : `[Moved from ${fromTable.name}]`;
+
+      const movedTickets = [];
+      if (Array.isArray(serverState.tickets)) {
+        serverState.tickets = serverState.tickets.map((tk) => {
+          if (!tk || tk.isSettled) return tk;
+          if (tk.tableId === fromTableId || (reqTicketIds.has(tk.id) && tk.tableId === toTableId)) {
+            const prevNotes = String(tk.notes || '').trim();
+            const hasBanner = prevNotes.includes(`[Moved from ${fromTable.name}`);
+            const nextNotes = hasBanner ? prevNotes : (prevNotes ? `${prevNotes} • ${moveBannerNote}` : moveBannerNote);
+            const nextTk = {
+              ...tk,
+              tableId: toTableId,
+              tableName: `${toTable.name} (from ${fromTable.name})`,
+              notes: nextNotes,
+              lastMovedAt: Math.max(Number(tk.lastMovedAt || 0), serverMoveNow),
+              movedFromTableId: fromTableId,
+            };
+            movedTickets.push(nextTk);
+            return nextTk;
+          }
+          return tk;
+        });
+      }
+
+      const sourceHasLiveState =
+        fromTable.status === 'occupied' ||
+        fromTable.status === 'billed' ||
+        (Array.isArray(fromTable.orders) && fromTable.orders.length > 0);
+      const effectiveOrders = sourceHasLiveState && Array.isArray(fromTable.orders) && fromTable.orders.length > 0
+        ? fromTable.orders.map((o) => ({ ...o }))
+        : Array.isArray(body?.orders) && body.orders.length > 0
+          ? body.orders.map((o) => ({ ...o }))
+          : (Array.isArray(toTable.orders) ? toTable.orders : []);
+      const ordersSum = effectiveOrders.reduce((s, it) => s + Number(it?.price || 0) * Number(it?.qty || 1), 0);
+      const ticketsSum = movedTickets.reduce(
+        (sum, tk) => sum + (Array.isArray(tk.items) ? tk.items.reduce((s, it) => s + Number(it?.price || 0) * Number(it?.qty || 1), 0) : 0),
+        0
+      );
+      const effectiveTotal = Math.max(
+        sourceHasLiveState ? Number(fromTable.billTotal || 0) : 0,
+        Number(body?.billTotal || 0),
+        Number(toTable.billTotal || 0),
+        ordersSum,
+        ticketsSum
+      );
+      const nextDstStatus = sourceHasLiveState
+        ? (fromTable.status === 'billed' ? 'billed' : 'occupied')
+        : (toTable.status === 'billed' ? 'billed' : 'occupied');
+      const dstOccBase = Number(
+        (sourceHasLiveState ? fromTable.occupiedSince : 0) ||
+        toTable.occupiedSince ||
+        body?.occupiedSince ||
+        serverMoveNow
+      );
+      const safeDstOcc = Math.max(dstOccBase, Number(toTable.lastSettledAt || 0) + 1);
+
+      serverState.tables = serverState.tables.map((t) => {
+        if (!t) return t;
+        if (t.id === toTableId) {
+          return {
+            ...t,
+            status: nextDstStatus,
+            billTotal: effectiveTotal,
+            orders: effectiveOrders,
+            ordersUpdatedAt: Math.max(Number(t.ordersUpdatedAt || 0), serverMoveNow),
+            server: (sourceHasLiveState ? fromTable.server : undefined) || t.server || movedBy,
+            serverId: (sourceHasLiveState ? fromTable.serverId : undefined) || t.serverId,
+            isPaid: false,
+            lastInvoiceId: (sourceHasLiveState ? fromTable.lastInvoiceId : undefined) || t.lastInvoiceId,
+            billedAt: nextDstStatus === 'billed' ? (fromTable.billedAt || t.billedAt || serverMoveNow) : undefined,
+            occupiedSince: safeDstOcc,
+            reservationId: (sourceHasLiveState ? fromTable.reservationId : undefined) || t.reservationId,
+            waiterPaymentCollection: (sourceHasLiveState ? fromTable.waiterPaymentCollection : undefined) ?? t.waiterPaymentCollection,
+            lastMoveNote: cleanNote || t.lastMoveNote || undefined,
+            lastMovedFrom: fromTable.name,
+            lastMovedAt: serverMoveNow,
+            lastMovedBy: movedBy,
+          };
+        }
+        if (t.id === fromTableId) {
+          return {
+            ...t,
+            status: 'available',
+            billTotal: 0,
+            orders: [],
+            extraCharge: undefined,
+            extraChargeReason: undefined,
+            ordersUpdatedAt: undefined,
+            server: undefined,
+            serverId: undefined,
+            isPaid: false,
+            lastInvoiceId: undefined,
+            billedAt: undefined,
+            occupiedSince: undefined,
+            tempBillPrintedTotal: undefined,
+            tempBillPrintedAt: undefined,
+            tempBillPrintedBy: undefined,
+            tempBillPrintCount: undefined,
+            splitBillCount: undefined,
+            lastSettledAt: Math.max(Number(t.lastSettledAt || 0), serverMoveNow),
+            reservationId: undefined,
+            waiterPaymentCollection: null,
+            lastMoveNote: undefined,
+            lastMovedFrom: undefined,
+            lastMovedAt: serverMoveNow,
+            lastMovedBy: undefined,
+          };
+        }
+        if (t.mergedInto === fromTableId) {
+          return { ...t, mergedInto: toTableId };
+        }
+        return t;
+      });
+
+      const pMap = serverState.invoiceSequenceState?.pendingByTableId;
+      if (pMap && typeof pMap === 'object' && pMap[fromTableId]) {
+        if (!pMap[toTableId]) pMap[toTableId] = pMap[fromTableId];
+        delete pMap[fromTableId];
+      }
+
+      if (!Array.isArray(serverState.tableMoveLogs)) serverState.tableMoveLogs = [];
+      const incomingLog = body?.moveLog && typeof body.moveLog === 'object' ? body.moveLog : null;
+      const logId = incomingLog?.id || `tmove_${serverMoveNow}_${Math.random().toString(36).substring(2, 6)}`;
+      if (!serverState.tableMoveLogs.some((l) => l && l.id === logId)) {
+        const nextLog = {
+          ...(incomingLog || {}),
+          id: logId,
+          fromTableId,
+          fromTableName: fromTable.name,
+          fromFloor: fromTable.floor || fromTable.zone || incomingLog?.fromFloor || 'Ground Floor',
+          toTableId,
+          toTableName: toTable.name,
+          toFloor: toTable.floor || toTable.zone || incomingLog?.toFloor || 'Ground Floor',
+          note: cleanNote || incomingLog?.note || 'Table shifted',
+          movedBy,
+          movedByRole,
+          server: fromTable.server || movedBy,
+          activeTicketsCount: movedTickets.length || Number(incomingLog?.activeTicketsCount || 0),
+          ticketIds: movedTickets.length > 0 ? movedTickets.map((tk) => tk.id) : (incomingLog?.ticketIds || []),
+          itemsCount: effectiveOrders.reduce((s, it) => s + Number(it?.qty || 1), 0),
+          billTotal: effectiveTotal,
+          timestamp: serverMoveNow,
+        };
+        serverState.tableMoveLogs = [nextLog, ...serverState.tableMoveLogs].slice(0, 1500);
+        if (body?.moveAlert && typeof body.moveAlert === 'object') {
+          serverState.lastTableMoveAlert = body.moveAlert;
+        }
+      }
+
+      serverState.lastUpdated = serverMoveNow;
+      lastStateFingerprint = computeStateFingerprint(serverState);
+      persistState({ critical: true });
+      scheduleCoalescedStateBroadcast({
+        includeInvoices: false,
+        includeTickets: true,
+        includeKitchenConsumption: false,
+        senderId: 'POS_MOVE_TABLE',
+      });
+      pushStateToLanPeers();
+      pushToFirestoreCloud();
+
+      res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+      res.end(JSON.stringify({
+        success: true,
+        fromTableId,
+        toTableId,
+        movedAt: serverMoveNow,
+        movedTicketsCount: movedTickets.length,
+        timestamp: serverMoveNow,
+      }));
+    } catch (err) {
+      console.error('[Sultan Hub] /api/pos/move-table error:', err.message);
       res.writeHead(500, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ success: false, error: err.message }));
     }
@@ -14201,7 +14482,7 @@ function applyStateUpdate(partialState, senderId, originWs = null, options = {})
                 ...(!incTempIsFresh ? { tempBillPrintedTotal: undefined, tempBillPrintedAt: undefined, tempBillPrintedBy: undefined, tempBillPrintCount: undefined } : {}),
                 ...(monotonicLastSettledAt ? { lastSettledAt: monotonicLastSettledAt } : {}),
                 occupiedSince: inc.status === 'occupied'
-                  ? Math.max(incOccTs, currReleaseTs + 1, Date.now())
+                  ? Math.max(Number(inc.occupiedSince || incOccTs || Date.now()), currReleaseTs + 1)
                   : Math.max(Number(inc.occupiedSince || 0), currReleaseTs + 1),
               };
             }
@@ -14254,6 +14535,7 @@ function applyStateUpdate(partialState, senderId, originWs = null, options = {})
             }
           }
           serverState.tables = serverState.tables.filter(t => t && t.id && !deletedTableSet.has(t.id));
+          reconcileMovedTablesAndTicketsOnServer();
           modified = true;
         }
       } else if (key === 'pendingTakeaways') {
@@ -15130,6 +15412,7 @@ function applyStateUpdate(partialState, senderId, originWs = null, options = {})
         return t;
       });
       pruneStalePendingSeqs();
+      reconcileMovedTablesAndTicketsOnServer();
     }
 
     const nextFingerprint = computeStateFingerprint(serverState);
