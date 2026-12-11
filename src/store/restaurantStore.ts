@@ -6234,7 +6234,7 @@ export const useRestaurantStore = create<RestaurantState>()(
                 try {
                   // eslint-disable-next-line @typescript-eslint/no-require-imports
                   const { hasPendingPosSettleForTable } = require('../services/syncService');
-                  pendingOutboxSettle = typeof hasPendingPosSettleForTable === 'function' && hasPendingPosSettleForTable(rt.id);
+                  pendingOutboxSettle = typeof hasPendingPosSettleForTable === 'function' && hasPendingPosSettleForTable(rt.id, remoteOccTs);
                 } catch { }
                 if (
                   lt.status === 'available' &&

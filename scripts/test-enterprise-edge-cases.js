@@ -1705,6 +1705,64 @@ async function main() {
       JSON.stringify({ moveOk: r30Move.json?.success, preSeq2, seqAfterMove: r30AllocAfterMove.json?.seq })
     );
 
+    // #31A: Stale client day-rollover invoiceSequenceState (lastSeq: 0) CANNOT wipe active carried pendingByTableId!
+    await postSync({
+      invoiceSequenceState: {
+        dayStartAt: now30 + 900000,
+        lastSeq: 0,
+        lastPendingSeq: 0,
+        pendingByTableId: {},
+      },
+    }, 'TEST_31_STALE_ROLLOVER');
+    const r31AllocAfterRollover = await httpJson('POST', '/api/pos/allocate-order-seq', {
+      ownerKey: 't-f01-30',
+      isFinalSettlement: false,
+    });
+    assert(
+      r31AllocAfterRollover.status === 200 && Number(r31AllocAfterRollover.json?.seq) === preSeq2,
+      '#31A Stale client dayStartAt jump (lastSeq: 0) CANNOT wipe active table pendingByTableId reservation',
+      JSON.stringify({ expected: preSeq2, actual: r31AllocAfterRollover.json?.seq })
+    );
+
+    // #31B: Release active tables, leave an ancient 24h-old zombie ticket on available table -> new Shift Open resets cleanly to #0 (#1 next)!
+    await httpJson('POST', '/api/pos/release-table', { tableId: 't-f05-30', reason: 'done' });
+    await httpJson('POST', '/api/pos/release-table', { tableId: 't-f01-30', reason: 'done' });
+    // Release any other active tables from earlier tests in this temp server so clean shift open hits #0
+    const stBefore31b = await getState();
+    for (const tbl of (stBefore31b.tables || [])) {
+      if (tbl && tbl.status !== 'available') {
+        await httpJson('POST', '/api/pos/release-table', { tableId: tbl.id, reason: 'cleanup' });
+      }
+    }
+    for (const tw of (stBefore31b.pendingTakeaways || [])) {
+      if (tw && tw.status !== 'settled' && tw.status !== 'cancelled') {
+        await httpJson('POST', '/api/pos/pending-takeaway', { action: 'cancel', id: tw.id });
+      }
+    }
+    await postSync({
+      tickets: [
+        {
+          id: 'KOT-31-ZOMBIE-OLD',
+          tableId: 't-f05-30',
+          tableName: 'F-05-T30',
+          status: 'pending',
+          unifiedOrderSeq: 888,
+          kitchenKotSeq: 888,
+          timePlaced: now30 - 24 * 3600 * 1000,
+          items: [{ id: 'i31-z', name: 'Old Ghost', price: 100, qty: 1 }],
+        },
+      ],
+    }, 'TEST_31_ZOMBIE');
+    const r31CleanShift = await httpJson('POST', '/api/shift/reset-kot-sequence', {
+      shiftId: `SH-TEST-CLEAN-${now30 + 1}`,
+      shiftStartedAt: now30 + 1,
+    });
+    assert(
+      r31CleanShift.status === 200 && Number(r31CleanShift.json?.kotSequenceState?.kitchenSeq || 0) === 0,
+      '#31B 24h-old zombie ticket on available table does NOT bump clean Shift Open above #0 (#1 next)',
+      JSON.stringify({ kitchenSeq: r31CleanShift.json?.kotSequenceState?.kitchenSeq })
+    );
+
     console.log('\n=================================================');
     console.log(`ENTERPRISE 16-EDGE-CASE SUITE RESULT: ${passed}/${passed + failed} PASSED (${failed} FAILED)`);
     console.log('=================================================');

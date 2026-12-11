@@ -1863,11 +1863,14 @@ export function getPendingPosSettleJobs(): PosSettleOutboxJob[] {
   return readPosSettleOutbox();
 }
 
-export function hasPendingPosSettleForTable(tableId?: string | null): boolean {
+export function hasPendingPosSettleForTable(tableId?: string | null, remoteOccTs = 0): boolean {
   if (!tableId) return false;
-  return readPosSettleOutbox().some(
-    (j) => j?.payload && !j.payload.isSplitBill && String(j.payload.tableId || '') === String(tableId)
-  );
+  return readPosSettleOutbox().some((j) => {
+    if (!j?.payload || j.payload.isSplitBill || String(j.payload.tableId || '') !== String(tableId)) return false;
+    if (remoteOccTs <= 0) return true;
+    const settleTs = Math.max(Number(j.createdAt || 0), Number(j.payload?.invoice?.timeSettled || 0));
+    return settleTs >= remoteOccTs;
+  });
 }
 
 function enqueuePosSettleJob(payload: Record<string, any>): PosSettleOutboxJob {

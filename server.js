@@ -4592,10 +4592,29 @@ function ensureKotSequenceForActiveShift(explicitShiftId = null, explicitStarted
     const prevShift = seqState.shiftId;
     seqState.shiftId = targetShiftId;
     seqState.shiftStartedAt = targetStartedAt || Date.now();
-    // Preserve active unsettled pre-shift tables/KOTs so Shift Open NEVER resets #1/#2 under running tables!
-    const activeUnsettled = (Array.isArray(serverState.tickets) ? serverState.tickets : []).filter(
-      (tk) => tk && !tk.isSettled && !isCancelOrMinusTicket(tk) && tk.tableId && tk.tableId !== 'SETTLED-HISTORY' && tk.tableId !== 'SETTLED-ORDER'
+    // Preserve ONLY genuine recent (<=12h) pre-shift unsettled KOTs whose table/takeaway is still active
+    // (never let an ancient leftover zombie ticket bump a clean new shift off #1!)
+    const nowCarry = Date.now();
+    const activeTblSet = new Set(
+      (Array.isArray(serverState.tables) ? serverState.tables : [])
+        .filter((t) => t && t.status && t.status !== 'available')
+        .map((t) => t.id)
     );
+    const activeTwSet = new Set(
+      (Array.isArray(serverState.pendingTakeaways) ? serverState.pendingTakeaways : [])
+        .filter((tw) => tw && tw.status !== 'settled' && tw.status !== 'cancelled')
+        .map((tw) => tw.id)
+    );
+    const activeUnsettled = (Array.isArray(serverState.tickets) ? serverState.tickets : []).filter((tk) => {
+      if (!tk || tk.isSettled || isCancelOrMinusTicket(tk)) return false;
+      const tblId = String(tk.tableId || '');
+      if (!tblId || tblId === 'SETTLED-HISTORY' || tblId === 'SETTLED-ORDER') return false;
+      const placedAt = Number(tk.timePlaced || 0);
+      if (placedAt > 0 && nowCarry - placedAt > 12 * 3600 * 1000) return false;
+      if (tblId.startsWith('TW-')) return activeTwSet.has(tblId);
+      if (tblId !== 'takeaway' && tblId !== 'delivery') return activeTblSet.has(tblId);
+      return true;
+    });
     let maxActiveUSeq = 0;
     let maxActiveKSeq = 0;
     let maxActiveJSeq = 0;
@@ -4615,6 +4634,10 @@ function ensureKotSequenceForActiveShift(explicitShiftId = null, explicitStarted
           carriedPending[String(tk.tableId)] = u;
         }
       }
+      const itemsSummary = (Array.isArray(tk.items) ? tk.items : [])
+        .map((it) => `${it?.qty || 1}x ${it?.name || ''}`)
+        .join(', ')
+        .slice(0, 180);
       if (k > 0 && k < 10000) {
         if (k > maxActiveKSeq) maxActiveKSeq = k;
         carriedMainLedger.push({
@@ -4625,9 +4648,9 @@ function ensureKotSequenceForActiveShift(explicitShiftId = null, explicitStarted
           server: tk.server || 'Staff',
           isAddOn: Boolean(tk.isAddOn),
           roundNumber: tk.roundNumber || 1,
-          timePlaced: Number(tk.timePlaced || Date.now()),
+          timePlaced: Number(tk.timePlaced || nowCarry),
           itemCount: (tk.items || []).length,
-          itemsSummary: '',
+          itemsSummary,
           status: tk.status || 'pending',
         });
       }
@@ -4641,9 +4664,9 @@ function ensureKotSequenceForActiveShift(explicitShiftId = null, explicitStarted
           server: tk.server || 'Staff',
           isAddOn: Boolean(tk.isAddOn),
           roundNumber: tk.roundNumber || 1,
-          timePlaced: Number(tk.timePlaced || Date.now()),
+          timePlaced: Number(tk.timePlaced || nowCarry),
           itemCount: (tk.items || []).length,
-          itemsSummary: '',
+          itemsSummary,
           status: tk.status || 'pending',
         });
       }
@@ -4653,14 +4676,12 @@ function ensureKotSequenceForActiveShift(explicitShiftId = null, explicitStarted
     seqState.kitchenSeq = maxK;
     seqState.juiceSeq = maxJ;
     seqState.ledger = { main: carriedMainLedger, juice: carriedJuiceLedger };
-    if (Object.keys(carriedPending).length > 0 || maxActiveUSeq > 0) {
-      serverState.invoiceSequenceState = {
-        dayStartAt: seqState.shiftStartedAt,
-        lastSeq: maxActiveUSeq,
-        lastPendingSeq: maxActiveUSeq,
-        pendingByTableId: carriedPending,
-      };
-    }
+    serverState.invoiceSequenceState = {
+      dayStartAt: seqState.shiftStartedAt,
+      lastSeq: maxActiveUSeq,
+      lastPendingSeq: maxActiveUSeq,
+      pendingByTableId: carriedPending,
+    };
     console.log(`[Sultan Hub KOT Series] Shift ${targetShiftId} synced (previous: ${prevShift || 'none'}; carried ${activeUnsettled.length} active KOTs, highWater=${maxActiveUSeq})`);
     appendSystemLogs({
       actorId: 'system',
@@ -5829,7 +5850,7 @@ function readRequestBody(req) {
 // =========================================================================
 // READ-ONLY SERVER HEALTH TELEMETRY (Zero state mutation, ~0.1ms snapshot)
 // =========================================================================
-const SERVER_WEB_VERSION = 127;
+const SERVER_WEB_VERSION = 128;
 const MAX_HEALTH_HISTORY = 180; // 6 minutes @ 2s intervals (~15 KB RAM)
 const serverHealthMetrics = {
   startedAt: Date.now(),
@@ -13693,15 +13714,26 @@ function applyStateUpdate(partialState, senderId, originWs = null, options = {})
       ...filteredIncPending,
       ...normalizePendingMap(curSeq.pendingByTableId),
     }, effectiveDay);
-    if (incDay > curDay + 600000) {
+    const activeShiftAnchored = Boolean(
+      serverState.kotSequenceState?.shiftId &&
+      String(serverState.kotSequenceState.shiftId).startsWith('SH-') &&
+      curDay > 0
+    );
+    if (incDay > curDay + 600000 && !activeShiftAnchored && incDay <= Date.now() + 600000) {
+      const carriedCurPending = sanitizeServerPendingByTableMap({
+        ...normalizePendingMap(curSeq.pendingByTableId),
+        ...normalizePendingMap(incSeq.pendingByTableId),
+      }, incDay);
+      const maxCarriedPend = Object.values(carriedCurPending).reduce((mx, v) => Math.max(mx, Number(v || 0)), 0);
+      const preservedLast = safeIncLast > 0 ? Math.max(safeIncLast, maxCarriedPend) : Math.max(curHigh, maxCarriedPend);
       serverState.invoiceSequenceState = {
         dayStartAt: incDay,
-        lastSeq: safeIncLast,
-        lastPendingSeq: Math.max(safeIncLast, safeIncPend),
-        pendingByTableId: sanitizeServerPendingByTableMap(normalizePendingMap(incSeq.pendingByTableId), incDay),
+        lastSeq: preservedLast,
+        lastPendingSeq: Math.max(preservedLast, safeIncPend, maxCarriedPend),
+        pendingByTableId: carriedCurPending,
       };
       modified = true;
-    } else if (incDay === curDay || (curDay > 0 && Math.abs(incDay - curDay) <= 600000)) {
+    } else if (incDay > curDay + 600000 || incDay === curDay || (curDay > 0 && Math.abs(incDay - curDay) <= 600000)) {
       const cappedIncLast = safeIncLast <= curHigh + 5 ? safeIncLast : curHigh;
       const cappedIncPend = safeIncPend <= curHigh + 5 ? safeIncPend : curHigh;
       const nextHigh = Math.max(curHigh, cappedIncLast, cappedIncPend);

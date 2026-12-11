@@ -3600,8 +3600,10 @@ export default function POSTerminalScreen({
       }
       const invoiceKotNumbers = extractKotNumbersFromTickets(linkedTicketsForInvoice);
       const preferredOrderSeq = linkedTicketsForInvoice
+        .filter((tk) => tk && !tk.isSettled)
         .map((tk) => Number(tk?.unifiedOrderSeq || 0))
-        .find((n) => n > 0 && n < 10000);
+        .find((n) => n > 0 && n < 10000)
+        || linkedTicketsForInvoice.map((tk) => Number(tk?.unifiedOrderSeq || 0)).find((n) => n > 0 && n < 10000);
       const settlementOwnerKey =
         selectedTableObj?.id || settledPendingTwId || activeDeliverySessionId || undefined;
       const handoverAuditNote = activeWpc
