@@ -5941,7 +5941,7 @@ function readRequestBody(req) {
 // =========================================================================
 // READ-ONLY SERVER HEALTH TELEMETRY (Zero state mutation, ~0.1ms snapshot)
 // =========================================================================
-const SERVER_WEB_VERSION = 134;
+const SERVER_WEB_VERSION = 135;
 
 /**
  * Resolves the authoritative Shift ID for a Playland ticket based on its payment/issue timestamp.
@@ -17069,15 +17069,26 @@ if (IS_CLOUD_SYNC_ENABLED) {
 
 wss.on('connection', (ws, req) => {
   const remoteIp = req.socket.remoteAddress;
+  const reqUrlStr = String(req?.url || '');
+  const isWaiterClient = reqUrlStr.includes('role=waiter');
+  ws.isWaiterClient = isWaiterClient;
   ws.isAlive = true;
+  ws.missedPings = 0;
   ws.on('pong', () => {
     ws.isAlive = true;
+    ws.missedPings = 0;
   });
-  console.log(`[Sultan Hub] New device connected from ${remoteIp}. Total devices: ${wss.clients.size}`);
+  console.log(`[Sultan Hub] New device connected from ${remoteIp}${isWaiterClient ? ' (waiter-lean)' : ''}. Total devices: ${wss.clients.size}`);
 
+  // Send lean state on INIT_STATE (cuts 5MB raw dump down to ~350KB for Waiter tablets & ~1.2MB for POS/Admin — prevents Wi-Fi choke & reconnect loops!)
+  const initPayloadState = buildLeanBroadcastState(serverState, {
+    includeInvoices: !isWaiterClient,
+    includeTickets: true,
+    includeKitchenConsumption: false,
+  });
   ws.send(JSON.stringify({
     type: 'INIT_STATE',
-    state: serverState,
+    state: initPayloadState,
     senderId: 'SERVER',
     serverTime: Date.now(),
     timestamp: Date.now()
@@ -17085,6 +17096,7 @@ wss.on('connection', (ws, req) => {
 
   ws.on('message', (message) => {
     ws.isAlive = true;
+    ws.missedPings = 0;
     try {
       const data = JSON.parse(message.toString());
       if (data.type === 'CLIENT_UPDATE' && data.state) {
@@ -17127,19 +17139,24 @@ wss.on('connection', (ws, req) => {
   });
 });
 
-// Evict dead half-open WebSocket connections (common when floor Wi-Fi routers reboot or lose power)
+// Evict truly dead half-open WebSocket connections (2 missed 20s heartbeats = 40-60s tolerance so Android Chrome tablets & floor Wi-Fi roaming NEVER get prematurely kicked!)
 setInterval(() => {
   try {
     wss.clients.forEach((client) => {
       if (client.isAlive === false) {
-        try { client.terminate(); } catch (_) { }
-        return;
+        client.missedPings = Number(client.missedPings || 0) + 1;
+        if (client.missedPings >= 2) {
+          try { client.terminate(); } catch (_) { }
+          return;
+        }
+      } else {
+        client.missedPings = 0;
       }
       client.isAlive = false;
       try { client.ping(); } catch (_) { }
     });
   } catch (_) { }
-}, 12000);
+}, 20000);
 
 function listenDualStack(srv, port, onSuccess, onError) {
   if (!srv) return;

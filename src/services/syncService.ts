@@ -158,6 +158,7 @@ let lastSyncedAt: number | null = null;
 let totalSyncedEvents = 0;
 let ws: WebSocket | null = null;
 let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+let offlineGraceTimer: ReturnType<typeof setTimeout> | null = null;
 let pingTimer: ReturnType<typeof setInterval> | null = null;
 let debounceMutationTimer: ReturnType<typeof setTimeout> | null = null;
 let firebasePollingTimer: ReturnType<typeof setInterval> | null = null;
@@ -996,12 +997,30 @@ function connectWebSocket(forceReconnect = false) {
   });
 }
 
+function isBrowserServedFromLanIp(): boolean {
+  if (Platform.OS !== 'web' || typeof window === 'undefined' || !window.location?.hostname) return false;
+  const h = window.location.hostname;
+  return /^\d{1,3}(\.\d{1,3}){3}$/.test(h) || h === 'localhost';
+}
+
+function isWaiterBrowserRoute(): boolean {
+  if (Platform.OS !== 'web' || typeof window === 'undefined' || !window.location?.pathname) return false;
+  return window.location.pathname.startsWith('/waiter');
+}
+
 function openVerifiedWebSocket(wsUrl: string) {
   try {
-    currentWsUrl = wsUrl;
-    ws = new WebSocket(wsUrl);
+    const finalWsUrl = isWaiterBrowserRoute()
+      ? `${wsUrl}${wsUrl.includes('?') ? '&' : '?'}role=waiter`
+      : wsUrl;
+    currentWsUrl = finalWsUrl;
+    ws = new WebSocket(finalWsUrl);
 
     ws.onopen = () => {
+      if (offlineGraceTimer) {
+        clearTimeout(offlineGraceTimer);
+        offlineGraceTimer = null;
+      }
       isLanConnected = true;
       syncStatus = 'connected';
       lastSyncedAt = Date.now();
@@ -1031,11 +1050,14 @@ function openVerifiedWebSocket(wsUrl: string) {
         broadcastLocalState(true);
       }
 
-      // Start keep-alive + dead-socket watchdog (3s ping / 15s timeout so weak multi-floor Wi-Fi never self-disconnects mid-sync!)
+      // Start keep-alive + dead-socket watchdog (5s ping / 25s timeout so Android Chrome & multi-floor Wi-Fi never self-disconnect!)
       pingTimer = setInterval(() => {
         if (!ws || ws.readyState !== WebSocket.OPEN) return;
-        if (lastWsReceivedAt > 0 && Date.now() - lastWsReceivedAt > 15000) {
-          console.warn('[SyncService] WebSocket PONG timed out (>15s dead link) — reconnecting...');
+        if (Platform.OS === 'web' && typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+          return; // Never self-kill socket while Chrome tab/screen is sleeping in background!
+        }
+        if (lastWsReceivedAt > 0 && Date.now() - lastWsReceivedAt > 25000) {
+          console.warn('[SyncService] WebSocket PONG timed out (>25s dead link) — reconnecting...');
           try {
             ws.close();
           } catch { }
@@ -1051,7 +1073,7 @@ function openVerifiedWebSocket(wsUrl: string) {
           } catch { }
           connectWebSocket(true);
         }
-      }, 3000);
+      }, 5000);
     };
 
     ws.onmessage = (event) => {
@@ -1253,19 +1275,33 @@ function openVerifiedWebSocket(wsUrl: string) {
       ws = null;
       isLanConnected = false;
       if (!isCloudConnected) {
-        syncStatus = 'offline';
-        notifyListeners();
+        // Show smooth "Connecting..." during brief router roaming / screen wake; only show Red "Offline" if reconnect fails >6.5s!
+        if (syncStatus === 'connected') {
+          syncStatus = 'connecting';
+          notifyListeners();
+        }
+        if (!offlineGraceTimer) {
+          offlineGraceTimer = setTimeout(() => {
+            offlineGraceTimer = null;
+            if (!isLanConnected && !isCloudConnected) {
+              syncStatus = 'offline';
+              notifyListeners();
+            }
+          }, 6500);
+        }
       }
       if (pingTimer) {
         clearInterval(pingTimer);
         pingTimer = null;
       }
-      // Auto-discover server IP on the local router in case subnet changed (e.g. 192.168.0.x <-> 192.168.100.x)
-      discoverLocalServerIp().catch(() => { });
-      // Reconnect after 3s
+      // Only run subnet IP discovery if NOT already served directly from a known LAN server IP (avoids Chrome connection-pool flood!)
+      if (!isBrowserServedFromLanIp()) {
+        discoverLocalServerIp().catch(() => { });
+      }
+      // Fast reconnect after 1.5s
       reconnectTimer = setTimeout(() => {
         connectWebSocket();
-      }, 3000);
+      }, 1500);
     };
   } catch {
     isLanConnected = false;
@@ -1678,6 +1714,23 @@ export async function initSyncService() {
           broadcastLocalState(true);
         }
       });
+      if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+        document.addEventListener('visibilitychange', () => {
+          if (document.visibilityState === 'visible') {
+            lastWsReceivedAt = Date.now();
+            if (ws && ws.readyState === WebSocket.OPEN) {
+              try {
+                ws.send(JSON.stringify({ type: 'PING' }));
+              } catch {
+                connectWebSocket(true);
+              }
+            } else {
+              connectWebSocket(true);
+            }
+            pollLocalLanFallback(true).catch(() => { });
+          }
+        });
+      }
     }
   }
 
