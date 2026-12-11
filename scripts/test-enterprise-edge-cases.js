@@ -2288,6 +2288,187 @@ async function main() {
       JSON.stringify({ rev: fullRep35.playlandRevenue, cnt: fullRep35.playlandTicketsCount })
     );
 
+    // #36: Post-Move Immediate New Order Isolation (Exact G-02 -> G-05 Bug Regression Pack)
+    const now36 = Date.now() + 2000;
+    const t36Src = 'T36-G02';
+    const t36Dst = 'T36-G05';
+    await postSync({
+      tables: [
+        { id: t36Src, name: 'G-02-T36', floor: 'Ground Floor', zone: 'Ground Floor', seats: 4, status: 'available' },
+        { id: t36Dst, name: 'G-05-T36', floor: 'Ground Floor', zone: 'Ground Floor', seats: 4, status: 'available' },
+      ],
+    });
+    const r36Init = await httpJson('POST', '/api/pos/send-kot', {
+      clientRequestId: `req_36_init_${now36}`,
+      ownerKey: t36Src,
+      tableId: t36Src,
+      createdAt: now36,
+      cartOrders: [
+        { id: 'd36-1', name: 'White Handi', qty: 1, price: 3200 },
+        { id: 'd36-2', name: 'Plain Roti', qty: 2, price: 60 },
+      ],
+      subTotal: 3320,
+      ticket: {
+        id: `KOT-36-INIT-${now36}`,
+        tableId: t36Src,
+        tableName: 'G-02-T36',
+        roundNumber: 1,
+        isAddOn: false,
+        status: 'pending',
+        timePlaced: now36,
+        server: 'Qasim',
+        items: [
+          { id: 'd36-1', name: 'White Handi', qty: 1, price: 3200, station: 'main' },
+          { id: 'd36-2', name: 'Plain Roti', qty: 2, price: 60, station: 'main' },
+        ],
+      },
+    });
+    const srcMovedSeq36 = Number(r36Init.json?.orderSeq || 0);
+    const mv36Ts = now36 + 5000;
+    const mv36 = await httpJson('POST', '/api/pos/move-table', {
+      fromTableId: t36Src,
+      toTableId: t36Dst,
+      movedAt: mv36Ts,
+      note: 'Guest Request',
+      movedBy: 'Sharjeel',
+      movedByRole: 'Cashier',
+      orders: [
+        { id: 'd36-1', name: 'White Handi', qty: 1, price: 3200 },
+        { id: 'd36-2', name: 'Plain Roti', qty: 2, price: 60 },
+      ],
+      billTotal: 3320,
+      occupiedSince: now36,
+      ticketIds: [r36Init.json?.ticket?.id].filter(Boolean),
+    });
+    assert(
+      mv36.status === 200 && mv36.json?.success === true && srcMovedSeq36 > 0,
+      '#36 Setup: Move G-02-T36 -> G-05-T36 succeeded with INV #' + srcMovedSeq36,
+      JSON.stringify(mv36.json)
+    );
+
+    // #36A: New customer sits at G-02-T36 just 15 seconds after move and punches Round #1 KOT (Karahi + Plain Roti x2 + Green Tea)
+    // MUST stay strictly on G-02-T36, MUST NOT be redirected to G-05-T36, and MUST NOT corrupt G-05-T36!
+    const newGuest36Ts = mv36Ts + 15000;
+    const r36NewGuest = await httpJson('POST', '/api/pos/send-kot', {
+      clientRequestId: `req_36_new_${now36}`,
+      ownerKey: t36Src,
+      tableId: t36Src,
+      prevTableSettledAt: mv36Ts,
+      createdAt: newGuest36Ts,
+      cartOrders: [
+        { id: 'd36-k1', name: 'Lahori Chicken Karahi (Full)', qty: 1, price: 2099 },
+        { id: 'd36-2', name: 'Plain Roti', qty: 2, price: 60 },
+      ],
+      subTotal: 2219,
+      ticket: {
+        id: `KOT-36-NEWG-${now36}`,
+        tableId: t36Src,
+        tableName: 'G-02-T36',
+        roundNumber: 1,
+        isAddOn: false,
+        status: 'pending',
+        timePlaced: newGuest36Ts,
+        server: 'Qasim',
+        items: [
+          { id: 'd36-k1', name: 'Lahori Chicken Karahi (Full)', qty: 1, price: 2099, station: 'main' },
+          { id: 'd36-2', name: 'Plain Roti', qty: 2, price: 60, station: 'main' },
+        ],
+      },
+    });
+    const st36A = await getState();
+    const g02AfterNew = (st36A.tables || []).find((t) => t.id === t36Src);
+    const g05AfterNew = (st36A.tables || []).find((t) => t.id === t36Dst);
+    assert(
+      r36NewGuest.json?.ticket?.tableId === t36Src &&
+      !r36NewGuest.json?.redirectedToTableId &&
+      Number(r36NewGuest.json?.orderSeq || 0) !== srcMovedSeq36 &&
+      g05AfterNew?.billTotal === 3320 &&
+      (g05AfterNew?.orders || []).some((o) => o.name === 'White Handi') &&
+      !(g05AfterNew?.orders || []).some((o) => o.name === 'Lahori Chicken Karahi (Full)') &&
+      g02AfterNew?.billTotal === 2219 &&
+      (g02AfterNew?.orders || []).some((o) => o.name === 'Lahori Chicken Karahi (Full)'),
+      '#36A Brand-new customer order on G-02 15s after move stays strictly on G-02 (zero G-05 contamination or sequence clash)',
+      JSON.stringify({
+        tkTbl: r36NewGuest.json?.ticket?.tableId,
+        tkSeq: r36NewGuest.json?.orderSeq,
+        srcSeq: srcMovedSeq36,
+        g05Total: g05AfterNew?.billTotal,
+        g02Total: g02AfterNew?.billTotal,
+      })
+    );
+
+    // #36B: Stale /api/sync echoing old pendingByTableId[t36Src]=srcMovedSeq36 AFTER t36Src became occupied again
+    // MUST NOT steal seq from active ticket owner t36Dst!
+    await postSync({
+      invoiceSequenceState: {
+        dayStartAt: st36A.invoiceSequenceState?.dayStartAt || 0,
+        lastSeq: st36A.invoiceSequenceState?.lastSeq || srcMovedSeq36,
+        lastPendingSeq: st36A.invoiceSequenceState?.lastPendingSeq || srcMovedSeq36,
+        pendingByTableId: { [t36Src]: srcMovedSeq36 },
+      },
+    });
+    const st36B = await getState();
+    const pend36B = st36B.invoiceSequenceState?.pendingByTableId || {};
+    assert(
+      pend36B[t36Dst] === srcMovedSeq36 && pend36B[t36Src] !== srcMovedSeq36,
+      '#36B Stale /api/sync CANNOT steal moved INV seq back onto newly-occupied source table',
+      JSON.stringify({ pendDst: pend36B[t36Dst], pendSrc: pend36B[t36Src], expected: srcMovedSeq36 })
+    );
+
+    // #36C: Move source -> destination when an offline device BEFORE seeing the move sends a genuine pre-move offline Add-On:
+    // Redirects to destination AND preserves/merges ALL destination items (NEVER overwrites destination billTotal/orders!)
+    const t36OffSrc = 'T36-OFF-SRC';
+    const t36OffDst = 'T36-OFF-DST';
+    const offNow = Date.now() + 50000;
+    await postSync({
+      tables: [
+        { id: t36OffSrc, name: 'G-08-OFF', floor: 'Ground Floor', zone: 'Ground Floor', seats: 4, status: 'available' },
+        { id: t36OffDst, name: 'G-09-OFF', floor: 'Ground Floor', zone: 'Ground Floor', seats: 4, status: 'available' },
+      ],
+    });
+    const offInit = await httpJson('POST', '/api/pos/send-kot', {
+      clientRequestId: `req_36off_init_${offNow}`,
+      ownerKey: t36OffSrc,
+      tableId: t36OffSrc,
+      createdAt: offNow,
+      cartOrders: [{ id: 'off-1', name: 'Mutton Handi', qty: 1, price: 3600 }],
+      subTotal: 3600,
+      ticket: { id: `KOT-36OFF-1-${offNow}`, tableId: t36OffSrc, tableName: 'G-08-OFF', roundNumber: 1, isAddOn: false, status: 'pending', timePlaced: offNow, items: [{ id: 'off-1', name: 'Mutton Handi', qty: 1, price: 3600, station: 'main' }] },
+    });
+    const offMoveTs = offNow + 5000;
+    await httpJson('POST', '/api/pos/move-table', {
+      fromTableId: t36OffSrc,
+      toTableId: t36OffDst,
+      movedAt: offMoveTs,
+      note: 'Switch',
+      movedBy: 'Sharjeel',
+      orders: [{ id: 'off-1', name: 'Mutton Handi', qty: 1, price: 3600 }],
+      billTotal: 3600,
+      occupiedSince: offNow,
+      ticketIds: [offInit.json?.ticket?.id].filter(Boolean),
+    });
+    const r36OffAdd = await httpJson('POST', '/api/pos/send-kot', {
+      clientRequestId: `req_36off_add_${offNow}`,
+      ownerKey: t36OffSrc,
+      tableId: t36OffSrc,
+      prevTableSettledAt: 0, // Offline tablet has NOT seen the move yet!
+      createdAt: offMoveTs + 3000,
+      cartOrders: [{ id: 'off-2', name: 'Garlic Naan', qty: 2, price: 140 }], // Stale tablet missing Mutton Handi!
+      subTotal: 280,
+      ticket: { id: `KOT-36OFF-2-${offNow}`, tableId: t36OffSrc, tableName: 'G-08-OFF (Add-on #2)', roundNumber: 2, isAddOn: true, kotType: 'ADD', status: 'pending', timePlaced: offMoveTs + 3000, items: [{ id: 'off-2', name: 'Garlic Naan', qty: 2, price: 140, station: 'main' }] },
+    });
+    const st36C = await getState();
+    const offDstTbl = (st36C.tables || []).find((t) => t.id === t36OffDst);
+    assert(
+      r36OffAdd.json?.ticket?.tableId === t36OffDst &&
+      r36OffAdd.json?.redirectedToTableId === t36OffDst &&
+      (offDstTbl?.orders || []).some((o) => o.name === 'Mutton Handi') &&
+      (offDstTbl?.orders || []).some((o) => o.name === 'Garlic Naan') &&
+      offDstTbl?.billTotal === 3880,
+      '#36C Genuine pre-move offline Add-On redirects to destination AND merges (never overwrites) destination orders (Rs. 3,600 + 280 = 3,880)',
+      JSON.stringify({ tkTbl: r36OffAdd.json?.ticket?.tableId, orders: (offDstTbl?.orders || []).map((o) => o.name), total: offDstTbl?.billTotal })
+    );
+
     console.log('\n=================================================');
     console.log(`ENTERPRISE 16-EDGE-CASE SUITE RESULT: ${passed}/${passed + failed} PASSED (${failed} FAILED)`);
     console.log('=================================================');

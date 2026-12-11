@@ -4837,10 +4837,29 @@ function sanitizeServerPendingByTableMap(rawPending, dayStartAt) {
       .map((p) => [p.id, p])
   );
 
+  const activeSeqOwnerBySeq = new Map();
+  for (const tk of (Array.isArray(serverState.tickets) ? serverState.tickets : [])) {
+    if (!tk || tk.isSettled || isCancelOrMinusTicket(tk) || !tk.tableId) continue;
+    const uSeq = Number(tk.unifiedOrderSeq || 0);
+    if (uSeq > 0 && uSeq < 10000 && !settledPaidSeqs.has(uSeq)) {
+      if (!activeSeqOwnerBySeq.has(uSeq)) {
+        activeSeqOwnerBySeq.set(uSeq, tk.tableId);
+      }
+    }
+  }
+
   for (const [key, val] of Object.entries(rawPending)) {
     const n = typeof val === 'object' && val ? Number(val.seq || 0) : Number(val || 0);
     if (!key || !(n > 0 && n < 10000)) continue;
     if (settledPaidSeqs.has(n)) continue; // Never resurrect an already-settled paid invoice number!
+
+    // If active unsettled KOT tickets with this invoice seq belong to a DIFFERENT table/takeaway (e.g., after Move Table G-02 -> G-05),
+    // never allow a stale client sync to keep or steal this sequence on the vacated source table!
+    const liveTicketOwner = activeSeqOwnerBySeq.get(n);
+    if (liveTicketOwner && liveTicketOwner !== key) {
+      clean[liveTicketOwner] = n;
+      continue;
+    }
 
     const recentAlloc = recentPendingAllocations.get(key);
     const tblForFresh = tableMap.get(key);
@@ -4863,6 +4882,12 @@ function sanitizeServerPendingByTableMap(rawPending, dayStartAt) {
       }
     } else if (key.startsWith('ORD-')) {
       clean[key] = n;
+    }
+  }
+  // Ensure any active unsettled ticket owner always retains its authoritative seq in pendingByTableId
+  for (const [uSeq, ownerTblId] of activeSeqOwnerBySeq.entries()) {
+    if (ownerTblId && !clean[ownerTblId] && !Object.values(clean).includes(uSeq)) {
+      clean[ownerTblId] = uSeq;
     }
   }
   return clean;
@@ -5889,7 +5914,7 @@ function readRequestBody(req) {
 // =========================================================================
 // READ-ONLY SERVER HEALTH TELEMETRY (Zero state mutation, ~0.1ms snapshot)
 // =========================================================================
-const SERVER_WEB_VERSION = 132;
+const SERVER_WEB_VERSION = 133;
 const MAX_HEALTH_HISTORY = 180; // 6 minutes @ 2s intervals (~15 KB RAM)
 const serverHealthMetrics = {
   startedAt: Date.now(),
@@ -10555,29 +10580,59 @@ async function handleRequest(req, res) {
       // Runs ALWAYS when rawTicket is present (even if rawMinusTicket also accompanies it!)
       let skipRawTicketAsDuplicateOrSettled = false;
       let duplicateReturnTicket = null;
+      let redirectedFromTableMove = false;
+      let redirectOrigFromTableId = '';
+      let redirectToTableId = '';
       if (rawTicket) {
         let rawTblId = String(rawTicket.tableId || body?.ownerKey || '').trim();
         let isRealTable = Boolean(rawTblId && rawTblId !== 'takeaway' && rawTblId !== 'delivery' && !rawTblId.startsWith('TW-') && !rawTblId.startsWith('ORD-'));
         const rawPlacedTs = Number(rawTicket.timePlaced || 0);
 
-        // (0) Recent MOVE_TABLE Redirect Guard: if an offline waiter sends an Add-on to a table that was just moved
-        // to another active table (within last 15 mins), redirect it to the active destination table!
-        if (isRealTable && Array.isArray(serverState.tableMoveLogs) && serverState.tableMoveLogs.length > 0) {
+        // (0) Recent MOVE_TABLE Redirect Guard: ONLY redirect a strictly pre-move offline ADD-ON KOT
+        // from an offline device that has NOT observed the move yet (prevTableSettledAt < m.timestamp).
+        // A brand-new Round #1 order (isAddOn === false) OR any order from a device that already saw
+        // the vacated source table (prevTableSettledAt >= m.timestamp) is a NEW customer on the source table
+        // and MUST NEVER be hijacked onto the destination table!
+        if (
+          isRealTable &&
+          Boolean(rawTicket.isAddOn) &&
+          Number(rawTicket.roundNumber || 1) > 1 &&
+          Array.isArray(serverState.tableMoveLogs) &&
+          serverState.tableMoveLogs.length > 0
+        ) {
           const srcTblRec = (Array.isArray(serverState.tables) ? serverState.tables : []).find((t) => t && t.id === rawTblId);
           if (srcTblRec && srcTblRec.status === 'available') {
-            // serverState.tableMoveLogs is sorted newest-first — find the most recent move from this vacant table!
-            const recentMove = serverState.tableMoveLogs.find(
-                (m) =>
-                  m &&
-                  m.fromTableId === rawTblId &&
-                  m.toTableId &&
-                  m.timestamp &&
-                  now - Number(m.timestamp) <= 15 * 60 * 1000 &&
-                  (!rawPlacedTs || Number(m.timestamp) >= rawPlacedTs - 120000)
+            const hasPrevBaseline = body?.prevTableSettledAt !== undefined && body?.prevTableSettledAt !== null;
+            const prevBaselineTs = hasPrevBaseline ? Number(body.prevTableSettledAt || 0) : 0;
+            const recentMove = serverState.tableMoveLogs.find((m) => {
+              if (!m || m.fromTableId !== rawTblId || !m.toTableId || !m.timestamp) return false;
+              const moveTs = Number(m.timestamp);
+              if (now - moveTs > 15 * 60 * 1000) return false;
+              // If caller explicitly sent its baseline timestamp and ALREADY observed this move/reset,
+              // this cannot be a pre-move offline add-on — do not redirect!
+              if (hasPrevBaseline && prevBaselineTs >= moveTs) return false;
+              // Never redirect if the source table has already had a newer non-minus ticket placed since this move
+              const hasNewerSourceTicket = (Array.isArray(serverState.tickets) ? serverState.tickets : []).some(
+                (tk) => tk && !isCancelOrMinusTicket(tk) && String(tk.settledTableId || tk.tableId || '') === rawTblId && Number(tk.timePlaced || 0) >= moveTs
               );
+              if (hasNewerSourceTicket) return false;
+              return true;
+            });
             if (recentMove) {
               const dstTblRec = (Array.isArray(serverState.tables) ? serverState.tables : []).find((t) => t && t.id === recentMove.toTableId);
-              if (dstTblRec && (dstTblRec.status === 'occupied' || dstTblRec.status === 'billed')) {
+              const dstHasLiveOrders = Boolean(
+                dstTblRec &&
+                ((dstTblRec.status === 'occupied' || dstTblRec.status === 'billed') &&
+                  ((Array.isArray(dstTblRec.orders) && dstTblRec.orders.length > 0) ||
+                    Number(dstTblRec.billTotal || 0) > 0 ||
+                    (Array.isArray(serverState.tickets) && serverState.tickets.some(
+                      (tk) => tk && !tk.isSettled && !isCancelOrMinusTicket(tk) && tk.tableId === dstTblRec.id
+                    ))))
+              );
+              if (dstHasLiveOrders) {
+                redirectedFromTableMove = true;
+                redirectOrigFromTableId = rawTblId;
+                redirectToTableId = dstTblRec.id;
                 rawTicket.tableId = dstTblRec.id;
                 const cleanDstName = dstTblRec.name || recentMove.toTableName || dstTblRec.id;
                 rawTicket.tableName = rawTicket.isAddOn ? `${cleanDstName} (Add-on)` : `${cleanDstName} (from ${recentMove.fromTableName || srcTblRec.name})`;
@@ -10586,7 +10641,7 @@ async function handleRequest(req, res) {
                 if (body && body.tableId === rawTblId) body.tableId = dstTblRec.id;
                 if (body && body.ownerKey === rawTblId) body.ownerKey = dstTblRec.id;
                 rawTblId = dstTblRec.id;
-                console.log(`🔀 [KOT MOVE-REDIRECT] Redirected offline Add-on KOT from vacant ${recentMove.fromTableName || srcTblRec.name} -> active ${cleanDstName}`);
+                console.log(`🔀 [KOT MOVE-REDIRECT] Redirected offline pre-move Add-on KOT from vacant ${recentMove.fromTableName || srcTblRec.name} -> active ${cleanDstName}`);
               }
             }
           }
@@ -11038,16 +11093,65 @@ async function handleRequest(req, res) {
 
       // Reconcile Dine-In table orders/status if applicable
       const tableId = body?.tableId ? String(body.tableId).trim() : '';
+      let updatedTableRecord = null;
       if (tableId && Array.isArray(serverState.tables)) {
-        const hasRemainingTableTickets = (serverState.tickets || []).some((tk) => tk && !tk.isSettled && tk.tableId === tableId);
+        const activeTableTickets = (serverState.tickets || []).filter(
+          (tk) => tk && !tk.isSettled && !isCancelOrMinusTicket(tk) && tk.tableId === tableId
+        );
+        const hasRemainingTableTickets = activeTableTickets.length > 0;
+        const normOrderKey = (it) => String(it?.id || it?.name || '').trim().toLowerCase();
+        const normOrderName = (it) => String(it?.name || '').replace(/\s+/g, ' ').trim().toLowerCase();
+        const mergeOrderListByMinQty = (baseList, requiredList) => {
+          const out = baseList.map((i) => ({ ...i }));
+          const reqAgg = new Map();
+          for (const reqIt of requiredList) {
+            if (!reqIt) continue;
+            const rk = normOrderKey(reqIt) || normOrderName(reqIt);
+            if (!rk) continue;
+            const prev = reqAgg.get(rk);
+            if (prev) {
+              prev.qty += Number(reqIt.qty || 1);
+            } else {
+              reqAgg.set(rk, { ...reqIt, qty: Number(reqIt.qty || 1) });
+            }
+          }
+          for (const [, reqIt] of reqAgg.entries()) {
+            const matchIdx = out.findIndex(
+              (o) =>
+                o &&
+                ((o.id && reqIt.id && o.id === reqIt.id) ||
+                  (normOrderName(o) && normOrderName(o) === normOrderName(reqIt)))
+            );
+            if (matchIdx >= 0) {
+              if (Number(reqIt.qty || 1) > Number(out[matchIdx].qty || 0)) {
+                out[matchIdx] = { ...out[matchIdx], qty: Number(reqIt.qty || 1) };
+              }
+            } else {
+              out.push({ ...reqIt });
+            }
+          }
+          return out;
+        };
+
         serverState.tables = serverState.tables.map((t) => {
           if (!t || t.id !== tableId) return t;
-          const nextOrders = Array.isArray(body.cartOrders) ? body.cartOrders.map((i) => ({ ...i })) : (t.orders || []);
+          let nextOrders;
+          if (redirectedFromTableMove) {
+            // NEVER overwrite destination table's existing orders with stale pre-move cartOrders from source tablet!
+            const ticketItemsFlat = activeTableTickets.flatMap((tk) => (Array.isArray(tk.items) ? tk.items : []));
+            nextOrders = mergeOrderListByMinQty(Array.isArray(t.orders) ? t.orders : [], ticketItemsFlat);
+          } else {
+            nextOrders = Array.isArray(body.cartOrders) ? body.cartOrders.map((i) => ({ ...i })) : (t.orders || []);
+            if (!rawMinusTicket && hasRemainingTableTickets) {
+              const ticketItemsFlat = activeTableTickets.flatMap((tk) => (Array.isArray(tk.items) ? tk.items : []));
+              nextOrders = mergeOrderListByMinQty(nextOrders, ticketItemsFlat);
+            }
+          }
           if (nextOrders.length === 0 && !hasRemainingTableTickets) {
             if (serverState.invoiceSequenceState?.pendingByTableId?.[tableId]) {
               delete serverState.invoiceSequenceState.pendingByTableId[tableId];
             }
-            return {
+            updatedTableRecord = {
               ...t,
               status: 'available',
               isPaid: false,
@@ -11066,25 +11170,31 @@ async function handleRequest(req, res) {
               ordersUpdatedAt: undefined,
               lastSettledAt: now,
             };
+            return updatedTableRecord;
           }
-          const nextTotal = typeof body.subTotal === 'number'
-            ? body.subTotal
-            : nextOrders.reduce((s, it) => s + Number(it?.price || 0) * Number(it?.qty || 1), 0);
+          const sumOrders = nextOrders.reduce((s, it) => s + Number(it?.price || 0) * Number(it?.qty || 1), 0);
+          const nextTotal =
+            redirectedFromTableMove
+              ? sumOrders
+              : typeof body.subTotal === 'number'
+                ? Math.max(body.subTotal, sumOrders)
+                : sumOrders;
           const existingOcc = Number(t.occupiedSince || 0);
           const settledAt = Number(t.lastSettledAt || 0);
           const preservedOcc = existingOcc > 0 && existingOcc > settledAt
             ? existingOcc
             : Math.max(now, settledAt > 0 ? settledAt + 1000 : 0);
-          return {
+          updatedTableRecord = {
             ...t,
             status: t.status === 'billed' ? 'billed' : 'occupied',
             isPaid: false,
             occupiedSince: preservedOcc,
             ordersUpdatedAt: now,
-            server: rawTicket?.server || t.server,
+            server: (redirectedFromTableMove ? t.server : undefined) || rawTicket?.server || t.server,
             orders: nextOrders,
             billTotal: nextTotal,
           };
+          return updatedTableRecord;
         });
       }
 
@@ -11140,6 +11250,8 @@ async function handleRequest(req, res) {
         orderSeq,
         dailyInvoiceNumber: `INV-${orderSeq}`,
         ticket: finalTicket,
+        table: updatedTableRecord || undefined,
+        ...(redirectedFromTableMove ? { redirectedFromTableId: redirectOrigFromTableId, redirectedToTableId: redirectToTableId } : {}),
         kotDelivery: finalTicket?.kotDelivery || { serverAckAt: now },
         invoiceSequenceState: serverState.invoiceSequenceState,
         timestamp: now,
@@ -14353,17 +14465,34 @@ function applyStateUpdate(partialState, senderId, originWs = null, options = {})
                 !listedTicket &&
                 isBrandNewSyncTk &&
                 tk.isAddOn &&
+                Number(tk.roundNumber || 1) > 1 &&
                 tk.tableId === mLog.fromTableId &&
-                (mLog.timestamp || 0) >= Number(tk.timePlaced || 0) - 120000
+                Number(tk.timePlaced || 0) > 0 &&
+                Number(tk.timePlaced || 0) <= Number(mLog.timestamp || 0) + 5000
               ) {
                 const srcTbl = tblByIdMove.get(mLog.fromTableId);
                 const dstTbl = tblByIdMove.get(mLog.toTableId);
-                if (srcTbl && srcTbl.status === 'available' && dstTbl && (dstTbl.status === 'occupied' || dstTbl.status === 'billed')) {
+                const srcHasNewerRound1 = deduplicatedMerged.some(
+                  (otk) =>
+                    otk &&
+                    !otk.isSettled &&
+                    !isCancelOrMinusTicket(otk) &&
+                    otk.tableId === mLog.fromTableId &&
+                    !otk.isAddOn &&
+                    Number(otk.timePlaced || 0) >= Number(mLog.timestamp || 0)
+                );
+                if (
+                  !srcHasNewerRound1 &&
+                  srcTbl &&
+                  srcTbl.status === 'available' &&
+                  dstTbl &&
+                  (dstTbl.status === 'occupied' || dstTbl.status === 'billed')
+                ) {
                   tk.tableId = mLog.toTableId;
                   tk.tableName = `${dstTbl.name || mLog.toTableName} (Add-on)`;
                   tk.lastMovedAt = mLog.timestamp;
                   tk.movedFromTableId = mLog.fromTableId;
-                  console.log(`🔀 [SYNC MOVE-REDIRECT] Redirected offline /api/sync Add-on KOT from vacant ${mLog.fromTableName} -> active ${dstTbl.name || mLog.toTableName}`);
+                  console.log(`🔀 [SYNC MOVE-REDIRECT] Redirected offline /api/sync pre-move Add-on KOT from vacant ${mLog.fromTableName} -> active ${dstTbl.name || mLog.toTableName}`);
                 }
               }
             }
@@ -14551,9 +14680,11 @@ function applyStateUpdate(partialState, senderId, originWs = null, options = {})
                 !isCancelOrMinusTicket(tk) &&
                 !(latestPaidForTable > 0 && Number(tk.timePlaced || 0) > 0 && Number(tk.timePlaced) <= latestPaidForTable && !(Number(curr.occupiedSince || 0) > latestPaidForTable))
             );
-            const currReleaseTs = Math.max(Number(curr.lastSettledAt) || 0, Number(curr.lastMovedAt) || 0);
+            const currIsMoveOutRelease = curr.status === 'available' && !curr.lastMovedFrom;
+            const incIsMoveOutRelease = inc.status === 'available' && !inc.lastMovedFrom;
+            const currReleaseTs = Math.max(Number(curr.lastSettledAt) || 0, currIsMoveOutRelease ? (Number(curr.lastMovedAt) || 0) : 0);
             const currOccTs = Math.max(Number(curr.occupiedSince) || 0, Number(curr.ordersUpdatedAt) || 0, Number(curr.billedAt) || 0);
-            const incReleaseTs = Math.max(Number(inc.lastSettledAt) || 0, Number(inc.lastMovedAt) || 0);
+            const incReleaseTs = Math.max(Number(inc.lastSettledAt) || 0, incIsMoveOutRelease ? (Number(inc.lastMovedAt) || 0) : 0);
             const incOccTs = Math.max(Number(inc.occupiedSince) || 0, Number(inc.ordersUpdatedAt) || 0, Number(inc.billedAt) || 0);
             const currOrdersAt = Number(curr.ordersUpdatedAt) || 0;
             const incOrdersAt = Number(inc.ordersUpdatedAt) || 0;

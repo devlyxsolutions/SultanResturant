@@ -4004,6 +4004,13 @@ export const useRestaurantStore = create<RestaurantState>()(
                 status: fromTable.status,
                 billTotal: effectiveBillTotal,
                 orders: fromTable.orders ? [...fromTable.orders] : [],
+                extraCharge: fromTable.extraCharge,
+                extraChargeReason: fromTable.extraChargeReason,
+                tempBillPrintedTotal: fromTable.tempBillPrintedTotal,
+                tempBillPrintedAt: fromTable.tempBillPrintedAt,
+                tempBillPrintedBy: fromTable.tempBillPrintedBy,
+                tempBillPrintCount: fromTable.tempBillPrintCount,
+                splitBillCount: fromTable.splitBillCount,
                 ordersUpdatedAt: now,
                 server: fromTable.server,
                 serverId: fromTable.serverId,
@@ -4025,13 +4032,20 @@ export const useRestaurantStore = create<RestaurantState>()(
                 status: 'available' as const,
                 billTotal: 0,
                 orders: [],
-                ordersUpdatedAt: now,
+                extraCharge: undefined,
+                extraChargeReason: undefined,
+                ordersUpdatedAt: undefined,
                 server: undefined,
                 serverId: undefined,
                 isPaid: false,
                 lastInvoiceId: undefined,
                 billedAt: undefined,
                 occupiedSince: undefined,
+                tempBillPrintedTotal: undefined,
+                tempBillPrintedAt: undefined,
+                tempBillPrintedBy: undefined,
+                tempBillPrintCount: undefined,
+                splitBillCount: undefined,
                 lastSettledAt: now,
                 reservationId: undefined,
                 waiterPaymentCollection: null,
@@ -4116,10 +4130,25 @@ export const useRestaurantStore = create<RestaurantState>()(
             time: now,
           };
 
+          const nextPendingByTable = { ...(state.invoiceSequenceState?.pendingByTableId || {}) };
+          const movedTicketSeq = affectedTickets
+            .map((tk) => Number(tk?.unifiedOrderSeq || 0))
+            .find((n) => n > 0 && n < 10000);
+          const transferredSeq = Number(nextPendingByTable[fromTableId] || movedTicketSeq || 0);
+          if (transferredSeq > 0 && !nextPendingByTable[toTableId]) {
+            nextPendingByTable[toTableId] = transferredSeq;
+          }
+          if (nextPendingByTable[fromTableId]) {
+            delete nextPendingByTable[fromTableId];
+          }
+
           return {
             tables: updatedTables,
             tickets: updatedTickets,
             lastBillPaidAlert: updatedAlert,
+            invoiceSequenceState: state.invoiceSequenceState
+              ? { ...state.invoiceSequenceState, pendingByTableId: nextPendingByTable }
+              : state.invoiceSequenceState,
             tableMoveLogs: [moveLog, ...(state.tableMoveLogs || [])].slice(0, 1500),
             lastTableMoveAlert: moveAlert,
           };
@@ -6259,7 +6288,7 @@ export const useRestaurantStore = create<RestaurantState>()(
                 if (!lt) return rt;
                 const localMutatedAt = localTableMutationAt.get(rt.id) || 0;
                 const isRecentLocalMutation = Date.now() - localMutatedAt < 12000;
-                const remoteReleaseTs = Math.max(rt.lastSettledAt || 0, rt.lastMovedAt || 0);
+                const remoteReleaseTs = Math.max(rt.lastSettledAt || 0, (rt.status === 'available' && !rt.lastMovedFrom) ? (rt.lastMovedAt || 0) : 0);
                 const localOccTs = Math.max(lt.occupiedSince || 0, lt.ordersUpdatedAt || 0, lt.billedAt || 0, lt.lastMovedAt || 0);
                 if (
                   isRecentLocalMutation &&
@@ -6277,7 +6306,7 @@ export const useRestaurantStore = create<RestaurantState>()(
                 ) {
                   return lt;
                 }
-                const localReleaseTs = Math.max(lt.lastSettledAt || 0, lt.lastMovedAt || 0);
+                const localReleaseTs = Math.max(lt.lastSettledAt || 0, (lt.status === 'available' && !lt.lastMovedFrom) ? (lt.lastMovedAt || 0) : 0);
                 const remoteOccTs = Math.max(rt.occupiedSince || 0, rt.ordersUpdatedAt || 0, rt.billedAt || 0, rt.lastMovedAt || 0);
                 let pendingOutboxSettle = false;
                 try {

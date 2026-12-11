@@ -792,14 +792,38 @@ export default function TableOrderScreen() {
                 if (authSeq > 0) displayKotNo = `KOT #${authSeq}`;
                 else if (resp.ticket?.id) displayKotNo = String(resp.ticket.id);
 
-                // Reconcile local ticket ID with authoritative server ticket ID so no duplicate occurs
-                if (resp.ticket?.id) {
+                // Reconcile local ticket ID & table state with authoritative server response
+                // (prevents duplicate KOTs or source-table ghost orders if server redirected an offline add-on!)
+                if (resp.ticket?.id || resp.table || resp.redirectedToTableId) {
                   useRestaurantStore.setState((s) => ({
-                    tickets: (s.tickets || []).map((tk) =>
-                      tk && tk.id === explicitTicketId
-                        ? { ...tk, ...resp.ticket, id: resp.ticket.id }
-                        : tk
-                    ),
+                    tickets: resp.ticket?.id
+                      ? (s.tickets || []).map((tk) =>
+                        tk && tk.id === explicitTicketId
+                          ? { ...tk, ...resp.ticket, id: resp.ticket.id }
+                          : tk
+                      )
+                      : s.tickets,
+                    tables: (s.tables || []).map((tbl) => {
+                      if (!tbl) return tbl;
+                      if (resp.table && tbl.id === resp.table.id) {
+                        return { ...tbl, ...resp.table };
+                      }
+                      if (resp.redirectedFromTableId && tbl.id === resp.redirectedFromTableId && tbl.id !== resp.redirectedToTableId) {
+                        return {
+                          ...tbl,
+                          status: 'available',
+                          billTotal: 0,
+                          orders: [],
+                          ordersUpdatedAt: undefined,
+                          server: undefined,
+                          serverId: undefined,
+                          occupiedSince: undefined,
+                          lastSettledAt: Math.max(Number(tbl.lastSettledAt || 0), Date.now()),
+                        };
+                      }
+                      return tbl;
+                    }),
+                    ...(resp.invoiceSequenceState ? { invoiceSequenceState: resp.invoiceSequenceState } : {}),
                   }));
                 }
                 break;
