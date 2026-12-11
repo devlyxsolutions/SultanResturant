@@ -25,7 +25,12 @@ import {
   useAuthStore,
   usePlaylandStore,
   useRestaurantStore,
+  useShiftStore,
 } from '../store';
+import {
+  doesPlaylandTicketBelongToShift,
+  getEffectiveBusinessDayStart,
+} from '../utils/shiftReportHelpers';
 import { useSettingsStore } from '../store/settingsStore';
 import PlaylandBillsPanel, {
   formatRemainingSession,
@@ -99,6 +104,16 @@ export default function PlaylandCounterView({
   const rawCart = usePlaylandStore((s) => s.cart);
   const rawTickets = usePlaylandStore((s) => s.tickets);
   const rawCustomers = usePlaylandStore((s) => s.customers);
+  const shifts = useShiftStore((s) => s.shifts) || [];
+  const activeShiftId = useShiftStore((s) => s.activeShiftId);
+  const operationalDayStartAt = useRestaurantStore((s) => s.operationalDayStartAt) || 0;
+  const activeShift = useMemo(
+    () =>
+      (activeShiftId ? shifts.find((s) => s && s.id === activeShiftId && s.status === 'open') : null) ||
+      shifts.find((s) => s && s.status === 'open') ||
+      null,
+    [shifts, activeShiftId]
+  );
 
   const rides = useMemo(() => rawRides || [], [rawRides]);
   const cart = useMemo(() => rawCart || [], [rawCart]);
@@ -260,12 +275,18 @@ export default function PlaylandCounterView({
     [tickets]
   );
   const paidTicketsToday = useMemo(() => {
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
-    return tickets.filter(
-      (t) => t && t.issuedAt >= today.getTime() && getEffectiveBillStatus(t) === 'paid'
-    );
-  }, [tickets]);
+    const effectiveStart = getEffectiveBusinessDayStart({
+      activeShift,
+      shifts,
+      operationalDayStartAt,
+      now: nowTick,
+    });
+    return tickets.filter((t) => {
+      if (!t || getEffectiveBillStatus(t) !== 'paid') return false;
+      if (activeShift) return doesPlaylandTicketBelongToShift(t, activeShift);
+      return Number(t.paidAt || t.issuedAt || 0) >= effectiveStart;
+    });
+  }, [tickets, activeShift, shifts, operationalDayStartAt, nowTick]);
 
   const todayPaidRevenue = useMemo(
     () => paidTicketsToday.reduce((sum, t) => sum + Number(t.totalAmount || 0), 0),

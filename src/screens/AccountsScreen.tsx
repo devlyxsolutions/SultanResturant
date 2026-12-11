@@ -269,8 +269,14 @@ export default function AccountsScreen({ backRoute = '/admin/dashboard' }: { bac
   const [khataNoteInput, setKhataNoteInput] = useState('');
   const [khataFormError, setKhataFormError] = useState('');
 
+  const [clockTick, setClockTick] = useState(() => Date.now());
+  useEffect(() => {
+    const t = setInterval(() => setClockTick(Date.now()), 30000);
+    return () => clearInterval(t);
+  }, []);
+
   const { fromTs, toTs } = useMemo(() => {
-    const now = Date.now();
+    const now = clockTick;
     if (period === 'today') {
       const start = getEffectiveBusinessDayStart({
         activeShift,
@@ -278,15 +284,15 @@ export default function AccountsScreen({ backRoute = '/admin/dashboard' }: { bac
         operationalDayStartAt: mergedData.operationalDayStartAt,
         now,
       });
-      return { fromTs: start, toTs: now + 60000 };
+      return { fromTs: start, toTs: Number.MAX_SAFE_INTEGER };
     }
     if (period === 'month') {
       const d = new Date(now);
       const start = new Date(d.getFullYear(), d.getMonth(), 1, 0, 0, 0, 0).getTime();
-      return { fromTs: start, toTs: now + 60000 };
+      return { fromTs: start, toTs: Number.MAX_SAFE_INTEGER };
     }
     return { fromTs: 0, toTs: Number.MAX_SAFE_INTEGER };
-  }, [period, activeShift, mergedData.shifts, mergedData.operationalDayStartAt]);
+  }, [period, activeShift, mergedData.shifts, mergedData.operationalDayStartAt, clockTick]);
 
   const snapshot = useMemo(
     () =>

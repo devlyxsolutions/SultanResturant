@@ -1359,7 +1359,8 @@ export function reconcileTablesWithTickets(
   });
 
   return sanitizedTables.map(table => {
-    const tableTickets = safeTickets.filter(
+    const latestPaidTs = latestPaidTsByTableId.get(table.id) || 0;
+    const rawTableTickets = safeTickets.filter(
       t =>
         t &&
         !t.isSettled &&
@@ -1372,6 +1373,20 @@ export function reconcileTablesWithTickets(
         t.tableId !== 'SETTLED-HISTORY' &&
         t.tableId !== 'SETTLED-ORDER'
     );
+    // Midnight / Offline-Tablet Protection: ignore stale pre-payment KOT tickets placed BEFORE
+    // this table's latest paid invoice settlement so an offline tablet syncing after 12:00 AM can
+    // NEVER resurrect an already-paid bill back into Occupied/Pending!
+    const tableTickets = rawTableTickets.filter(t => {
+      if (latestPaidTs <= 0) return true;
+      const tkPlaced = Number(t.timePlaced || 0);
+      if (tkPlaced > 0 && tkPlaced <= latestPaidTs) {
+        const hasNewerSitting =
+          (table.status === 'occupied' || table.status === 'billed') &&
+          Number(table.occupiedSince || 0) > latestPaidTs;
+        if (!hasNewerSitting) return false;
+      }
+      return true;
+    });
 
     const movedOutAt = movedOutMaxAtBySource.get(table.id) || 0;
     const srcOrdersTs = Number(table.ordersUpdatedAt || table.occupiedSince || 0);
@@ -1417,7 +1432,7 @@ export function reconcileTablesWithTickets(
         const matchedInv = invRef ? (paidInvoiceById.get(invRef) || paidInvoiceById.get(`${table.id}::${invRef}`)) : undefined;
         const isAlreadyPaid =
           (billAnchorTs > 0 && lastPaidTs >= billAnchorTs) ||
-          Boolean(matchedInv && (!billAnchorTs || Math.abs(Number(matchedInv.timeSettled || matchedInv.timePlaced || 0) - billAnchorTs) < 12 * 3600 * 1000));
+          Boolean(matchedInv && (!billAnchorTs || Math.abs(Number(matchedInv.timeSettled || matchedInv.timePlaced || 0) - billAnchorTs) < 24 * 3600 * 1000));
         if (isAlreadyPaid) {
           return {
             ...table,
@@ -4377,7 +4392,8 @@ export const useRestaurantStore = create<RestaurantState>()(
         const isSameCycle = curSeqState && Math.abs(Number(curSeqState.dayStartAt || 0) - dayStartAt) <= 600000;
         const baseLastPaidSeq = isSameCycle ? Number(curSeqState.lastSeq || 0) : 0;
         const baseLastPendingSeq = isSameCycle ? Number(curSeqState.lastPendingSeq || 0) : 0;
-        const rawPending = isSameCycle ? (curSeqState.pendingByTableId || {}) : {};
+        // Even across midnight rollover without an open shift, preserve pendingByTableId for still-occupied tables
+        const rawPending = curSeqState?.pendingByTableId || {};
 
         let maxExistingPaidSeq = 0;
         const settledPaidSeqs = new Set<number>();
@@ -6355,12 +6371,18 @@ export const useRestaurantStore = create<RestaurantState>()(
                   Array.isArray((remoteState as any).deletedRecordIds) ? (remoteState as any).deletedRecordIds : []
                 );
                 const getInvTs = (i: any) => Number(i?.timeSettled || i?.timePlaced || i?.updatedAt || 0);
+                const isInvUnpaid = (i: any) => Boolean(i && (i.isUnpaidBill === true || i.status === 'unpaid'));
+                const isInvPaidFinal = (i: any) => Boolean(i && !isInvUnpaid(i) && i.status !== 'voided' && i.status !== 'refunded');
                 const localMap = new Map(state.invoices.filter((i) => i && i.id).map((i) => [i.id, i]));
                 const remoteList = (remoteState.invoices || [])
                   .filter((i) => i && i.id && !deletedRecSet.has(i.id))
                   .map((rem) => {
                     const loc = localMap.get(rem.id);
-                    if (loc && Number(loc.updatedAt || 0) > Number(rem.updatedAt || 0)) {
+                    if (!loc) return rem;
+                    // Strict Paid-Invoice Monotonic Guard: a paid invoice NEVER reverts to unpaid via stale sync!
+                    if (isInvPaidFinal(loc) && isInvUnpaid(rem)) return loc;
+                    if (isInvPaidFinal(rem) && isInvUnpaid(loc)) return rem;
+                    if (Number(loc.updatedAt || 0) > Number(rem.updatedAt || 0)) {
                       return loc;
                     }
                     return rem;

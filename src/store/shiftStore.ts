@@ -522,10 +522,26 @@ export const useShiftStore = create<ShiftState>()(
         const varianceType: 'balanced' | 'shortage' | 'overage' =
           variance === 0 ? 'balanced' : variance > 0 ? 'overage' : 'shortage';
 
+        const closedNow = Date.now();
+        const closedDrawers = drawersList.length > 0
+          ? drawersList.map((d) =>
+              d && d.status !== 'closed'
+                ? {
+                    ...d,
+                    status: 'closed' as const,
+                    closedAt: d.closedAt || closedNow,
+                    closedBy: d.closedBy || params.closedBy,
+                    updatedAt: closedNow,
+                  }
+                : d
+            )
+          : target.cashierDrawers;
+
         const updatedShift: ShiftRecord = {
           ...target,
+          cashierDrawers: closedDrawers,
           status: 'closed',
-          closedAt: Date.now(),
+          closedAt: closedNow,
           closedBy: params.closedBy,
           closedRole: params.closedRole || 'Cashier',
           actualCountedCash: params.countedCash,

@@ -55,6 +55,7 @@ import {
   computeShiftSlipSummary,
   doesCashierRowMatchIdentity,
   doesInvoiceBelongToShift,
+  doesPlaylandTicketBelongToShift,
   downloadHtmlAsPdf,
   filterCashierStaffList,
   formatDenominationBreakdownLines,
@@ -330,7 +331,7 @@ export default function ShiftManagementScreen() {
     }
   }, [showDenominations, calculatedDenomTotal]);
 
-  // Financials for active shift
+  // Financials for active shift (Restaurant Invoices + Paid Playland Tickets)
   const shiftFinancials = useMemo(() => {
     if (!activeShift) {
       return {
@@ -338,6 +339,9 @@ export default function ShiftManagementScreen() {
         cardSales: 0,
         onlineSales: 0,
         referenceSales: 0,
+        playlandSales: 0,
+        playlandCashSales: 0,
+        playlandTicketsCount: 0,
         totalSales: 0,
         ordersCount: 0,
         cashPayouts: 0,
@@ -349,11 +353,14 @@ export default function ShiftManagementScreen() {
     const endT = activeShift.closedAt || Number.MAX_SAFE_INTEGER;
 
     const shiftInvoices = (invoices || []).filter((inv) => doesInvoiceBelongToShift(inv, activeShift));
+    const shiftPlayland = (playlandTickets || []).filter((pt) => doesPlaylandTicketBelongToShift(pt, activeShift));
 
     let cashSales = 0;
     let cardSales = 0;
     let onlineSales = 0;
     let referenceSales = 0;
+    let playlandSales = 0;
+    let playlandCashSales = 0;
     let totalNetSales = 0;
 
     shiftInvoices.forEach((inv) => {
@@ -393,6 +400,20 @@ export default function ShiftManagementScreen() {
       }
     });
 
+    shiftPlayland.forEach((pt) => {
+      const amt = Math.round(Number(pt.totalAmount || 0));
+      if (amt <= 0) return;
+      playlandSales += amt;
+      totalNetSales += amt;
+      if (pt.paymentMethod === 'card') cardSales += amt;
+      else if (pt.paymentMethod === 'online') onlineSales += amt;
+      else if (pt.paymentMethod === 'reference' || pt.referenceHeadId || pt.referenceHeadName) referenceSales += amt;
+      else {
+        cashSales += amt;
+        playlandCashSales += amt;
+      }
+    });
+
     const shiftExpenses = (expenses || []).filter((e) => {
       return e.method === 'cash' && e.at >= startT && e.at <= endT;
     });
@@ -405,22 +426,25 @@ export default function ShiftManagementScreen() {
       cardSales,
       onlineSales,
       referenceSales,
+      playlandSales,
+      playlandCashSales,
+      playlandTicketsCount: shiftPlayland.length,
       totalSales: totalNetSales,
-      ordersCount: shiftInvoices.length,
+      ordersCount: shiftInvoices.length + shiftPlayland.length,
       cashPayouts,
       totalOpeningFloat,
       expectedCash,
     };
-  }, [activeShift, invoices, expenses]);
+  }, [activeShift, invoices, playlandTickets, expenses]);
 
   const activeCashierReport = useMemo(
-    () => computeCashierWiseShiftReport(activeShift, invoices, staff),
-    [activeShift, invoices, staff]
+    () => computeCashierWiseShiftReport(activeShift, invoices, staff, playlandTickets),
+    [activeShift, invoices, staff, playlandTickets]
   );
 
   const detailCashierReport = useMemo(
-    () => computeCashierWiseShiftReport(selectedShiftForDetail || activeShift, invoices, staff),
-    [selectedShiftForDetail, activeShift, invoices, staff]
+    () => computeCashierWiseShiftReport(selectedShiftForDetail || activeShift, invoices, staff, playlandTickets),
+    [selectedShiftForDetail, activeShift, invoices, staff, playlandTickets]
   );
 
   const fullShiftReport = useMemo(() => {
@@ -428,6 +452,7 @@ export default function ShiftManagementScreen() {
     return buildFullShiftDetailedReport({
       shift: fullReportShift,
       invoices,
+      playlandTickets,
       tables,
       tickets,
       staff,
@@ -445,6 +470,7 @@ export default function ShiftManagementScreen() {
   }, [
     fullReportShift,
     invoices,
+    playlandTickets,
     tables,
     tickets,
     staff,
@@ -1049,7 +1075,7 @@ export default function ShiftManagementScreen() {
   const handlePrint = () => {
     if (Platform.OS === 'web' && typeof window !== 'undefined') {
       const targetShift = selectedShiftForDetail || activeShift;
-      const slipSummary = computeShiftSlipSummary(targetShift, invoices, shiftFinancials);
+      const slipSummary = computeShiftSlipSummary(targetShift, invoices, shiftFinancials, playlandTickets);
       const cashierRowsHtml = detailCashierReport.rows.length > 0
         ? `<div class="line"></div>
           <div class="center bold" style="font-size:11px;margin-bottom:3px;">CASHIER-WISE BREAKDOWN</div>
@@ -1059,6 +1085,7 @@ export default function ShiftManagementScreen() {
                 <div class="row"><span class="bold">${r.cashierName}${r.assignedFloors.length > 0 ? ` (${r.assignedFloors.join('/')})` : ''} [${r.drawerStatus.toUpperCase()}]</span><span class="bold">${r.ordersCount} ord</span></div>
                 <div class="row"><span>Open: Rs.${r.openingFloat.toLocaleString()}</span><span>Cash: Rs.${r.cashSales.toLocaleString()}</span></div>
                 <div class="row"><span>Card: Rs.${r.cardSales.toLocaleString()}</span><span>Online: Rs.${r.onlineSales.toLocaleString()}</span></div>
+                ${(r.playlandSales || 0) > 0 ? `<div class="row"><span>Playland (${r.playlandTicketsCount || 0} tkt):</span><span>Rs.${(r.playlandSales || 0).toLocaleString()}</span></div>` : ''}
                 <div class="row"><span class="bold">Total Sale: Rs.${r.totalSales.toLocaleString()}</span><span class="bold">Bal Cash: Rs.${r.expectedCash.toLocaleString()}</span></div>
                 ${typeof r.actualCountedCash === 'number' ? `<div class="row"><span class="bold">Counted: Rs.${r.actualCountedCash.toLocaleString()}</span><span class="bold">Var: ${(r.cashVariance || 0) >= 0 ? '+' : ''}Rs.${(r.cashVariance || 0).toLocaleString()}</span></div>` : ''}
                 ${hasAnyDenominationCount(r.denominations) ? `<div style="font-size:10px;margin-top:2px;">Notes: ${formatDenominationBreakdownLines(r.denominations).map((l) => `${l.label}x${l.count}`).join(', ')}</div>` : ''}
@@ -1093,6 +1120,7 @@ export default function ShiftManagementScreen() {
         <div class="row"><span>Total Cash Sales:</span><span class="bold">Rs. ${slipSummary.cashSales.toLocaleString()}</span></div>
         <div class="row"><span>Total Card:</span><span class="bold">Rs. ${slipSummary.cardSales.toLocaleString()}</span></div>
         <div class="row"><span>Total Online:</span><span class="bold">Rs. ${slipSummary.onlineSales.toLocaleString()}</span></div>
+        ${slipSummary.playlandSales > 0 ? `<div class="row"><span>Incl. Playland (${slipSummary.playlandTicketsCount}):</span><span class="bold">Rs. ${slipSummary.playlandSales.toLocaleString()}</span></div>` : ''}
         ${slipSummary.referenceSales > 0 ? `<div class="row"><span>Staff Khata / Ref:</span><span class="bold">Rs. ${slipSummary.referenceSales.toLocaleString()}</span></div>` : ''}
         <div class="row"><span>Total Discounts:</span><span class="bold">Rs. ${slipSummary.totalDiscounts.toLocaleString()}</span></div>
         <div class="line"></div>
@@ -1540,6 +1568,18 @@ export default function ShiftManagementScreen() {
                     <Text style={styles.metricLabel}>Card & Digital (آن لائن)</Text>
                   </View>
 
+                  {!isCashierPrivacy && (shiftFinancials.playlandSales || 0) > 0 && (
+                    <View style={styles.metricTile}>
+                      <View style={[styles.metricIconWrap, { backgroundColor: '#F5F3FF' }]}>
+                        <Ionicons name="happy" size={18} color="#7C3AED" />
+                      </View>
+                      <Text style={[styles.metricValue, { color: '#6D28D9' }]}>
+                        Rs. {(shiftFinancials.playlandSales || 0).toLocaleString()}
+                      </Text>
+                      <Text style={styles.metricLabel}>Playland ({shiftFinancials.playlandTicketsCount || 0} tkt)</Text>
+                    </View>
+                  )}
+
                   {!isCashierPrivacy && (shiftFinancials.referenceSales || 0) > 0 && (
                     <View style={styles.metricTile}>
                       <View style={[styles.metricIconWrap, { backgroundColor: '#FEF3C7' }]}>
@@ -1949,6 +1989,13 @@ export default function ShiftManagementScreen() {
                                   <Text style={{ fontSize: 11.5, fontWeight: '700', color: '#475569' }}>
                                     {row.ordersCount} paid
                                   </Text>
+                                  {(row.playlandSales || 0) > 0 && (
+                                    <View style={{ backgroundColor: '#F3E8FF', paddingHorizontal: 7, paddingVertical: 2, borderRadius: 6 }}>
+                                      <Text style={{ fontSize: 10.5, fontWeight: '800', color: '#6D28D9' }}>
+                                        🎡 Playland: Rs. {(row.playlandSales || 0).toLocaleString()} ({row.playlandTicketsCount || 0})
+                                      </Text>
+                                    </View>
+                                  )}
                                   {floorPending.length > 0 && (
                                     <View style={{ backgroundColor: '#FEE2E2', paddingHorizontal: 7, paddingVertical: 2, borderRadius: 6 }}>
                                       <Text style={{ fontSize: 10.5, fontWeight: '800', color: '#B91C1C' }}>
@@ -2691,7 +2738,7 @@ export default function ShiftManagementScreen() {
                 const isBalanced = variance === 0 && isClosed;
                 const isShortage = variance < 0;
                 const myHistRow = isDedicatedCashier
-                  ? computeCashierWiseShiftReport(s, invoices, staff).rows.find((r) =>
+                  ? computeCashierWiseShiftReport(s, invoices, staff, playlandTickets).rows.find((r) =>
                       doesCashierRowMatchIdentity(r, myCashierKeys)
                     ) || null
                   : null;
@@ -2838,7 +2885,7 @@ export default function ShiftManagementScreen() {
 
                     {/* Master/Admin: Cashier-Wise Breakdown right inside History Card */}
                     {!isCashierPrivacy && (() => {
-                      const histCashiers = computeCashierWiseShiftReport(s, invoices, staff);
+                      const histCashiers = computeCashierWiseShiftReport(s, invoices, staff, playlandTickets);
                       if (histCashiers.rows.length === 0) return null;
                       return (
                         <View
@@ -3115,7 +3162,7 @@ export default function ShiftManagementScreen() {
 
             {/* Breakdown */}
             {(() => {
-              const slip = computeShiftSlipSummary(selectedShiftForDetail || activeShift, invoices, shiftFinancials);
+              const slip = computeShiftSlipSummary(selectedShiftForDetail || activeShift, invoices, shiftFinancials, playlandTickets);
               return (
                 <>
                   <View style={styles.receiptRow}>
@@ -3142,6 +3189,14 @@ export default function ShiftManagementScreen() {
                       Rs. {slip.onlineSales.toLocaleString()}
                     </Text>
                   </View>
+                  {slip.playlandSales > 0 && (
+                    <View style={styles.receiptRow}>
+                      <Text style={styles.receiptLabel}>Incl. Playland ({slip.playlandTicketsCount} tkt):</Text>
+                      <Text style={[styles.receiptVal, { color: '#6D28D9', fontWeight: '700' }]}>
+                        Rs. {slip.playlandSales.toLocaleString()}
+                      </Text>
+                    </View>
+                  )}
                   {slip.referenceSales > 0 && (
                     <View style={styles.receiptRow}>
                       <Text style={styles.receiptLabel}>Staff Khata / Ref Bills:</Text>

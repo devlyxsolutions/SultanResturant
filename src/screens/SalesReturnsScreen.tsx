@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import {
   View,
   Text,
@@ -16,6 +16,8 @@ import {
 import { Ionicons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
 import { useRestaurantStore, Invoice } from '../store/restaurantStore';
+import { useShiftStore } from '../store/shiftStore';
+import { getOperationalDayDescriptor } from '../utils/shiftReportHelpers';
 import { useAuthStore } from '../store/authStore';
 import { useKitchenStore } from '../store/kitchenStore';
 import { broadcastImmediately } from '../services/syncService';
@@ -68,7 +70,21 @@ export default function SalesReturnsScreen({ userRole, backRoute = '/admin/dashb
   const user = useAuthStore((s) => s.user);
   const currentUserName = user?.name || (userRole === 'admin' ? 'Admin' : 'Manager');
 
-  const { invoices, salesReturns, processSalesReturn } = useRestaurantStore();
+  const { invoices, salesReturns, processSalesReturn, operationalDayStartAt } = useRestaurantStore();
+  const shifts = useShiftStore((s) => s.shifts) || [];
+  const activeShiftId = useShiftStore((s) => s.activeShiftId);
+  const activeShift = useMemo(
+    () =>
+      (activeShiftId ? shifts.find((s) => s && s.id === activeShiftId && s.status === 'open') : null) ||
+      shifts.find((s) => s && s.status === 'open') ||
+      null,
+    [shifts, activeShiftId]
+  );
+  const [clockTick, setClockTick] = useState(() => Date.now());
+  useEffect(() => {
+    const t = setInterval(() => setClockTick(Date.now()), 30000);
+    return () => clearInterval(t);
+  }, []);
   const recordManualUsage = useKitchenStore((s) => s.recordManualUsage);
   const activeKitchenSession = useKitchenStore((s) => s.kitchenSessions.find((x) => x.status === 'issued'));
 
@@ -103,22 +119,26 @@ export default function SalesReturnsScreen({ userRole, backRoute = '/admin/dashb
     handleVerified: handleCancelAuthVerified,
   } = useCancellationGate();
 
-  // Date Boundaries
+  // Date Boundaries (Midnight Cross-Over Safe: stays inside open shift past 12 AM)
   const dateRanges = useMemo(() => {
-    const now = new Date();
+    const now = new Date(clockTick);
     const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
-    const startOfYesterday = startOfToday - 24 * 60 * 60 * 1000;
-    const endOfYesterday = startOfToday - 1;
+    const opDay = getOperationalDayDescriptor({
+      activeShift,
+      shifts,
+      operationalDayStartAt: operationalDayStartAt || 0,
+      now: clockTick,
+    });
     const startOfWeek = startOfToday - 6 * 24 * 60 * 60 * 1000;
     const startOfMonth = startOfToday - 29 * 24 * 60 * 60 * 1000;
     return {
-      today: startOfToday,
-      yesterdayStart: startOfYesterday,
-      yesterdayEnd: endOfYesterday,
+      today: opDay.startAt,
+      yesterdayStart: opDay.yesterdayStart,
+      yesterdayEnd: opDay.yesterdayEnd,
       week: startOfWeek,
       month: startOfMonth,
     };
-  }, []);
+  }, [clockTick, activeShift, shifts, operationalDayStartAt]);
 
   // Filtered returns list
   const filteredReturns = useMemo(() => {

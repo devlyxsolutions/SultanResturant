@@ -22,7 +22,12 @@ import {
   useAuthStore,
   usePlaylandStore,
   useRestaurantStore,
+  useShiftStore,
 } from '../store';
+import {
+  doesPlaylandTicketBelongToShift,
+  getEffectiveBusinessDayStart,
+} from '../utils/shiftReportHelpers';
 import { SULTAN_LOGO_BASE64 } from '../constants/logoBase64';
 
 const BRAND = {
@@ -586,6 +591,16 @@ export default function PlaylandBillsPanel({
   const user = useAuthStore((s) => s.user);
   const tickets = usePlaylandStore((s) => s.tickets);
   const tables = useRestaurantStore((s) => s.tables);
+  const shifts = useShiftStore((s) => s.shifts) || [];
+  const activeShiftId = useShiftStore((s) => s.activeShiftId);
+  const operationalDayStartAt = useRestaurantStore((s) => s.operationalDayStartAt) || 0;
+  const activeShift = useMemo(
+    () =>
+      (activeShiftId ? shifts.find((s) => s && s.id === activeShiftId && s.status === 'open') : null) ||
+      shifts.find((s) => s && s.status === 'open') ||
+      null,
+    [shifts, activeShiftId]
+  );
   const completeTicketSession = usePlaylandStore((s) => s.completeTicketSession);
   const updateTicketBillingLink = usePlaylandStore((s) => s.updateTicketBillingLink);
   const refundTicket = usePlaylandStore((s) => s.refundTicket);
@@ -624,8 +639,12 @@ export default function PlaylandBillsPanel({
   const safeTickets = useMemo(() => tickets || [], [tickets]);
 
   const baseTickets = useMemo(() => {
-    const todayStart = new Date(nowTs);
-    todayStart.setHours(0, 0, 0, 0);
+    const effectiveTodayStart = getEffectiveBusinessDayStart({
+      activeShift,
+      shifts,
+      operationalDayStartAt,
+      now: nowTs,
+    });
     const weekStart = nowTs - 7 * 24 * 60 * 60 * 1000;
 
     return safeTickets.filter((t) => {
@@ -639,8 +658,15 @@ export default function PlaylandBillsPanel({
         } else if (effStatus === 'pending') {
           return false;
         }
-        if (dateFilter === 'today' && t.issuedAt < todayStart.getTime()) return false;
-        if (dateFilter === 'week' && t.issuedAt < weekStart) return false;
+        const ticketTs = Number(t.paidAt || t.issuedAt || 0);
+        if (dateFilter === 'today') {
+          if (activeShift && effStatus === 'paid') {
+            if (!doesPlaylandTicketBelongToShift(t, activeShift)) return false;
+          } else if (ticketTs < effectiveTodayStart) {
+            return false;
+          }
+        }
+        if (dateFilter === 'week' && ticketTs < weekStart) return false;
       }
 
       const bMode = getTicketBillingMode(t);
@@ -664,7 +690,7 @@ export default function PlaylandBillsPanel({
       }
       return true;
     });
-  }, [safeTickets, mode, billingFilter, dateFilter, searchQuery, nowTs]);
+  }, [safeTickets, mode, billingFilter, dateFilter, searchQuery, nowTs, activeShift, shifts, operationalDayStartAt]);
 
   const summary = useMemo(() => {
     const valid = baseTickets.filter((t) => getEffectiveBillStatus(t) !== 'refunded');

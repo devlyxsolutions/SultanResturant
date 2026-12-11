@@ -5,6 +5,7 @@ import { getActiveServerHttpUrl } from '../services/syncService';
 import type { CancelledOrderLog, Invoice, SalesReturn, StaffMember, Table, Ticket } from '../store/restaurantStore';
 import type { ChillerHandoverRecord, DamageRecord, Expense, InventoryItem } from '../store/opsStore';
 import type { CashDenominations, CashierDrawerEntry, ShiftRecord } from '../store/shiftStore';
+import type { PlaylandTicket } from '../store/playlandStore';
 import type { CashEntry, ConsumptionEntry, KitchenSession, ManualUsage } from '../types/kitchen';
 
 export const PKR_DENOMINATION_META: {
@@ -107,6 +108,13 @@ export interface CashierShiftSummaryRow {
   varianceType?: 'balanced' | 'shortage' | 'overage';
   closingNotes?: string;
   ordersCount: number;
+  restaurantOrdersCount?: number;
+  restaurantSales?: number;
+  playlandTicketsCount?: number;
+  playlandSales?: number;
+  playlandCashSales?: number;
+  playlandCardSales?: number;
+  playlandOnlineSales?: number;
   cashSales: number;
   cardSales: number;
   onlineSales: number;
@@ -183,6 +191,10 @@ export interface FullShiftDetailedReport {
   totalServiceCharge: number;
   totalExtraCharge: number;
   netRevenue: number;
+  restaurantRevenue?: number;
+  playlandRevenue?: number;
+  playlandCashSales?: number;
+  playlandTicketsCount?: number;
   cashSales: number;
   cardSales: number;
   onlineSales: number;
@@ -198,6 +210,7 @@ export interface FullShiftDetailedReport {
   countedCash?: number;
   variance?: number;
   invoices: Invoice[];
+  playlandTickets?: PlaylandTicket[];
   cashierReport: ReturnType<typeof computeCashierWiseShiftReport>;
   floorBreakdown: FloorChannelSummaryRow[];
   topDishes: { name: string; qty: number; revenue: number }[];
@@ -472,7 +485,7 @@ export function doesInvoiceBelongToShift(
   shift: ShiftRecord | null | undefined
 ): boolean {
   if (!inv || !shift) return false;
-  if (inv.status === 'voided' || inv.isUnpaidBill || inv.status === 'unpaid') return false;
+  if (inv.status === 'voided' || inv.status === 'refunded' || inv.isUnpaidBill || inv.status === 'unpaid') return false;
   if (inv.shiftId) {
     return inv.shiftId === shift.id;
   }
@@ -480,6 +493,48 @@ export function doesInvoiceBelongToShift(
   const endT = shift.status === 'open' || !shift.closedAt ? Number.MAX_SAFE_INTEGER : Number(shift.closedAt);
   const t = Number(inv.timeSettled || inv.timePlaced || 0);
   return t >= startT && t <= endT;
+}
+
+/**
+ * Checks whether a Playland ticket is settled/paid (excludes unpaid pending bills & refunded tickets).
+ */
+export function isPaidPlaylandTicket(ticket: PlaylandTicket | null | undefined): boolean {
+  if (!ticket || !ticket.id) return false;
+  if (ticket.status === 'refunded') return false;
+  if (ticket.billStatus === 'pending' || ticket.billStatus === 'refunded') return false;
+  return true;
+}
+
+/**
+ * Matches whether a PAID Playland ticket belongs to a given ShiftRecord.
+ * Uses explicit ticket.shiftId when stamped, otherwise matches paidAt/issuedAt within [openedAt, closedAt].
+ */
+export function doesPlaylandTicketBelongToShift(
+  ticket: PlaylandTicket | null | undefined,
+  shift: ShiftRecord | null | undefined
+): boolean {
+  if (!isPaidPlaylandTicket(ticket) || !shift) return false;
+  if (ticket!.shiftId) {
+    return ticket!.shiftId === shift.id;
+  }
+  const startT = Number(shift.openedAt || 0);
+  const endT = shift.status === 'open' || !shift.closedAt ? Number.MAX_SAFE_INTEGER : Number(shift.closedAt);
+  const t = Number(ticket!.paidAt || ticket!.issuedAt || 0);
+  return t >= startT && t <= endT;
+}
+
+/**
+ * Matches whether a Playland ticket was collected/issued by the given cashier identity.
+ */
+export function doesPlaylandTicketBelongToCashier(
+  ticket: PlaylandTicket | null | undefined,
+  identity: CashierIdentityKeys,
+  fallbackShiftCashierName?: string | null
+): boolean {
+  if (!ticket) return false;
+  const rawCashier = ticket.paidBy || ticket.issuedBy || fallbackShiftCashierName || '';
+  const key = normalizeCashierPersonKey(rawCashier);
+  return Boolean(key && identity.nameKeys.has(key));
 }
 
 export function getEffectiveShiftDrawers(shift: ShiftRecord | null | undefined): CashierDrawerEntry[] {
@@ -565,7 +620,8 @@ export function getStaffAssignedFloors(member?: StaffMember | null): string[] {
 export function computeCashierWiseShiftReport(
   shift: ShiftRecord | null | undefined,
   invoices: Invoice[] = [],
-  staff: StaffMember[] = []
+  staff: StaffMember[] = [],
+  playlandTickets: PlaylandTicket[] = []
 ): {
   rows: CashierShiftSummaryRow[];
   totalOpeningFloat: number;
@@ -573,6 +629,9 @@ export function computeCashierWiseShiftReport(
   totalCardSales: number;
   totalOnlineSales: number;
   totalReferenceSales: number;
+  totalPlaylandSales: number;
+  totalPlaylandCashSales: number;
+  totalPlaylandTicketsCount: number;
   totalSales: number;
   totalOrders: number;
   totalDiscounts: number;
@@ -589,6 +648,9 @@ export function computeCashierWiseShiftReport(
       totalCardSales: 0,
       totalOnlineSales: 0,
       totalReferenceSales: 0,
+      totalPlaylandSales: 0,
+      totalPlaylandCashSales: 0,
+      totalPlaylandTicketsCount: 0,
       totalSales: 0,
       totalOrders: 0,
       totalDiscounts: 0,
@@ -663,6 +725,13 @@ export function computeCashierWiseShiftReport(
             : undefined,
       closingNotes: d.closingNotes,
       ordersCount: 0,
+      restaurantOrdersCount: 0,
+      restaurantSales: 0,
+      playlandTicketsCount: 0,
+      playlandSales: 0,
+      playlandCashSales: 0,
+      playlandCardSales: 0,
+      playlandOnlineSales: 0,
       cashSales: 0,
       cardSales: 0,
       onlineSales: 0,
@@ -673,15 +742,12 @@ export function computeCashierWiseShiftReport(
     });
   }
 
-  const shiftInvoices = (invoices || []).filter((inv) => doesInvoiceBelongToShift(inv, shift));
-
-  for (const inv of shiftInvoices) {
-    const rawCashier = inv.cashier || inv.server || shift.cashierName || 'Cashier';
-    const normKey = normalizeCashierPersonKey(rawCashier) || 'cashier';
+  const getOrCreateCashierRow = (rawCashierName: string): CashierShiftSummaryRow => {
+    const normKey = normalizeCashierPersonKey(rawCashierName) || 'cashier';
     let row = byKey.get(normKey);
     if (!row) {
-      const matched = findStaffForCashier(undefined, rawCashier, normKey);
-      const displayName = (matched?.name || rawCashier).replace(/\s*\([^)]*\)\s*$/g, '').trim() || 'Cashier';
+      const matched = findStaffForCashier(undefined, rawCashierName, normKey);
+      const displayName = (matched?.name || rawCashierName).replace(/\s*\([^)]*\)\s*$/g, '').trim() || 'Cashier';
       row = {
         cashierKey: normKey,
         cashierId: matched?.id || normKey,
@@ -692,6 +758,13 @@ export function computeCashierWiseShiftReport(
         hasExplicitDrawer: false,
         drawerStatus: shift.status !== 'open' ? 'closed' : 'open',
         ordersCount: 0,
+        restaurantOrdersCount: 0,
+        restaurantSales: 0,
+        playlandTicketsCount: 0,
+        playlandSales: 0,
+        playlandCashSales: 0,
+        playlandCardSales: 0,
+        playlandOnlineSales: 0,
         cashSales: 0,
         cardSales: 0,
         onlineSales: 0,
@@ -702,11 +775,21 @@ export function computeCashierWiseShiftReport(
       };
       byKey.set(normKey, row);
     }
+    return row;
+  };
+
+  const shiftInvoices = (invoices || []).filter((inv) => doesInvoiceBelongToShift(inv, shift));
+
+  for (const inv of shiftInvoices) {
+    const rawCashier = inv.cashier || inv.server || shift.cashierName || 'Cashier';
+    const row = getOrCreateCashierRow(rawCashier);
 
     row.ordersCount += 1;
+    row.restaurantOrdersCount = (row.restaurantOrdersCount || 0) + 1;
     row.discounts += Number(inv.discount || 0);
 
     const invNet = Number(inv.total || 0);
+    row.restaurantSales = (row.restaurantSales || 0) + invNet;
     if (Array.isArray(inv.payments) && inv.payments.length > 0) {
       let pSum = 0;
       let invCash = 0;
@@ -743,6 +826,35 @@ export function computeCashierWiseShiftReport(
     row.expectedCash = row.openingFloat + row.cashSales;
   }
 
+  // Attribute paid Playland / Massage Chair tickets to the collecting cashier (paidBy / issuedBy)
+  const shiftPlayland = (playlandTickets || []).filter((pt) => doesPlaylandTicketBelongToShift(pt, shift));
+  for (const pt of shiftPlayland) {
+    const rawCashier = pt.paidBy || pt.issuedBy || shift.cashierName || 'Cashier';
+    const row = getOrCreateCashierRow(rawCashier);
+    const amt = Math.round(Number(pt.totalAmount || 0));
+    if (amt <= 0) continue;
+
+    row.ordersCount += 1;
+    row.playlandTicketsCount = (row.playlandTicketsCount || 0) + 1;
+    row.playlandSales = (row.playlandSales || 0) + amt;
+
+    if (pt.paymentMethod === 'card') {
+      row.cardSales += amt;
+      row.playlandCardSales = (row.playlandCardSales || 0) + amt;
+    } else if (pt.paymentMethod === 'online') {
+      row.onlineSales += amt;
+      row.playlandOnlineSales = (row.playlandOnlineSales || 0) + amt;
+    } else if (pt.paymentMethod === 'reference' || pt.referenceHeadId || pt.referenceHeadName) {
+      row.referenceSales += amt;
+    } else {
+      row.cashSales += amt;
+      row.playlandCashSales = (row.playlandCashSales || 0) + amt;
+    }
+
+    row.totalSales = row.cashSales + row.cardSales + row.onlineSales + row.referenceSales;
+    row.expectedCash = row.openingFloat + row.cashSales;
+  }
+
   for (const row of byKey.values()) {
     if (typeof row.actualCountedCash === 'number') {
       const v = row.actualCountedCash - row.expectedCash;
@@ -760,6 +872,9 @@ export function computeCashierWiseShiftReport(
     totalCardSales: rows.reduce((s, r) => s + r.cardSales, 0),
     totalOnlineSales: rows.reduce((s, r) => s + r.onlineSales, 0),
     totalReferenceSales: rows.reduce((s, r) => s + r.referenceSales, 0),
+    totalPlaylandSales: rows.reduce((s, r) => s + Number(r.playlandSales || 0), 0),
+    totalPlaylandCashSales: rows.reduce((s, r) => s + Number(r.playlandCashSales || 0), 0),
+    totalPlaylandTicketsCount: rows.reduce((s, r) => s + Number(r.playlandTicketsCount || 0), 0),
     totalSales: rows.reduce((s, r) => s + r.totalSales, 0),
     totalOrders: rows.reduce((s, r) => s + r.ordersCount, 0),
     totalDiscounts: rows.reduce((s, r) => s + r.discounts, 0),
@@ -960,6 +1075,7 @@ export function buildKitchenAnalyticsReport(params: {
 export function buildFullShiftDetailedReport(params: {
   shift: ShiftRecord;
   invoices: Invoice[];
+  playlandTickets?: PlaylandTicket[];
   tables: Table[];
   tickets: Ticket[];
   staff: StaffMember[];
@@ -979,12 +1095,12 @@ export function buildFullShiftDetailedReport(params: {
   const endAt = Number(shift.closedAt || Date.now());
 
   const shiftInvoices = (params.invoices || [])
-    .filter((inv) => {
-      if (!inv || inv.status === 'voided' || inv.isUnpaidBill || inv.status === 'unpaid') return false;
-      const t = Number(inv.timeSettled || inv.timePlaced || 0);
-      return t >= startAt && t <= endAt;
-    })
+    .filter((inv) => doesInvoiceBelongToShift(inv, shift))
     .sort((a, b) => Number(b.timeSettled || b.timePlaced || 0) - Number(a.timeSettled || a.timePlaced || 0));
+
+  const shiftPlaylandTickets = (params.playlandTickets || [])
+    .filter((pt) => doesPlaylandTicketBelongToShift(pt, shift))
+    .sort((a, b) => Number(b.paidAt || b.issuedAt || 0) - Number(a.paidAt || a.issuedAt || 0));
 
   let grossSubTotal = 0;
   let totalDiscounts = 0;
@@ -1063,6 +1179,29 @@ export function buildFullShiftDetailedReport(params: {
     }
   }
 
+  const restaurantRevenue = cashSales + cardSales + onlineSales + referenceSales;
+  let playlandRevenue = 0;
+  let playlandCashSales = 0;
+  for (const pt of shiftPlaylandTickets) {
+    const amt = Math.round(Number(pt.totalAmount || 0));
+    if (amt <= 0) continue;
+    playlandRevenue += amt;
+    if (pt.paymentMethod === 'card') cardSales += amt;
+    else if (pt.paymentMethod === 'online') onlineSales += amt;
+    else if (pt.paymentMethod === 'reference' || pt.referenceHeadId || pt.referenceHeadName) referenceSales += amt;
+    else {
+      cashSales += amt;
+      playlandCashSales += amt;
+    }
+  }
+  if (shiftPlaylandTickets.length > 0 && playlandRevenue > 0) {
+    floorMap.set('Basement Playland', {
+      label: 'Basement Playland',
+      ordersCount: shiftPlaylandTickets.length,
+      revenue: playlandRevenue,
+    });
+  }
+
   const shiftReturns = (params.salesReturns || []).filter((r) => {
     const t = Number(r?.returnedAt || 0);
     return t >= startAt && t <= endAt;
@@ -1074,7 +1213,7 @@ export function buildFullShiftDetailedReport(params: {
   const cashPayouts = cashExpenses.reduce((s, e) => s + Number(e.amount || 0), 0);
   const totalExpenses = allExpenses.reduce((s, e) => s + Number(e.amount || 0), 0);
 
-  const cashierReport = computeCashierWiseShiftReport(shift, shiftInvoices, params.staff);
+  const cashierReport = computeCashierWiseShiftReport(shift, shiftInvoices, params.staff, shiftPlaylandTickets);
   const totalOpeningFloat = getTotalShiftOpeningFloat(shift);
   const expectedCash = totalOpeningFloat + cashSales - cashPayouts;
   const countedCash = typeof shift.actualCountedCash === 'number' ? shift.actualCountedCash : undefined;
@@ -1105,6 +1244,10 @@ export function buildFullShiftDetailedReport(params: {
     totalServiceCharge,
     totalExtraCharge,
     netRevenue: cashSales + cardSales + onlineSales + referenceSales,
+    restaurantRevenue,
+    playlandRevenue,
+    playlandCashSales,
+    playlandTicketsCount: shiftPlaylandTickets.length,
     cashSales,
     cardSales,
     onlineSales,
@@ -1120,6 +1263,7 @@ export function buildFullShiftDetailedReport(params: {
     countedCash,
     variance,
     invoices: shiftInvoices,
+    playlandTickets: shiftPlaylandTickets,
     cashierReport,
     floorBreakdown: Array.from(floorMap.values()).sort((a, b) => b.revenue - a.revenue),
     topDishes: Array.from(dishMap.values()).sort((a, b) => b.revenue - a.revenue || b.qty - a.qty),
@@ -1161,8 +1305,11 @@ export function buildFullShiftReportPrintHtml(report: FullShiftDetailedReport): 
               .map((dl) => `<b>Rs.${dl.label}×${dl.count}</b> (${fmtRs(dl.subtotal)})`)
               .join(' • ')}</div>`
           : '';
+        const playlandNote = (r.playlandSales || 0) > 0
+          ? `<div style="margin-top:2px;font-size:9px;color:#7C3AED;font-weight:700;">Playland: ${fmtRs(r.playlandSales || 0)} (${r.playlandTicketsCount || 0} tkt)</div>`
+          : '';
         return `<tr>
-        <td><b>${escapeHtml(r.cashierName)}</b><div style="font-size:9px;color:#64748B;">${statusCell}</div>${denomHtml}</td>
+        <td><b>${escapeHtml(r.cashierName)}</b><div style="font-size:9px;color:#64748B;">${statusCell}</div>${playlandNote}${denomHtml}</td>
         <td>${escapeHtml(r.assignedFloors.length > 0 ? r.assignedFloors.join(', ') : 'All Floors')}</td>
         <td class="num">${fmtRs(r.openingFloat)}</td>
         <td class="num">${r.ordersCount}</td>
@@ -1606,6 +1753,9 @@ export interface ShiftSlipSummary {
   cardSales: number;
   onlineSales: number;
   referenceSales: number;
+  playlandSales: number;
+  playlandCashSales: number;
+  playlandTicketsCount: number;
   totalDiscounts: number;
   openingFloat: number;
   cashPayouts: number;
@@ -1615,7 +1765,7 @@ export interface ShiftSlipSummary {
 
 /**
  * Single authoritative breakdown for Thermal Z-Report / X-Report slip modal & print HTML.
- * Guarantees Total Sale, Total Card, Total Online, Total Discounts, and Balance Cash match invoices + shift ledger.
+ * Guarantees Total Sale, Total Card, Total Online, Playland, Total Discounts, and Balance Cash match invoices + Playland + shift ledger.
  */
 export function computeShiftSlipSummary(
   shift: ShiftRecord | null | undefined,
@@ -1625,20 +1775,28 @@ export function computeShiftSlipSummary(
     cardSales?: number;
     onlineSales?: number;
     referenceSales?: number;
+    playlandSales?: number;
+    playlandCashSales?: number;
+    playlandTicketsCount?: number;
     cashPayouts?: number;
     expectedCash?: number;
     ordersCount?: number;
-  }
+  },
+  playlandTickets: PlaylandTicket[] = []
 ): ShiftSlipSummary {
   const openingFloat = getTotalShiftOpeningFloat(shift);
   const cashPayouts = Math.round(Number(shift?.cashPayouts ?? fallbackFinancials?.cashPayouts ?? 0));
   const shiftInvs = shift ? (invoices || []).filter((inv) => doesInvoiceBelongToShift(inv, shift)) : [];
+  const shiftPlay = shift ? (playlandTickets || []).filter((pt) => doesPlaylandTicketBelongToShift(pt, shift)) : [];
 
-  if (shiftInvs.length === 0) {
+  if (shiftInvs.length === 0 && shiftPlay.length === 0) {
     const cashSales = Math.round(Number(shift?.systemCashSales ?? fallbackFinancials?.cashSales ?? 0));
     const cardSales = Math.round(Number(shift?.systemCardSales ?? fallbackFinancials?.cardSales ?? 0));
     const onlineSales = Math.round(Number(shift?.systemOnlineSales ?? fallbackFinancials?.onlineSales ?? 0));
     const referenceSales = Math.round(Number(fallbackFinancials?.referenceSales ?? 0));
+    const playlandSales = Math.round(Number(fallbackFinancials?.playlandSales ?? 0));
+    const playlandCashSales = Math.round(Number(fallbackFinancials?.playlandCashSales ?? 0));
+    const playlandTicketsCount = Math.round(Number(fallbackFinancials?.playlandTicketsCount ?? 0));
     const balanceCash =
       typeof shift?.expectedCashInDrawer === 'number' && shift?.status !== 'open'
         ? Math.round(shift.expectedCashInDrawer)
@@ -1649,6 +1807,9 @@ export function computeShiftSlipSummary(
       cardSales,
       onlineSales,
       referenceSales,
+      playlandSales,
+      playlandCashSales,
+      playlandTicketsCount,
       totalDiscounts: 0,
       openingFloat: Math.round(openingFloat),
       cashPayouts,
@@ -1661,6 +1822,8 @@ export function computeShiftSlipSummary(
   let cardSales = 0;
   let onlineSales = 0;
   let referenceSales = 0;
+  let playlandSales = 0;
+  let playlandCashSales = 0;
   let totalDiscounts = 0;
   let totalSale = 0;
 
@@ -1684,6 +1847,20 @@ export function computeShiftSlipSummary(
     }
   }
 
+  for (const pt of shiftPlay) {
+    const amt = Math.round(Number(pt.totalAmount || 0));
+    if (amt <= 0) continue;
+    playlandSales += amt;
+    totalSale += amt;
+    if (pt.paymentMethod === 'card') cardSales += amt;
+    else if (pt.paymentMethod === 'online') onlineSales += amt;
+    else if (pt.paymentMethod === 'reference' || pt.referenceHeadId || pt.referenceHeadName) referenceSales += amt;
+    else {
+      cashSales += amt;
+      playlandCashSales += amt;
+    }
+  }
+
   cashSales = Math.round(cashSales);
   cardSales = Math.round(cardSales);
   onlineSales = Math.round(onlineSales);
@@ -1695,10 +1872,13 @@ export function computeShiftSlipSummary(
     cardSales,
     onlineSales,
     referenceSales,
+    playlandSales: Math.round(playlandSales),
+    playlandCashSales: Math.round(playlandCashSales),
+    playlandTicketsCount: shiftPlay.length,
     totalDiscounts: Math.round(totalDiscounts),
     openingFloat: Math.round(openingFloat),
     cashPayouts,
     balanceCash: Math.round(openingFloat + cashSales - cashPayouts),
-    ordersCount: shiftInvs.length,
+    ordersCount: shiftInvs.length + shiftPlay.length,
   };
 }

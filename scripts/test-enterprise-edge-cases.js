@@ -907,15 +907,16 @@ async function main() {
     // PHASE 7: EMPLOYEE KHATA (#18), COA ACCOUNTING (#19) & DATE+TIME FILTER (#20)
     // =========================================================================
     console.log('\n--- PHASE 7: EMPLOYEE KHATA (#18), CHART OF ACCOUNTS (#19) & DATE+TIME FILTER (#20) ---');
-    const loadTsHelper = (relPath) => {
+    const loadTsHelper = (relPath, mocks = {}) => {
       const fullPath = path.join(repoRoot, relPath);
       const src = fs.readFileSync(fullPath, 'utf8');
       const js = ts.transpileModule(src, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 } }).outputText;
       const mod = { exports: {} };
       const reqFn = (id) => {
+        if (Object.prototype.hasOwnProperty.call(mocks, id)) return mocks[id];
         if (id.startsWith('.')) {
           const targetTs = path.resolve(path.dirname(fullPath), id + '.ts');
-          if (fs.existsSync(targetTs)) return loadTsHelper(path.relative(repoRoot, targetTs));
+          if (fs.existsSync(targetTs)) return loadTsHelper(path.relative(repoRoot, targetTs), mocks);
         }
         return Module.createRequire(fullPath)(id);
       };
@@ -1864,6 +1865,257 @@ async function main() {
     assert(
       m32c === null,
       '#32C Distinct takeaway customer/amount produces ZERO false duplicate alerts'
+    );
+
+    // #33A-E: Playland Cashier/Shift Attribution + Post-Midnight Paid-to-Unpaid & Open-Shift Continuity Guards
+    const shiftHelpers33 = loadTsHelper('src/utils/shiftReportHelpers.ts', {
+      'react-native': { Platform: { OS: 'web' } },
+      '../constants/logoBase64': { SULTAN_LOGO_BASE64: '' },
+      '../services/syncService': { getActiveServerHttpUrl: () => '' },
+    });
+    const now33 = Date.now();
+    const sh33Start = now33 - 12 * 3600 * 1000; // Opened 12h ago (spans past 12:00 AM midnight!)
+    const sh33Id = `SH-TEST-PL33-${now33}`;
+    const sh33Obj = {
+      id: sh33Id,
+      shiftType: 'Evening',
+      registerId: 'Counter-01',
+      cashierId: 'st-emp-f16',
+      cashierName: 'Sharjeel',
+      openedAt: sh33Start,
+      openedBy: 'Sharjeel (Cashier)',
+      openingFloat: 20000,
+      cashierDrawers: [
+        { cashierId: 'st-emp-f16', cashierName: 'Sharjeel', username: 'sharjeel', openingFloat: 20000, openedAt: sh33Start, updatedAt: sh33Start, status: 'open' },
+      ],
+      status: 'open',
+    };
+    const staff33 = [{ id: 'st-emp-f16', name: 'Sharjeel', username: 'sharjeel', role: 'Cashier', customRoleId: 'role-cashier', status: 'Active' }];
+    const invs33 = [
+      {
+        id: `INV-33-REST-${now33}`,
+        dailyInvoiceNumber: 'INV-331',
+        shiftId: sh33Id,
+        cashier: 'Sharjeel (Cashier)',
+        total: 5000,
+        discount: 0,
+        timePlaced: now33 - 30000,
+        timeSettled: now33 - 20000,
+        status: 'settled',
+        payments: [{ type: 'cash', amount: 5000 }],
+      },
+    ];
+    const play33 = [
+      { id: `PL-33-CASH-${now33}`, ticketCode: 'SLT-PL-3301', totalAmount: 800, billStatus: 'paid', status: 'active', paymentMethod: 'cash', paidBy: 'Sharjeel', issuedBy: 'Sharjeel', issuedAt: now33 - 15000, paidAt: now33 - 15000, shiftId: sh33Id },
+      { id: `PL-33-CARD-${now33}`, ticketCode: 'SLT-PL-3302', totalAmount: 500, billStatus: 'paid', status: 'active', paymentMethod: 'card', paidBy: 'Sharjeel', issuedBy: 'Sharjeel', issuedAt: now33 - 10000, paidAt: now33 - 10000, shiftId: sh33Id },
+      { id: `PL-33-PEND-${now33}`, ticketCode: 'SLT-PL-3303', totalAmount: 300, billStatus: 'pending', status: 'active', paidBy: 'Sharjeel', issuedBy: 'Sharjeel', issuedAt: now33 - 8000 },
+      { id: `PL-33-REF-${now33}`, ticketCode: 'SLT-PL-3304', totalAmount: 250, billStatus: 'refunded', status: 'refunded', paymentMethod: 'cash', paidBy: 'Sharjeel', issuedBy: 'Sharjeel', issuedAt: now33 - 6000 },
+    ];
+    const rep33 = shiftHelpers33.computeCashierWiseShiftReport(sh33Obj, invs33, staff33, play33);
+    const sharjeelRow33 = rep33.rows.find((r) => r.cashierKey === 'sharjeel');
+    const slip33 = shiftHelpers33.computeShiftSlipSummary(sh33Obj, invs33, undefined, play33);
+    assert(
+      Boolean(
+        sharjeelRow33 &&
+        sharjeelRow33.cashSales === 5800 &&
+        sharjeelRow33.cardSales === 500 &&
+        sharjeelRow33.playlandSales === 1300 &&
+        sharjeelRow33.playlandTicketsCount === 2 &&
+        sharjeelRow33.expectedCash === 25800 &&
+        slip33.totalSale === 6300 &&
+        slip33.playlandSales === 1300 &&
+        slip33.balanceCash === 25800
+      ),
+      '#33A Playland paid cash+card sales attribute directly into Sharjeel cashier drawer & Z-Report slip (excluding pending/refunded)',
+      JSON.stringify({ sharjeelRow33, slip33 })
+    );
+
+    // Live server Owner Summary + Playland shiftId stamping + Paid-to-Unpaid Anti-Downgrade (#33B)
+    const stPre33 = await getState();
+    const closedOldShifts33 = (stPre33.shifts || []).map((s) =>
+      s && s.status === 'open' ? { ...s, status: 'closed', closedAt: now33 - 2000, closedBy: 'Master Admin (Admin)' } : s
+    );
+    const sh33LiveStart = now33 - 1000;
+    const sh33LiveObj = {
+      ...sh33Obj,
+      openedAt: sh33LiveStart,
+      cashierDrawers: sh33Obj.cashierDrawers.map((dr) => ({ ...dr, openedAt: sh33LiveStart, updatedAt: sh33LiveStart })),
+    };
+    await postSync({ shifts: [sh33LiveObj, ...closedOldShifts33], activeShiftId: sh33Id }, 'TEST_33_OPEN_SHIFT');
+    await httpJson('POST', '/api/pos/settle-bill', {
+      invoice: { ...invs33[0], timePlaced: now33 - 500, timeSettled: now33 },
+    });
+    await httpJson('POST', '/api/playland/state', {
+      playlandTickets: [
+        { ...play33[0], shiftId: undefined, issuedAt: now33, paidAt: now33, updatedAt: now33 },
+        { ...play33[1], shiftId: undefined, issuedAt: now33, paidAt: now33, updatedAt: now33 },
+        { ...play33[2], issuedAt: now33, updatedAt: now33 },
+      ],
+    });
+    const own33 = await httpJson('GET', '/api/owner/live-summary');
+    const ownSharjeel33 = (own33.json?.activeShift?.drawers || []).find((d) => String(d.name || '').toLowerCase() === 'sharjeel');
+    const plState33 = await httpJson('GET', '/api/playland/state');
+    const stampedPl33 = (plState33.json?.playlandTickets || []).find((t) => t.id === play33[0].id);
+    assert(
+      Boolean(
+        ownSharjeel33 &&
+        ownSharjeel33.cashSales === 5800 &&
+        ownSharjeel33.cardSales === 500 &&
+        ownSharjeel33.playlandSales === 1300 &&
+        ownSharjeel33.totalSales === 6300 &&
+        stampedPl33?.shiftId === sh33Id
+      ),
+      '#33A-2 Owner live-summary merges Playland into Sharjeel drawer & server stamps open shiftId on paid Playland ticket',
+      JSON.stringify({ ownSharjeel33, stampedShiftId: stampedPl33?.shiftId })
+    );
+
+    // #33B: Stale clock-skewed client pushing status:'unpaid' / isUnpaidBill:true MUST NEVER downgrade paid invoice or paid Playland ticket!
+    await postSync({
+      invoices: [
+        {
+          ...invs33[0],
+          status: 'unpaid',
+          isUnpaidBill: true,
+          updatedAt: now33 + 300000, // +5 mins skewed clock!
+        },
+      ],
+    }, 'TEST_33B_SKEWED_UNPAID');
+    await httpJson('POST', '/api/playland/state', {
+      playlandTickets: [
+        { ...play33[0], billStatus: 'pending', updatedAt: now33 + 300000 },
+      ],
+    });
+    const stAfter33b = await getState();
+    const invAfter33b = (stAfter33b.invoices || []).find((i) => i.id === invs33[0].id);
+    const plAfter33b = ((await httpJson('GET', '/api/playland/state')).json?.playlandTickets || []).find((t) => t.id === play33[0].id);
+    assert(
+      Boolean(
+        invAfter33b &&
+        invAfter33b.isUnpaidBill !== true &&
+        invAfter33b.status !== 'unpaid' &&
+        plAfter33b &&
+        plAfter33b.billStatus === 'paid'
+      ),
+      '#33B Clock-skewed stale sync CANNOT downgrade a PAID invoice or PAID Playland ticket back to unpaid/pending',
+      JSON.stringify({ invStatus: invAfter33b?.status, invUnpaid: invAfter33b?.isUnpaidBill, plStatus: plAfter33b?.billStatus })
+    );
+
+    // #33C: Offline tablet syncing pre-payment KOT + billed table after 12 AM CANNOT resurrect a settled table back to Pending!
+    const tbl33cId = 't-g05';
+    const tPlaced33c = now33 - 60000;
+    await httpJson('POST', '/api/pos/send-kot', {
+      ticket: {
+        id: `KOT-33C-${now33}`,
+        tableId: tbl33cId,
+        tableName: 'G-05',
+        server: 'Bilal',
+        status: 'pending',
+        timePlaced: tPlaced33c,
+        items: [{ id: 'it-33c', name: 'Mutton Karahi', price: 3200, qty: 1 }],
+      },
+      tableUpdate: { id: tbl33cId, status: 'occupied', occupiedSince: tPlaced33c, billTotal: 3200, orders: [{ id: 'it-33c', name: 'Mutton Karahi', price: 3200, qty: 1 }] },
+    });
+    await httpJson('POST', '/api/pos/settle-bill', {
+      tableId: tbl33cId,
+      invoice: {
+        id: `INV-33C-PAID-${now33}`,
+        dailyInvoiceNumber: 'INV-339',
+        tableId: tbl33cId,
+        tableName: 'G-05',
+        shiftId: sh33Id,
+        cashier: 'Sharjeel (Cashier)',
+        total: 3200,
+        timePlaced: tPlaced33c,
+        timeSettled: now33 + 1000,
+        status: 'settled',
+        payments: [{ type: 'cash', amount: 3200 }],
+      },
+    });
+    // Now stale offline tablet pushes old pre-payment ticket + billed table status
+    await postSync({
+      tickets: [{
+        id: `KOT-33C-STALE-${now33}`,
+        tableId: tbl33cId,
+        tableName: 'G-05',
+        server: 'Bilal',
+        status: 'served',
+        isSettled: false,
+        timePlaced: tPlaced33c,
+        items: [{ id: 'it-33c', name: 'Mutton Karahi', price: 3200, qty: 1 }],
+      }],
+      tables: [{
+        id: tbl33cId,
+        name: 'G-05',
+        status: 'billed',
+        lastInvoiceId: 'INV-339',
+        billedAt: tPlaced33c + 10000,
+        occupiedSince: tPlaced33c,
+        billTotal: 3200,
+        orders: [{ id: 'it-33c', name: 'Mutton Karahi', price: 3200, qty: 1 }],
+      }],
+    }, 'TEST_33C_STALE_OFFLINE_TAB');
+    const stAfter33c = await getState();
+    const tblAfter33c = (stAfter33c.tables || []).find((t) => t.id === tbl33cId);
+    const pend33c = await httpJson('GET', '/api/shift/pending-bills');
+    const g05StillPend = (pend33c.json?.items || []).some((it) => it.tableId === tbl33cId);
+    assert(
+      tblAfter33c?.status === 'available' && !g05StillPend,
+      '#33C Stale offline tablet KOT + billed echo CANNOT resurrect settled G-05 back to Pending',
+      JSON.stringify({ status: tblAfter33c?.status, g05StillPend })
+    );
+
+    // #33D: Explicit unpaid invoice stub (e.g. INV-340) is auto-scrubbed when paid invoice INV-20261211-340 settles
+    await postSync({
+      invoices: [{
+        id: 'INV-340',
+        dailyInvoiceNumber: 'INV-340',
+        orderType: 'takeaway',
+        tableName: 'Takeaway • Bilal',
+        total: 1850,
+        timePlaced: now33 - 20000,
+        timeSettled: now33 - 20000,
+        status: 'unpaid',
+        isUnpaidBill: true,
+        payments: [],
+      }],
+    }, 'TEST_33D_UNPAID_STUB');
+    await httpJson('POST', '/api/pos/settle-bill', {
+      invoice: {
+        id: `INV-20261211-340-${now33}`,
+        dailyInvoiceNumber: 'INV-340',
+        orderType: 'takeaway',
+        tableName: 'Takeaway • Bilal',
+        shiftId: sh33Id,
+        cashier: 'Sharjeel (Cashier)',
+        total: 1850,
+        timePlaced: now33 - 20000,
+        timeSettled: now33 + 2000,
+        status: 'settled',
+        payments: [{ type: 'cash', amount: 1850 }],
+      },
+    });
+    const stAfter33d = await getState();
+    const leftoverUnpaid340 = (stAfter33d.invoices || []).some(
+      (i) => i && String(i.dailyInvoiceNumber || i.id) === 'INV-340' && (i.isUnpaidBill === true || i.status === 'unpaid')
+    );
+    assert(
+      !leftoverUnpaid340,
+      '#33D Settling INV-340 automatically scrubs any lingering explicit unpaid stub (zero Paid+Unpaid duplicate)',
+      JSON.stringify({ leftoverUnpaid340 })
+    );
+
+    // #33E: Post-midnight open shift (opened yesterday 2:00 PM, checked today 1:30 AM) keeps both Restaurant + Playland bills in the same shift!
+    const yest2pm = new Date(2026, 11, 10, 14, 0, 0, 0).getTime();
+    const postMid1245 = new Date(2026, 11, 11, 0, 45, 0, 0).getTime();
+    const postMid130 = new Date(2026, 11, 11, 1, 30, 0, 0).getTime();
+    const shMid33e = { id: 'SH-20261210-MID', status: 'open', openedAt: yest2pm, cashierName: 'Sharjeel', openingFloat: 20000 };
+    const opDesc33e = shiftHelpers33.getOperationalDayDescriptor({ activeShift: shMid33e, shifts: [shMid33e], operationalDayStartAt: 0, now: postMid130 });
+    const invMidBelongs = shiftHelpers33.doesInvoiceBelongToShift({ id: 'INV-MID-1', shiftId: 'SH-20261210-MID', total: 4200, timeSettled: postMid1245, status: 'settled' }, shMid33e);
+    const plMidBelongs = shiftHelpers33.doesPlaylandTicketBelongToShift({ id: 'PL-MID-1', totalAmount: 500, billStatus: 'paid', status: 'active', issuedAt: postMid1245, paidAt: postMid1245 }, shMid33e);
+    assert(
+      opDesc33e.spansMidnight === true && opDesc33e.startAt === yest2pm && invMidBelongs && plMidBelongs,
+      '#33E Open shift past 12:00 AM keeps operational day anchored at openedAt and retains post-midnight Restaurant & Playland sales',
+      JSON.stringify({ spansMidnight: opDesc33e.spansMidnight, startAt: opDesc33e.startAt, yest2pm, invMidBelongs, plMidBelongs })
     );
 
     console.log('\n=================================================');

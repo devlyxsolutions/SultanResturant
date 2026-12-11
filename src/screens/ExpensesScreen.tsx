@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import {
   View,
   Text,
@@ -21,7 +21,7 @@ import {
   useAuthStore,
 } from '../store';
 import { BRAND } from '../constants/brand';
-import { money, formatTime, startOfDay } from '../utils/format';
+import { money, formatTime } from '../utils/format';
 import { useRolePermissions } from '../store/roleStore';
 import { useShiftStore } from '../store/shiftStore';
 import { getEffectiveBusinessDayStart } from '../utils/shiftReportHelpers';
@@ -65,7 +65,11 @@ export default function ExpensesScreen({ backRoute = '/manager/dashboard' }: { b
   const [formHeadType, setFormHeadType] = useState<'opex' | 'capex'>('opex');
   const [filterPeriod, setFilterPeriod] = useState<'today' | 'all'>('today');
   const [filterHeadType, setFilterHeadType] = useState<'all' | 'opex' | 'capex'>('all');
-  const [todayStart] = useState(() => startOfDay(Date.now()));
+  const [clockTick, setClockTick] = useState(() => Date.now());
+  useEffect(() => {
+    const t = setInterval(() => setClockTick(Date.now()), 30000);
+    return () => clearInterval(t);
+  }, []);
 
   // Manage Account Heads Modal
   const [isManageHeadsOpen, setIsManageHeadsOpen] = useState(false);
@@ -88,7 +92,7 @@ export default function ExpensesScreen({ backRoute = '/manager/dashboard' }: { b
       activeShift,
       shifts,
       operationalDayStartAt,
-      now: Date.now(),
+      now: clockTick,
     });
     let periodExpenses = filterPeriod === 'today'
       ? expList.filter((e) => e.at >= effectiveTodayStart)
@@ -101,7 +105,15 @@ export default function ExpensesScreen({ backRoute = '/manager/dashboard' }: { b
       filtered = periodExpenses.filter((e) => e.isCapEx || e.headType === 'capex');
     }
 
-    const invs = invList.filter((inv) => inv.status !== 'voided' && (inv.timeSettled || inv.timePlaced) >= effectiveTodayStart);
+    const invs = invList.filter(
+      (inv) =>
+        inv &&
+        inv.status !== 'voided' &&
+        inv.status !== 'refunded' &&
+        !inv.isUnpaidBill &&
+        inv.status !== 'unpaid' &&
+        (inv.timeSettled || inv.timePlaced) >= effectiveTodayStart
+    );
     const rev = invs.reduce((sum, inv) => sum + (inv.total || 0), 0);
     const expTotal = periodExpenses.reduce((sum, e) => sum + (e.amount || 0), 0);
     const opex = periodExpenses.filter((e) => !e.isCapEx && e.headType !== 'capex').reduce((sum, e) => sum + (e.amount || 0), 0);
@@ -117,7 +129,7 @@ export default function ExpensesScreen({ backRoute = '/manager/dashboard' }: { b
       capexTotal: capex,
       netProfitToday: profit,
     };
-  }, [filterPeriod, filterHeadType, expenses, invoices, todayStart, operationalDayStartAt, activeShift, shifts]);
+  }, [filterPeriod, filterHeadType, expenses, invoices, clockTick, operationalDayStartAt, activeShift, shifts]);
 
   // Pagination for Expenses List
   const expensePagination = usePagination({

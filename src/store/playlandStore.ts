@@ -87,6 +87,8 @@ export interface PlaylandTicket {
   sessionDurationMins?: number;
   sessionEndsAt?: number;
   sessionCompletedAt?: number;
+  /** Linked active Restaurant Shift ID when collected/paid so cashier & shift closing include Playland cash/card */
+  shiftId?: string;
   issuedAt: number;
   issuedBy: string;
   status: 'active' | 'used' | 'expired' | 'refunded';
@@ -230,6 +232,23 @@ function normalizePlaylandRides(
   };
 }
 
+function getActiveOpenShiftIdSafe(): string | undefined {
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const { useShiftStore } = require('./shiftStore');
+    const st = useShiftStore?.getState?.();
+    const shiftsArr = Array.isArray(st?.shifts) ? st.shifts : [];
+    const activeId = st?.activeShiftId;
+    const openSh =
+      (activeId ? shiftsArr.find((s: any) => s && s.id === activeId && s.status === 'open') : null) ||
+      shiftsArr.find((s: any) => s && s.status === 'open') ||
+      null;
+    return openSh?.id ? String(openSh.id) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 function mergePlaylandTicketSafely(prev: PlaylandTicket | undefined, inc: PlaylandTicket): PlaylandTicket {
   if (!prev) return inc;
   const prevBill = getEffectiveBillStatus(prev);
@@ -239,7 +258,7 @@ function mergePlaylandTicketSafely(prev: PlaylandTicket | undefined, inc: Playla
 
   // Refunded is terminal — never revert via stale non-refunded packet
   if (prevBill === 'refunded' && incBill !== 'refunded') return prev;
-  if (incBill === 'refunded' && prevBill !== 'refunded') return { ...prev, ...inc };
+  if (incBill === 'refunded' && prevBill !== 'refunded') return { ...prev, ...inc, shiftId: inc.shiftId || prev.shiftId };
 
   // Paid bill must never be reverted to pending by an older/equal packet
   if (prevBill === 'paid' && incBill === 'pending' && incTs <= prevTs) return prev;
@@ -249,7 +268,9 @@ function mergePlaylandTicketSafely(prev: PlaylandTicket | undefined, inc: Playla
     return prev;
   }
 
-  return incTs >= prevTs ? { ...prev, ...inc } : prev;
+  return incTs >= prevTs
+    ? { ...prev, ...inc, shiftId: inc.shiftId || prev.shiftId }
+    : { ...inc, ...prev, shiftId: prev.shiftId || inc.shiftId };
 }
 
 interface PlaylandState {
@@ -521,6 +542,7 @@ export const usePlaylandStore = create<PlaylandState>()(
           childName?.trim() ||
           (effectiveMode === 'dine_in' && cleanTableName ? `${cleanTableName} Guest` : 'Playland Guest');
 
+        const activeOpenShiftId = getActiveOpenShiftIdSafe();
         const newTicket: PlaylandTicket = {
           id: ticketId,
           ticketCode,
@@ -548,6 +570,7 @@ export const usePlaylandStore = create<PlaylandState>()(
             ? {
                 paidAt: now,
                 paidBy: issuedBy || 'Playland Counter',
+                ...(activeOpenShiftId ? { shiftId: activeOpenShiftId } : {}),
               }
             : {}),
           ...(isRef
@@ -601,6 +624,7 @@ export const usePlaylandStore = create<PlaylandState>()(
             const isRef =
               opts.paymentMethod === 'reference' && Boolean(opts.referenceHeadId || opts.referenceHeadName);
 
+            const activeOpenShiftId = getActiveOpenShiftIdSafe();
             updated = {
               ...t,
               billStatus: 'paid',
@@ -611,6 +635,7 @@ export const usePlaylandStore = create<PlaylandState>()(
               paidAt: now,
               paidBy: (opts.paidBy || 'Playland Counter').trim(),
               paidNote: opts.paidNote ? String(opts.paidNote).trim() : t.paidNote,
+              ...(activeOpenShiftId ? { shiftId: activeOpenShiftId } : {}),
               ...(isRef
                 ? {
                     referenceHeadId: opts.referenceHeadId,

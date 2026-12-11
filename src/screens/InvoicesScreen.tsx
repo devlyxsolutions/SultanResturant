@@ -471,6 +471,12 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
     handleVerified: handleCancelAuthVerified,
   } = useCancellationGate();
 
+  const [clockTick, setClockTick] = useState(() => Date.now());
+  useEffect(() => {
+    const t = setInterval(() => setClockTick(Date.now()), 30000);
+    return () => clearInterval(t);
+  }, []);
+
   // Date Boundaries (Midnight Cross-Over Safe: stays inside open shift after 12 AM, resets to Rs. 0 once shift closes!)
   const activeOpenShift = useMemo(
     () => shifts.find((s) => s && s.id === activeShiftId && s.status === 'open') || shifts.find((s) => s && s.status === 'open') || null,
@@ -483,12 +489,13 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
         activeShift: activeOpenShift,
         shifts,
         operationalDayStartAt,
+        now: clockTick,
       }),
-    [activeOpenShift, shifts, operationalDayStartAt]
+    [activeOpenShift, shifts, operationalDayStartAt, clockTick]
   );
 
   const dateRanges = useMemo(() => {
-    const now = new Date();
+    const now = new Date(clockTick);
 
     const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
     const effectiveToday = operationalDayInfo.startAt;
@@ -504,7 +511,7 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
       week: startOfWeek,
       month: startOfMonth,
     };
-  }, [operationalDayInfo]);
+  }, [operationalDayInfo, clockTick]);
 
   // Floor lookup map (tableId / tableName -> Floor name)
   const floorLookup = useMemo(() => {

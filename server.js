@@ -4763,6 +4763,25 @@ function getEffectiveOperationalDayStartAt() {
       }
     }
   }
+  // Irregular Late-Night Service Continuity (00:00-04:59 AM when staff kept operating past 12 AM without an open shift):
+  // If no shift closed after midnight and no explicit reset happened after midnight, keep yesterday's active business day
+  // anchor while tables are still occupied/billed or invoices settled in the last 6 hours — preventing sudden midnight resets!
+  const localHour = d.getHours();
+  if (localHour < 5 && latestClosedAfterMidnight === 0 && explicitDay < startOfToday) {
+    const curSeqStart = Number(serverState.invoiceSequenceState?.dayStartAt || 0);
+    if (curSeqStart > 0 && curSeqStart < startOfToday && now - curSeqStart < 24 * 3600 * 1000) {
+      const hasLateNightActivity =
+        (Array.isArray(serverState.tables) && serverState.tables.some((t) => t && (t.status === 'occupied' || t.status === 'billed'))) ||
+        (Array.isArray(serverState.invoices) && serverState.invoices.some((inv) => {
+          if (!inv || inv.status === 'voided' || inv.isUnpaidBill || inv.status === 'unpaid') return false;
+          const ts = Number(inv.timeSettled || inv.timePlaced || 0);
+          return ts >= curSeqStart && now - ts <= 6 * 3600 * 1000;
+        }));
+      if (hasLateNightActivity) {
+        return Math.max(curSeqStart, explicitDay);
+      }
+    }
+  }
   return Math.max(startOfToday, explicitDay, latestClosedAfterMidnight);
 }
 
@@ -4840,7 +4859,8 @@ function allocateServerUnifiedOrderSeq(opts = {}) {
   const isSameDay = curSeq && Math.abs(Number(curSeq.dayStartAt || 0) - dayStartAt) <= 600000;
   const baseLastSeq = isSameDay ? Number(curSeq.lastSeq || 0) : 0;
   const baseLastPend = isSameDay ? Number(curSeq.lastPendingSeq || 0) : 0;
-  const pendingMap = sanitizeServerPendingByTableMap(isSameDay ? curSeq.pendingByTableId : {}, dayStartAt);
+  // Always carry over still-occupied tables/takeaways from pendingByTableId across midnight so active orders never lose their INV#
+  const pendingMap = sanitizeServerPendingByTableMap(curSeq?.pendingByTableId || {}, dayStartAt);
 
   const openShForSeq = Array.isArray(serverState.shifts)
     ? (serverState.shifts.find((s) => s && s.id === serverState.activeShiftId && s.status === 'open') ||
@@ -5850,7 +5870,7 @@ function readRequestBody(req) {
 // =========================================================================
 // READ-ONLY SERVER HEALTH TELEMETRY (Zero state mutation, ~0.1ms snapshot)
 // =========================================================================
-const SERVER_WEB_VERSION = 129;
+const SERVER_WEB_VERSION = 130;
 const MAX_HEALTH_HISTORY = 180; // 6 minutes @ 2s intervals (~15 KB RAM)
 const serverHealthMetrics = {
   startedAt: Date.now(),
@@ -9793,6 +9813,10 @@ async function handleRequest(req, res) {
 
       if (Array.isArray(payload.playlandTickets)) {
         const deletedRecSetPl = new Set(Array.isArray(serverState.deletedRecordIds) ? serverState.deletedRecordIds : []);
+        const openShPl = Array.isArray(serverState.shifts)
+          ? (serverState.shifts.find((s) => s && s.id === serverState.activeShiftId && s.status === 'open') ||
+             serverState.shifts.find((s) => s && s.status === 'open'))
+          : null;
         const tkMap = new Map();
         for (const c of (Array.isArray(serverState.playlandTickets) ? serverState.playlandTickets : [])) {
           if (c && c.id && !deletedRecSetPl.has(c.id)) tkMap.set(c.id, c);
@@ -9800,8 +9824,10 @@ async function handleRequest(req, res) {
         for (const inc of payload.playlandTickets) {
           if (!inc || !inc.id || deletedRecSetPl.has(inc.id)) continue;
           const prev = tkMap.get(inc.id);
+          const incIsPaid = inc.status !== 'refunded' && inc.billStatus !== 'pending' && inc.billStatus !== 'refunded';
+          const stampedShiftId = inc.shiftId || prev?.shiftId || (incIsPaid && openShPl?.id ? openShPl.id : undefined);
           if (!prev) {
-            tkMap.set(inc.id, inc);
+            tkMap.set(inc.id, stampedShiftId ? { ...inc, shiftId: stampedShiftId } : inc);
             continue;
           }
           const prevTs = Number(prev.updatedAt || prev.issuedAt || 0);
@@ -9810,15 +9836,16 @@ async function handleRequest(req, res) {
           const incRefunded = inc.status === 'refunded' || inc.billStatus === 'refunded';
           if (prevRefunded && !incRefunded) continue;
           if (incRefunded && !prevRefunded) {
-            tkMap.set(inc.id, { ...prev, ...inc });
+            tkMap.set(inc.id, { ...prev, ...inc, ...(stampedShiftId ? { shiftId: stampedShiftId } : {}) });
             continue;
           }
           const prevPaid = prev.billStatus !== 'pending' && !prevRefunded;
           const incPending = inc.billStatus === 'pending';
-          if (prevPaid && incPending && incTs <= prevTs) continue;
+          // Terminal Paid Protection: once paid, a Playland ticket NEVER reverts to pending even under clock skew!
+          if (prevPaid && incPending) continue;
           if (prev.referencePaymentStatus === 'paid' && inc.referencePaymentStatus === 'pending' && incTs <= prevTs) continue;
-          if (incTs >= prevTs) {
-            tkMap.set(inc.id, { ...prev, ...inc });
+          if (incTs >= prevTs || (!prevPaid && incIsPaid)) {
+            tkMap.set(inc.id, { ...prev, ...inc, ...(stampedShiftId ? { shiftId: stampedShiftId } : {}) });
           }
         }
         serverState.playlandTickets = Array.from(tkMap.values())
@@ -11930,10 +11957,35 @@ function normalizeServerInvoicePaymentsToTotal(payments, invoiceTotal) {
           ].slice(0, 60);
         }
         const cleanInvoice = sanitizeInvoicesCashierRoleLabels([timeCheckedInvoice])[0] || timeCheckedInvoice;
+        const settledIsPaid = !cleanInvoice.isUnpaidBill && cleanInvoice.status !== 'unpaid' && cleanInvoice.status !== 'voided';
         if (isSameInvoiceUpdate && existingIdx >= 0) {
-          serverState.invoices[existingIdx] = { ...serverState.invoices[existingIdx], ...cleanInvoice };
+          serverState.invoices[existingIdx] = {
+            ...serverState.invoices[existingIdx],
+            ...cleanInvoice,
+            ...(settledIsPaid ? { isUnpaidBill: false, status: cleanInvoice.status || 'settled' } : {}),
+          };
         } else {
-          serverState.invoices.unshift(cleanInvoice);
+          serverState.invoices.unshift(
+            settledIsPaid ? { ...cleanInvoice, isUnpaidBill: false, status: cleanInvoice.status || 'settled' } : cleanInvoice
+          );
+        }
+        // Scrub any lingering explicit 'unpaid' stub invoice for this same daily bill/table so a bill can NEVER be both Paid and Unpaid!
+        if (settledIsPaid) {
+          const paidDaily = String(cleanInvoice.dailyInvoiceNumber || '').trim().toUpperCase();
+          const paidTs = Number(cleanInvoice.timeSettled || cleanInvoice.timePlaced || now);
+          serverState.invoices = serverState.invoices.filter((inv) => {
+            if (!inv || inv.id === cleanInvoice.id) return true;
+            if (!(inv.isUnpaidBill === true || inv.status === 'unpaid')) return true;
+            const stubDaily = String(inv.dailyInvoiceNumber || inv.id || '').trim().toUpperCase();
+            const stubTs = Number(inv.timeSettled || inv.timePlaced || 0);
+            const within24h = !stubTs || Math.abs(paidTs - stubTs) < 24 * 3600 * 1000;
+            const sameDaily = Boolean(paidDaily && stubDaily && paidDaily === stubDaily);
+            const sameTbl = Boolean(tableId && inv.tableId && String(inv.tableId) === String(tableId));
+            if (within24h && (sameDaily || (sameTbl && Math.round(Number(inv.total || 0)) === Math.round(Number(cleanInvoice.total || 0))))) {
+              return false;
+            }
+            return true;
+          });
         }
         sortInvoicesNewestFirst(serverState.invoices);
         if (Array.isArray(serverState.deletedRecordIds) && serverState.deletedRecordIds.includes(resolvedInvId)) {
@@ -14451,7 +14503,7 @@ function applyStateUpdate(partialState, senderId, originWs = null, options = {})
               const matchedById = paidInvoiceById.get(invRef) || paidInvoiceById.get(`${tblId}::${invRef}`);
               if (matchedById) {
                 const mTs = Number(matchedById.timeSettled || matchedById.timePlaced || 0);
-                if (!billAnchorTs || Math.abs(mTs - billAnchorTs) < 12 * 3600 * 1000) return true;
+                if (!billAnchorTs || Math.abs(mTs - billAnchorTs) < 24 * 3600 * 1000) return true;
               }
             }
             return false;
@@ -14472,11 +14524,13 @@ function applyStateUpdate(partialState, senderId, originWs = null, options = {})
             const inc = incomingMap.get(curr.id);
             if (!inc) return curr;
 
+            const latestPaidForTable = latestPaidTsByTableId.get(curr.id) || 0;
             const tableTickets = activeTickets.filter(
               tk =>
                 tk &&
                 tk.tableId === curr.id &&
-                !isCancelOrMinusTicket(tk)
+                !isCancelOrMinusTicket(tk) &&
+                !(latestPaidForTable > 0 && Number(tk.timePlaced || 0) > 0 && Number(tk.timePlaced) <= latestPaidForTable && !(Number(curr.occupiedSince || 0) > latestPaidForTable))
             );
             const currReleaseTs = Math.max(Number(curr.lastSettledAt) || 0, Number(curr.lastMovedAt) || 0);
             const currOccTs = Math.max(Number(curr.occupiedSince) || 0, Number(curr.ordersUpdatedAt) || 0, Number(curr.billedAt) || 0);
@@ -15401,6 +15455,21 @@ function applyStateUpdate(partialState, senderId, originWs = null, options = {})
                   }
                 }
               }
+              if (key === 'invoices' && prev) {
+                // Strict Paid-Invoice Anti-Downgrade Guard: an already-PAID invoice MUST NEVER revert to unpaid/pending
+                // due to a stale/clock-skewed terminal syncing across 12:00 AM midnight!
+                const prevIsUnpaid = prev.isUnpaidBill === true || prev.status === 'unpaid';
+                const incIsUnpaid = inc.isUnpaidBill === true || inc.status === 'unpaid';
+                const prevIsPaid = !prevIsUnpaid && prev.status !== 'voided' && prev.status !== 'refunded';
+                const incIsPaid = !incIsUnpaid && inc.status !== 'voided' && inc.status !== 'refunded';
+                if (prevIsPaid && incIsUnpaid) {
+                  continue;
+                }
+                if (prevIsUnpaid && incIsPaid) {
+                  rMap.set(inc.id, { ...prev, ...inc, isUnpaidBill: false, status: inc.status || 'settled' });
+                  continue;
+                }
+              }
               if (!prev || getRecTs(inc) >= getRecTs(prev)) {
                 rMap.set(inc.id, { ...(prev || {}), ...inc });
               }
@@ -16032,9 +16101,11 @@ function buildOwnerLiveSummary(nowTs = Date.now()) {
   const mtdStart = new Date(d.getFullYear(), d.getMonth(), 1).getTime();
 
   const shiftInvs = openShift
-    ? validInvs.filter((i) => i.shiftId === openShift.id || Number(i.timeSettled || i.timePlaced || 0) >= Number(openShift.openedAt || 0))
+    ? validInvs.filter((i) => i.shiftId ? i.shiftId === openShift.id : Number(i.timeSettled || i.timePlaced || 0) >= Number(openShift.openedAt || 0))
     : [];
-  const todayInvs = validInvs.filter((i) => Number(i.timeSettled || i.timePlaced || 0) >= todayStart);
+  const todayInvs = openShift
+    ? shiftInvs
+    : validInvs.filter((i) => Number(i.timeSettled || i.timePlaced || 0) >= todayStart);
   const yestInvs = validInvs.filter((i) => {
     const ts = Number(i.timeSettled || i.timePlaced || 0);
     return ts >= yestStart && ts <= yestEnd;
@@ -16050,11 +16121,45 @@ function buildOwnerLiveSummary(nowTs = Date.now()) {
       if (e.method === 'cash') acc.cash += a;
       return acc;
     }, { total: 0, cash: 0 });
-  const sumPlayWindow = (fromTs, toTs) => playlandTickets
-    .filter((pt) => pt && pt.status !== 'refunded' && pt.billStatus !== 'pending' && pt.billStatus !== 'refunded' && Number(pt.paidAt || pt.issuedAt || 0) >= fromTs && Number(pt.paidAt || pt.issuedAt || 0) <= toTs)
-    .reduce((acc, pt) => { acc.rev += Number(pt.totalAmount || 0); acc.cnt += 1; return acc; }, { rev: 0, cnt: 0 });
+  const isPaidPlayTicket = (pt) => Boolean(pt && pt.status !== 'refunded' && pt.billStatus !== 'pending' && pt.billStatus !== 'refunded');
+  const doesPlayBelongToShift = (pt, sh) => {
+    if (!isPaidPlayTicket(pt) || !sh) return false;
+    if (pt.shiftId) return pt.shiftId === sh.id;
+    const sStart = Number(sh.openedAt || 0);
+    const sEnd = sh.status === 'open' || !sh.closedAt ? Number.MAX_SAFE_INTEGER : Number(sh.closedAt);
+    const t = Number(pt.paidAt || pt.issuedAt || 0);
+    return t >= sStart && t <= sEnd;
+  };
+  const summarizePlayList = (list) => list.reduce((acc, pt) => {
+    const a = Math.round(Number(pt.totalAmount || 0));
+    if (a <= 0) return acc;
+    acc.rev += a;
+    acc.cnt += 1;
+    if (pt.paymentMethod === 'card') acc.card += a;
+    else if (pt.paymentMethod === 'online') acc.online += a;
+    else if (pt.paymentMethod === 'reference' || pt.referenceHeadId || pt.referenceHeadName) acc.ref += a;
+    else acc.cash += a;
+    return acc;
+  }, { rev: 0, cnt: 0, cash: 0, card: 0, online: 0, ref: 0 });
+  const sumPlayWindow = (fromTs, toTs) => summarizePlayList(
+    playlandTickets.filter((pt) => isPaidPlayTicket(pt) && Number(pt.paidAt || pt.issuedAt || 0) >= fromTs && Number(pt.paidAt || pt.issuedAt || 0) <= toTs)
+  );
 
-  const shiftStats = summarizeInvoicePayments(shiftInvs);
+  const shiftPlayList = openShift ? playlandTickets.filter((pt) => doesPlayBelongToShift(pt, openShift)) : [];
+  const shiftPlay = summarizePlayList(shiftPlayList);
+  const shiftStatsRaw = summarizeInvoicePayments(shiftInvs);
+  const shiftStats = {
+    ...shiftStatsRaw,
+    netSales: shiftStatsRaw.netSales + shiftPlay.rev,
+    grossSales: shiftStatsRaw.grossSales + shiftPlay.rev,
+    cashSales: shiftStatsRaw.cashSales + shiftPlay.cash,
+    cardSales: shiftStatsRaw.cardSales + shiftPlay.card,
+    onlineSales: shiftStatsRaw.onlineSales + shiftPlay.online,
+    referenceSales: shiftStatsRaw.referenceSales + shiftPlay.ref,
+    ordersCount: shiftStatsRaw.ordersCount + shiftPlay.cnt,
+    playlandRevenue: shiftPlay.rev,
+    playlandCount: shiftPlay.cnt,
+  };
   const shiftExp = openShift ? sumExpWindow(Number(openShift.openedAt || 0), nowTs) : { total: 0, cash: 0 };
   const shiftFloat = computeOwnerFloatSum(openShift);
 
@@ -16070,7 +16175,7 @@ function buildOwnerLiveSummary(nowTs = Date.now()) {
         name: String(dr.cashierName || 'Cashier').split('(')[0].trim(),
         status: dr.status || 'open',
         openingFloat: Number(dr.openingFloat || 0),
-        cashSales: 0, cardSales: 0, onlineSales: 0, referenceSales: 0, totalSales: 0, ordersCount: 0,
+        cashSales: 0, cardSales: 0, onlineSales: 0, referenceSales: 0, playlandSales: 0, playlandTicketsCount: 0, totalSales: 0, ordersCount: 0,
       });
     }
     for (const inv of shiftInvs) {
@@ -16079,7 +16184,7 @@ function buildOwnerLiveSummary(nowTs = Date.now()) {
         cashierStatsMap.set(key, {
           name: String(inv.cashier || 'Cashier').split('(')[0].trim(),
           status: 'open', openingFloat: 0,
-          cashSales: 0, cardSales: 0, onlineSales: 0, referenceSales: 0, totalSales: 0, ordersCount: 0,
+          cashSales: 0, cardSales: 0, onlineSales: 0, referenceSales: 0, playlandSales: 0, playlandTicketsCount: 0, totalSales: 0, ordersCount: 0,
         });
       }
       const row = cashierStatsMap.get(key);
@@ -16095,6 +16200,28 @@ function buildOwnerLiveSummary(nowTs = Date.now()) {
         }
       } else if (inv.referenceHeadId || inv.staffAccountId) row.referenceSales += Number(inv.total || 0);
       else row.cashSales += Number(inv.total || 0);
+    }
+    for (const pt of shiftPlayList) {
+      const a = Math.round(Number(pt.totalAmount || 0));
+      if (a <= 0) continue;
+      const rawName = String(pt.paidBy || pt.issuedBy || openShift.cashierName || 'Cashier').split('(')[0].trim();
+      const key = rawName.toLowerCase();
+      if (!cashierStatsMap.has(key)) {
+        cashierStatsMap.set(key, {
+          name: rawName || 'Cashier',
+          status: 'open', openingFloat: 0,
+          cashSales: 0, cardSales: 0, onlineSales: 0, referenceSales: 0, playlandSales: 0, playlandTicketsCount: 0, totalSales: 0, ordersCount: 0,
+        });
+      }
+      const row = cashierStatsMap.get(key);
+      row.ordersCount += 1;
+      row.playlandTicketsCount += 1;
+      row.playlandSales += a;
+      row.totalSales += a;
+      if (pt.paymentMethod === 'card') row.cardSales += a;
+      else if (pt.paymentMethod === 'online') row.onlineSales += a;
+      else if (pt.paymentMethod === 'reference' || pt.referenceHeadId || pt.referenceHeadName) row.referenceSales += a;
+      else row.cashSales += a;
     }
   }
 
@@ -16112,7 +16239,7 @@ function buildOwnerLiveSummary(nowTs = Date.now()) {
 
   const todayStats = summarizeInvoicePayments(todayInvs);
   const todayExp = sumExpWindow(todayStart, nowTs);
-  const todayPlay = sumPlayWindow(todayStart, nowTs);
+  const todayPlay = openShift ? shiftPlay : sumPlayWindow(todayStart, nowTs);
 
   const yestStats = summarizeInvoicePayments(yestInvs);
   const yestExp = sumExpWindow(yestStart, yestEnd);
@@ -16184,12 +16311,12 @@ function buildOwnerLiveSummary(nowTs = Date.now()) {
   const allShiftsSummary = shifts.slice(0, 45).map((sh) => {
     const sStart = Number(sh.openedAt || 0);
     const sEnd = sh.status === 'open' ? nowTs : Number(sh.closedAt || nowTs);
-    const sInvs = validInvs.filter((i) => i.shiftId === sh.id || (!i.shiftId && Number(i.timeSettled || i.timePlaced || 0) >= sStart && Number(i.timeSettled || i.timePlaced || 0) <= sEnd));
+    const sInvs = validInvs.filter((i) => i.shiftId ? i.shiftId === sh.id : (Number(i.timeSettled || i.timePlaced || 0) >= sStart && Number(i.timeSettled || i.timePlaced || 0) <= sEnd));
     const st = summarizeInvoicePayments(sInvs);
     const sExp = sumExpWindow(sStart, sEnd);
-    const sPlay = sumPlayWindow(sStart, sEnd);
+    const sPlay = summarizePlayList(playlandTickets.filter((pt) => doesPlayBelongToShift(pt, sh)));
     const sFloat = computeOwnerFloatSum(sh);
-    const expCash = sFloat + st.cashSales - sExp.cash;
+    const expCash = sFloat + st.cashSales + sPlay.cash - sExp.cash;
     const pktDateKey = sStart > 0 ? new Date(sStart + 5 * 3600 * 1000).toISOString().slice(0, 10) : '';
     return {
       id: sh.id,
@@ -16203,10 +16330,10 @@ function buildOwnerLiveSummary(nowTs = Date.now()) {
       grossSales: st.grossSales,
       discounts: st.discounts,
       totalSales: st.netSales,
-      cashSales: st.cashSales,
-      cardSales: st.cardSales,
-      onlineSales: st.onlineSales,
-      referenceSales: st.referenceSales,
+      cashSales: st.cashSales + sPlay.cash,
+      cardSales: st.cardSales + sPlay.card,
+      onlineSales: st.onlineSales + sPlay.online,
+      referenceSales: st.referenceSales + sPlay.ref,
       dineInSales: st.dineInSales,
       dineInOrders: st.dineInOrders,
       takeawaySales: st.takeawaySales,
@@ -16219,7 +16346,7 @@ function buildOwnerLiveSummary(nowTs = Date.now()) {
       totalExpenses: Math.round(sExp.total),
       expectedCash: Math.round(expCash),
       countedCash: typeof sh.actualCountedCash === 'number' ? Math.round(sh.actualCountedCash) : null,
-      ordersCount: st.ordersCount,
+      ordersCount: st.ordersCount + sPlay.cnt,
     };
   });
 
@@ -16312,6 +16439,10 @@ function buildOwnerLiveSummary(nowTs = Date.now()) {
     },
     todayMetrics: {
       ...todayStats,
+      cashSales: todayStats.cashSales + todayPlay.cash,
+      cardSales: todayStats.cardSales + todayPlay.card,
+      onlineSales: todayStats.onlineSales + todayPlay.online,
+      referenceSales: todayStats.referenceSales + todayPlay.ref,
       expensesTotal: Math.round(todayExp.total),
       expensesCash: Math.round(todayExp.cash),
       playlandRevenue: Math.round(todayPlay.rev),

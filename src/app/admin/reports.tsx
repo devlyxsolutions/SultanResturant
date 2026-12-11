@@ -36,7 +36,14 @@ import { useRestaurantStore } from '../../store/restaurantStore';
 import { useRolePermissions } from '../../store/roleStore';
 import { useSettingsStore } from '../../store/settingsStore';
 import { useShiftStore } from '../../store/shiftStore';
-import { getEffectiveBusinessDayStart, getOperationalDayDescriptor } from '../../utils/shiftReportHelpers';
+import {
+  computeCashierWiseShiftReport,
+  doesInvoiceBelongToShift,
+  doesPlaylandTicketBelongToShift,
+  getOperationalDayDescriptor,
+  getTotalShiftOpeningFloat,
+  isPaidPlaylandTicket,
+} from '../../utils/shiftReportHelpers';
 import {
   DEFAULT_PDF_OPTIONS,
   downloadExecutivePdf,
@@ -44,10 +51,6 @@ import {
   openPrintableExecutivePdf,
   PdfExportOptions,
 } from '../../utils/financialPdfExport';
-import {
-  computeCashierWiseShiftReport,
-  getTotalShiftOpeningFloat,
-} from '../../utils/shiftReportHelpers';
 import { dayKey, formatDay, money, startOfDay } from '../../utils/format';
 
 const LIGHT = {
@@ -261,6 +264,16 @@ export default function ReportsScreen() {
   const [selectedShiftId, setSelectedShiftId] = useState<string>('');
   const [nowTs, setNowTs] = useState<number>(() => Date.now());
 
+  // Live Midnight-Safe Clock Tick: prevents frozen nowTs from clipping post-12:00 AM bills or live shift sales!
+  useEffect(() => {
+    const timer = setInterval(() => setNowTs(Date.now()), 30000);
+    return () => clearInterval(timer);
+  }, []);
+
+  useEffect(() => {
+    setNowTs(Date.now());
+  }, [invoices.length, playlandTickets.length, shifts.length, activeShift?.id]);
+
   useEffect(() => {
     const requestedTab = typeof params?.tab === 'string' ? params.tab : '';
     const validTabs: ReportTab[] = [
@@ -306,15 +319,16 @@ export default function ReportsScreen() {
     const effectiveBusinessTodayStart = opDayInfo.startAt;
     const todayStart = calendarTodayStart;
     const dayMs = 86400000;
-    const todayEnd = Math.max(now + 60000, calendarTodayStart + dayMs - 1);
+    // Live open upper bound: NEVER clip newly settled post-midnight bills behind a frozen calendar 23:59:59!
+    const liveEnd = Number.MAX_SAFE_INTEGER;
 
     switch (timeFilter) {
       case 'shift': {
         const sh = shifts.find((s) => s.id === selectedShiftId);
         if (sh) {
           const sStart = Number(sh.openedAt || 0);
-          const sEnd = Number(sh.closedAt || now);
-          const span = Math.max(60000, sEnd - sStart);
+          const sEnd = sh.status === 'open' || !sh.closedAt ? liveEnd : Number(sh.closedAt);
+          const span = Math.max(60000, (sh.closedAt || now) - sStart);
           return {
             start: sStart,
             end: sEnd,
@@ -323,7 +337,7 @@ export default function ReportsScreen() {
             prevLabel: 'vs prior span',
             daysCount: 1,
             label: `Shift ${sh.id} (${sh.shiftType} • ${sh.cashierName})`,
-            shortRange: `${new Date(sStart).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })} – ${sh.closedAt ? new Date(sEnd).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : 'Live'}`,
+            shortRange: `${new Date(sStart).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })} – ${sh.closedAt ? new Date(sh.closedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : 'Live'}`,
           };
         }
         return {
@@ -340,11 +354,10 @@ export default function ReportsScreen() {
       case 'active_shift': {
         if (activeShift) {
           const sStart = Number(activeShift.openedAt || 0);
-          const sEnd = now;
-          const span = Math.max(60000, sEnd - sStart);
+          const span = Math.max(60000, now - sStart);
           return {
             start: sStart,
-            end: sEnd,
+            end: liveEnd,
             prevStart: sStart - span,
             prevEnd: sStart,
             prevLabel: 'live shift window',
@@ -367,7 +380,7 @@ export default function ReportsScreen() {
       case 'today':
         return {
           start: effectiveBusinessTodayStart,
-          end: todayEnd,
+          end: liveEnd,
           prevStart: opDayInfo.yesterdayStart,
           prevEnd: opDayInfo.yesterdayEnd,
           prevLabel: opDayInfo.spansMidnight ? 'vs prior op. day' : 'vs yesterday',
@@ -395,7 +408,7 @@ export default function ReportsScreen() {
       case 'week':
         return {
           start: todayStart - 6 * dayMs,
-          end: todayEnd,
+          end: liveEnd,
           prevStart: todayStart - 13 * dayMs,
           prevEnd: todayStart - 6 * dayMs,
           prevLabel: 'vs prior 7d',
@@ -406,7 +419,7 @@ export default function ReportsScreen() {
       case 'month':
         return {
           start: todayStart - 29 * dayMs,
-          end: todayEnd,
+          end: liveEnd,
           prevStart: todayStart - 59 * dayMs,
           prevEnd: todayStart - 29 * dayMs,
           prevLabel: 'vs prior 30d',
@@ -418,7 +431,7 @@ export default function ReportsScreen() {
       default:
         return {
           start: 0,
-          end: todayEnd,
+          end: liveEnd,
           prevStart: null as number | null,
           prevEnd: null as number | null,
           prevLabel: 'all-time ledger',
@@ -443,12 +456,9 @@ export default function ReportsScreen() {
 
     return matched.map((sh) => {
       const sStart = Number(sh.openedAt || 0);
-      const sEnd = Number(sh.closedAt || nowTs);
-      const shInvoices = invoices.filter((inv) => {
-        if (!inv || inv.status === 'voided' || inv.isUnpaidBill || inv.status === 'unpaid') return false;
-        const ts = Number(inv.timeSettled || inv.timePlaced || 0);
-        return ts >= sStart && ts <= sEnd;
-      });
+      const sEnd = sh.status === 'open' || !sh.closedAt ? Number.MAX_SAFE_INTEGER : Number(sh.closedAt);
+      const shInvoices = invoices.filter((inv) => doesInvoiceBelongToShift(inv, sh));
+      const shPlayland = playlandTickets.filter((pt) => doesPlaylandTicketBelongToShift(pt, sh));
       let cashSales = 0;
       let cardOnlineSales = 0;
       let referenceSales = 0;
@@ -465,6 +475,13 @@ export default function ReportsScreen() {
           cashSales += Number(inv.total || 0);
         }
       }
+      for (const pt of shPlayland) {
+        const amt = Math.round(Number(pt.totalAmount || 0));
+        if (amt <= 0) continue;
+        if (pt.paymentMethod === 'reference' || pt.referenceHeadId || pt.referenceHeadName) referenceSales += amt;
+        else if (pt.paymentMethod === 'card' || pt.paymentMethod === 'online') cardOnlineSales += amt;
+        else cashSales += amt;
+      }
       const cashExpenses = expenses
         .filter((e) => e && e.method === 'cash' && e.at >= sStart && e.at <= sEnd)
         .reduce((s, e) => s + Number(e.amount || 0), 0);
@@ -472,7 +489,7 @@ export default function ReportsScreen() {
       const expectedCash = openingFloat + cashSales - cashExpenses;
       const countedCash = typeof sh.actualCountedCash === 'number' ? sh.actualCountedCash : undefined;
       const variance = typeof countedCash === 'number' ? countedCash - expectedCash : undefined;
-      const cashierReport = computeCashierWiseShiftReport(sh, shInvoices, staff);
+      const cashierReport = computeCashierWiseShiftReport(sh, shInvoices, staff, shPlayland);
 
       return {
         shift: sh,
@@ -485,7 +502,7 @@ export default function ReportsScreen() {
         cashiersCount: cashierReport.rows.length || 1,
         cashierRows: cashierReport.rows,
         openingFloat,
-        ordersCount: shInvoices.length,
+        ordersCount: shInvoices.length + shPlayland.length,
         cashSales,
         cardOnlineSales,
         referenceSales,
@@ -496,20 +513,27 @@ export default function ReportsScreen() {
         variance,
       };
     });
-  }, [timeWindow, shifts, timeFilter, selectedShiftId, activeShift, nowTs, invoices, expenses, staff]);
+  }, [timeWindow, shifts, timeFilter, selectedShiftId, activeShift, nowTs, invoices, playlandTickets, expenses, staff]);
 
   // Micro-Level Financial Computation
   const financialData = useMemo(() => {
     const { start, end, prevStart, prevEnd, daysCount } = timeWindow;
     const dayMs = 86400000;
 
-    // 1. Restaurant Invoices
-    const validInvoices = invoices.filter(
-      (inv) =>
-        inv.status !== 'voided' &&
-        (inv.timeSettled || inv.timePlaced) >= start &&
-        (inv.timeSettled || inv.timePlaced) <= end
-    );
+    // 1. Restaurant Invoices (shift-aligned for active shift / shift filter, never counts unpaid/voided/refunded!)
+    const scopedShift =
+      timeFilter === 'shift'
+        ? shifts.find((s) => s.id === selectedShiftId) || null
+        : timeFilter === 'active_shift' || (timeFilter === 'today' && activeShift)
+          ? activeShift
+          : null;
+
+    const validInvoices = invoices.filter((inv) => {
+      if (!inv || inv.status === 'voided' || inv.status === 'refunded' || inv.isUnpaidBill || inv.status === 'unpaid') return false;
+      if (scopedShift) return doesInvoiceBelongToShift(inv, scopedShift);
+      const ts = Number(inv.timeSettled || inv.timePlaced || 0);
+      return ts >= start && ts <= end;
+    });
 
     const voidedInvoices = invoices.filter(
       (inv) =>
@@ -625,24 +649,29 @@ export default function ReportsScreen() {
       }
     });
 
-    // 2. Playland / Amusement Revenue
-    const validPlayland = playlandTickets.filter(
-      (t) => t.issuedAt >= start && t.issuedAt <= end && t.status !== 'refunded'
-    );
+    // 2. Playland / Amusement Revenue (strictly paid non-refunded tickets, shift-aligned when shift scope is active!)
+    const validPlayland = playlandTickets.filter((t) => {
+      if (!isPaidPlaylandTicket(t)) return false;
+      if (scopedShift) return doesPlaylandTicketBelongToShift(t, scopedShift);
+      const ts = Number(t.paidAt || t.issuedAt || 0);
+      return ts >= start && ts <= end;
+    });
     let playlandRevenue = 0;
     let playlandCash = 0;
     let playlandCard = 0;
     let playlandOnline = 0;
 
     validPlayland.forEach((t) => {
-      playlandRevenue += t.totalAmount || 0;
-      if (t.paymentMethod === 'cash') playlandCash += t.totalAmount || 0;
-      else if (t.paymentMethod === 'card') playlandCard += t.totalAmount || 0;
-      else playlandOnline += t.totalAmount || 0;
+      const amt = Math.round(Number(t.totalAmount || 0));
+      playlandRevenue += amt;
+      if (t.paymentMethod === 'cash') playlandCash += amt;
+      else if (t.paymentMethod === 'card') playlandCard += amt;
+      else if (t.paymentMethod === 'online') playlandOnline += amt;
 
-      if (t.issuedAt) {
-        const dayBucket = ensureDay(t.issuedAt);
-        dayBucket.revenue += t.totalAmount || 0;
+      const plTs = Number(t.paidAt || t.issuedAt || 0);
+      if (plTs) {
+        const dayBucket = ensureDay(plTs);
+        dayBucket.revenue += amt;
         dayBucket.orders += 1;
       }
     });
@@ -1118,6 +1147,10 @@ export default function ReportsScreen() {
     kitchenManualUsage,
     tableMoveLogs,
     cancelledOrderLogs,
+    shifts,
+    timeFilter,
+    selectedShiftId,
+    activeShift,
   ]);
 
   function alertMsg(title: string, msg: string) {

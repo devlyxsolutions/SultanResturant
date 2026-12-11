@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import { 
   View, 
   Text, 
@@ -12,9 +12,10 @@ import { useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { useRestaurantStore } from '../../store/restaurantStore';
 import { useShiftStore } from '../../store/shiftStore';
+import { usePlaylandStore } from '../../store/playlandStore';
 import { useOpsStore } from '../../store/opsStore';
 import { useRolePermissions } from '../../store/roleStore';
-import { computeCashierWiseShiftReport, doesInvoiceBelongToShift, getEffectiveBusinessDayStart, hasAnyDenominationCount } from '../../utils/shiftReportHelpers';
+import { computeCashierWiseShiftReport, doesInvoiceBelongToShift, doesPlaylandTicketBelongToShift, getEffectiveBusinessDayStart, hasAnyDenominationCount, isPaidPlaylandTicket } from '../../utils/shiftReportHelpers';
 import { DenominationBreakdownPills } from '../../components/DenominationCounterBox';
 import SultanLogo from '../../components/SultanLogo';
 import { 
@@ -70,6 +71,7 @@ export default function AdminDashboard() {
   const regions = useRestaurantStore(state => state.regions) || [];
   const categories = useRestaurantStore(state => state.categories) || [];
   const staff = useRestaurantStore(state => state.staff) || [];
+  const playlandTickets = usePlaylandStore(state => state.tickets) || [];
   const operationalDayStartAt = useRestaurantStore(state => state.operationalDayStartAt) || 0;
 
   // Shift & Ops Store Integration (from Baithak home.php)
@@ -83,8 +85,8 @@ export default function AdminDashboard() {
     [shifts, activeShiftId]
   );
   const activeShiftCashierReport = useMemo(
-    () => computeCashierWiseShiftReport(activeShift, invoices, staff),
-    [activeShift, invoices, staff]
+    () => computeCashierWiseShiftReport(activeShift, invoices, staff, playlandTickets),
+    [activeShift, invoices, staff, playlandTickets]
   );
   const inventory = useOpsStore(state => state.inventory);
   const lowStockItems = useMemo(() => inventory.filter(it => it.stock <= it.threshold), [inventory]);
@@ -92,9 +94,16 @@ export default function AdminDashboard() {
   const [filterScope, setFilterScope] = useState<'active' | 'today' | 'all'>(activeShift ? 'active' : 'today');
   const [activeHourlyMetric, setActiveHourlyMetric] = useState<number | null>(null);
   const [isRefreshing, setIsRefreshing] = useState(false);
+  const [clockTick, setClockTick] = useState(() => Date.now());
+
+  useEffect(() => {
+    const t = setInterval(() => setClockTick(Date.now()), 30000);
+    return () => clearInterval(t);
+  }, []);
 
   const handleRefresh = () => {
     setIsRefreshing(true);
+    setClockTick(Date.now());
     setTimeout(() => {
       setIsRefreshing(false);
     }, 600);
@@ -105,21 +114,15 @@ export default function AdminDashboard() {
     handleRefresh();
   };
 
-  // Time calculations
-  const todayTimestamp = useMemo(() => {
-    const d = new Date();
-    d.setHours(0, 0, 0, 0);
-    return d.getTime();
-  }, []);
-
+  // Time calculations (midnight-rollover reactive via clockTick)
   const formattedDate = useMemo(() => {
-    return new Date().toLocaleDateString('en-US', { 
+    return new Date(clockTick).toLocaleDateString('en-US', { 
       weekday: 'short', 
       month: 'short', 
       day: 'numeric',
       year: 'numeric'
     });
-  }, []);
+  }, [clockTick]);
 
   const effectiveTodayStart = useMemo(
     () =>
@@ -127,14 +130,15 @@ export default function AdminDashboard() {
         activeShift,
         shifts,
         operationalDayStartAt,
+        now: clockTick,
       }),
-    [activeShift, shifts, operationalDayStartAt]
+    [activeShift, shifts, operationalDayStartAt, clockTick]
   );
 
   // Filter settled invoices based on active shift / today / lifetime scope
   const todaysInvoices = useMemo(() => {
     return invoices.filter(inv => {
-      if (!inv || inv.status === 'voided' || inv.isUnpaidBill || inv.status === 'unpaid') return false;
+      if (!inv || inv.status === 'voided' || inv.status === 'refunded' || inv.isUnpaidBill || inv.status === 'unpaid') return false;
       const t = inv.timeSettled || inv.timePlaced;
       if (filterScope === 'active') {
         return activeShift ? doesInvoiceBelongToShift(inv, activeShift) : false;
@@ -145,6 +149,24 @@ export default function AdminDashboard() {
       return true;
     });
   }, [invoices, filterScope, activeShift, effectiveTodayStart]);
+
+  const todaysPlaylandTickets = useMemo(() => {
+    return (playlandTickets || []).filter(pt => {
+      if (!isPaidPlaylandTicket(pt)) return false;
+      const t = Number(pt.paidAt || pt.issuedAt || 0);
+      if (filterScope === 'active') {
+        return activeShift ? doesPlaylandTicketBelongToShift(pt, activeShift) : false;
+      }
+      if (filterScope === 'today') {
+        return activeShift ? doesPlaylandTicketBelongToShift(pt, activeShift) : t >= effectiveTodayStart;
+      }
+      return true;
+    });
+  }, [playlandTickets, filterScope, activeShift, effectiveTodayStart]);
+
+  const todaysPlaylandSales = useMemo(() => {
+    return todaysPlaylandTickets.reduce((sum, pt) => sum + Math.round(Number(pt.totalAmount || 0)), 0);
+  }, [todaysPlaylandTickets]);
 
   const scopeTitle = useMemo(() => {
     if (filterScope === 'active') {
@@ -162,10 +184,10 @@ export default function AdminDashboard() {
     return "All Lifetime Records";
   }, [filterScope, activeShift, activeShiftCashierReport.rows]);
 
-  // Key Totals
+  // Key Totals (Restaurant Invoices + Paid Playland Tickets)
   const todaysSales = useMemo(() => {
-    return todaysInvoices.reduce((sum, inv) => sum + (inv.total || 0), 0);
-  }, [todaysInvoices]);
+    return todaysInvoices.reduce((sum, inv) => sum + (inv.total || 0), 0) + todaysPlaylandSales;
+  }, [todaysInvoices, todaysPlaylandSales]);
 
   const totalTax = useMemo(() => {
     return todaysInvoices.reduce((sum, inv) => sum + (inv.tax || 0), 0);
@@ -248,6 +270,15 @@ export default function AdminDashboard() {
       }
     });
 
+    todaysPlaylandTickets.forEach(pt => {
+      const amt = Math.round(Number(pt.totalAmount || 0));
+      if (amt <= 0) return;
+      if (pt.paymentMethod === 'card') card += amt;
+      else if (pt.paymentMethod === 'online') online += amt;
+      else if (pt.paymentMethod === 'reference' || pt.referenceHeadId || pt.referenceHeadName) reference += amt;
+      else cash += amt;
+    });
+
     const total = cash + card + online + reference;
     return {
       cash: { amount: cash, pct: total > 0 ? Math.round((cash / total) * 100) : 0 },
@@ -255,9 +286,9 @@ export default function AdminDashboard() {
       online: { amount: online, pct: total > 0 ? Math.round((online / total) * 100) : 0 },
       reference: { amount: reference, pct: total > 0 ? Math.round((reference / total) * 100) : 0 },
     };
-  }, [todaysInvoices]);
+  }, [todaysInvoices, todaysPlaylandTickets]);
 
-  // Hourly Trend Data (12 PM to 11 PM) — strictly live invoice data
+  // Hourly Trend Data (12 PM to 3 AM post-midnight service window) — live invoices + Playland
   const hourlyData = useMemo(() => {
     const hours = [
       { label: '12 PM', hour: 12 },
@@ -272,6 +303,10 @@ export default function AdminDashboard() {
       { label: '9 PM', hour: 21 },
       { label: '10 PM', hour: 22 },
       { label: '11 PM', hour: 23 },
+      { label: '12 AM', hour: 0 },
+      { label: '1 AM', hour: 1 },
+      { label: '2 AM', hour: 2 },
+      { label: '3 AM', hour: 3 },
     ];
 
     const hourlySalesMap: { [key: number]: { amount: number; count: number } } = {};
@@ -280,6 +315,13 @@ export default function AdminDashboard() {
       const h = d.getHours();
       if (!hourlySalesMap[h]) hourlySalesMap[h] = { amount: 0, count: 0 };
       hourlySalesMap[h].amount += inv.total || 0;
+      hourlySalesMap[h].count += 1;
+    });
+    todaysPlaylandTickets.forEach(pt => {
+      const d = new Date(pt.paidAt || pt.issuedAt);
+      const h = d.getHours();
+      if (!hourlySalesMap[h]) hourlySalesMap[h] = { amount: 0, count: 0 };
+      hourlySalesMap[h].amount += Math.round(Number(pt.totalAmount || 0));
       hourlySalesMap[h].count += 1;
     });
 
@@ -300,7 +342,7 @@ export default function AdminDashboard() {
         isPeak,
       };
     });
-  }, [todaysInvoices]);
+  }, [todaysInvoices, todaysPlaylandTickets]);
 
   const peakHourlySlot = useMemo(() => {
     return hourlyData.find(h => h.isPeak && h.sales > 0) || null;
