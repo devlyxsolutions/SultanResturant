@@ -2469,6 +2469,77 @@ async function main() {
       JSON.stringify({ tkTbl: r36OffAdd.json?.ticket?.tableId, orders: (offDstTbl?.orders || []).map((o) => o.name), total: offDstTbl?.billTotal })
     );
 
+    // #37A: Historical Playland tickets (previous days) synced to /api/playland/state MUST NOT get stamped with today's open shiftId
+    // AND doesPlaylandTicketBelongToShift rejects any ticket paid before shift.openedAt even if shiftId was mis-stamped!
+    const t37Now = Date.now();
+    const sh37Old = { id: 'SH-37-OLD', status: 'closed', openedAt: t37Now - 36 * 3600 * 1000, closedAt: t37Now - 24 * 3600 * 1000, cashierName: 'Sharjeel', openingFloat: 20000 };
+    const sh37Today = { id: 'SH-37-TODAY', status: 'open', openedAt: t37Now - 4 * 3600 * 1000, cashierName: 'Sharjeel', openingFloat: 20000 };
+    await postSync({
+      shifts: [sh37Today, sh37Old],
+      activeShiftId: sh37Today.id,
+    });
+    const pl37Res = await httpJson('POST', '/api/playland/state', {
+      playlandTickets: [
+        { id: 'PL-37-OLD-YEST', ticketCode: 'SLT-PL-3701', totalAmount: 1300, billStatus: 'paid', status: 'active', paymentMethod: 'cash', paidBy: 'Sharjeel', issuedBy: 'Sharjeel', issuedAt: t37Now - 30 * 3600 * 1000, paidAt: t37Now - 30 * 3600 * 1000 },
+        { id: 'PL-37-MISSTAMPED', ticketCode: 'SLT-PL-3702', totalAmount: 800, billStatus: 'paid', status: 'active', paymentMethod: 'cash', shiftId: sh37Today.id, paidBy: 'Sharjeel', issuedBy: 'Sharjeel', issuedAt: t37Now - 28 * 3600 * 1000, paidAt: t37Now - 28 * 3600 * 1000 },
+        { id: 'PL-37-TODAY', ticketCode: 'SLT-PL-3703', totalAmount: 2600, billStatus: 'paid', status: 'active', paymentMethod: 'cash', paidBy: 'Sharjeel', issuedBy: 'Sharjeel', issuedAt: t37Now - 1 * 3600 * 1000, paidAt: t37Now - 1 * 3600 * 1000 },
+      ],
+    });
+    const saved37 = Array.isArray(pl37Res.json?.playlandTickets) ? pl37Res.json.playlandTickets : [];
+    const old37 = saved37.find((t) => t.id === 'PL-37-OLD-YEST');
+    const mis37 = saved37.find((t) => t.id === 'PL-37-MISSTAMPED');
+    const tod37 = saved37.find((t) => t.id === 'PL-37-TODAY');
+    assert(
+      old37?.shiftId === sh37Old.id &&
+      mis37?.shiftId === sh37Old.id &&
+      tod37?.shiftId === sh37Today.id &&
+      !shiftHelpers33.doesPlaylandTicketBelongToShift({ ...mis37, shiftId: sh37Today.id }, sh37Today) &&
+      shiftHelpers33.doesPlaylandTicketBelongToShift(tod37, sh37Today),
+      '#37A Historical Playland tickets auto-heal to prior shift & never inflate today open shift (only today Rs. 2,600 counts)',
+      JSON.stringify({ oldSh: old37?.shiftId, misSh: mis37?.shiftId, todSh: tod37?.shiftId })
+    );
+
+    // #37B: Open shift crossing midnight (12:00 AM - 02:30 AM) keeps post-midnight Playland ticket inside the SAME open shift!
+    const sh37Mid = {
+      id: 'SH-37-MIDNIGHT',
+      status: 'open',
+      openedAt: new Date(2026, 11, 11, 13, 10, 0).getTime(),
+      cashierName: 'Sharjeel',
+      openingFloat: 20000,
+    };
+    const plPostMidnight = {
+      id: 'PL-37-POSTMID',
+      ticketCode: 'SLT-PL-3704',
+      totalAmount: 500,
+      billStatus: 'paid',
+      status: 'active',
+      paymentMethod: 'cash',
+      shiftId: sh37Mid.id,
+      paidBy: 'Sharjeel',
+      issuedBy: 'Sharjeel',
+      issuedAt: new Date(2026, 11, 12, 1, 30, 0).getTime(),
+      paidAt: new Date(2026, 11, 12, 1, 30, 0).getTime(),
+    };
+    const plPriorDayBeforeOpen = {
+      id: 'PL-37-PREOPEN',
+      ticketCode: 'SLT-PL-3705',
+      totalAmount: 1200,
+      billStatus: 'paid',
+      status: 'active',
+      paymentMethod: 'cash',
+      shiftId: sh37Mid.id, // Even if mis-stamped!
+      paidBy: 'Sharjeel',
+      issuedBy: 'Sharjeel',
+      issuedAt: new Date(2026, 11, 10, 22, 30, 0).getTime(),
+      paidAt: new Date(2026, 11, 10, 22, 30, 0).getTime(),
+    };
+    assert(
+      shiftHelpers33.doesPlaylandTicketBelongToShift(plPostMidnight, sh37Mid) &&
+      !shiftHelpers33.doesPlaylandTicketBelongToShift(plPriorDayBeforeOpen, sh37Mid),
+      '#37B Past-midnight (01:30 AM) Playland ticket stays inside open shift while prior-day ticket is strictly excluded',
+      JSON.stringify({ postMid: shiftHelpers33.doesPlaylandTicketBelongToShift(plPostMidnight, sh37Mid), preOpen: shiftHelpers33.doesPlaylandTicketBelongToShift(plPriorDayBeforeOpen, sh37Mid) })
+    );
+
     console.log('\n=================================================');
     console.log(`ENTERPRISE 16-EDGE-CASE SUITE RESULT: ${passed}/${passed + failed} PASSED (${failed} FAILED)`);
     console.log('=================================================');

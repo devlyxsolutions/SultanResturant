@@ -571,12 +571,15 @@ export function doesPlaylandTicketBelongToShift(
   shift: ShiftRecord | null | undefined
 ): boolean {
   if (!isPaidPlaylandTicket(ticket) || !shift) return false;
-  if (ticket!.shiftId) {
-    return ticket!.shiftId === shift.id;
-  }
   const startT = Number(shift.openedAt || 0);
   const endT = shift.status === 'open' || !shift.closedAt ? Number.MAX_SAFE_INTEGER : Number(shift.closedAt);
   const t = Number(ticket!.paidAt || ticket!.issuedAt || 0);
+  // Hard sanity guard: a ticket paid BEFORE this shift opened (e.g., previous day's ticket with stale shiftId)
+  // can NEVER belong to this shift — while post-midnight tickets inside an open shift (t >= startT) ALWAYS belong!
+  if (t > 0 && startT > 0 && t < startT - 60000) return false;
+  if (ticket!.shiftId) {
+    return ticket!.shiftId === shift.id;
+  }
   return t >= startT && t <= endT;
 }
 

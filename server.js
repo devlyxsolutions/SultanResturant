@@ -3345,6 +3345,33 @@ try {
         }
       }
 
+      // Boot-time Playland Shift Attribution Auto-Heal:
+      // Ensure NO historical Playland ticket (paid BEFORE a shift even opened) stays mis-stamped with a newer shiftId!
+      if (Array.isArray(serverState.playlandTickets) && Array.isArray(serverState.shifts)) {
+        const openShBoot = serverState.activeShiftId
+          ? serverState.shifts.find(s => s && s.id === serverState.activeShiftId && s.status === 'open')
+          : serverState.shifts.find(s => s && s.status === 'open');
+        let healedPlCount = 0;
+        serverState.playlandTickets = serverState.playlandTickets.map((pt) => {
+          if (!pt || !pt.id) return pt;
+          const fixedShiftId = resolvePlaylandTicketShiftId(pt, serverState.shifts, openShBoot);
+          if ((fixedShiftId || undefined) !== (pt.shiftId || undefined)) {
+            healedPlCount++;
+            const nextPt = { ...pt };
+            if (fixedShiftId) nextPt.shiftId = fixedShiftId;
+            else delete nextPt.shiftId;
+            return nextPt;
+          }
+          return pt;
+        });
+        if (healedPlCount > 0) {
+          console.log(`[Sultan Hub Startup] Auto-healed shiftId on ${healedPlCount} historical Playland ticket(s).`);
+          try {
+            fs.writeFileSync(DATA_FILE, JSON.stringify(serverState, null, 2));
+          } catch (_) { }
+        }
+      }
+
       // Reconcile online orders against ticket status on startup
       if (Array.isArray(serverState.onlineOrders) && Array.isArray(serverState.tickets)) {
         for (const tk of serverState.tickets) {
@@ -5914,7 +5941,53 @@ function readRequestBody(req) {
 // =========================================================================
 // READ-ONLY SERVER HEALTH TELEMETRY (Zero state mutation, ~0.1ms snapshot)
 // =========================================================================
-const SERVER_WEB_VERSION = 133;
+const SERVER_WEB_VERSION = 134;
+
+/**
+ * Resolves the authoritative Shift ID for a Playland ticket based on its payment/issue timestamp.
+ * Guarantees historical tickets from prior days/shifts are NEVER mis-stamped onto today's open shift,
+ * while tickets paid past midnight (e.g., 12:30 AM - 03:30 AM) inside an open shift cleanly stay inside that open shift!
+ */
+function resolvePlaylandTicketShiftId(ticket, shiftsList, openShift) {
+  if (!ticket) return undefined;
+  const isPaid = ticket.status !== 'refunded' && ticket.billStatus !== 'pending' && ticket.billStatus !== 'refunded';
+  const payTs = Number(ticket.paidAt || ticket.issuedAt || 0);
+  const shifts = Array.isArray(shiftsList) ? shiftsList : [];
+
+  // 1. If ticket already has a shiftId, keep it ONLY if it is timestamp-consistent (never paid BEFORE that shift opened!)
+  if (ticket.shiftId) {
+    const matched = shifts.find((s) => s && s.id === ticket.shiftId);
+    if (!matched) {
+      return ticket.shiftId; // Unknown/archived shift ID — preserve as-is
+    }
+    const mStart = Number(matched.openedAt || 0);
+    const mEnd = matched.status === 'open' || !matched.closedAt ? Number.MAX_SAFE_INTEGER : Number(matched.closedAt);
+    if (!payTs || (payTs >= mStart - 60000 && payTs <= mEnd + 60000)) {
+      return matched.id;
+    }
+    // Mis-stamped historical ticket (e.g., paid 2 days before matched.openedAt) -> fall through to resolve true shift!
+  }
+
+  if (!isPaid) return undefined;
+
+  // 2. If currently open shift covers payTs (including post-midnight while still open), attribute to openShift
+  if (openShift && openShift.id && (!payTs || payTs >= Number(openShift.openedAt || 0) - 60000)) {
+    return openShift.id;
+  }
+
+  // 3. Otherwise locate the historical closed shift whose [openedAt, closedAt] window contains payTs
+  if (payTs > 0) {
+    const histShift = shifts.find((s) => {
+      if (!s || !s.id) return false;
+      const sStart = Number(s.openedAt || 0);
+      const sEnd = s.status === 'open' || !s.closedAt ? Number.MAX_SAFE_INTEGER : Number(s.closedAt);
+      return sStart > 0 && payTs >= sStart - 60000 && payTs <= sEnd + 60000;
+    });
+    if (histShift) return histShift.id;
+  }
+
+  return undefined;
+}
 const MAX_HEALTH_HISTORY = 180; // 6 minutes @ 2s intervals (~15 KB RAM)
 const serverHealthMetrics = {
   startedAt: Date.now(),
@@ -9869,9 +9942,16 @@ async function handleRequest(req, res) {
           if (!inc || !inc.id || deletedRecSetPl.has(inc.id)) continue;
           const prev = tkMap.get(inc.id);
           const incIsPaid = inc.status !== 'refunded' && inc.billStatus !== 'pending' && inc.billStatus !== 'refunded';
-          const stampedShiftId = inc.shiftId || prev?.shiftId || (incIsPaid && openShPl?.id ? openShPl.id : undefined);
+          const candidateForShift = { ...(prev || {}), ...inc };
+          const stampedShiftId = resolvePlaylandTicketShiftId(candidateForShift, serverState.shifts, openShPl);
+          const applyResolvedShift = (obj) => {
+            const nextObj = { ...obj };
+            if (stampedShiftId) nextObj.shiftId = stampedShiftId;
+            else delete nextObj.shiftId;
+            return nextObj;
+          };
           if (!prev) {
-            tkMap.set(inc.id, stampedShiftId ? { ...inc, shiftId: stampedShiftId } : inc);
+            tkMap.set(inc.id, applyResolvedShift(inc));
             continue;
           }
           const prevTs = Number(prev.updatedAt || prev.issuedAt || 0);
@@ -9880,7 +9960,7 @@ async function handleRequest(req, res) {
           const incRefunded = inc.status === 'refunded' || inc.billStatus === 'refunded';
           if (prevRefunded && !incRefunded) continue;
           if (incRefunded && !prevRefunded) {
-            tkMap.set(inc.id, { ...prev, ...inc, ...(stampedShiftId ? { shiftId: stampedShiftId } : {}) });
+            tkMap.set(inc.id, applyResolvedShift({ ...prev, ...inc }));
             continue;
           }
           const prevPaid = prev.billStatus !== 'pending' && !prevRefunded;
@@ -9889,7 +9969,7 @@ async function handleRequest(req, res) {
           if (prevPaid && incPending) continue;
           if (prev.referencePaymentStatus === 'paid' && inc.referencePaymentStatus === 'pending' && incTs <= prevTs) continue;
           if (incTs >= prevTs || (!prevPaid && incIsPaid)) {
-            tkMap.set(inc.id, { ...prev, ...inc, ...(stampedShiftId ? { shiftId: stampedShiftId } : {}) });
+            tkMap.set(inc.id, applyResolvedShift({ ...prev, ...inc }));
           }
         }
         serverState.playlandTickets = Array.from(tkMap.values())
@@ -15785,6 +15865,53 @@ function applyStateUpdate(partialState, senderId, originWs = null, options = {})
               serverState[key] = incAlert;
             }
           }
+        } else if (key === 'playlandTickets' && Array.isArray(sanitized)) {
+          const currPl = Array.isArray(serverState.playlandTickets) ? serverState.playlandTickets : [];
+          if (sanitized.length === 0 && currPl.length > 0 && !currPl.every((p) => p && deletedRecSet.has(p.id))) {
+            // Never allow an unhydrated client to wipe Playland tickets
+          } else {
+            const openShSyncPl = Array.isArray(serverState.shifts)
+              ? (serverState.shifts.find((s) => s && s.id === serverState.activeShiftId && s.status === 'open') ||
+                 serverState.shifts.find((s) => s && s.status === 'open'))
+              : null;
+            const plMap = new Map();
+            for (const c of currPl) {
+              if (c && c.id && !deletedRecSet.has(c.id)) plMap.set(c.id, c);
+            }
+            for (const inc of sanitized) {
+              if (!inc || !inc.id || deletedRecSet.has(inc.id)) continue;
+              const prev = plMap.get(inc.id);
+              const incIsPaid = inc.status !== 'refunded' && inc.billStatus !== 'pending' && inc.billStatus !== 'refunded';
+              const resolvedShId = resolvePlaylandTicketShiftId({ ...(prev || {}), ...inc }, serverState.shifts, openShSyncPl);
+              const withShift = (obj) => {
+                const copy = { ...obj };
+                if (resolvedShId) copy.shiftId = resolvedShId;
+                else delete copy.shiftId;
+                return copy;
+              };
+              if (!prev) {
+                plMap.set(inc.id, withShift(inc));
+                continue;
+              }
+              const prevTs = Number(prev.updatedAt || prev.issuedAt || 0);
+              const incTs = Number(inc.updatedAt || inc.issuedAt || 0);
+              const prevRef = prev.status === 'refunded' || prev.billStatus === 'refunded';
+              const incRef = inc.status === 'refunded' || inc.billStatus === 'refunded';
+              if (prevRef && !incRef) continue;
+              if (incRef && !prevRef) {
+                plMap.set(inc.id, withShift({ ...prev, ...inc }));
+                continue;
+              }
+              const prevPaid = prev.billStatus !== 'pending' && !prevRef;
+              if (prevPaid && inc.billStatus === 'pending') continue;
+              if (incTs >= prevTs || (!prevPaid && incIsPaid)) {
+                plMap.set(inc.id, withShift({ ...prev, ...inc }));
+              }
+            }
+            serverState.playlandTickets = Array.from(plMap.values())
+              .sort((a, b) => Number(b.issuedAt || 0) - Number(a.issuedAt || 0))
+              .slice(0, 1000);
+          }
         } else if (key === 'kitchenConsumption' && Array.isArray(sanitized)) {
           // Union-merge kitchenConsumption by id so stale clients/peers never shrink/flip the ledger back and forth
           const currKc = Array.isArray(serverState.kitchenConsumption) ? serverState.kitchenConsumption : [];
@@ -16306,10 +16433,11 @@ function buildOwnerLiveSummary(nowTs = Date.now()) {
   const isPaidPlayTicket = (pt) => Boolean(pt && pt.status !== 'refunded' && pt.billStatus !== 'pending' && pt.billStatus !== 'refunded');
   const doesPlayBelongToShift = (pt, sh) => {
     if (!isPaidPlayTicket(pt) || !sh) return false;
-    if (pt.shiftId) return pt.shiftId === sh.id;
     const sStart = Number(sh.openedAt || 0);
     const sEnd = sh.status === 'open' || !sh.closedAt ? Number.MAX_SAFE_INTEGER : Number(sh.closedAt);
     const t = Number(pt.paidAt || pt.issuedAt || 0);
+    if (t > 0 && sStart > 0 && t < sStart - 60000) return false;
+    if (pt.shiftId) return pt.shiftId === sh.id;
     return t >= sStart && t <= sEnd;
   };
   const summarizePlayList = (list) => list.reduce((acc, pt) => {
