@@ -1486,12 +1486,12 @@ export function buildFullShiftReportPrintHtml(report: FullShiftDetailedReport): 
       </div>
       <div style="text-align:right;font-size:10.5px;">
         <div>Printed: ${escapeHtml(new Date().toLocaleString())}</div>
-        <div><b>${invoices.length} Paid Invoices</b></div>
+        <div><b>${invoices.length} Paid Invoices${(report.playlandTicketsCount || 0) > 0 ? ` + ${report.playlandTicketsCount} Playland` : ''}</b></div>
       </div>
     </div>
 
     <div class="kpi-grid">
-      <div class="kpi"><div class="kpi-lbl">Total Sale (Net)</div><div class="kpi-val">${fmtRs(report.netRevenue)}</div></div>
+      <div class="kpi"><div class="kpi-lbl">Total Sale (Net)</div><div class="kpi-val">${fmtRs(report.netRevenue)}${(report.playlandRevenue || 0) > 0 ? `<div style="font-size:9px;color:#6D28D9;font-weight:700;">Incl. Playland ${fmtRs(report.playlandRevenue || 0)}</div>` : ''}</div></div>
       <div class="kpi"><div class="kpi-lbl">Cash Sales</div><div class="kpi-val" style="color:#047857">${fmtRs(report.cashSales)}</div></div>
       <div class="kpi"><div class="kpi-lbl">Total Card</div><div class="kpi-val" style="color:#1D4ED8">${fmtRs(report.cardSales)}</div></div>
       <div class="kpi"><div class="kpi-lbl">Total Online</div><div class="kpi-val" style="color:#7C3AED">${fmtRs(report.onlineSales)}</div></div>

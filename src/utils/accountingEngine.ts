@@ -302,44 +302,82 @@ export function computeAccountingSnapshot(input: AccountingSnapshotInput): Accou
     }
   }
 
-  // 3. Playland Revenue
+  // 3. Playland Revenue (including Reference AR + Recovery)
   let playlandRevenue = 0;
   let playlandCashIn = 0;
   let playlandDigitalIn = 0;
   for (const pt of playlandTickets) {
     if (!pt || pt.status === 'refunded' || pt.billStatus === 'pending' || pt.billStatus === 'refunded') continue;
-    const ts = Number(pt.paidAt || pt.issuedAt || 0);
-    if (!inWindow(ts)) continue;
+    const isRef = pt.paymentMethod === 'reference' || Boolean(pt.referenceHeadId || pt.referenceHeadName);
     const amt = Number(pt.totalAmount || 0);
-    playlandRevenue += amt;
-    if (pt.paymentMethod === 'reference') continue;
-    const plLabel = `Playland #${pt.ticketCode || pt.id} (${pt.childName || pt.parentName || 'Guest'})`;
-    if (pt.paymentMethod === 'cash') {
-      playlandCashIn += amt;
-      pushLedger({
-        id: `pl_c_${pt.id}`,
-        at: ts,
-        accountCode: '1010',
-        direction: 'in',
-        amount: amt,
-        category: 'Playland Ticket Cash',
-        description: plLabel,
-        voucherRef: pt.ticketCode || pt.id,
-        by: pt.paidBy || pt.issuedBy,
-      });
-    } else {
-      playlandDigitalIn += amt;
-      pushLedger({
-        id: `pl_d_${pt.id}`,
-        at: ts,
-        accountCode: '1020',
-        direction: 'in',
-        amount: amt,
-        category: 'Playland Ticket Digital',
-        description: plLabel,
-        voucherRef: pt.ticketCode || pt.id,
-        by: pt.paidBy || pt.issuedBy,
-      });
+    if (isRef && pt.referencePaymentStatus !== 'paid') {
+      accountsReceivableRef += amt;
+    }
+
+    const ts = Number(pt.paidAt || pt.issuedAt || 0);
+    if (inWindow(ts)) {
+      playlandRevenue += amt;
+      if (!isRef) {
+        const plLabel = `Playland #${pt.ticketCode || pt.id} (${pt.childName || pt.parentName || 'Guest'})`;
+        if (pt.paymentMethod === 'cash') {
+          playlandCashIn += amt;
+          pushLedger({
+            id: `pl_c_${pt.id}`,
+            at: ts,
+            accountCode: '1010',
+            direction: 'in',
+            amount: amt,
+            category: 'Playland Ticket Cash',
+            description: plLabel,
+            voucherRef: pt.ticketCode || pt.id,
+            by: pt.paidBy || pt.issuedBy,
+          });
+        } else {
+          playlandDigitalIn += amt;
+          pushLedger({
+            id: `pl_d_${pt.id}`,
+            at: ts,
+            accountCode: '1020',
+            direction: 'in',
+            amount: amt,
+            category: 'Playland Ticket Digital',
+            description: plLabel,
+            voucherRef: pt.ticketCode || pt.id,
+            by: pt.paidBy || pt.issuedBy,
+          });
+        }
+      }
+    }
+
+    if (isRef && pt.referencePaymentStatus === 'paid' && pt.referencePaidAt && inWindow(pt.referencePaidAt)) {
+      const m = String(pt.referencePaidMethod || 'cash').toLowerCase();
+      if (m === 'cash') {
+        refCollectedCash += amt;
+        pushLedger({
+          id: `pl_ref_c_${pt.id}`,
+          at: pt.referencePaidAt,
+          accountCode: '1010',
+          direction: 'in',
+          amount: amt,
+          category: 'Playland Reference Recovery',
+          description: `Playland Ref Paid (${pt.referenceHeadName || 'Account'}) • ${pt.ticketCode || pt.id}`,
+          voucherRef: pt.ticketCode || pt.id,
+          by: pt.referencePaidBy || 'Admin',
+        });
+      } else if (m === 'card' || m === 'online') {
+        refCollectedDigital += amt;
+        pushLedger({
+          id: `pl_ref_d_${pt.id}`,
+          at: pt.referencePaidAt,
+          accountCode: '1020',
+          direction: 'in',
+          amount: amt,
+          category: 'Playland Reference Recovery',
+          description: `Playland Ref Bank Paid (${pt.referenceHeadName || 'Account'}) • ${pt.ticketCode || pt.id}`,
+          voucherRef: pt.ticketCode || pt.id,
+          by: pt.referencePaidBy || 'Admin',
+        });
+      }
     }
   }
 

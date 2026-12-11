@@ -2200,6 +2200,94 @@ async function main() {
       JSON.stringify({ sh1: shiftHelpers33.doesPlaylandTicketBelongToShift(crossShiftPl, sh34c1), sh2: shiftHelpers33.doesPlaylandTicketBelongToShift(crossShiftPl, sh34c2) })
     );
 
+    // #35A-B: AccountingEngine tracks Playland Reference AR + Cash Recovery without inflating Cash before collection
+    const accEngine35 = loadTsHelper('src/utils/accountingEngine.ts', {
+      'react-native': { Platform: { OS: 'web' } },
+    });
+    const now35 = Date.now();
+    const snap35 = accEngine35.computeAccountingSnapshot({
+      invoices: [],
+      salesReturns: [],
+      playlandTickets: [
+        {
+          id: 'PL-35-REF-PEND',
+          ticketCode: 'SLT-PL-3501',
+          totalAmount: 500,
+          billStatus: 'paid',
+          status: 'active',
+          paymentMethod: 'reference',
+          referenceHeadName: 'Muzamil Sab',
+          referencePaymentStatus: 'pending',
+          issuedAt: now35 - 5000,
+          paidAt: now35 - 5000,
+        },
+        {
+          id: 'PL-35-REF-PAID',
+          ticketCode: 'SLT-PL-3502',
+          totalAmount: 400,
+          billStatus: 'paid',
+          status: 'active',
+          paymentMethod: 'reference',
+          referenceHeadName: 'Muzamil Sab',
+          referencePaymentStatus: 'paid',
+          referencePaidMethod: 'cash',
+          referencePaidAt: now35 - 2000,
+          referencePaidBy: 'Sharjeel',
+          issuedAt: now35 - 4000,
+          paidAt: now35 - 4000,
+        },
+      ],
+      shifts: [],
+      expenses: [],
+      suppliers: [],
+      purchaseOrders: [],
+      supplierPayments: [],
+      salaryPayments: [],
+      staffLedgerEntries: [],
+      staff: [],
+      inventory: [],
+      assets: [],
+      damageRecords: [],
+      journalEntries: [],
+      customChartAccounts: [],
+      fromTs: now35 - 60000,
+      toTs: now35 + 60000,
+    });
+    assert(
+      snap35.balances.accountsReceivableRef === 500 &&
+      snap35.balances.cashInHand === 400 &&
+      snap35.pnl.playlandRevenue === 900 &&
+      snap35.cashBankLedger.length === 1,
+      '#35A AccountingEngine tracks unpaid Playland Reference AR (Rs. 500) & Cash recovery (Rs. 400) accurately',
+      JSON.stringify({ balances: snap35.balances, pnl: snap35.pnl, ledgerLen: snap35.cashBankLedger.length })
+    );
+
+    // #35B: Printable Full Shift HTML includes Playland count & Playland revenue breakdown
+    const fullRep35 = shiftHelpers33.buildFullShiftDetailedReport({
+      shift: sh33Obj,
+      invoices: invs33,
+      playlandTickets: play33,
+      tables: [],
+      tickets: [],
+      staff: staff33,
+      salesReturns: [],
+      cancelledOrderLogs: [],
+      expenses: [],
+      kitchenConsumption: [],
+      kitchenManualUsage: [],
+      kitchenCash: [],
+      kitchenSessions: [],
+      chillerHandovers: [],
+      damageRecords: [],
+      inventory: [],
+    });
+    const fullHtml35 = shiftHelpers33.buildFullShiftReportPrintHtml(fullRep35);
+    assert(
+      fullRep35.playlandRevenue === 1300 && fullHtml35.includes('+ 2 Playland') && fullHtml35.includes('Incl. Playland Rs. 1,300'),
+      '#35B Full Shift Print HTML includes Playland count (+ 2 Playland) and Playland revenue summary',
+      JSON.stringify({ rev: fullRep35.playlandRevenue, cnt: fullRep35.playlandTicketsCount })
+    );
+
     console.log('\n=================================================');
     console.log(`ENTERPRISE 16-EDGE-CASE SUITE RESULT: ${passed}/${passed + failed} PASSED (${failed} FAILED)`);
     console.log('=================================================');

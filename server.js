@@ -4575,16 +4575,35 @@ function ensureKotSequenceForActiveShift(explicitShiftId = null, explicitStarted
   let targetStartedAt = explicitStartedAt || (openShift ? openShift.openedAt : 0);
 
   if (!targetShiftId) {
-    const todayKey = getLocalPktDayKey();
-    // Preserve recently closed shift's series on the same day until a new shift starts
-    if (seqState.shiftId && String(seqState.shiftId).startsWith('SH-')) {
+    const nowKot = Date.now();
+    const pktNow = new Date(nowKot + 5 * 60 * 60 * 1000);
+    const todayKey = getLocalPktDayKey(nowKot);
+    const yestKey = getLocalPktDayKey(nowKot - 24 * 3600 * 1000);
+    const explicitOpDay = Number(serverState.operationalDayStartAt || 0);
+    const pktMidnightUtc = Date.UTC(pktNow.getUTCFullYear(), pktNow.getUTCMonth(), pktNow.getUTCDate()) - 5 * 60 * 60 * 1000;
+    const hasPostMidnightClosed = validShifts.some((s) => s && s.status !== 'open' && Number(s.closedAt || 0) >= pktMidnightUtc);
+    const isIrregularPostMidnight =
+      pktNow.getUTCHours() < 5 &&
+      !hasPostMidnightClosed &&
+      explicitOpDay < pktMidnightUtc &&
+      seqState.shiftId === yestKey &&
+      (
+        (Array.isArray(serverState.tables) && serverState.tables.some((t) => t && (t.status === 'occupied' || t.status === 'billed'))) ||
+        (Array.isArray(serverState.invoices) && serverState.invoices.some((i) => i && i.status !== 'voided' && !i.isUnpaidBill && i.status !== 'unpaid' && nowKot - Number(i.timeSettled || i.timePlaced || 0) <= 6 * 3600 * 1000))
+      );
+
+    // Preserve recently closed shift's series on the same day or irregular 12AM-5AM service until a new shift starts
+    if (isIrregularPostMidnight) {
+      targetShiftId = seqState.shiftId;
+      targetStartedAt = seqState.shiftStartedAt || nowKot;
+    } else if (seqState.shiftId && String(seqState.shiftId).startsWith('SH-')) {
       const closedShift = validShifts.find((s) => s && s.id === seqState.shiftId);
-      const shiftDay = closedShift ? getLocalPktDayKey(closedShift.openedAt || Date.now()) : todayKey;
+      const shiftDay = closedShift ? getLocalPktDayKey(closedShift.openedAt || nowKot) : todayKey;
       targetShiftId = shiftDay === todayKey ? seqState.shiftId : todayKey;
-      targetStartedAt = closedShift?.openedAt || seqState.shiftStartedAt || Date.now();
+      targetStartedAt = closedShift?.openedAt || seqState.shiftStartedAt || nowKot;
     } else {
       targetShiftId = todayKey;
-      targetStartedAt = seqState.shiftStartedAt || Date.now();
+      targetStartedAt = seqState.shiftStartedAt || nowKot;
     }
   }
 
@@ -5870,7 +5889,7 @@ function readRequestBody(req) {
 // =========================================================================
 // READ-ONLY SERVER HEALTH TELEMETRY (Zero state mutation, ~0.1ms snapshot)
 // =========================================================================
-const SERVER_WEB_VERSION = 131;
+const SERVER_WEB_VERSION = 132;
 const MAX_HEALTH_HISTORY = 180; // 6 minutes @ 2s intervals (~15 KB RAM)
 const serverHealthMetrics = {
   startedAt: Date.now(),
@@ -16091,13 +16110,45 @@ function buildOwnerLiveSummary(nowTs = Date.now()) {
   const d = new Date(nowTs);
   const calMidnight = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
   const dayMs = 86400000;
+  let latestClosedTodayShift = null;
+  if (!openShift) {
+    for (const s of shifts) {
+      if (!s || s.status === 'open') continue;
+      const cAt = Number(s.closedAt || 0);
+      if (cAt >= calMidnight && (!latestClosedTodayShift || cAt > Number(latestClosedTodayShift.closedAt || 0))) {
+        latestClosedTodayShift = s;
+      }
+    }
+  }
+  const latestClosedAfterMidnightTs = latestClosedTodayShift ? Number(latestClosedTodayShift.closedAt || 0) + 1 : 0;
   const todayStart = openShift && Number(openShift.openedAt || 0) > 0
     ? Number(openShift.openedAt)
-    : Math.max(calMidnight, Number(serverState.operationalDayStartAt || 0));
+    : Math.max(calMidnight, Number(serverState.operationalDayStartAt || 0), latestClosedAfterMidnightTs);
   const yestAnchor = new Date(todayStart);
   const yestCalStart = new Date(yestAnchor.getFullYear(), yestAnchor.getMonth(), yestAnchor.getDate()).getTime() - dayMs;
-  const yestStart = todayStart < calMidnight ? yestCalStart : calMidnight - dayMs;
-  const yestEnd = todayStart < calMidnight ? Math.max(yestStart, todayStart - 1) : calMidnight - 1;
+  let yestStart;
+  let yestEnd;
+  if (todayStart < calMidnight) {
+    yestStart = yestCalStart;
+    yestEnd = Math.max(yestStart, todayStart - 1);
+  } else if (latestClosedTodayShift && Number(latestClosedTodayShift.openedAt || 0) < calMidnight) {
+    const pAnchor = new Date(Number(latestClosedTodayShift.openedAt));
+    const pCalMid = new Date(pAnchor.getFullYear(), pAnchor.getMonth(), pAnchor.getDate()).getTime();
+    let pCutover = pCalMid;
+    for (const s of shifts) {
+      if (!s || s.status === 'open' || s.id === latestClosedTodayShift.id) continue;
+      const sOpen = Number(s.openedAt || 0);
+      const sClose = Number(s.closedAt || 0);
+      if (sOpen < pCalMid && sClose >= pCalMid && sClose < Number(latestClosedTodayShift.openedAt || 0)) {
+        pCutover = Math.max(pCutover, sClose + 1);
+      }
+    }
+    yestStart = pCutover;
+    yestEnd = Math.max(yestStart, todayStart - 1);
+  } else {
+    yestStart = calMidnight - dayMs;
+    yestEnd = calMidnight - 1;
+  }
   const mtdStart = new Date(d.getFullYear(), d.getMonth(), 1).getTime();
 
   const shiftInvs = openShift
@@ -16451,6 +16502,10 @@ function buildOwnerLiveSummary(nowTs = Date.now()) {
     },
     yesterdayMetrics: {
       ...yestStats,
+      cashSales: yestStats.cashSales + yestPlay.cash,
+      cardSales: yestStats.cardSales + yestPlay.card,
+      onlineSales: yestStats.onlineSales + yestPlay.online,
+      referenceSales: yestStats.referenceSales + yestPlay.ref,
       expensesTotal: Math.round(yestExp.total),
       playlandRevenue: Math.round(yestPlay.rev),
       playlandCount: yestPlay.cnt,
@@ -16458,6 +16513,10 @@ function buildOwnerLiveSummary(nowTs = Date.now()) {
     },
     monthToDate: {
       ...mtdStats,
+      cashSales: mtdStats.cashSales + mtdPlay.cash,
+      cardSales: mtdStats.cardSales + mtdPlay.card,
+      onlineSales: mtdStats.onlineSales + mtdPlay.online,
+      referenceSales: mtdStats.referenceSales + mtdPlay.ref,
       expensesTotal: Math.round(mtdExp.total),
       playlandRevenue: Math.round(mtdPlay.rev),
       playlandCount: mtdPlay.cnt,

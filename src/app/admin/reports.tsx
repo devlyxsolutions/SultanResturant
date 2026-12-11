@@ -813,15 +813,23 @@ export default function ReportsScreen() {
     if (prevStart !== null && prevEnd !== null) {
       const prevInvs = invoices.filter(
         (inv) =>
+          inv &&
           inv.status !== 'voided' &&
+          inv.status !== 'refunded' &&
+          !inv.isUnpaidBill &&
+          inv.status !== 'unpaid' &&
           (inv.timeSettled || inv.timePlaced) >= prevStart &&
-          (inv.timeSettled || inv.timePlaced) < prevEnd
+          (inv.timeSettled || inv.timePlaced) <= prevEnd
       );
       const prevFoodGross = prevInvs.reduce((s, i) => s + (i.subTotal || i.total || 0), 0);
       const prevFoodNet = prevInvs.reduce((s, i) => s + (i.total || 0), 0);
       const prevPlay = playlandTickets
-        .filter((t) => t.issuedAt >= prevStart && t.issuedAt < prevEnd && t.status !== 'refunded')
-        .reduce((s, t) => s + (t.totalAmount || 0), 0);
+        .filter((t) => {
+          if (!isPaidPlaylandTicket(t)) return false;
+          const ts = Number(t.paidAt || t.issuedAt || 0);
+          return ts >= prevStart && ts <= prevEnd;
+        })
+        .reduce((s, t) => s + Math.round(Number(t.totalAmount || 0)), 0);
       const prevRev = prevFoodNet + prevPlay;
 
       const prevPo = purchaseOrders
