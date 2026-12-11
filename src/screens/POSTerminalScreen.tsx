@@ -73,6 +73,11 @@ import { resolveMenuImageUri } from '../utils/menuImage';
 import { findActiveStaffMember } from '../utils/orderTakerScope';
 import { findTableReservation, getReservationTableCount, isGroupReservation } from '../utils/reservationHelpers';
 import { filterCashierStaffList, getStaffAssignedFloors, hasCashierOpenedDrawerInShift, isDedicatedCashierStaff } from '../utils/shiftReportHelpers';
+import {
+  findMatchingParkedTakeawayForCheckout,
+  findSettledInvoiceForPendingTakeaway,
+  type ParkedTakeawayDuplicateMatch,
+} from '../utils/pendingBillsHelper';
 
 function createInvoicePayload(
   data: Omit<Invoice, 'id' | 'timePlaced' | 'timeSettled'> & { ownerKey?: string; preferredSeq?: number }
@@ -396,7 +401,14 @@ export default function POSTerminalScreen({
       }
     }
     return (pendingTakeaways || [])
-      .filter((p) => p && p.status !== 'settled' && p.status !== 'cancelled' && !settledTwIdSet.has(p.id))
+      .filter(
+        (p) =>
+          p &&
+          p.status !== 'settled' &&
+          p.status !== 'cancelled' &&
+          !settledTwIdSet.has(p.id) &&
+          !findSettledInvoiceForPendingTakeaway(p, invoices)
+      )
       .sort((a, b) => (b.updatedAt || b.createdAt || 0) - (a.updatedAt || a.createdAt || 0));
   }, [pendingTakeaways, invoices]);
   const staff = useRestaurantStore((state) => state.staff) || [];
@@ -476,6 +488,13 @@ export default function POSTerminalScreen({
     actionLabel: string;
     unsentCount: number;
     isAddOn: boolean;
+  } | null>(null);
+  const [duplicateTakeawayModal, setDuplicateTakeawayModal] = useState<{
+    match: ParkedTakeawayDuplicateMatch;
+    currentLabel: string;
+    currentTotal: number;
+    onLinkExisting: () => void;
+    onCreateSeparate: () => void;
   } | null>(null);
   const {
     promptConfig: cancelPromptConfig,
@@ -3521,7 +3540,7 @@ export default function POSTerminalScreen({
       settings: systemSettings,
     });
 
-    const executeFinalizeOrder = (fraudAuthBy?: string) => {
+    const executeFinalizeOrder = (fraudAuthBy?: string, overridePendingTwId?: string | null) => {
       const fallbackRoleLabel =
         user?.customRoleId === 'role-cashier'
           ? 'Cashier'
@@ -3541,25 +3560,31 @@ export default function POSTerminalScreen({
 
       const invoicePayments = normalizeInvoicePaymentsToTotal(payments, total);
 
-      const twGuestName = orderType === 'takeaway' ? resolveTakeawayGuestName() : '';
+      const settledPendingTwId =
+        orderType === 'takeaway'
+          ? (overridePendingTwId !== undefined ? overridePendingTwId : activeTakeawayPendingId)
+          : null;
+      const settledPendingTwObj = settledPendingTwId
+        ? pendingTakeaways.find((p) => p && p.id === settledPendingTwId)
+        : undefined;
+
+      const rawTwGuestName = orderType === 'takeaway' ? resolveTakeawayGuestName() : '';
+      const twGuestName =
+        rawTwGuestName ||
+        (orderType === 'takeaway' && settledPendingTwObj?.customerName ? settledPendingTwObj.customerName.trim() : '');
       const resolvedInvoiceCustomer =
         selectedCustomerObj ||
-        (twGuestName
+        (twGuestName || settledPendingTwId
           ? {
-            id: activeTakeawayPendingId || `tw-guest-${Date.now()}`,
-            name: twGuestName,
-            phone: '',
+            id: settledPendingTwId || `tw-guest-${Date.now()}`,
+            name: twGuestName || settledPendingTwObj?.customerName || 'Takeaway Guest',
+            phone: settledPendingTwObj?.customerPhone || '',
             totalOrders: 0,
             totalSpent: 0,
           }
           : undefined);
       const resolvedInvoiceTableName =
         selectedTableObj?.name || (orderType === 'takeaway' && twGuestName ? `Takeaway • ${twGuestName}` : undefined);
-
-      const settledPendingTwId = orderType === 'takeaway' ? activeTakeawayPendingId : null;
-      const settledPendingTwObj = settledPendingTwId
-        ? pendingTakeaways.find((p) => p && p.id === settledPendingTwId)
-        : undefined;
 
       const linkedTicketsForInvoice: typeof tickets = [];
       if (targetTableId) {
@@ -3833,18 +3858,49 @@ export default function POSTerminalScreen({
       setSelectedServer('');
     };
 
+    const checkDuplicateParkedTakeawayAndFinalize = (fraudAuthBy?: string) => {
+      if (orderType === 'takeaway' && !activeTakeawayPendingId) {
+        const directGuestName = resolveTakeawayGuestName() || selectedCustomerObj?.name || '';
+        const dupMatch = findMatchingParkedTakeawayForCheckout({
+          pendingTakeaways,
+          invoices,
+          currentGuestName: directGuestName,
+          currentTotal: total,
+          currentItems: cart,
+          currentActiveTakeawayId: activeTakeawayPendingId,
+        });
+        if (dupMatch) {
+          setDuplicateTakeawayModal({
+            match: dupMatch,
+            currentLabel: directGuestName ? `Takeaway • ${directGuestName}` : 'Counter Takeaway',
+            currentTotal: Math.round(total),
+            onLinkExisting: () => {
+              setDuplicateTakeawayModal(null);
+              executeFinalizeOrder(fraudAuthBy, dupMatch.takeaway.id);
+            },
+            onCreateSeparate: () => {
+              setDuplicateTakeawayModal(null);
+              executeFinalizeOrder(fraudAuthBy, null);
+            },
+          });
+          return;
+        }
+      }
+      executeFinalizeOrder(fraudAuthBy);
+    };
+
     if (fraudCheck.requiresAuth && role !== 'admin') {
       setFraudAuthSecret('');
       setFraudAuthError('');
       setFraudAuthModal({
         reasons: fraudCheck.reasons,
         flags: fraudCheck.flags,
-        onAuthorized: (authBy) => executeFinalizeOrder(authBy),
+        onAuthorized: (authBy) => checkDuplicateParkedTakeawayAndFinalize(authBy),
       });
       return;
     }
 
-    executeFinalizeOrder();
+    checkDuplicateParkedTakeawayAndFinalize();
   };
 
   const updatePayment = (idx: number, field: 'type' | 'amount', value: string) => {
@@ -9215,6 +9271,101 @@ export default function POSTerminalScreen({
                 </>
               );
             })()}
+          </View>
+        </View>
+      </Modal>
+      {/* DUPLICATE PARKED TAKEAWAY ALERT MODAL (prevents accidental double-entry & leftover pending bills) */}
+      <Modal
+        visible={Boolean(duplicateTakeawayModal)}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setDuplicateTakeawayModal(null)}
+      >
+        <View style={{ flex: 1, backgroundColor: 'rgba(15, 23, 42, 0.72)', justifyContent: 'center', alignItems: 'center', padding: 18 }}>
+          <View style={{ width: '100%', maxWidth: 480, backgroundColor: '#FFFFFF', borderRadius: 16, overflow: 'hidden', borderWidth: 1, borderColor: '#FDE68A' }}>
+            <View style={{ backgroundColor: '#7C2D12', paddingHorizontal: 18, paddingVertical: 14, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, flex: 1 }}>
+                <Ionicons name="warning" size={22} color="#FDE047" />
+                <View style={{ flex: 1 }}>
+                  <Text style={{ fontSize: 15, fontWeight: '900', color: '#FEF08A' }}>
+                    Same Order Pehle Se Pending Mein Hai!
+                  </Text>
+                  <Text style={{ fontSize: 11.5, color: '#FED7AA', marginTop: 1 }}>
+                    Possible Duplicate Parked Takeaway Detected
+                  </Text>
+                </View>
+              </View>
+            </View>
+            {duplicateTakeawayModal && (
+              <View style={{ padding: 16, gap: 12 }}>
+                <Text style={{ fontSize: 12.5, color: '#334155', lineHeight: 18 }}>
+                  Aap jo bill abhi settle kar rahe hain (<Text style={{ fontWeight: '800', color: '#0F172A' }}>{duplicateTakeawayModal.currentLabel} • Rs. {duplicateTakeawayModal.currentTotal.toLocaleString()}</Text>), us jaisa bilkul same order pehle se <Text style={{ fontWeight: '800' }}>Pending Takeaways</Text> mein save hai:
+                </Text>
+
+                <View style={{ backgroundColor: '#FFFBEB', borderWidth: 1.5, borderColor: '#F59E0B', borderRadius: 12, padding: 12, gap: 6 }}>
+                  <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+                    <View style={{ backgroundColor: '#92400E', paddingHorizontal: 8, paddingVertical: 3, borderRadius: 6 }}>
+                      <Text style={{ fontSize: 11.5, fontWeight: '900', color: '#FEF3C7' }}>
+                        {duplicateTakeawayModal.match.invoiceRef}
+                      </Text>
+                    </View>
+                    <View style={{ backgroundColor: '#FEF3C7', paddingHorizontal: 8, paddingVertical: 3, borderRadius: 6 }}>
+                      <Text style={{ fontSize: 10.5, fontWeight: '800', color: '#92400E' }}>
+                        {duplicateTakeawayModal.match.matchReason === 'guest_and_total'
+                          ? 'Same Customer & Amount'
+                          : 'Same Items & Amount'}
+                      </Text>
+                    </View>
+                  </View>
+                  <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginTop: 2 }}>
+                    <Text style={{ fontSize: 14, fontWeight: '900', color: '#0F172A', flex: 1 }}>
+                      {duplicateTakeawayModal.match.guestLabel}
+                    </Text>
+                    <Text style={{ fontSize: 15, fontWeight: '900', color: '#B45309' }}>
+                      Rs. {duplicateTakeawayModal.match.amount.toLocaleString()}
+                    </Text>
+                  </View>
+                  <Text style={{ fontSize: 11.5, color: '#475569' }} numberOfLines={2}>
+                    Items: {duplicateTakeawayModal.match.itemsSummary}
+                  </Text>
+                  <Text style={{ fontSize: 10.5, color: '#64748B' }}>
+                    Parked at: {new Date(duplicateTakeawayModal.match.openedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                  </Text>
+                </View>
+
+                <Text style={{ fontSize: 11.5, color: '#475569', lineHeight: 16 }}>
+                  Agar yeh wahi customer payment kar raha hai to pehle se maujood <Text style={{ fontWeight: '800' }}>{duplicateTakeawayModal.match.invoiceRef}</Text> ko settle karein taake woh Pending mein na phansa rahe. Agar kisi doosre customer ka alag order hai to "Alag Naya Bill Banayein" chunein.
+                </Text>
+
+                <View style={{ gap: 8, marginTop: 4 }}>
+                  <TouchableOpacity
+                    onPress={duplicateTakeawayModal.onLinkExisting}
+                    style={{ backgroundColor: '#059669', borderRadius: 10, paddingVertical: 12, paddingHorizontal: 14, alignItems: 'center', flexDirection: 'row', justifyContent: 'center', gap: 8 }}
+                  >
+                    <Ionicons name="checkmark-circle" size={18} color="#FFFFFF" />
+                    <Text style={{ fontSize: 13, fontWeight: '900', color: '#FFFFFF' }}>
+                      Isi Pending Bill ({duplicateTakeawayModal.match.invoiceRef}) Ko Settle Karein
+                    </Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    onPress={duplicateTakeawayModal.onCreateSeparate}
+                    style={{ backgroundColor: '#EFF6FF', borderWidth: 1, borderColor: '#93C5FD', borderRadius: 10, paddingVertical: 10, paddingHorizontal: 14, alignItems: 'center' }}
+                  >
+                    <Text style={{ fontSize: 12.5, fontWeight: '800', color: '#1D4ED8' }}>
+                      Nahi, Yeh Doosre Customer Ka Alag Bill Hai (New INV)
+                    </Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    onPress={() => setDuplicateTakeawayModal(null)}
+                    style={{ paddingVertical: 8, alignItems: 'center' }}
+                  >
+                    <Text style={{ fontSize: 12, fontWeight: '700', color: '#64748B' }}>
+                      Cancel • Wapas Checkout Par Jayein
+                    </Text>
+                  </TouchableOpacity>
+                </View>
+              </View>
+            )}
           </View>
         </View>
       </Modal>

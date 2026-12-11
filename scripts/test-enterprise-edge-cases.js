@@ -1763,6 +1763,109 @@ async function main() {
       JSON.stringify({ kitchenSeq: r31CleanShift.json?.kotSequenceState?.kitchenSeq })
     );
 
+    // #32A-C: Parked Takeaway Duplicate Alert Detection at Direct Counter Checkout (CID Rs. 2,796 case)
+    const { findMatchingParkedTakeawayForCheckout } = loadTsHelper('src/utils/pendingBillsHelper.ts');
+    const now32 = Date.now();
+    const parked32 = [
+      {
+        id: 'TW-32-CID',
+        customerName: 'CID',
+        orderSeq: 249,
+        pendingBillId: 'INV-249',
+        status: 'billed',
+        total: 2796,
+        subTotal: 2796,
+        createdAt: now32 - 30 * 60 * 1000,
+        items: [
+          { id: 'latte', name: 'Latte', price: 699, qty: 2 },
+          { id: 'cake', name: 'Three Milk Cake (Slice)', price: 699, qty: 2 },
+        ],
+      },
+      {
+        id: 'TW-32-WALKIN',
+        customerName: 'Walk-in',
+        orderSeq: 265,
+        pendingBillId: 'INV-265',
+        status: 'pending',
+        total: 2050,
+        subTotal: 2050,
+        createdAt: now32 - 15 * 60 * 1000,
+        items: [{ id: 'pizza', name: 'Crown Crust Pizza (Large (L))', price: 2050, qty: 1 }],
+      },
+      {
+        id: 'TW-32-ALREADY-PAID',
+        customerName: 'Paid Guest',
+        orderSeq: 260,
+        pendingBillId: 'INV-260',
+        status: 'billed',
+        total: 1500,
+        subTotal: 1500,
+        createdAt: now32 - 40 * 60 * 1000,
+        items: [{ id: 'biryani', name: 'Chicken Biryani', price: 750, qty: 2 }],
+      },
+    ];
+    const invoices32 = [
+      {
+        id: 'INV-20261211-900',
+        dailyInvoiceNumber: 'INV-900',
+        orderType: 'takeaway',
+        customer: { name: 'Paid Guest' },
+        total: 1500,
+        timePlaced: now32 - 10 * 60 * 1000,
+        timeSettled: now32 - 10 * 60 * 1000,
+        status: 'settled',
+      },
+    ];
+
+    const m32a = findMatchingParkedTakeawayForCheckout({
+      pendingTakeaways: parked32,
+      invoices: invoices32,
+      currentGuestName: 'CID',
+      currentTotal: 2796,
+      currentItems: [{ id: 'latte', name: 'Latte', price: 699, qty: 2 }],
+      nowMs: now32,
+    });
+    assert(
+      Boolean(m32a && m32a.takeaway.id === 'TW-32-CID' && m32a.invoiceRef === 'INV-249' && m32a.matchReason === 'guest_and_total'),
+      '#32A Direct takeaway checkout alerts existing parked INV-249 for matching customer CID & Rs. 2,796',
+      JSON.stringify(m32a)
+    );
+
+    const m32b = findMatchingParkedTakeawayForCheckout({
+      pendingTakeaways: parked32,
+      invoices: invoices32,
+      currentGuestName: 'Walk-in',
+      currentTotal: 2050,
+      currentItems: [{ id: 'pizza', name: 'Crown Crust Pizza (Large (L))', price: 2050, qty: 1 }],
+      nowMs: now32,
+    });
+    const m32bPaid = findMatchingParkedTakeawayForCheckout({
+      pendingTakeaways: parked32,
+      invoices: invoices32,
+      currentGuestName: 'Paid Guest',
+      currentTotal: 1500,
+      currentItems: [{ id: 'biryani', name: 'Chicken Biryani', price: 750, qty: 2 }],
+      nowMs: now32,
+    });
+    assert(
+      Boolean(m32b && m32b.takeaway.id === 'TW-32-WALKIN' && m32b.matchReason === 'identical_items_and_total') && m32bPaid === null,
+      '#32B Matches identical items+total walk-in INV-265 while ignoring already-settled INV-260',
+      JSON.stringify({ m32b: m32b?.invoiceRef, m32bPaid })
+    );
+
+    const m32c = findMatchingParkedTakeawayForCheckout({
+      pendingTakeaways: parked32,
+      invoices: invoices32,
+      currentGuestName: 'Zain',
+      currentTotal: 950,
+      currentItems: [{ id: 'tikka', name: 'Chicken Tikka', price: 950, qty: 1 }],
+      nowMs: now32,
+    });
+    assert(
+      m32c === null,
+      '#32C Distinct takeaway customer/amount produces ZERO false duplicate alerts'
+    );
+
     console.log('\n=================================================');
     console.log(`ENTERPRISE 16-EDGE-CASE SUITE RESULT: ${passed}/${passed + failed} PASSED (${failed} FAILED)`);
     console.log('=================================================');

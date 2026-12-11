@@ -78,11 +78,145 @@ function computeItemsTotal(items: OrderItem[]): number {
   );
 }
 
+const GENERIC_TAKEAWAY_GUESTS = new Set([
+  '',
+  'walk-in',
+  'walkin',
+  'walk in',
+  'guest',
+  'customer',
+  'cash',
+  'takeaway',
+  'counter',
+  'n/a',
+  'na',
+]);
+
 function normalizeTakeawayGuestName(raw?: string): string {
   return String(raw || '')
     .replace(/^Takeaway\s*[•·\-–]?\s*/i, '')
     .trim()
     .toLowerCase();
+}
+
+function isNamedTakeawayGuest(normalizedName: string): boolean {
+  return Boolean(normalizedName && !GENERIC_TAKEAWAY_GUESTS.has(normalizedName));
+}
+
+function buildTakeawayItemsSignature(items: OrderItem[] = []): string {
+  const counts = new Map<string, number>();
+  for (const it of Array.isArray(items) ? items : []) {
+    if (!it) continue;
+    const qty = Math.max(0, Number(it.qty || 0));
+    if (qty <= 0) continue;
+    const nm = String(it.name || it.id || '')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .toLowerCase();
+    if (!nm) continue;
+    counts.set(nm, (counts.get(nm) || 0) + qty);
+  }
+  return Array.from(counts.entries())
+    .sort((a, b) => a[0].localeCompare(b[0]))
+    .map(([nm, qty]) => `${nm}:${qty}`)
+    .join('|');
+}
+
+export interface ParkedTakeawayDuplicateMatch {
+  takeaway: PendingTakeawayOrder;
+  invoiceRef: string;
+  guestLabel: string;
+  amount: number;
+  itemsSummary: string;
+  matchReason: 'guest_and_total' | 'identical_items_and_total';
+  openedAt: number;
+}
+
+/**
+ * Checks whether a direct Takeaway counter checkout matches an already-parked unpaid
+ * Pending Takeaway (by Customer Name + Total OR Identical Items + Total), so cashiers get
+ * an explicit alert with the existing INV# instead of accidentally creating a second bill.
+ */
+export function findMatchingParkedTakeawayForCheckout(params: {
+  pendingTakeaways?: PendingTakeawayOrder[];
+  invoices?: Invoice[];
+  currentGuestName?: string;
+  currentTotal: number;
+  currentItems?: OrderItem[];
+  currentActiveTakeawayId?: string | null;
+  nowMs?: number;
+}): ParkedTakeawayDuplicateMatch | null {
+  const list = Array.isArray(params.pendingTakeaways) ? params.pendingTakeaways : [];
+  const invoices = Array.isArray(params.invoices) ? params.invoices : [];
+  if (list.length === 0) return null;
+
+  const now = Number(params.nowMs || Date.now());
+  const curTotal = Math.round(Number(params.currentTotal || 0));
+  if (curTotal <= 0) return null;
+
+  const curGuest = normalizeTakeawayGuestName(params.currentGuestName);
+  const curSig = buildTakeawayItemsSignature(params.currentItems || []);
+
+  const candidates = list
+    .filter((p) => {
+      if (!p || !p.id) return false;
+      if (p.status === 'settled' || p.status === 'cancelled') return false;
+      if (params.currentActiveTakeawayId && p.id === params.currentActiveTakeawayId) return false;
+      const createdAt = Number(p.createdAt || p.updatedAt || 0);
+      if (createdAt > 0 && now - createdAt > 24 * 3600 * 1000) return false;
+      if (findSettledInvoiceForPendingTakeaway(p, invoices)) return false;
+      return true;
+    })
+    .sort((a, b) => Number(b.updatedAt || b.createdAt || 0) - Number(a.updatedAt || a.createdAt || 0));
+
+  let itemFallbackMatch: ParkedTakeawayDuplicateMatch | null = null;
+
+  for (const p of candidates) {
+    const ptItems = Array.isArray(p.items) ? p.items.filter((it) => it && Number(it.qty || 0) > 0) : [];
+    const ptTotal = Math.round(
+      Number(p.total || 0) > 0
+        ? Number(p.total || 0)
+        : Number(p.subTotal || 0) > 0
+          ? Number(p.subTotal || 0)
+          : computeItemsTotal(ptItems)
+    );
+    if (ptTotal <= 0 || Math.abs(ptTotal - curTotal) > 5) continue;
+
+    const ptGuest = normalizeTakeawayGuestName(p.customerName);
+    const guestMatches = isNamedTakeawayGuest(curGuest) && isNamedTakeawayGuest(ptGuest) && ptGuest === curGuest;
+    const ptSig = buildTakeawayItemsSignature(ptItems);
+    const itemsMatch = Boolean(curSig && ptSig && ptSig === curSig);
+
+    const invoiceRef = p.pendingBillId || (p.orderSeq ? `INV-${p.orderSeq}` : p.id);
+    const guestLabel = p.customerName?.trim() ? `Takeaway • ${p.customerName.trim()}` : `Takeaway (${invoiceRef})`;
+    const { summary } = summarizeItems(ptItems);
+    const openedAt = Number(p.createdAt || p.updatedAt || now);
+
+    if (guestMatches) {
+      return {
+        takeaway: p,
+        invoiceRef,
+        guestLabel,
+        amount: ptTotal,
+        itemsSummary: summary,
+        matchReason: 'guest_and_total',
+        openedAt,
+      };
+    }
+    if (itemsMatch && !itemFallbackMatch) {
+      itemFallbackMatch = {
+        takeaway: p,
+        invoiceRef,
+        guestLabel,
+        amount: ptTotal,
+        itemsSummary: summary,
+        matchReason: 'identical_items_and_total',
+        openedAt,
+      };
+    }
+  }
+
+  return itemFallbackMatch;
 }
 
 export function findSettledInvoiceForPendingTakeaway(
