@@ -406,7 +406,9 @@ export default function OwnerReportsScreen() {
               <View style={styles.shiftGrid}>
                 <View style={styles.shiftStat}>
                   <Text style={styles.statLbl}>Net Shift Sale</Text>
-                  <Text style={styles.statVal}>{fmtRs(selectedShift.totalSales)}</Text>
+                  <Text style={styles.statVal}>
+                    {fmtRs(Number(selectedShift.totalSales || 0) + Number(selectedShift.playlandRevenue || 0))}
+                  </Text>
                 </View>
                 <View style={styles.shiftStat}>
                   <Text style={styles.statLbl}>Expected Drawer Cash</Text>
@@ -453,7 +455,9 @@ export default function OwnerReportsScreen() {
                         {fmtDt(sh.openedAt)} → {sh.closedAt ? fmtDt(sh.closedAt) : 'Active Live'}
                       </Text>
                     </View>
-                    <Text style={[styles.statVal, { color: '#0F766E' }]}>{fmtRs(sh.totalSales)}</Text>
+                    <Text style={[styles.statVal, { color: '#0F766E' }]}>
+                      {fmtRs(Number(sh.totalSales || 0) + Number(sh.playlandRevenue || 0))}
+                    </Text>
                   </View>
                 </TouchableOpacity>
               ))}
@@ -469,7 +473,9 @@ export default function OwnerReportsScreen() {
               </Text>
             </View>
             <View style={styles.pnlRow}>
-              <Text style={styles.pnlLabel}>Gross Food Sales ({shiftStats.ordersCount} bills)</Text>
+              <Text style={styles.pnlLabel}>
+                Gross Food Sales ({Math.max(0, shiftStats.ordersCount - shiftStats.playlandCount)} bills)
+              </Text>
               <Text style={styles.pnlVal}>{fmtRs(shiftStats.grossSales)}</Text>
             </View>
             <View style={styles.pnlRow}>

@@ -2118,6 +2118,88 @@ async function main() {
       JSON.stringify({ spansMidnight: opDesc33e.spansMidnight, startAt: opDesc33e.startAt, yest2pm, invMidBelongs, plMidBelongs })
     );
 
+    // #34A: Closed Post-Midnight Shift Yesterday/Today Continuity (no 12:00 AM - 01:00 AM black hole + double late-night isolation)
+    const dec10Open = new Date(2026, 11, 10, 14, 0, 0, 0).getTime();
+    const dec11Close1 = new Date(2026, 11, 11, 1, 0, 0, 0).getTime();
+    const dec11Open = new Date(2026, 11, 11, 14, 0, 0, 0).getTime();
+    const dec12Close1 = new Date(2026, 11, 12, 1, 0, 0, 0).getTime();
+    const dec12Bill1230 = new Date(2026, 11, 12, 0, 30, 0, 0).getTime();
+    const dec11Early1230 = new Date(2026, 11, 11, 0, 30, 0, 0).getTime();
+    const dec12Check115 = new Date(2026, 11, 12, 1, 15, 0, 0).getTime();
+    const shifts34a = [
+      { id: 'SH-34-11', status: 'closed', openedAt: dec11Open, closedAt: dec12Close1, cashierName: 'Sharjeel', openingFloat: 20000 },
+      { id: 'SH-34-10', status: 'closed', openedAt: dec10Open, closedAt: dec11Close1, cashierName: 'Sharjeel', openingFloat: 20000 },
+    ];
+    const opDesc34a = shiftHelpers33.getOperationalDayDescriptor({
+      activeShift: null,
+      shifts: shifts34a,
+      operationalDayStartAt: dec12Close1 + 1,
+      now: dec12Check115,
+    });
+    assert(
+      opDesc34a.startAt === dec12Close1 + 1 &&
+      opDesc34a.yesterdayEnd === dec12Close1 &&
+      dec12Bill1230 >= opDesc34a.yesterdayStart &&
+      dec12Bill1230 <= opDesc34a.yesterdayEnd &&
+      dec11Early1230 < opDesc34a.yesterdayStart,
+      '#34A Closed post-midnight shift preserves 12:00-01:00 AM inside Yesterday without leaking prior day post-midnight bills',
+      JSON.stringify({ opDesc34a, dec12Bill1230, dec11Early1230 })
+    );
+
+    // #34B: Ad-hoc non-cashier Playland collector (hasExplicitDrawer: false) NEVER blocks openDrawersCount === 0
+    const closedSharjeelShift = {
+      id: 'SH-34B',
+      status: 'open',
+      openedAt: now33 - 4 * 3600 * 1000,
+      cashierId: 'st-emp-f16',
+      cashierName: 'Sharjeel',
+      openingFloat: 20000,
+      cashierDrawers: [
+        {
+          cashierId: 'st-emp-f16',
+          cashierName: 'Sharjeel',
+          username: 'sharjeel',
+          openingFloat: 20000,
+          openedAt: now33 - 4 * 3600 * 1000,
+          status: 'closed',
+          actualCountedCash: 25000,
+          closedAt: now33 - 60000,
+        },
+      ],
+    };
+    const adhocPlay34b = [
+      { id: 'PL-34B-1', ticketCode: 'SLT-PL-3401', totalAmount: 300, billStatus: 'paid', status: 'active', paymentMethod: 'cash', paidBy: 'Playland Counter', issuedBy: 'Playland Counter', issuedAt: now33 - 120000, paidAt: now33 - 120000, shiftId: 'SH-34B' },
+    ];
+    const rep34b = shiftHelpers33.computeCashierWiseShiftReport(closedSharjeelShift, [], staff33, adhocPlay34b);
+    assert(
+      rep34b.openDrawersCount === 0 && rep34b.closedDrawersCount === 1 && rep34b.totalPlaylandSales === 300 && rep34b.rows.some((r) => r.cashierName === 'Playland Counter'),
+      '#34B Ad-hoc Playland Counter collection appears in summary without blocking cashier openDrawersCount === 0',
+      JSON.stringify({ open: rep34b.openDrawersCount, closed: rep34b.closedDrawersCount, totalPl: rep34b.totalPlaylandSales })
+    );
+
+    // #34C: Pending Playland ticket opened in Shift 1, collected later in Shift 2 belongs strictly to Shift 2 (not Shift 1)
+    const sh34c1 = { id: 'SH-34C-1', status: 'closed', openedAt: now33 - 10 * 3600 * 1000, closedAt: now33 - 4 * 3600 * 1000, cashierName: 'Sharjeel', openingFloat: 20000 };
+    const sh34c2 = { id: 'SH-34C-2', status: 'open', openedAt: now33 - 2 * 3600 * 1000, cashierName: 'Sharjeel', openingFloat: 20000 };
+    const crossShiftPl = {
+      id: 'PL-34C-X',
+      ticketCode: 'SLT-PL-34C1',
+      totalAmount: 500,
+      billStatus: 'paid',
+      status: 'active',
+      paymentMethod: 'cash',
+      issuedBy: 'Playland Counter',
+      issuedAt: now33 - 6 * 3600 * 1000, // Issued during Shift 1
+      paidBy: 'Sharjeel',
+      paidAt: now33 - 30 * 60 * 1000, // Collected during Shift 2
+      shiftId: 'SH-34C-2',
+    };
+    assert(
+      !shiftHelpers33.doesPlaylandTicketBelongToShift(crossShiftPl, sh34c1) &&
+      shiftHelpers33.doesPlaylandTicketBelongToShift(crossShiftPl, sh34c2),
+      '#34C Pending Playland ticket created in Shift 1 and collected in Shift 2 attributes strictly to Shift 2',
+      JSON.stringify({ sh1: shiftHelpers33.doesPlaylandTicketBelongToShift(crossShiftPl, sh34c1), sh2: shiftHelpers33.doesPlaylandTicketBelongToShift(crossShiftPl, sh34c2) })
+    );
+
     console.log('\n=================================================');
     console.log(`ENTERPRISE 16-EDGE-CASE SUITE RESULT: ${passed}/${passed + failed} PASSED (${failed} FAILED)`);
     console.log('=================================================');

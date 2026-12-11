@@ -4373,10 +4373,13 @@ export const useRestaurantStore = create<RestaurantState>()(
         const now = Date.now();
         const d = new Date(now);
         const startOfToday = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
-        // Midnight Cross-Over Continuity: while a shift is OPEN (even past 12:00 AM), stay anchored to that
-        // shift's openedAt so KOT/Invoice numbering NEVER resets mid-shift at midnight!
+        // Midnight Cross-Over Continuity:
+        // 1) While a shift is OPEN (even past 12:00 AM), stay anchored to that shift's openedAt.
+        // 2) If operating irregular late hours (00:00-04:59 AM) before opening/closing a shift and tables are active
+        //    or bills settled in <6h, preserve previous business day's sequence cycle instead of resetting to #1 mid-service.
         let openShiftStart = 0;
         let activeOpenShiftId = '';
+        let latestClosedAfterMidnight = 0;
         try {
           // eslint-disable-next-line @typescript-eslint/no-require-imports
           const { useShiftStore } = require('./shiftStore');
@@ -4385,10 +4388,40 @@ export const useRestaurantStore = create<RestaurantState>()(
           if (openSh && Number(openSh.openedAt || 0) > 0) {
             openShiftStart = Number(openSh.openedAt);
             activeOpenShiftId = String(openSh.id || '');
+          } else if (Array.isArray(shiftsArr)) {
+            for (const s of shiftsArr) {
+              if (!s || s.status === 'open') continue;
+              const cAt = Number(s.closedAt || 0);
+              if (cAt >= startOfToday && cAt > latestClosedAfterMidnight) {
+                latestClosedAfterMidnight = cAt + 1;
+              }
+            }
           }
         } catch { }
-        const dayStartAt = openShiftStart > 0 ? openShiftStart : Math.max(startOfToday, state.operationalDayStartAt || 0);
         const curSeqState = state.invoiceSequenceState;
+        let dayStartAt = openShiftStart > 0
+          ? openShiftStart
+          : Math.max(startOfToday, state.operationalDayStartAt || 0, latestClosedAfterMidnight);
+        if (
+          openShiftStart === 0 &&
+          latestClosedAfterMidnight === 0 &&
+          Number(state.operationalDayStartAt || 0) < startOfToday &&
+          d.getHours() < 5
+        ) {
+          const curSeqDay = Number(curSeqState?.dayStartAt || 0);
+          if (curSeqDay > 0 && curSeqDay < startOfToday && now - curSeqDay < 24 * 3600 * 1000) {
+            const hasLateAct =
+              (state.tables || []).some((t) => t && (t.status === 'occupied' || t.status === 'billed')) ||
+              (state.invoices || []).some((inv) => {
+                if (!inv || inv.status === 'voided' || inv.status === 'refunded' || inv.isUnpaidBill || inv.status === 'unpaid') return false;
+                const ts = Number(inv.timeSettled || inv.timePlaced || 0);
+                return ts >= curSeqDay && now - ts <= 6 * 3600 * 1000;
+              });
+            if (hasLateAct) {
+              dayStartAt = curSeqDay;
+            }
+          }
+        }
         const isSameCycle = curSeqState && Math.abs(Number(curSeqState.dayStartAt || 0) - dayStartAt) <= 600000;
         const baseLastPaidSeq = isSameCycle ? Number(curSeqState.lastSeq || 0) : 0;
         const baseLastPendingSeq = isSameCycle ? Number(curSeqState.lastPendingSeq || 0) : 0;

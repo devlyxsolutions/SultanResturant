@@ -728,7 +728,23 @@ export default function PlaylandBillsPanel({
   };
 
   const handleRefundConfirm = (t: PlaylandTicket) => {
-    const msg = `Void / Refund ticket ${t.ticketCode} (Rs. ${Math.round(t.totalAmount || 0).toLocaleString()})?`;
+    // Guard closed-shift Playland tickets so historical Z-Reports cannot be accidentally altered by non-admin staff
+    const ticketClosedShift = shifts.find((sh) => {
+      if (!sh || sh.status === 'open') return false;
+      if (t.shiftId) return t.shiftId === sh.id;
+      const ts = Number(t.paidAt || t.issuedAt || 0);
+      return ts > 0 && ts >= Number(sh.openedAt || 0) && ts <= Number(sh.closedAt || 0);
+    });
+    const isAdminUser = String(user?.role || '').toLowerCase() === 'admin';
+    if (ticketClosedShift && !isAdminUser) {
+      const lockMsg = `🔒 Closed Shift Lock: Ticket ${t.ticketCode} band ho chuki Shift (${ticketClosedShift.id}) ka hissa hai. Sirf Master Admin hi isay refund kar sakte hain.`;
+      if (Platform.OS === 'web') window.alert(lockMsg);
+      else Alert.alert('Closed Shift Lock', lockMsg);
+      return;
+    }
+    const msg = ticketClosedShift
+      ? `⚠️ Closed Shift (${ticketClosedShift.id}) Warning:\n\nVoid / Refund ticket ${t.ticketCode} (Rs. ${Math.round(t.totalAmount || 0).toLocaleString()})?`
+      : `Void / Refund ticket ${t.ticketCode} (Rs. ${Math.round(t.totalAmount || 0).toLocaleString()})?`;
     if (Platform.OS === 'web') {
       if (window.confirm(msg)) refundTicket(t.id);
     } else {

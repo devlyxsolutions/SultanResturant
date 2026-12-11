@@ -375,6 +375,9 @@ export function getEffectiveBusinessDayStart(params: {
   activeShift?: ShiftRecord | null;
   shifts?: ShiftRecord[] | null;
   operationalDayStartAt?: number;
+  invoiceSequenceDayStartAt?: number;
+  tables?: Table[] | null;
+  invoices?: Invoice[] | null;
   now?: number;
 }): number {
   const now = Number(params.now || Date.now());
@@ -400,6 +403,27 @@ export function getEffectiveBusinessDayStart(params: {
     }
   }
 
+  // Irregular Late-Night Service Continuity (00:00-04:59 AM when staff operated past 12 AM without an open shift):
+  // Keep yesterday's anchor while tables are still occupied/billed or bills settled within the last 6 hours.
+  if (d.getHours() < 5 && latestClosedAfterMidnight === 0 && explicitReset < calendarMidnight) {
+    const curSeqStart = Number(params.invoiceSequenceDayStartAt || 0);
+    if (curSeqStart > 0 && curSeqStart < calendarMidnight && now - curSeqStart < 24 * 3600 * 1000) {
+      const hasLateActivity =
+        (Array.isArray(params.tables) && params.tables.some((t) => t && (t.status === 'occupied' || t.status === 'billed'))) ||
+        (Array.isArray(params.invoices) &&
+          params.invoices.some((inv) => {
+            if (!inv || inv.status === 'voided' || inv.status === 'refunded' || inv.isUnpaidBill || inv.status === 'unpaid') {
+              return false;
+            }
+            const ts = Number(inv.timeSettled || inv.timePlaced || 0);
+            return ts >= curSeqStart && now - ts <= 6 * 3600 * 1000;
+          }));
+      if (hasLateActivity) {
+        return Math.max(curSeqStart, explicitReset);
+      }
+    }
+  }
+
   return Math.max(calendarMidnight, explicitReset, latestClosedAfterMidnight);
 }
 
@@ -407,7 +431,8 @@ export function getEffectiveBusinessDayStart(params: {
  * Midnight Cross-Over Descriptor (Phase 2 #6):
  * Clearly reports whether the current "Today" Operational Day belongs to a running shift
  * that started before 12:00 AM midnight so Reports & Invoices never confuse calendar day vs shift day,
- * and computes a non-overlapping "Yesterday" window.
+ * and computes a non-overlapping "Yesterday" window (never leaving a 12:00 AM - 01:30 AM black hole
+ * after a late-night shift closes!).
  */
 export function getOperationalDayDescriptor(params: {
   activeShift?: ShiftRecord | null;
@@ -440,10 +465,42 @@ export function getOperationalDayDescriptor(params: {
     return new Date(od.getFullYear(), od.getMonth(), od.getDate()).getTime();
   })();
 
-  // Non-overlapping Yesterday window: if shift started yesterday and is STILL open past midnight,
-  // "Yesterday" MUST end strictly before effective startAt so active shift bills never double-count!
-  const yesterdayStart = spansMidnight ? opAnchorMidnight - dayMs : calendarMidnight - dayMs;
-  const yesterdayEnd = spansMidnight ? Math.max(yesterdayStart, startAt - 1) : calendarMidnight - 1;
+  let latestClosedPostMidnightShift: ShiftRecord | null = null;
+  if (!openShift && Array.isArray(params.shifts)) {
+    for (const s of params.shifts) {
+      if (!s || s.status === 'open') continue;
+      const closedAt = Number(s.closedAt || 0);
+      if (closedAt >= calendarMidnight && (!latestClosedPostMidnightShift || closedAt > Number(latestClosedPostMidnightShift.closedAt || 0))) {
+        latestClosedPostMidnightShift = s;
+      }
+    }
+  }
+
+  let yesterdayStart: number;
+  let yesterdayEnd: number;
+  if (spansMidnight) {
+    yesterdayStart = opAnchorMidnight - dayMs;
+    yesterdayEnd = Math.max(yesterdayStart, startAt - 1);
+  } else if (latestClosedPostMidnightShift && Number(latestClosedPostMidnightShift.openedAt || 0) < calendarMidnight) {
+    const prevOpAnchor = new Date(Number(latestClosedPostMidnightShift.openedAt));
+    const prevCalMidnight = new Date(prevOpAnchor.getFullYear(), prevOpAnchor.getMonth(), prevOpAnchor.getDate()).getTime();
+    let prevDayShiftCutover = prevCalMidnight;
+    for (const s of params.shifts || []) {
+      if (!s || s.status === 'open' || s.id === latestClosedPostMidnightShift.id) continue;
+      const sOpen = Number(s.openedAt || 0);
+      const sClose = Number(s.closedAt || 0);
+      // If an even earlier shift ran past the previous midnight and closed before the latest yesterday shift opened,
+      // Yesterday starts strictly after that earlier close so double-late-night shifts never overlap.
+      if (sOpen < prevCalMidnight && sClose >= prevCalMidnight && sClose < Number(latestClosedPostMidnightShift.openedAt || 0)) {
+        prevDayShiftCutover = Math.max(prevDayShiftCutover, sClose + 1);
+      }
+    }
+    yesterdayStart = prevDayShiftCutover;
+    yesterdayEnd = Math.max(yesterdayStart, startAt - 1);
+  } else {
+    yesterdayStart = calendarMidnight - dayMs;
+    yesterdayEnd = calendarMidnight - 1;
+  }
 
   const openTimeStr = openShift?.openedAt
     ? new Date(openShift.openedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
@@ -865,6 +922,14 @@ export function computeCashierWiseShiftReport(
 
   const rows = Array.from(byKey.values()).sort((a, b) => b.totalSales - a.totalSales || b.openingFloat - a.openingFloat);
   const countedRows = rows.filter((r) => typeof r.actualCountedCash === 'number');
+  // Only dedicated cashiers / explicit drawers count toward openDrawersCount & closedDrawersCount so
+  // ad-hoc Playland Counter / Admin collections (hasExplicitDrawer: false) never block shift cash sync!
+  const trackedDrawerRows = rows.filter((r) => {
+    if (r.hasExplicitDrawer) return true;
+    const matched = findStaffForCashier(r.cashierId, r.cashierName, r.username);
+    return Boolean(matched && isDedicatedCashierStaff(matched));
+  });
+  const drawerStatusRows = trackedDrawerRows.length > 0 ? trackedDrawerRows : rows;
   return {
     rows,
     totalOpeningFloat: rows.reduce((s, r) => s + r.openingFloat, 0),
@@ -880,8 +945,8 @@ export function computeCashierWiseShiftReport(
     totalDiscounts: rows.reduce((s, r) => s + r.discounts, 0),
     totalCountedCash: countedRows.reduce((s, r) => s + Number(r.actualCountedCash || 0), 0),
     hasAnyClosedDrawerCount: countedRows.length > 0,
-    openDrawersCount: rows.filter((r) => r.drawerStatus === 'open').length,
-    closedDrawersCount: rows.filter((r) => r.drawerStatus === 'closed').length,
+    openDrawersCount: drawerStatusRows.filter((r) => r.drawerStatus === 'open').length,
+    closedDrawersCount: drawerStatusRows.filter((r) => r.drawerStatus === 'closed').length,
   };
 }
 
