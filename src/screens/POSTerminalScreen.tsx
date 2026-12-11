@@ -75,13 +75,14 @@ import { findTableReservation, getReservationTableCount, isGroupReservation } fr
 import { filterCashierStaffList, getStaffAssignedFloors, hasCashierOpenedDrawerInShift, isDedicatedCashierStaff } from '../utils/shiftReportHelpers';
 
 function createInvoicePayload(
-  data: Omit<Invoice, 'id' | 'timePlaced' | 'timeSettled'> & { ownerKey?: string }
+  data: Omit<Invoice, 'id' | 'timePlaced' | 'timeSettled'> & { ownerKey?: string; preferredSeq?: number }
 ): Invoice {
   const now = Date.now();
-  const { ownerKey, ...rest } = data;
+  const { ownerKey, preferredSeq, ...rest } = data;
   const allocated = useRestaurantStore.getState().allocateNextInvoiceSeq({
     tableId: ownerKey || rest.tableId,
     isPendingBill: false,
+    preferredSeq,
   });
   const openShiftObj = (useShiftStore.getState().shifts || []).find((s) => s && s.status === 'open');
   return {
@@ -1195,6 +1196,7 @@ export default function POSTerminalScreen({
     setOrderType('dine-in');
     setActiveTakeawayPendingId(null);
     setActiveDeliverySessionId(null);
+    setLoadedTicketId(null);
     setTakeawayCustomerName('');
     setTakeawayNameError(false);
     setTableModalVisible(false);
@@ -1838,6 +1840,7 @@ export default function POSTerminalScreen({
     if (type === 'takeaway' && !requirePosPerm('posCanTakeaway', 'process Takeaway counter orders')) return;
     if (type === 'delivery' && !requirePosPerm('posCanDelivery', 'create Delivery orders')) return;
     setOrderType(type);
+    setLoadedTicketId(null);
     if (type === 'dine-in') {
       setSelectedCustomerId('');
       setActiveTakeawayPendingId(null);
@@ -3569,9 +3572,22 @@ export default function POSTerminalScreen({
           }
         });
       }
+      const isLoadedTicketOwnedByOrder = (tk: (typeof tickets)[number] | undefined): boolean => {
+        if (!tk) return false;
+        if (wasDineIn) return String(tk.tableId || '') === String(targetTableId);
+        if (orderType === 'takeaway') {
+          return Boolean(
+            !tk.tableId ||
+            tk.tableId === 'takeaway' ||
+            (settledPendingTwId && tk.tableId === settledPendingTwId) ||
+            (settledPendingTwObj?.ticketIds || []).includes(tk.id)
+          );
+        }
+        return Boolean(!tk.tableId || tk.tableId === 'delivery' || (activeDeliverySessionId && tk.tableId === activeDeliverySessionId));
+      };
       if (loadedTicketId) {
         const loadedTk = tickets.find((tk) => tk && tk.id === loadedTicketId);
-        if (loadedTk && !linkedTicketsForInvoice.some((x) => x.id === loadedTk.id)) {
+        if (loadedTk && isLoadedTicketOwnedByOrder(loadedTk) && !linkedTicketsForInvoice.some((x) => x.id === loadedTk.id)) {
           linkedTicketsForInvoice.push(loadedTk);
         }
       }
@@ -3583,6 +3599,9 @@ export default function POSTerminalScreen({
         });
       }
       const invoiceKotNumbers = extractKotNumbersFromTickets(linkedTicketsForInvoice);
+      const preferredOrderSeq = linkedTicketsForInvoice
+        .map((tk) => Number(tk?.unifiedOrderSeq || 0))
+        .find((n) => n > 0 && n < 10000);
       const settlementOwnerKey =
         selectedTableObj?.id || settledPendingTwId || activeDeliverySessionId || undefined;
       const handoverAuditNote = activeWpc
@@ -3598,6 +3617,7 @@ export default function POSTerminalScreen({
 
       const invoice = createInvoicePayload({
         ownerKey: settlementOwnerKey,
+        preferredSeq: preferredOrderSeq,
         orderType,
         kotNumbers: invoiceKotNumbers.length > 0 ? invoiceKotNumbers : undefined,
         server: orderCreator,
@@ -3635,7 +3655,10 @@ export default function POSTerminalScreen({
       });
 
       if (loadedTicketId) {
-        dismissTicket(loadedTicketId, { isSettlementCleanup: true });
+        const ownedLoadedTk = tickets.find((tk) => tk && tk.id === loadedTicketId);
+        if (ownedLoadedTk && isLoadedTicketOwnedByOrder(ownedLoadedTk)) {
+          dismissTicket(loadedTicketId, { isSettlementCleanup: true });
+        }
         setLoadedTicketId(null);
       }
       if (targetTableId) {
@@ -4070,7 +4093,15 @@ export default function POSTerminalScreen({
     }
     if (loadedTicketId) {
       const loadedTk = tickets.find((tk) => tk && tk.id === loadedTicketId);
-      if (loadedTk && !linkedTicketsForUnpaid.some((x) => x.id === loadedTk.id)) {
+      const ownsUnpaidLoadedTk = Boolean(
+        loadedTk &&
+        (selectedTableId
+          ? String(loadedTk.tableId || '') === String(selectedTableId)
+          : orderType === 'takeaway'
+            ? (!loadedTk.tableId || loadedTk.tableId === 'takeaway' || (takeawayId && loadedTk.tableId === takeawayId))
+            : (!loadedTk.tableId || loadedTk.tableId === 'delivery' || (activeDeliverySessionId && loadedTk.tableId === activeDeliverySessionId)))
+      );
+      if (ownsUnpaidLoadedTk && loadedTk && !linkedTicketsForUnpaid.some((x) => x.id === loadedTk.id)) {
         linkedTicketsForUnpaid.push(loadedTk);
       }
     }
@@ -4261,8 +4292,13 @@ export default function POSTerminalScreen({
     const cashierName = user?.name ? `${user.name} (Cashier)` : 'POS Cashier';
     const payType = col.paymentMethod === 'card' ? 'card' : col.paymentMethod === 'online' ? 'online' : 'cash';
 
-    const handoverKotNumbers = extractKotNumbersFromTickets(computeTableBaseline(targetTable.id).tableTickets);
+    const handoverBaselineTickets = computeTableBaseline(targetTable.id).tableTickets;
+    const handoverKotNumbers = extractKotNumbersFromTickets(handoverBaselineTickets);
+    const handoverPreferredSeq = handoverBaselineTickets
+      .map((tk) => Number(tk?.unifiedOrderSeq || 0))
+      .find((n) => n > 0 && n < 10000);
     const invoice = createInvoicePayload({
+      preferredSeq: handoverPreferredSeq,
       orderType: 'dine-in',
       kotNumbers: handoverKotNumbers.length > 0 ? handoverKotNumbers : undefined,
       server: col.collectedByWaiter || targetTable.server || 'Order Taker',

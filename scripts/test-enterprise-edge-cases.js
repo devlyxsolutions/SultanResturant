@@ -1627,6 +1627,84 @@ async function main() {
       JSON.stringify({ releaseOk: r29Release.json?.success, r19Status: r19After29?.status, pb29Tables })
     );
 
+    // #30A-B: Shift-Open KOT Sequence Reset MUST Carry Active Pre-Shift Orders & Move-Table Transfers pendingByTableId
+    const now30 = Date.now();
+    await postSync({
+      tables: [
+        { id: 't-f05-30', name: 'F-05-T30', floor: 'Family Floor', zone: 'Family Floor', status: 'available', billTotal: 0, orders: [] },
+        { id: 't-g03-30', name: 'G-03-T30', floor: 'Ground Floor', zone: 'Ground Floor', status: 'available', billTotal: 0, orders: [] },
+        { id: 't-f01-30', name: 'F-01-T30', floor: 'Family Floor', zone: 'Family Floor', status: 'available', billTotal: 0, orders: [] },
+      ],
+    }, 'TEST_30_TABLES');
+
+    const kot30A = await httpJson('POST', '/api/pos/send-kot', {
+      tableId: 't-f05-30',
+      ownerKey: 't-f05-30',
+      ticket: {
+        id: 'KOT-30-F05',
+        tableId: 't-f05-30',
+        tableName: 'F-05-T30',
+        timePlaced: now30 - 60000,
+        items: [{ id: 'i30-1', name: 'Pizza', price: 1500, qty: 1 }],
+      },
+      orders: [{ id: 'i30-1', name: 'Pizza', price: 1500, qty: 1 }],
+      subTotal: 1500,
+    });
+    const kot30B = await httpJson('POST', '/api/pos/send-kot', {
+      tableId: 't-g03-30',
+      ownerKey: 't-g03-30',
+      ticket: {
+        id: 'KOT-30-G03',
+        tableId: 't-g03-30',
+        tableName: 'G-03-T30',
+        timePlaced: now30 - 50000,
+        items: [{ id: 'i30-2', name: 'Karahi', price: 1200, qty: 1 }],
+      },
+      orders: [{ id: 'i30-2', name: 'Karahi', price: 1200, qty: 1 }],
+      subTotal: 1200,
+    });
+    const preSeq1 = Number(kot30A.json?.orderSeq || 0);
+    const preSeq2 = Number(kot30B.json?.orderSeq || 0);
+
+    const r30Reset = await httpJson('POST', '/api/shift/reset-kot-sequence', {
+      shiftId: `SH-TEST-${now30}`,
+      shiftStartedAt: now30,
+    });
+    const r30AllocNew = await httpJson('POST', '/api/pos/allocate-order-seq', {
+      ownerKey: 't-f01-30',
+      isFinalSettlement: false,
+    });
+    const r30AllocG03 = await httpJson('POST', '/api/pos/allocate-order-seq', {
+      ownerKey: 't-g03-30',
+      isFinalSettlement: false,
+    });
+    assert(
+      r30Reset.status === 200 &&
+      preSeq2 > preSeq1 &&
+      Number(r30Reset.json?.kotSequenceState?.kitchenSeq || 0) >= preSeq2 &&
+      Number(r30AllocG03.json?.seq) === preSeq2 &&
+      Number(r30AllocNew.json?.seq) > preSeq2,
+      '#30A Opening a new shift carries running pre-shift KOTs without colliding on #1',
+      JSON.stringify({ preSeq1, preSeq2, resetKSeq: r30Reset.json?.kotSequenceState?.kitchenSeq, g03Seq: r30AllocG03.json?.seq, newSeq: r30AllocNew.json?.seq })
+    );
+
+    await httpJson('POST', '/api/pos/release-table', { tableId: 't-f01-30', reason: 'test setup' });
+    const r30Move = await httpJson('POST', '/api/pos/move-table', {
+      fromTableId: 't-g03-30',
+      toTableId: 't-f01-30',
+      movedBy: 'Ahsan',
+      note: 'Guest moved',
+    });
+    const r30AllocAfterMove = await httpJson('POST', '/api/pos/allocate-order-seq', {
+      ownerKey: 't-f01-30',
+      isFinalSettlement: false,
+    });
+    assert(
+      r30Move.status === 200 && Number(r30AllocAfterMove.json?.seq) === preSeq2,
+      '#30B Moving table onto available table inherits source table KOT/Invoice sequence cleanly',
+      JSON.stringify({ moveOk: r30Move.json?.success, preSeq2, seqAfterMove: r30AllocAfterMove.json?.seq })
+    );
+
     console.log('\n=================================================');
     console.log(`ENTERPRISE 16-EDGE-CASE SUITE RESULT: ${passed}/${passed + failed} PASSED (${failed} FAILED)`);
     console.log('=================================================');

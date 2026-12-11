@@ -4592,10 +4592,76 @@ function ensureKotSequenceForActiveShift(explicitShiftId = null, explicitStarted
     const prevShift = seqState.shiftId;
     seqState.shiftId = targetShiftId;
     seqState.shiftStartedAt = targetStartedAt || Date.now();
-    seqState.kitchenSeq = 0;
-    seqState.juiceSeq = 0;
-    seqState.ledger = { main: [], juice: [] };
-    console.log(`[Sultan Hub KOT Series] Reset Kitchen KOT & Juice Bar SOT sequence to #1 for shift ${targetShiftId} (previous: ${prevShift || 'none'})`);
+    // Preserve active unsettled pre-shift tables/KOTs so Shift Open NEVER resets #1/#2 under running tables!
+    const activeUnsettled = (Array.isArray(serverState.tickets) ? serverState.tickets : []).filter(
+      (tk) => tk && !tk.isSettled && !isCancelOrMinusTicket(tk) && tk.tableId && tk.tableId !== 'SETTLED-HISTORY' && tk.tableId !== 'SETTLED-ORDER'
+    );
+    let maxActiveUSeq = 0;
+    let maxActiveKSeq = 0;
+    let maxActiveJSeq = 0;
+    const carriedPending = {};
+    const carriedMainLedger = [];
+    const carriedJuiceLedger = [];
+    for (const tk of activeUnsettled) {
+      if (String(targetShiftId).startsWith('SH-')) {
+        tk.kotShiftId = targetShiftId;
+      }
+      const u = Number(tk.unifiedOrderSeq || 0);
+      const k = Number(tk.kitchenKotSeq || 0);
+      const j = Number(tk.juiceKotSeq || 0);
+      if (u > 0 && u < 10000) {
+        if (u > maxActiveUSeq) maxActiveUSeq = u;
+        if (tk.tableId && tk.tableId !== 'takeaway' && tk.tableId !== 'delivery') {
+          carriedPending[String(tk.tableId)] = u;
+        }
+      }
+      if (k > 0 && k < 10000) {
+        if (k > maxActiveKSeq) maxActiveKSeq = k;
+        carriedMainLedger.push({
+          seq: k,
+          ticketId: tk.id,
+          tableId: tk.tableId || '',
+          tableName: tk.tableName || 'Takeaway',
+          server: tk.server || 'Staff',
+          isAddOn: Boolean(tk.isAddOn),
+          roundNumber: tk.roundNumber || 1,
+          timePlaced: Number(tk.timePlaced || Date.now()),
+          itemCount: (tk.items || []).length,
+          itemsSummary: '',
+          status: tk.status || 'pending',
+        });
+      }
+      if (j > 0 && j < 10000) {
+        if (j > maxActiveJSeq) maxActiveJSeq = j;
+        carriedJuiceLedger.push({
+          seq: j,
+          ticketId: tk.id,
+          tableId: tk.tableId || '',
+          tableName: tk.tableName || 'Takeaway',
+          server: tk.server || 'Staff',
+          isAddOn: Boolean(tk.isAddOn),
+          roundNumber: tk.roundNumber || 1,
+          timePlaced: Number(tk.timePlaced || Date.now()),
+          itemCount: (tk.items || []).length,
+          itemsSummary: '',
+          status: tk.status || 'pending',
+        });
+      }
+    }
+    const maxK = Math.max(maxActiveKSeq, maxActiveUSeq);
+    const maxJ = Math.max(maxActiveJSeq, maxActiveUSeq);
+    seqState.kitchenSeq = maxK;
+    seqState.juiceSeq = maxJ;
+    seqState.ledger = { main: carriedMainLedger, juice: carriedJuiceLedger };
+    if (Object.keys(carriedPending).length > 0 || maxActiveUSeq > 0) {
+      serverState.invoiceSequenceState = {
+        dayStartAt: seqState.shiftStartedAt,
+        lastSeq: maxActiveUSeq,
+        lastPendingSeq: maxActiveUSeq,
+        pendingByTableId: carriedPending,
+      };
+    }
+    console.log(`[Sultan Hub KOT Series] Shift ${targetShiftId} synced (previous: ${prevShift || 'none'}; carried ${activeUnsettled.length} active KOTs, highWater=${maxActiveUSeq})`);
     appendSystemLogs({
       actorId: 'system',
       actorName: 'Sultan Central Hub',
@@ -4648,12 +4714,21 @@ function getEffectiveOperationalDayStartAt() {
   const d = new Date(now);
   const startOfToday = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
   const explicitDay = Number(serverState.operationalDayStartAt || 0);
+  const validShifts = Array.isArray(serverState.shifts) ? serverState.shifts : [];
   // Midnight Cross-Over Continuity: while a shift is OPEN (even past 12:00 AM), stay anchored to that
   // shift's openedAt so invoice/KOT sequences NEVER reset to #1 mid-shift!
-  const openShift = Array.isArray(serverState.shifts)
-    ? (serverState.shifts.find((s) => s && s.id === serverState.activeShiftId && s.status === 'open' && Number(s.openedAt || 0) > 0) ||
-       serverState.shifts.find((s) => s && s.status === 'open' && Number(s.openedAt || 0) > 0))
-    : null;
+  const openShift =
+    validShifts.find((s) => s && s.id === serverState.activeShiftId && s.status === 'open' && Number(s.openedAt || 0) > 0) ||
+    validShifts.find((s) => s && s.status === 'open' && Number(s.openedAt || 0) > 0) ||
+    null;
+  const kotSeqState = serverState.kotSequenceState;
+  const kotShiftId = kotSeqState?.shiftId ? String(kotSeqState.shiftId) : '';
+  if (kotShiftId.startsWith('SH-') && Number(kotSeqState?.shiftStartedAt || 0) > 0) {
+    const matchedKotShift = validShifts.find((s) => s && s.id === kotShiftId);
+    if (!matchedKotShift || matchedKotShift.status === 'open') {
+      return Number(matchedKotShift?.openedAt || kotSeqState.shiftStartedAt);
+    }
+  }
   if (openShift) {
     return Number(openShift.openedAt);
   }
@@ -4750,7 +4825,14 @@ function allocateServerUnifiedOrderSeq(opts = {}) {
     ? (serverState.shifts.find((s) => s && s.id === serverState.activeShiftId && s.status === 'open') ||
        serverState.shifts.find((s) => s && s.status === 'open'))
     : null;
-  const activeOpenShiftId = openShForSeq && openShForSeq.id ? String(openShForSeq.id) : '';
+  const kotActiveShiftId =
+    serverState.kotSequenceState?.shiftId && String(serverState.kotSequenceState.shiftId).startsWith('SH-')
+      ? String(serverState.kotSequenceState.shiftId)
+      : '';
+  const activeOpenShiftId =
+    (openShForSeq && openShForSeq.id ? String(openShForSeq.id) : '') ||
+    (serverState.activeShiftId ? String(serverState.activeShiftId) : '') ||
+    kotActiveShiftId;
 
   let maxPaidInvSeq = 0;
   const settledPaidSeqs = new Set();
@@ -5747,7 +5829,7 @@ function readRequestBody(req) {
 // =========================================================================
 // READ-ONLY SERVER HEALTH TELEMETRY (Zero state mutation, ~0.1ms snapshot)
 // =========================================================================
-const SERVER_WEB_VERSION = 126;
+const SERVER_WEB_VERSION = 127;
 const MAX_HEALTH_HISTORY = 180; // 6 minutes @ 2s intervals (~15 KB RAM)
 const serverHealthMetrics = {
   startedAt: Date.now(),
@@ -11261,9 +11343,15 @@ async function handleRequest(req, res) {
       });
 
       const pMap = serverState.invoiceSequenceState?.pendingByTableId;
-      if (pMap && typeof pMap === 'object' && pMap[fromTableId]) {
-        if (!pMap[toTableId]) pMap[toTableId] = pMap[fromTableId];
-        delete pMap[fromTableId];
+      if (pMap && typeof pMap === 'object') {
+        const movedTicketSeq = movedTickets
+          .map((tk) => Number(tk?.unifiedOrderSeq || 0))
+          .find((n) => n > 0 && n < 10000);
+        const transferredSeq = Number(pMap[fromTableId] || movedTicketSeq || 0);
+        if (transferredSeq > 0 && (!pMap[toTableId] || toTable.status === 'available')) {
+          pMap[toTableId] = transferredSeq;
+        }
+        if (pMap[fromTableId]) delete pMap[fromTableId];
       }
 
       if (!Array.isArray(serverState.tableMoveLogs)) serverState.tableMoveLogs = [];
@@ -12301,6 +12389,9 @@ function normalizeServerInvoicePaymentsToTotal(payments, invoiceTotal) {
       const data = await readRequestBody(req);
       const shiftId = data?.shiftId ? String(data.shiftId) : null;
       const shiftStartedAt = data?.shiftStartedAt ? Number(data.shiftStartedAt) : Date.now();
+      if (shiftId) {
+        serverState.activeShiftId = shiftId;
+      }
       ensureKotSequenceForActiveShift(shiftId, shiftStartedAt);
       serverState.lastUpdated = Date.now();
       persistState();
