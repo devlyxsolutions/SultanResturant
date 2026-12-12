@@ -20,6 +20,7 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 import FullscreenButton from '../components/FullscreenButton';
 import InvoiceComponent, { extractKotNumbersFromTickets, formatStaffWithExactRole, printInvoiceReceipt } from '../components/Invoice';
+import { printCashierCancellationSlip } from '../utils/cancellationSlipPrinter';
 import MoveTableModal from '../components/MoveTableModal';
 import PermissionDeniedScreen from '../components/PermissionDeniedScreen';
 import RoyalDropdown from '../components/RoyalDropdown';
@@ -1295,12 +1296,48 @@ export default function POSTerminalScreen({
     const confirmMsg = `Release ${tblName} and reset running bill?`;
     const executeRelease = () => {
       const releaseTargetId = selectedTableId;
+      const releaseItems = (
+        loadedCart.length > 0
+          ? loadedCart
+          : cart.length > 0
+            ? cart
+            : Array.isArray(targetTable?.orders)
+              ? targetTable.orders
+              : []
+      ).filter((it) => it && it.name && Number(it.qty || 0) > 0);
+      const releaseOrderTaker = targetTable?.server || selectedServer || undefined;
+      const releaseFloor = targetTable?.floor;
+      const activeReleaseTk = tickets.find(
+        (tk) => tk && tk.tableId === releaseTargetId && !tk.isSettled && (tk.invoiceNumber || tk.unifiedOrderSeq)
+      );
+      const releaseRefNo =
+        activeReleaseTk?.invoiceNumber ||
+        (activeReleaseTk?.unifiedOrderSeq ? `INV-${activeReleaseTk.unifiedOrderSeq}` : `TBL-${tblName}`);
       clearTableTickets(releaseTargetId);
       settleBill(releaseTargetId);
       postPosAtomicEndpoint('/api/pos/release-table', {
         tableId: releaseTargetId,
         reason: 'Table released without billing',
       }).catch(() => { });
+      if (releaseItems.length > 0) {
+        printCashierCancellationSlip({
+          kind: 'TABLE_CANCELLED',
+          refNo: releaseRefNo,
+          tableName: tblName,
+          floor: releaseFloor,
+          orderTakenBy: releaseOrderTaker,
+          cancelledBy: user?.name || 'Cashier',
+          cancelledByRole: user?.customRoleId === 'role-cashier' ? 'Cashier' : (user?.role || 'Cashier'),
+          reason: 'Table released / cancelled without billing',
+          items: releaseItems.map((it) => ({
+            name: it.name,
+            qty: Number(it.qty || 1),
+            price: Number(it.price || 0),
+            notes: it.notes,
+          })),
+          totalAmount: releaseItems.reduce((s, it) => s + Math.round(Number(it.price || 0) * Number(it.qty || 1)), 0),
+        });
+      }
       setCart([]);
       setLoadedCart([]);
       setOrderNotes('');
@@ -1642,10 +1679,31 @@ export default function POSTerminalScreen({
 
   const handleCancelRunningOrder = (ticketId: string) => {
     if (!requirePosPerm('posCanDismissTicket', 'cancel or dismiss running kitchen orders')) return;
+    const targetTk = tickets.find((tk) => tk && tk.id === ticketId);
     const confirmMsg = `Cancel and remove Ticket #${ticketId}?`;
     const executeCancel = () => {
       dismissTicket(ticketId);
       if (loadedTicketId === ticketId) setLoadedTicketId(null);
+      if (targetTk && Array.isArray(targetTk.items) && targetTk.items.length > 0) {
+        const matchedTbl = tables.find((t) => t && t.id === targetTk.tableId);
+        printCashierCancellationSlip({
+          kind: 'KOT_CANCELLED',
+          refNo: targetTk.invoiceNumber || (targetTk.unifiedOrderSeq ? `KOT #${targetTk.unifiedOrderSeq}` : ticketId),
+          tableName: targetTk.tableName || matchedTbl?.name || targetTk.tableId || 'Running Order',
+          floor: matchedTbl?.floor,
+          orderTakenBy: targetTk.orderTakenBy || targetTk.server,
+          cancelledBy: user?.name || 'Cashier',
+          cancelledByRole: user?.customRoleId === 'role-cashier' ? 'Cashier' : (user?.role || 'Cashier'),
+          reason: 'Running KOT cancelled at POS counter',
+          items: targetTk.items.map((it) => ({
+            name: it.name,
+            qty: Number(it.qty || 1),
+            price: Number(it.price || 0),
+            notes: it.notes,
+          })),
+          totalAmount: targetTk.items.reduce((s, it) => s + Math.round(Number(it.price || 0) * Number(it.qty || 1)), 0),
+        });
+      }
     };
     if (isCancellationPasswordRequired(systemSettings)) {
       requestCancellationAuth(
@@ -3341,6 +3399,28 @@ export default function POSTerminalScreen({
           }
         } catch { }
       }, 6500);
+    }
+
+    // State 1 Auto-Print: Print 1 consolidated Cashier Cancellation Slip whenever Cashier sends a CANCEL / MINUS KOT
+    if (cancelTicketPayload && Array.isArray(cancelTicketPayload.items) && cancelTicketPayload.items.length > 0) {
+      const cancelItemsList = cancelTicketPayload.items.map((it: any) => ({
+        name: String(it.name || ''),
+        qty: Math.max(1, Number(it.qty || 1)),
+        price: Number(it.price || 0),
+        notes: it.notes,
+      }));
+      printCashierCancellationSlip({
+        kind: 'ITEM_CANCELLED',
+        refNo: unifiedSeq > 0 ? `KOT #${unifiedSeq} (INV-${unifiedSeq})` : String(cancelTicketPayload.id || 'CANCEL-KOT'),
+        tableName: targetTableName,
+        floor: selectedTableObj?.floor,
+        orderTakenBy: cleanOrderTakerName,
+        cancelledBy: user?.name || 'Cashier',
+        cancelledByRole: user?.customRoleId === 'role-cashier' ? 'Cashier' : (user?.role || 'Cashier'),
+        reason: orderNotes.trim() || 'Punched item(s) cancelled from running order',
+        items: cancelItemsList,
+        totalAmount: cancelItemsList.reduce((s: number, it: any) => s + Math.round(it.price * it.qty), 0),
+      });
     }
 
     // Sync loadedCart baseline immediately without wiping cart (so customer bill/collection remains intact)

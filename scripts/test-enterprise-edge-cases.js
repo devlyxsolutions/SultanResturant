@@ -2838,6 +2838,48 @@ async function main() {
       JSON.stringify({ dupBlocked: splitFinal40Res.json?.duplicateBlocked, id: splitFinal40Res.json?.invoiceId })
     );
 
+    // #41: Cashier 80mm Cancellation Slip HTML builder renders exact itemized breakdown, table, KOT ref, reason, and total
+    const cancelSlipTs = path.join(ROOT_DIR, 'src', 'utils', 'cancellationSlipPrinter.ts');
+    const cancelSlipSrc = fs.readFileSync(cancelSlipTs, 'utf8');
+    const cancelSlipTranspiled = ts.transpileModule(cancelSlipSrc, {
+      compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020, jsx: ts.JsxEmit.React },
+    }).outputText;
+    const cancelSlipMod = { exports: {} };
+    const cancelSlipFn = new Function('exports', 'require', 'module', cancelSlipTranspiled);
+    cancelSlipFn(cancelSlipMod.exports, (id) => {
+      if (id === 'react-native') return { Platform: { OS: 'web' }, Alert: { alert: () => {} } };
+      if (id.includes('settingsStore')) return { useSettingsStore: { getState: () => ({ settings: { restaurantName: 'SULTAN RESTAURANT', currencySymbol: 'Rs.' } }) } };
+      return {};
+    }, cancelSlipMod);
+    const slipHtml41 = cancelSlipMod.exports.buildCancellationSlipHtml({
+      kind: 'ITEM_CANCELLED',
+      refNo: 'KOT #88 (INV-88)',
+      tableName: 'G-05',
+      floor: 'Ground Floor',
+      orderTakenBy: 'Qasim (Order Taker)',
+      cancelledBy: 'Sharjeel',
+      cancelledByRole: 'Cashier',
+      reason: 'Guest cancelled extra karahi',
+      items: [
+        { name: 'Mutton Karahi (Half)', qty: 1, price: 2299 },
+        { name: 'Roghni Naan', qty: 3, price: 90 },
+      ],
+    });
+    assert(
+      typeof slipHtml41 === 'string' &&
+      slipHtml41.includes('*** CANCELLATION SLIP ***') &&
+      slipHtml41.includes('ITEM CANCELLED (KOT)') &&
+      slipHtml41.includes('G-05 (Ground Floor)') &&
+      slipHtml41.includes('KOT #88 (INV-88)') &&
+      slipHtml41.includes('Sharjeel (Cashier)') &&
+      slipHtml41.includes('-1x') &&
+      slipHtml41.includes('-3x') &&
+      slipHtml41.includes('2,569') &&
+      slipHtml41.includes('Guest cancelled extra karahi'),
+      '#41 Cashier 80mm Cancellation Slip HTML includes banner, table, KOT #, cashier, reason, -qty items & exact Rs. 2,569 total',
+      String(slipHtml41 || '').slice(0, 200)
+    );
+
     console.log('\n=================================================');
     console.log(`ENTERPRISE 16-EDGE-CASE SUITE RESULT: ${passed}/${passed + failed} PASSED (${failed} FAILED)`);
     console.log('=================================================');

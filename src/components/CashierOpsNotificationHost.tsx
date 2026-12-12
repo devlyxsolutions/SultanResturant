@@ -14,6 +14,7 @@ import { useRouter } from 'expo-router';
 import { useRestaurantStore } from '../store/restaurantStore';
 import { useAuthStore } from '../store';
 import { isOrderTakerUser } from '../utils/orderTakerScope';
+import { printCashierCancellationSlip } from '../utils/cancellationSlipPrinter';
 import { playNotificationSound } from '../../modules/call-detector/src';
 
 let opsAudioCtx: AudioContext | null = null;
@@ -115,6 +116,7 @@ type ActiveOpsToast =
   | {
       kind: 'order_cancelled';
       id: string;
+      logId?: string;
       ticketId: string;
       tableId: string;
       tableName: string;
@@ -138,6 +140,7 @@ export default function CashierOpsNotificationHost() {
   const staff = useMemo(() => staffRaw || [], [staffRaw]);
   const lastTableMoveAlert = useRestaurantStore((s) => s.lastTableMoveAlert);
   const lastOrderCancelledAlert = useRestaurantStore((s) => s.lastOrderCancelledAlert);
+  const cancelledOrderLogs = useRestaurantStore((s) => s.cancelledOrderLogs) || [];
 
   const [activeToast, setActiveToast] = useState<ActiveOpsToast | null>(null);
   const [slideAnim] = useState(() => new Animated.Value(-160));
@@ -303,6 +306,7 @@ export default function CashierOpsNotificationHost() {
       showToast({
         kind: 'order_cancelled',
         id: lastOrderCancelledAlert.id,
+        logId: lastOrderCancelledAlert.logId,
         ticketId: lastOrderCancelledAlert.ticketId,
         tableId: lastOrderCancelledAlert.tableId,
         tableName: lastOrderCancelledAlert.tableName,
@@ -330,6 +334,47 @@ export default function CashierOpsNotificationHost() {
       router.push(posBase as any);
     }
     hideToast();
+  };
+
+  const handlePrintCancelledSlip = () => {
+    if (!activeToast || activeToast.kind !== 'order_cancelled') return;
+    const matchedLog = cancelledOrderLogs.find(
+      (l) =>
+        l &&
+        ((activeToast.logId && l.id === activeToast.logId) ||
+          (l.ticketId === activeToast.ticketId && Math.abs(Number(l.cancelledAt || 0) - Number(activeToast.time || 0)) <= 10000))
+    );
+    const slipKind =
+      matchedLog?.source === 'void_invoice' ||
+      String(activeToast.ticketId || '').toUpperCase().startsWith('INV-')
+        ? 'INVOICE_CANCELLED'
+        : matchedLog?.source === 'release_table' ||
+            String(activeToast.reason || '').toLowerCase().includes('table released')
+          ? 'TABLE_CANCELLED'
+          : matchedLog?.source === 'cancel_item' ||
+              matchedLog?.source === 'pos_cart_remove' ||
+              matchedLog?.source === 'removed_at_billing'
+            ? 'ITEM_CANCELLED'
+            : 'KOT_CANCELLED';
+    printCashierCancellationSlip({
+      kind: slipKind,
+      refNo: activeToast.ticketId || 'CANCEL',
+      tableName: activeToast.tableName || 'Order',
+      floor: activeToast.floor,
+      orderTakenBy: matchedLog?.server,
+      cancelledBy: activeToast.cancelledBy || 'Staff',
+      cancelledByRole: activeToast.cancelledByRole,
+      reason: activeToast.reason || 'Order / Item Cancelled',
+      items: (matchedLog?.items || []).map((it) => ({
+        name: it.name,
+        qty: Number(it.qty || 1),
+        price: Number(it.price || 0),
+        notes: it.notes,
+      })),
+      itemsSummaryFallback: activeToast.itemsSummary,
+      totalAmount: activeToast.totalAmount,
+      cancelledAt: activeToast.time,
+    });
   };
 
   const handleOpenAuditReport = () => {
@@ -432,8 +477,19 @@ export default function CashierOpsNotificationHost() {
           )}
 
           <View style={styles.actionsRow}>
+            {!isMove && (
+              <TouchableOpacity
+                style={[styles.primaryBtn, { backgroundColor: '#991B1B' }]}
+                onPress={handlePrintCancelledSlip}
+                activeOpacity={0.82}
+              >
+                <Ionicons name="print-outline" size={14} color="#FFFFFF" />
+                <Text style={styles.primaryBtnText}>Print Cancel Slip</Text>
+              </TouchableOpacity>
+            )}
+
             <TouchableOpacity
-              style={[styles.primaryBtn, { backgroundColor: accentColor }]}
+              style={[styles.primaryBtn, { backgroundColor: isMove ? accentColor : '#334155' }]}
               onPress={handleOpenInPos}
               activeOpacity={0.82}
             >
