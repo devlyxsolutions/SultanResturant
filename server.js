@@ -5941,7 +5941,7 @@ function readRequestBody(req) {
 // =========================================================================
 // READ-ONLY SERVER HEALTH TELEMETRY (Zero state mutation, ~0.1ms snapshot)
 // =========================================================================
-const SERVER_WEB_VERSION = 137;
+const SERVER_WEB_VERSION = 138;
 
 /**
  * Resolves the authoritative Shift ID for a Playland ticket based on its payment/issue timestamp.
@@ -11946,8 +11946,10 @@ async function handleRequest(req, res) {
           }
         }
 
-        // Check C: Same table sitting settled within 120s — NEVER block a distinct order moved onto a recently settled table!
+        // Check C: Same table sitting duplicate lock (12h for exact same sitting occupiedSince/same-shift KOT,
+        // 120s fallback when occupiedSince is absent) — NEVER blocks split bills, new sittings, direct POS bills, or moved tables!
         if (!duplicateCanonical && tableId) {
+          const SAME_SITTING_DUP_WINDOW_MS = 12 * 60 * 60 * 1000;
           const tableAlreadyCleared = liveTableBeforeSettle &&
             liveTableBeforeSettle.status === 'available' &&
             (!Array.isArray(liveTableBeforeSettle.orders) || liveTableBeforeSettle.orders.length === 0);
@@ -11963,7 +11965,9 @@ async function handleRequest(req, res) {
             if (ex.status === 'voided' || ex.status === 'refunded' || ex.isSplitBill) return false;
             if (String(ex.tableId || '') !== tableId) return false;
             const exTs = Number(ex.timeSettled || ex.timePlaced || 0);
-            if (!exTs || Math.abs(now - exTs) > 120000) return false;
+            if (!exTs) return false;
+            const ageMs = Math.abs(now - exTs);
+            if (ageMs > SAME_SITTING_DUP_WINDOW_MS) return false;
             if (!tableAlreadyCleared && incomingOccupiedSince > exTs + 500) return false;
             const exOcc = Number(ex.tableOccupiedSince || 0);
             const sameExactOcc = exOcc > 0 && incomingOccupiedSince > 0 && exOcc === incomingOccupiedSince;
@@ -11971,6 +11975,18 @@ async function handleRequest(req, res) {
             const exKots = Array.isArray(ex.kotNumbers) ? ex.kotNumbers.map((k) => String(k).trim()).filter(Boolean) : [];
             const sharesKot = incomingKots.size > 0 && exKots.some((k) => incomingKots.has(k));
             const disjointKots = incomingKots.size > 0 && exKots.length > 0 && !sharesKot;
+            const sameShift =
+              Boolean(ex.shiftId && invoice.shiftId && String(ex.shiftId) === String(invoice.shiftId)) ||
+              (!ex.shiftId && !invoice.shiftId && ageMs <= SAME_SITTING_DUP_WINDOW_MS);
+
+            // Beyond 120s (e.g., 13 mins later from stale tab/cart), ONLY block on indisputable same-sitting proof:
+            // exact same millisecond tableOccupiedSince OR same-shift shared KOT with no live unsettled KOTs.
+            if (ageMs > 120000) {
+              if (sameExactOcc) return true;
+              if (sameShift && sharesKot && !differentKnownSittings && !hasUnsettledMatchingIncomingKots) return true;
+              return false;
+            }
+
             const movedOntoAfterEx =
               (Number(liveTableBeforeSettle?.lastMovedAt || 0) > exTs) ||
               (Number(liveTableBeforeSettle?.ordersUpdatedAt || 0) > exTs) ||
@@ -15645,12 +15661,20 @@ function applyStateUpdate(partialState, senderId, originWs = null, options = {})
                   if (incWp && String(ex.waiterPayId || '').trim() === incWp) { isSyncDup = true; break; }
                   if (inc.tableId && String(ex.tableId || '') === String(inc.tableId)) {
                     const exTs = Number(ex.timeSettled || ex.timePlaced || 0);
-                    if (exTs > 0 && incTs > 0 && Math.abs(incTs - exTs) <= 120000) {
+                    const ageMs = exTs > 0 && incTs > 0 ? Math.abs(incTs - exTs) : Number.MAX_SAFE_INTEGER;
+                    if (ageMs <= 12 * 60 * 60 * 1000) {
                       const exOcc = Number(ex.tableOccupiedSince || 0);
                       const sameOcc = incOcc > 0 && exOcc > 0 && incOcc === exOcc;
+                      const diffOcc = incOcc > 0 && exOcc > 0 && incOcc !== exOcc;
                       const exKots = Array.isArray(ex.kotNumbers) ? ex.kotNumbers.map((k) => String(k).trim()).filter(Boolean) : [];
                       const sharesKot = incKots.size > 0 && exKots.some((k) => incKots.has(k));
-                      if (sameOcc || sharesKot) { isSyncDup = true; break; }
+                      const sameShift =
+                        Boolean(ex.shiftId && inc.shiftId && String(ex.shiftId) === String(inc.shiftId)) ||
+                        (!ex.shiftId && !inc.shiftId);
+                      if (sameOcc || (sharesKot && !diffOcc && (ageMs <= 120000 || sameShift))) {
+                        isSyncDup = true;
+                        break;
+                      }
                     }
                   }
                 }

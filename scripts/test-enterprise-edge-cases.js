@@ -2652,6 +2652,192 @@ async function main() {
       JSON.stringify(s39)
     );
 
+    // #40A-D: Delayed Same-Sitting Double-Settle Lock (13 mins later, exact INV-97 -> INV-132 R-15 bug!)
+    // + Zero-False-Positive proof for New Sitting, Direct POS Walk-in (occ=0), and Split Bill final part!
+    const t40Now = Date.now();
+    const t40TblId = 'tbl-r15-t40';
+    const t40OrigOcc = t40Now - 75 * 60 * 1000; // 75 mins ago (19:01:28)
+    const t40FirstSettleTs = t40Now - 13 * 60 * 1000; // 13 mins ago (20:00:44 — well beyond old 120s window!)
+    await postSync({
+      tables: [{ id: t40TblId, name: 'R-15-T40', floor: 'Rooftop', status: 'available', orders: [], lastSettledAt: t40FirstSettleTs }],
+      invoices: [
+        {
+          id: 'INV-40-ORIG-97',
+          dailyInvoiceNumber: 'INV-97',
+          shiftId: sh37Today.id,
+          tableId: t40TblId,
+          tableName: 'R-15-T40',
+          tableOccupiedSince: t40OrigOcc,
+          kotNumbers: ['#97'],
+          cashier: 'Tanveer (Cashier)',
+          status: 'settled',
+          total: 6320,
+          timePlaced: t40FirstSettleTs,
+          timeSettled: t40FirstSettleTs,
+          payments: [{ type: 'cash', amount: 6320 }],
+        },
+      ],
+    });
+    // #40A: Stale tab attempts to settle EXACT SAME sitting 13 mins later (even with kotNumbers undefined!)
+    const dup40Res = await httpJson('POST', '/api/pos/settle-bill', {
+      tableId: t40TblId,
+      tableOccupiedSince: t40OrigOcc,
+      invoice: {
+        id: 'INV-40-DUP-132',
+        dailyInvoiceNumber: 'INV-132',
+        shiftId: sh37Today.id,
+        tableId: t40TblId,
+        tableName: 'R-15-T40',
+        tableOccupiedSince: t40OrigOcc,
+        cashier: 'Tanveer (Cashier)',
+        status: 'settled',
+        total: 6320,
+        timePlaced: t40Now,
+        timeSettled: t40Now,
+        payments: [{ type: 'cash', amount: 6320 }],
+      },
+    });
+    // Also try sneaking another duplicate of same sitting through /api/sync
+    await postSync({
+      invoices: [
+        {
+          id: 'INV-40-SYNCDUP-133',
+          dailyInvoiceNumber: 'INV-133',
+          shiftId: sh37Today.id,
+          tableId: t40TblId,
+          tableName: 'R-15-T40',
+          tableOccupiedSince: t40OrigOcc,
+          cashier: 'Tanveer (Cashier)',
+          status: 'settled',
+          total: 6320,
+          timePlaced: t40Now,
+          timeSettled: t40Now,
+          payments: [{ type: 'cash', amount: 6320 }],
+        },
+      ],
+    });
+    const st40A = await getState();
+    assert(
+      dup40Res.json?.duplicateBlocked === true &&
+      dup40Res.json?.canonicalInvoice?.id === 'INV-40-ORIG-97' &&
+      !(st40A.invoices || []).some((i) => i.id === 'INV-40-DUP-132' || i.id === 'INV-40-SYNCDUP-133'),
+      '#40A Delayed 13-minute duplicate settlement of same sitting (R-15 INV-97 -> INV-132) BLOCKED on both /api/pos/settle-bill and /api/sync',
+      JSON.stringify({ dupBlocked: dup40Res.json?.duplicateBlocked, canonical: dup40Res.json?.canonicalInvoice?.id })
+    );
+
+    // #40B: Genuine brand-new sitting on SAME table (new occupiedSince) settles cleanly!
+    const t40NewOcc = t40Now - 2 * 60 * 1000;
+    const new40Res = await httpJson('POST', '/api/pos/settle-bill', {
+      tableId: t40TblId,
+      tableOccupiedSince: t40NewOcc,
+      invoice: {
+        id: 'INV-40-NEW-143',
+        dailyInvoiceNumber: 'INV-143',
+        shiftId: sh37Today.id,
+        tableId: t40TblId,
+        tableName: 'R-15-T40',
+        tableOccupiedSince: t40NewOcc,
+        kotNumbers: ['#143'],
+        cashier: 'Tanveer (Cashier)',
+        status: 'settled',
+        total: 3060,
+        timePlaced: t40Now,
+        timeSettled: t40Now,
+        payments: [{ type: 'card', amount: 3060 }],
+      },
+    });
+    assert(
+      new40Res.status === 200 && !new40Res.json?.duplicateBlocked && new40Res.json?.invoiceId === 'INV-40-NEW-143',
+      '#40B New guest sitting on same R-15 table (new occupiedSince) settles cleanly with zero false positive',
+      JSON.stringify({ dupBlocked: new40Res.json?.duplicateBlocked, id: new40Res.json?.invoiceId })
+    );
+
+    // #40C: Direct POS bill on available table with NO prior KOT (occupiedSince = 0) 15 mins after previous bill settles cleanly!
+    const t40DirectTbl = 'tbl-r16-direct-t40';
+    await postSync({
+      tables: [{ id: t40DirectTbl, name: 'R-16-T40', floor: 'Rooftop', status: 'available', orders: [], lastSettledAt: t40FirstSettleTs }],
+      invoices: [
+        {
+          id: 'INV-40-PREV-R16',
+          shiftId: sh37Today.id,
+          tableId: t40DirectTbl,
+          tableName: 'R-16-T40',
+          tableOccupiedSince: t40OrigOcc,
+          cashier: 'Tanveer (Cashier)',
+          status: 'settled',
+          total: 2000,
+          timePlaced: t40FirstSettleTs,
+          timeSettled: t40FirstSettleTs,
+          payments: [{ type: 'cash', amount: 2000 }],
+        },
+      ],
+    });
+    const direct40Res = await httpJson('POST', '/api/pos/settle-bill', {
+      tableId: t40DirectTbl,
+      invoice: {
+        id: 'INV-40-DIRECT-R16',
+        shiftId: sh37Today.id,
+        tableId: t40DirectTbl,
+        tableName: 'R-16-T40',
+        cashier: 'Tanveer (Cashier)',
+        status: 'settled',
+        total: 1200,
+        timePlaced: t40Now,
+        timeSettled: t40Now,
+        payments: [{ type: 'cash', amount: 1200 }],
+      },
+    });
+    assert(
+      direct40Res.status === 200 && !direct40Res.json?.duplicateBlocked && direct40Res.json?.invoiceId === 'INV-40-DIRECT-R16',
+      '#40C Direct POS bill on available table (no KOT / occupiedSince=0) 13 mins later settles cleanly with zero false positive',
+      JSON.stringify({ dupBlocked: direct40Res.json?.duplicateBlocked, id: direct40Res.json?.invoiceId })
+    );
+
+    // #40D: Split Bill Part #1 (20 mins ago, same occupiedSince) NEVER blocks final non-split settlement of remaining items!
+    const t40SplitTbl = 'tbl-r17-split-t40';
+    const t40SplitOcc = t40Now - 50 * 60 * 1000;
+    await postSync({
+      tables: [{ id: t40SplitTbl, name: 'R-17-T40', floor: 'Rooftop', status: 'occupied', occupiedSince: t40SplitOcc, orders: [{ id: 'sp-2', name: 'Biryani', price: 1500, qty: 1 }] }],
+      invoices: [
+        {
+          id: 'INV-40-SPLIT-PART1',
+          shiftId: sh37Today.id,
+          tableId: t40SplitTbl,
+          tableName: 'R-17-T40 (Split #1)',
+          tableOccupiedSince: t40SplitOcc,
+          isSplitBill: true,
+          cashier: 'Tanveer (Cashier)',
+          status: 'settled',
+          total: 2500,
+          timePlaced: t40Now - 20 * 60 * 1000,
+          timeSettled: t40Now - 20 * 60 * 1000,
+          payments: [{ type: 'cash', amount: 2500 }],
+        },
+      ],
+    });
+    const splitFinal40Res = await httpJson('POST', '/api/pos/settle-bill', {
+      tableId: t40SplitTbl,
+      tableOccupiedSince: t40SplitOcc,
+      invoice: {
+        id: 'INV-40-SPLIT-FINAL',
+        shiftId: sh37Today.id,
+        tableId: t40SplitTbl,
+        tableName: 'R-17-T40',
+        tableOccupiedSince: t40SplitOcc,
+        cashier: 'Tanveer (Cashier)',
+        status: 'settled',
+        total: 1500,
+        timePlaced: t40Now,
+        timeSettled: t40Now,
+        payments: [{ type: 'card', amount: 1500 }],
+      },
+    });
+    assert(
+      splitFinal40Res.status === 200 && !splitFinal40Res.json?.duplicateBlocked && splitFinal40Res.json?.invoiceId === 'INV-40-SPLIT-FINAL',
+      '#40D Split Bill final remaining settlement on same occupiedSince 20 mins after Split #1 settles cleanly (zero disturbance)',
+      JSON.stringify({ dupBlocked: splitFinal40Res.json?.duplicateBlocked, id: splitFinal40Res.json?.invoiceId })
+    );
+
     console.log('\n=================================================');
     console.log(`ENTERPRISE 16-EDGE-CASE SUITE RESULT: ${passed}/${passed + failed} PASSED (${failed} FAILED)`);
     console.log('=================================================');

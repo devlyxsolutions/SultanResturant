@@ -1197,9 +1197,43 @@ export default function POSTerminalScreen({
       .sort()
       .join('|');
 
+  const loadedSittingRef = useRef<{ tableId: string; occupiedSince: number } | null>(null);
+
   // Keep POS cart in sync with live table updates from waiters/other PCs when cashier has no unsaved local edits
   useEffect(() => {
-    if (orderType !== 'dine-in' || !selectedTableId) return;
+    if (orderType !== 'dine-in' || !selectedTableId) {
+      loadedSittingRef.current = null;
+      return;
+    }
+
+    // Layer 2 Stale Multi-Tab Guard: if the exact occupied sitting loaded in this POS tab was already settled
+    // by another tab or cashier (status transitioned to available with 0 orders & lastSettledAt >= occupiedSince),
+    // immediately clear this stale cart so the cashier can NEVER accidentally double-settle the same sitting!
+    const liveSelTbl = tables.find((t) => t && t.id === selectedTableId);
+    const tracked = loadedSittingRef.current;
+    if (
+      tracked &&
+      tracked.tableId === selectedTableId &&
+      tracked.occupiedSince > 0 &&
+      liveSelTbl &&
+      liveSelTbl.status === 'available' &&
+      (!Array.isArray(liveSelTbl.orders) || liveSelTbl.orders.length === 0) &&
+      Number(liveSelTbl.lastSettledAt || 0) >= tracked.occupiedSince
+    ) {
+      loadedSittingRef.current = null;
+      setCart([]);
+      setLoadedCart([]);
+      setOrderNotes('');
+      setSelectedTableId('');
+      setCheckoutModalVisible(false);
+      showKdsToast(`✅ ${liveSelTbl.name} already settled on another tab/counter — cleared.`);
+      return;
+    }
+
+    if (liveSelTbl && (liveSelTbl.status === 'occupied' || liveSelTbl.status === 'billed') && Number(liveSelTbl.occupiedSince || 0) > 0) {
+      loadedSittingRef.current = { tableId: selectedTableId, occupiedSince: Number(liveSelTbl.occupiedSince) };
+    }
+
     if (buildCartSignature(cart) !== buildCartSignature(loadedCart)) return;
 
     const { combinedItems } = computeTableBaseline(selectedTableId);
@@ -1221,6 +1255,10 @@ export default function POSTerminalScreen({
     setTableModalVisible(false);
 
     const { targetTable, tableTickets, combinedItems, tableOrderNotes } = computeTableBaseline(tId);
+    loadedSittingRef.current =
+      targetTable && (targetTable.status === 'occupied' || targetTable.status === 'billed') && Number(targetTable.occupiedSince || 0) > 0
+        ? { tableId: tId, occupiedSince: Number(targetTable.occupiedSince) }
+        : null;
 
     const foundWaiterRaw =
       targetTable?.server || tableTickets.find((t) => t.server && !t.server.toLowerCase().includes('pos'))?.server;
