@@ -250,43 +250,85 @@ export default function AdminDashboard() {
     };
   }, [todaysInvoices, todaysSales]);
 
-  // Payment Breakdown (Cash vs Card vs Online vs Reference)
+  // Payment Breakdown (Separate Restaurant vs Playland + Combined totals — zero confusion!)
   const paymentMetrics = useMemo(() => {
-    let cash = 0;
-    let card = 0;
-    let online = 0;
-    let reference = 0;
+    let restCash = 0;
+    let restCard = 0;
+    let restOnline = 0;
+    let restRef = 0;
+    let plCash = 0;
+    let plCard = 0;
+    let plOnline = 0;
+    let plRef = 0;
 
     todaysInvoices.forEach(inv => {
-      if (inv.payments && inv.payments.length > 0) {
+      const invNet = Number(inv.total || 0);
+      if (Array.isArray(inv.payments) && inv.payments.length > 0) {
+        let pSum = 0;
+        let ic = 0;
+        let icd = 0;
+        let ion = 0;
+        let iref = 0;
         inv.payments.forEach(p => {
-          if (p.type === 'card') card += p.amount;
-          else if (p.type === 'online') online += p.amount;
-          else if (p.type === 'reference' || p.type === 'staff_khata') reference += p.amount;
-          else cash += p.amount;
+          const amt = Number(p?.amount || 0);
+          pSum += amt;
+          if (p.type === 'card') icd += amt;
+          else if (p.type === 'online') ion += amt;
+          else if (p.type === 'reference' || p.type === 'staff_khata') iref += amt;
+          else ic += amt;
         });
+        if (Math.abs(pSum - invNet) > 0.5 && inv.payments.length === 1) {
+          const st = inv.payments[0]?.type;
+          if (st === 'card') restCard += invNet;
+          else if (st === 'online') restOnline += invNet;
+          else if (st === 'reference' || st === 'staff_khata') restRef += invNet;
+          else restCash += invNet;
+        } else {
+          restCash += ic;
+          restCard += icd;
+          restOnline += ion;
+          restRef += iref;
+        }
       } else if (inv.referenceHeadId || inv.staffAccountId) {
-        reference += inv.total || 0;
+        restRef += invNet;
       } else {
-        cash += inv.total || 0;
+        restCash += invNet;
       }
     });
 
     todaysPlaylandTickets.forEach(pt => {
       const amt = Math.round(Number(pt.totalAmount || 0));
       if (amt <= 0) return;
-      if (pt.paymentMethod === 'card') card += amt;
-      else if (pt.paymentMethod === 'online') online += amt;
-      else if (pt.paymentMethod === 'reference' || pt.referenceHeadId || pt.referenceHeadName) reference += amt;
-      else cash += amt;
+      if (pt.paymentMethod === 'card') plCard += amt;
+      else if (pt.paymentMethod === 'online') plOnline += amt;
+      else if (pt.paymentMethod === 'reference' || pt.referenceHeadId || pt.referenceHeadName) plRef += amt;
+      else plCash += amt;
     });
 
+    const cash = restCash + plCash;
+    const card = restCard + plCard;
+    const online = restOnline + plOnline;
+    const reference = restRef + plRef;
     const total = cash + card + online + reference;
     return {
       cash: { amount: cash, pct: total > 0 ? Math.round((cash / total) * 100) : 0 },
       card: { amount: card, pct: total > 0 ? Math.round((card / total) * 100) : 0 },
       online: { amount: online, pct: total > 0 ? Math.round((online / total) * 100) : 0 },
       reference: { amount: reference, pct: total > 0 ? Math.round((reference / total) * 100) : 0 },
+      restaurant: {
+        total: restCash + restCard + restOnline + restRef,
+        cash: restCash,
+        card: restCard,
+        online: restOnline,
+        reference: restRef,
+      },
+      playland: {
+        total: plCash + plCard + plOnline + plRef,
+        cash: plCash,
+        card: plCard,
+        online: plOnline,
+        reference: plRef,
+      },
     };
   }, [todaysInvoices, todaysPlaylandTickets]);
 
@@ -994,7 +1036,8 @@ export default function AdminDashboard() {
                       {row.openedAt
                         ? ` • ${new Date(row.openedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`
                         : ''}
-                      {` • ${row.ordersCount} ${row.ordersCount === 1 ? 'bill' : 'bills'}`}
+                      {` • ${row.restaurantOrdersCount ?? row.ordersCount} Rest.`}
+                      {` • ${row.playlandTicketsCount || 0} Playland`}
                     </Text>
 
                     <View style={styles.shiftCashierStatsRow}>
@@ -1005,7 +1048,7 @@ export default function AdminDashboard() {
                         </Text>
                       </View>
                       <View style={styles.shiftCashierStatBox}>
-                        <Text style={styles.shiftCashierStatLbl}>CASH SALE</Text>
+                        <Text style={styles.shiftCashierStatLbl}>TOTAL CASH</Text>
                         <Text style={[styles.shiftCashierStatVal, { color: '#6EE7B7' }]}>
                           {canViewRevenue ? `Rs. ${Math.round(row.cashSales).toLocaleString()}` : '••••'}
                         </Text>
@@ -1017,19 +1060,77 @@ export default function AdminDashboard() {
                         </Text>
                       </View>
                       <View style={styles.shiftCashierStatBox}>
-                        <Text style={styles.shiftCashierStatLbl}>EXPECTED</Text>
+                        <Text style={styles.shiftCashierStatLbl}>EXPECTED CASH</Text>
                         <Text style={[styles.shiftCashierStatVal, { color: BRAND.goldLight }]}>
                           {canViewRevenue ? `Rs. ${Math.round(row.expectedCash).toLocaleString()}` : '••••'}
+                        </Text>
+                        <Text style={{ fontSize: 8, fontWeight: '700', color: 'rgba(243, 209, 121, 0.72)', marginTop: 1 }}>
+                          Float + Cash
                         </Text>
                       </View>
                     </View>
 
-                    {canViewRevenue && (row.playlandSales || 0) > 0 && (
-                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 6, paddingHorizontal: 8, paddingVertical: 4, borderRadius: 6, backgroundColor: 'rgba(139, 92, 246, 0.16)', borderWidth: 1, borderColor: 'rgba(167, 139, 250, 0.35)' }}>
-                        <Ionicons name="happy-outline" size={12} color="#DDD6FE" />
-                        <Text style={{ fontSize: 10.5, fontWeight: '800', color: '#EDE9FE' }} numberOfLines={1}>
-                          Incl. Playland: Rs. {Math.round(row.playlandSales || 0).toLocaleString()} ({row.playlandTicketsCount || 0} tkt{(row.playlandCashSales || 0) > 0 ? ` • Cash Rs. ${Math.round(row.playlandCashSales || 0).toLocaleString()}` : ''})
-                        </Text>
+                    {canViewRevenue && (
+                      <View style={{ marginTop: 8, gap: 5 }}>
+                        <View style={{ paddingHorizontal: 8, paddingVertical: 5, borderRadius: 7, backgroundColor: 'rgba(16, 185, 129, 0.10)', borderWidth: 1, borderColor: 'rgba(110, 231, 183, 0.25)' }}>
+                          <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 3 }}>
+                            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>
+                              <Ionicons name="restaurant-outline" size={11} color="#6EE7B7" />
+                              <Text style={{ fontSize: 10, fontWeight: '900', color: '#A7F3D0', letterSpacing: 0.4 }}>
+                                RESTAURANT ({row.restaurantOrdersCount ?? row.ordersCount} bills)
+                              </Text>
+                            </View>
+                            <Text style={{ fontSize: 10.5, fontWeight: '900', color: '#FFFFFF' }}>
+                              Rs. {Math.round(row.restaurantSales ?? 0).toLocaleString()}
+                            </Text>
+                          </View>
+                          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+                            <Text style={{ fontSize: 10, fontWeight: '700', color: '#6EE7B7' }}>
+                              Cash: Rs. {Math.round(row.restaurantCashSales ?? (row.cashSales - (row.playlandCashSales || 0))).toLocaleString()}
+                            </Text>
+                            <Text style={{ fontSize: 10, fontWeight: '700', color: '#93C5FD' }}>
+                              Card: Rs. {Math.round(row.restaurantCardSales ?? (row.cardSales - (row.playlandCardSales || 0))).toLocaleString()}
+                            </Text>
+                            <Text style={{ fontSize: 10, fontWeight: '700', color: '#C4B5FD' }}>
+                              Online: Rs. {Math.round(row.restaurantOnlineSales ?? (row.onlineSales - (row.playlandOnlineSales || 0))).toLocaleString()}
+                            </Text>
+                            {(row.restaurantReferenceSales || 0) > 0 && (
+                              <Text style={{ fontSize: 10, fontWeight: '700', color: '#FDE68A' }}>
+                                Ref: Rs. {Math.round(row.restaurantReferenceSales || 0).toLocaleString()}
+                              </Text>
+                            )}
+                          </View>
+                        </View>
+
+                        <View style={{ paddingHorizontal: 8, paddingVertical: 5, borderRadius: 7, backgroundColor: (row.playlandSales || 0) > 0 ? 'rgba(139, 92, 246, 0.18)' : 'rgba(139, 92, 246, 0.08)', borderWidth: 1, borderColor: (row.playlandSales || 0) > 0 ? 'rgba(196, 181, 253, 0.45)' : 'rgba(167, 139, 250, 0.22)' }}>
+                          <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 3 }}>
+                            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>
+                              <Ionicons name="happy-outline" size={11} color="#DDD6FE" />
+                              <Text style={{ fontSize: 10, fontWeight: '900', color: '#DDD6FE', letterSpacing: 0.4 }}>
+                                PLAYLAND ({row.playlandTicketsCount || 0} tkt)
+                              </Text>
+                            </View>
+                            <Text style={{ fontSize: 10.5, fontWeight: '900', color: '#FFFFFF' }}>
+                              Rs. {Math.round(row.playlandSales || 0).toLocaleString()}
+                            </Text>
+                          </View>
+                          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+                            <Text style={{ fontSize: 10, fontWeight: '700', color: '#6EE7B7' }}>
+                              Cash: Rs. {Math.round(row.playlandCashSales || 0).toLocaleString()}
+                            </Text>
+                            <Text style={{ fontSize: 10, fontWeight: '700', color: '#93C5FD' }}>
+                              Card: Rs. {Math.round(row.playlandCardSales || 0).toLocaleString()}
+                            </Text>
+                            <Text style={{ fontSize: 10, fontWeight: '700', color: '#C4B5FD' }}>
+                              Online: Rs. {Math.round(row.playlandOnlineSales || 0).toLocaleString()}
+                            </Text>
+                            {(row.playlandReferenceSales || 0) > 0 && (
+                              <Text style={{ fontSize: 10, fontWeight: '700', color: '#FDE68A' }}>
+                                Ref: Rs. {Math.round(row.playlandReferenceSales || 0).toLocaleString()}
+                              </Text>
+                            )}
+                          </View>
+                        </View>
                       </View>
                     )}
 
@@ -1149,28 +1250,75 @@ export default function AdminDashboard() {
             </View>
           )}
 
-          {/* Frosted Chips: Cash / Card / Online */}
-          <View style={styles.frostedChipRow}>
-            <View style={styles.frostedChip}>
-              <Ionicons name="cash-outline" size={11} color="#F3D179" />
-              <Text style={styles.frostedChipText}>Cash: {canViewRevenue ? `Rs. ${paymentMetrics.cash.amount.toLocaleString()} (${paymentMetrics.cash.pct}%)` : '••••••'}</Text>
-            </View>
-            <View style={styles.frostedChip}>
-              <Ionicons name="card-outline" size={11} color="#93C5FD" />
-              <Text style={styles.frostedChipText}>Card: {canViewRevenue ? `Rs. ${paymentMetrics.card.amount.toLocaleString()} (${paymentMetrics.card.pct}%)` : '••••••'}</Text>
-            </View>
-            {paymentMetrics.online.amount > 0 && (
-              <View style={styles.frostedChip}>
-                <Ionicons name="globe-outline" size={11} color="#A7F3D0" />
-                <Text style={styles.frostedChipText}>Online: {canViewRevenue ? `Rs. ${paymentMetrics.online.amount.toLocaleString()}` : '••••••'}</Text>
+          {/* Separated Restaurant vs Playland Payment Breakdown (Zero Confusion) */}
+          <View style={{ gap: 6, marginTop: 6 }}>
+            <View style={{ paddingHorizontal: 9, paddingVertical: 6, borderRadius: 8, backgroundColor: 'rgba(255, 255, 255, 0.07)', borderWidth: 1, borderColor: 'rgba(243, 209, 121, 0.22)' }}>
+              <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 4 }}>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>
+                  <Ionicons name="restaurant-outline" size={12} color="#F3D179" />
+                  <Text style={{ fontSize: 10.5, fontWeight: '900', color: '#FDE68A', letterSpacing: 0.4 }}>
+                    RESTAURANT ({todaysInvoices.length} bills)
+                  </Text>
+                </View>
+                <Text style={{ fontSize: 11.5, fontWeight: '900', color: '#FFFFFF' }}>
+                  {canViewRevenue ? `Rs. ${Math.round(paymentMetrics.restaurant.total).toLocaleString()}` : '••••••'}
+                </Text>
               </View>
-            )}
-            {paymentMetrics.reference.amount > 0 && (
-              <View style={styles.frostedChip}>
-                <Ionicons name="ribbon-outline" size={11} color="#FDE68A" />
-                <Text style={styles.frostedChipText}>Ref: {canViewRevenue ? `Rs. ${paymentMetrics.reference.amount.toLocaleString()}` : '••••••'}</Text>
+              <View style={styles.frostedChipRow}>
+                <View style={styles.frostedChip}>
+                  <Ionicons name="cash-outline" size={11} color="#6EE7B7" />
+                  <Text style={styles.frostedChipText}>Cash: {canViewRevenue ? `Rs. ${Math.round(paymentMetrics.restaurant.cash).toLocaleString()}` : '••••'}</Text>
+                </View>
+                <View style={styles.frostedChip}>
+                  <Ionicons name="card-outline" size={11} color="#93C5FD" />
+                  <Text style={styles.frostedChipText}>Card: {canViewRevenue ? `Rs. ${Math.round(paymentMetrics.restaurant.card).toLocaleString()}` : '••••'}</Text>
+                </View>
+                <View style={styles.frostedChip}>
+                  <Ionicons name="globe-outline" size={11} color="#C4B5FD" />
+                  <Text style={styles.frostedChipText}>Online: {canViewRevenue ? `Rs. ${Math.round(paymentMetrics.restaurant.online).toLocaleString()}` : '••••'}</Text>
+                </View>
+                {paymentMetrics.restaurant.reference > 0 && (
+                  <View style={styles.frostedChip}>
+                    <Ionicons name="ribbon-outline" size={11} color="#FDE68A" />
+                    <Text style={styles.frostedChipText}>Ref: {canViewRevenue ? `Rs. ${Math.round(paymentMetrics.restaurant.reference).toLocaleString()}` : '••••'}</Text>
+                  </View>
+                )}
               </View>
-            )}
+            </View>
+
+            <View style={{ paddingHorizontal: 9, paddingVertical: 6, borderRadius: 8, backgroundColor: 'rgba(139, 92, 246, 0.18)', borderWidth: 1, borderColor: 'rgba(196, 181, 253, 0.35)' }}>
+              <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 4 }}>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>
+                  <Ionicons name="happy-outline" size={12} color="#DDD6FE" />
+                  <Text style={{ fontSize: 10.5, fontWeight: '900', color: '#EDE9FE', letterSpacing: 0.4 }}>
+                    PLAYLAND ({todaysPlaylandTickets.length} tkt)
+                  </Text>
+                </View>
+                <Text style={{ fontSize: 11.5, fontWeight: '900', color: '#FFFFFF' }}>
+                  {canViewRevenue ? `Rs. ${Math.round(paymentMetrics.playland.total).toLocaleString()}` : '••••••'}
+                </Text>
+              </View>
+              <View style={styles.frostedChipRow}>
+                <View style={styles.frostedChip}>
+                  <Ionicons name="cash-outline" size={11} color="#6EE7B7" />
+                  <Text style={styles.frostedChipText}>Cash: {canViewRevenue ? `Rs. ${Math.round(paymentMetrics.playland.cash).toLocaleString()}` : '••••'}</Text>
+                </View>
+                <View style={styles.frostedChip}>
+                  <Ionicons name="card-outline" size={11} color="#93C5FD" />
+                  <Text style={styles.frostedChipText}>Card: {canViewRevenue ? `Rs. ${Math.round(paymentMetrics.playland.card).toLocaleString()}` : '••••'}</Text>
+                </View>
+                <View style={styles.frostedChip}>
+                  <Ionicons name="globe-outline" size={11} color="#C4B5FD" />
+                  <Text style={styles.frostedChipText}>Online: {canViewRevenue ? `Rs. ${Math.round(paymentMetrics.playland.online).toLocaleString()}` : '••••'}</Text>
+                </View>
+                {paymentMetrics.playland.reference > 0 && (
+                  <View style={styles.frostedChip}>
+                    <Ionicons name="ribbon-outline" size={11} color="#FDE68A" />
+                    <Text style={styles.frostedChipText}>Ref: {canViewRevenue ? `Rs. ${Math.round(paymentMetrics.playland.reference).toLocaleString()}` : '••••'}</Text>
+                  </View>
+                )}
+              </View>
+            </View>
           </View>
 
           <View style={styles.kpiFooterJewel}>

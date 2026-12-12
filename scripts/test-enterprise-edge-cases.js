@@ -2612,6 +2612,46 @@ async function main() {
       })
     );
 
+    // #39: Separate Restaurant vs Playland Cash/Card/Online breakdown on Cashier Shift Summary (zero Dashboard confusion!)
+    const sh39 = {
+      id: 'SH-39-SEP',
+      status: 'open',
+      openedAt: Date.now() - 3600 * 1000,
+      cashierName: 'Sharjeel',
+      openingFloat: 20000,
+    };
+    const inv39 = [
+      { id: 'INV-39-1', shiftId: sh39.id, cashier: 'Sharjeel (Cashier)', status: 'paid', total: 5000, timeSettled: Date.now(), payments: [{ type: 'cash', amount: 5000 }] },
+      { id: 'INV-39-2', shiftId: sh39.id, cashier: 'Sharjeel (Cashier)', status: 'paid', total: 3000, timeSettled: Date.now(), payments: [{ type: 'card', amount: 3000 }] },
+      { id: 'INV-39-3', shiftId: sh39.id, cashier: 'Sharjeel (Cashier)', status: 'paid', total: 1500, timeSettled: Date.now(), payments: [{ type: 'online', amount: 1500 }] },
+    ];
+    const pl39 = [
+      { id: 'PL-39-1', shiftId: sh39.id, billStatus: 'paid', status: 'active', totalAmount: 800, paymentMethod: 'cash', paidBy: 'Sharjeel', issuedBy: 'Sharjeel', issuedAt: Date.now(), paidAt: Date.now() },
+      { id: 'PL-39-2', shiftId: sh39.id, billStatus: 'paid', status: 'active', totalAmount: 500, paymentMethod: 'card', paidBy: 'Sharjeel', issuedBy: 'Sharjeel', issuedAt: Date.now(), paidAt: Date.now() },
+      { id: 'PL-39-3', shiftId: sh39.id, billStatus: 'paid', status: 'active', totalAmount: 400, paymentMethod: 'online', paidBy: 'Sharjeel', issuedBy: 'Sharjeel', issuedAt: Date.now(), paidAt: Date.now() },
+    ];
+    const rep39 = shiftHelpers33.computeCashierWiseShiftReport(sh39, inv39, [], pl39);
+    const s39 = rep39.rows.find((r) => r.cashierName.toLowerCase().includes('sharjeel'));
+    assert(
+      s39 &&
+      s39.restaurantOrdersCount === 3 &&
+      s39.restaurantSales === 9500 &&
+      s39.restaurantCashSales === 5000 &&
+      s39.restaurantCardSales === 3000 &&
+      s39.restaurantOnlineSales === 1500 &&
+      s39.playlandTicketsCount === 3 &&
+      s39.playlandSales === 1700 &&
+      s39.playlandCashSales === 800 &&
+      s39.playlandCardSales === 500 &&
+      s39.playlandOnlineSales === 400 &&
+      s39.cashSales === 5800 &&
+      s39.cardSales === 3500 &&
+      s39.onlineSales === 1900 &&
+      s39.expectedCash === 25800,
+      '#39 Cashier shift summary separates Restaurant (Cash/Card/Online) and Playland (Cash/Card/Online) cleanly with exact totals & Expected Cash',
+      JSON.stringify(s39)
+    );
+
     console.log('\n=================================================');
     console.log(`ENTERPRISE 16-EDGE-CASE SUITE RESULT: ${passed}/${passed + failed} PASSED (${failed} FAILED)`);
     console.log('=================================================');

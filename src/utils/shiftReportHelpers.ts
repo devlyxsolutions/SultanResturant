@@ -110,11 +110,16 @@ export interface CashierShiftSummaryRow {
   ordersCount: number;
   restaurantOrdersCount?: number;
   restaurantSales?: number;
+  restaurantCashSales?: number;
+  restaurantCardSales?: number;
+  restaurantOnlineSales?: number;
+  restaurantReferenceSales?: number;
   playlandTicketsCount?: number;
   playlandSales?: number;
   playlandCashSales?: number;
   playlandCardSales?: number;
   playlandOnlineSales?: number;
+  playlandReferenceSales?: number;
   cashSales: number;
   cardSales: number;
   onlineSales: number;
@@ -787,11 +792,16 @@ export function computeCashierWiseShiftReport(
       ordersCount: 0,
       restaurantOrdersCount: 0,
       restaurantSales: 0,
+      restaurantCashSales: 0,
+      restaurantCardSales: 0,
+      restaurantOnlineSales: 0,
+      restaurantReferenceSales: 0,
       playlandTicketsCount: 0,
       playlandSales: 0,
       playlandCashSales: 0,
       playlandCardSales: 0,
       playlandOnlineSales: 0,
+      playlandReferenceSales: 0,
       cashSales: 0,
       cardSales: 0,
       onlineSales: 0,
@@ -820,11 +830,16 @@ export function computeCashierWiseShiftReport(
         ordersCount: 0,
         restaurantOrdersCount: 0,
         restaurantSales: 0,
+        restaurantCashSales: 0,
+        restaurantCardSales: 0,
+        restaurantOnlineSales: 0,
+        restaurantReferenceSales: 0,
         playlandTicketsCount: 0,
         playlandSales: 0,
         playlandCashSales: 0,
         playlandCardSales: 0,
         playlandOnlineSales: 0,
+        playlandReferenceSales: 0,
         cashSales: 0,
         cardSales: 0,
         onlineSales: 0,
@@ -866,20 +881,35 @@ export function computeCashierWiseShiftReport(
       }
       if (Math.abs(pSum - invNet) > 0.5 && inv.payments.length === 1) {
         const singleType = inv.payments[0]?.type;
-        if (singleType === 'card') row.cardSales += invNet;
-        else if (singleType === 'online') row.onlineSales += invNet;
-        else if (singleType === 'reference' || singleType === 'staff_khata') row.referenceSales += invNet;
-        else row.cashSales += invNet;
+        if (singleType === 'card') {
+          row.cardSales += invNet;
+          row.restaurantCardSales = (row.restaurantCardSales || 0) + invNet;
+        } else if (singleType === 'online') {
+          row.onlineSales += invNet;
+          row.restaurantOnlineSales = (row.restaurantOnlineSales || 0) + invNet;
+        } else if (singleType === 'reference' || singleType === 'staff_khata') {
+          row.referenceSales += invNet;
+          row.restaurantReferenceSales = (row.restaurantReferenceSales || 0) + invNet;
+        } else {
+          row.cashSales += invNet;
+          row.restaurantCashSales = (row.restaurantCashSales || 0) + invNet;
+        }
       } else {
         row.cashSales += invCash;
         row.cardSales += invCard;
         row.onlineSales += invOnline;
         row.referenceSales += invReference;
+        row.restaurantCashSales = (row.restaurantCashSales || 0) + invCash;
+        row.restaurantCardSales = (row.restaurantCardSales || 0) + invCard;
+        row.restaurantOnlineSales = (row.restaurantOnlineSales || 0) + invOnline;
+        row.restaurantReferenceSales = (row.restaurantReferenceSales || 0) + invReference;
       }
     } else if (inv.referenceHeadId || inv.staffAccountId) {
       row.referenceSales += invNet;
+      row.restaurantReferenceSales = (row.restaurantReferenceSales || 0) + invNet;
     } else {
       row.cashSales += invNet;
+      row.restaurantCashSales = (row.restaurantCashSales || 0) + invNet;
     }
 
     row.totalSales = row.cashSales + row.cardSales + row.onlineSales + row.referenceSales;
@@ -906,6 +936,7 @@ export function computeCashierWiseShiftReport(
       row.playlandOnlineSales = (row.playlandOnlineSales || 0) + amt;
     } else if (pt.paymentMethod === 'reference' || pt.referenceHeadId || pt.referenceHeadName) {
       row.referenceSales += amt;
+      row.playlandReferenceSales = (row.playlandReferenceSales || 0) + amt;
     } else {
       row.cashSales += amt;
       row.playlandCashSales = (row.playlandCashSales || 0) + amt;
