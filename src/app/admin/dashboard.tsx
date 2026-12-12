@@ -97,6 +97,7 @@ export default function AdminDashboard() {
   const [clockTick, setClockTick] = useState(() => Date.now());
 
   useEffect(() => {
+    usePlaylandStore.getState().syncFromServer().catch(() => {});
     const t = setInterval(() => setClockTick(Date.now()), 30000);
     return () => clearInterval(t);
   }, []);
@@ -104,6 +105,7 @@ export default function AdminDashboard() {
   const handleRefresh = () => {
     setIsRefreshing(true);
     setClockTick(Date.now());
+    usePlaylandStore.getState().syncFromServer().catch(() => {});
     setTimeout(() => {
       setIsRefreshing(false);
     }, 600);
@@ -1021,6 +1023,15 @@ export default function AdminDashboard() {
                         </Text>
                       </View>
                     </View>
+
+                    {canViewRevenue && (row.playlandSales || 0) > 0 && (
+                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 6, paddingHorizontal: 8, paddingVertical: 4, borderRadius: 6, backgroundColor: 'rgba(139, 92, 246, 0.16)', borderWidth: 1, borderColor: 'rgba(167, 139, 250, 0.35)' }}>
+                        <Ionicons name="happy-outline" size={12} color="#DDD6FE" />
+                        <Text style={{ fontSize: 10.5, fontWeight: '800', color: '#EDE9FE' }} numberOfLines={1}>
+                          Incl. Playland: Rs. {Math.round(row.playlandSales || 0).toLocaleString()} ({row.playlandTicketsCount || 0} tkt{(row.playlandCashSales || 0) > 0 ? ` • Cash Rs. ${Math.round(row.playlandCashSales || 0).toLocaleString()}` : ''})
+                        </Text>
+                      </View>
+                    )}
 
                     {(row.referenceSales > 0 || typeof row.actualCountedCash === 'number') && (
                       <View style={styles.shiftCashierFooterRow}>

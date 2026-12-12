@@ -11,6 +11,7 @@ import { useRestaurantStore } from '../store/restaurantStore';
 import { useRoleStore } from '../store/roleStore';
 import { useSettingsStore } from '../store/settingsStore';
 import { useShiftStore } from '../store/shiftStore';
+import { usePlaylandStore } from '../store/playlandStore';
 import {
   fetchPublicMenuFromCloud,
   isCustomerPortalRoute,
@@ -269,6 +270,13 @@ function applyRemoteState(state: any) {
       shifts: state.shifts,
       activeShiftId: state.activeShiftId,
     });
+  }
+  if (
+    Array.isArray(state.playlandTickets) ||
+    Array.isArray(state.playlandRides) ||
+    Array.isArray(state.playlandCustomers)
+  ) {
+    usePlaylandStore.getState().hydrateFromServerState?.(state);
   }
 }
 

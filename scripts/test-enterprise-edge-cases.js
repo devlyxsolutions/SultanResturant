@@ -2540,6 +2540,78 @@ async function main() {
       JSON.stringify({ postMid: shiftHelpers33.doesPlaylandTicketBelongToShift(plPostMidnight, sh37Mid), preOpen: shiftHelpers33.doesPlaylandTicketBelongToShift(plPriorDayBeforeOpen, sh37Mid) })
     );
 
+    // #38: Live Playland WebSocket Sync — POST /api/playland/state broadcasts lightweight SERVER_BROADCAST
+    // immediately so Admin Dashboard & Live Shift & Cash show Sharjeel's Playland cash in real time!
+    const WebSocketClient38 = require('ws');
+    const ws38 = new WebSocketClient38(`ws://127.0.0.1:${TEST_PORT}`);
+    let ws38PlaylandBroadcast = null;
+    await new Promise((resolve, reject) => {
+      const to = setTimeout(() => reject(new Error('WS #38 open timeout')), 4000);
+      ws38.on('open', () => { clearTimeout(to); resolve(); });
+      ws38.on('error', (err) => { clearTimeout(to); reject(err); });
+    });
+    const pl38Now = Date.now();
+    const pl38Id = `PL-38-LIVE-${pl38Now}`;
+    ws38.on('message', (raw) => {
+      try {
+        const msg = JSON.parse(String(raw));
+        if (
+          msg &&
+          msg.type === 'SERVER_BROADCAST' &&
+          msg.senderId === 'PLAYLAND_STATE' &&
+          Array.isArray(msg.state?.playlandTickets) &&
+          msg.state.playlandTickets.some((t) => t && t.id === pl38Id)
+        ) {
+          ws38PlaylandBroadcast = msg;
+        }
+      } catch (_) {}
+    });
+    await new Promise((r) => setTimeout(r, 150));
+    await httpJson('POST', '/api/playland/state', {
+      playlandTickets: [
+        {
+          id: pl38Id,
+          ticketCode: 'SLT-PL-3801',
+          totalAmount: 950,
+          billStatus: 'paid',
+          status: 'active',
+          paymentMethod: 'cash',
+          paidBy: 'Sharjeel',
+          issuedBy: 'Sharjeel',
+          issuedAt: pl38Now,
+          paidAt: pl38Now,
+        },
+      ],
+    });
+    for (let i = 0; i < 20 && !ws38PlaylandBroadcast; i++) {
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    try { ws38.close(); } catch (_) {}
+    const bcPlList = Array.isArray(ws38PlaylandBroadcast?.state?.playlandTickets)
+      ? ws38PlaylandBroadcast.state.playlandTickets
+      : [];
+    const bcPlFound = bcPlList.find((t) => t.id === pl38Id);
+    const rep38 = shiftHelpers33.computeCashierWiseShiftReport(sh37Today, [], [], bcPlList);
+    const sharjeel38 = rep38.rows.find((r) => r.cashierName.toLowerCase().includes('sharjeel'));
+    assert(
+      Boolean(bcPlFound) &&
+      bcPlFound.shiftId === sh37Today.id &&
+      ws38PlaylandBroadcast?.state?.invoices === undefined &&
+      ws38PlaylandBroadcast?.state?.tickets === undefined &&
+      Number(sharjeel38?.playlandCashSales || 0) >= 950 &&
+      Number(sharjeel38?.cashSales || 0) >= 950 &&
+      Number(sharjeel38?.expectedCash || 0) === Number(sh37Today.openingFloat || 0) + Number(sharjeel38?.cashSales || 0),
+      '#38 POST /api/playland/state pushes lightweight WS broadcast & updates Sharjeel cash + expectedCash live',
+      JSON.stringify({
+        gotBroadcast: Boolean(ws38PlaylandBroadcast),
+        hasTicket: Boolean(bcPlFound),
+        shiftId: bcPlFound?.shiftId,
+        sharjeelCash: sharjeel38?.cashSales,
+        sharjeelPlCash: sharjeel38?.playlandCashSales,
+        sharjeelExpected: sharjeel38?.expectedCash,
+      })
+    );
+
     console.log('\n=================================================');
     console.log(`ENTERPRISE 16-EDGE-CASE SUITE RESULT: ${passed}/${passed + failed} PASSED (${failed} FAILED)`);
     console.log('=================================================');

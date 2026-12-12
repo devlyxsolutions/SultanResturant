@@ -362,7 +362,14 @@ interface PlaylandState {
   updateRide: (rideId: string, updates: Partial<PlaylandRide>) => void;
   deleteRide: (rideId: string) => void;
 
-  // Isolated Server Sync (dedicated /api/playland/state — zero impact on restaurant POS/KOTs)
+  // Isolated Server Sync (dedicated /api/playland/state + live WS hydration — zero impact on restaurant POS/KOTs)
+  hydrateFromServerState: (remote: {
+    playlandRides?: PlaylandRide[];
+    deletedPlaylandRideIds?: string[];
+    playlandTickets?: PlaylandTicket[];
+    playlandCustomers?: PlaylandCustomer[];
+    deletedRecordIds?: string[];
+  }) => void;
   syncFromServer: () => Promise<boolean>;
   pushToServer: () => Promise<boolean>;
 }
@@ -907,6 +914,91 @@ export const usePlaylandStore = create<PlaylandState>()(
         get().pushToServer().catch(() => { });
       },
 
+      hydrateFromServerState: (data) => {
+        if (!data || typeof data !== 'object') return;
+        const hasAnyPlaylandKey =
+          Array.isArray(data.playlandRides) ||
+          Array.isArray(data.deletedPlaylandRideIds) ||
+          Array.isArray(data.playlandTickets) ||
+          Array.isArray(data.playlandCustomers);
+        if (!hasAnyPlaylandKey) return;
+
+        set((state) => {
+          const delRideSet = new Set<string>([
+            ...(state.deletedRideIds || []),
+            ...(Array.isArray(data.deletedPlaylandRideIds) ? data.deletedPlaylandRideIds : []),
+            ...LEGACY_DUMMY_RIDE_IDS,
+          ]);
+          const deletedRecSet = new Set<string>(
+            Array.isArray(data.deletedRecordIds) ? data.deletedRecordIds.filter(Boolean) : []
+          );
+
+          // Merge services by id + updatedAt (never resurrect legacy dummy rides)
+          const rideMap = new Map<string, PlaylandRide>();
+          for (const r of state.rides || []) {
+            if (r && r.id && !delRideSet.has(r.id)) rideMap.set(r.id, r);
+          }
+          if (Array.isArray(data.playlandRides)) {
+            for (const rem of data.playlandRides) {
+              if (!rem || !rem.id || delRideSet.has(rem.id)) continue;
+              const prev = rideMap.get(rem.id);
+              const remNorm: PlaylandRide = {
+                ...rem,
+                variants:
+                  Array.isArray(rem.variants) && rem.variants.length > 0
+                    ? rem.variants
+                    : prev?.variants && prev.variants.length > 0
+                      ? prev.variants
+                      : [{ id: `v-${rem.id}-1`, name: rem.duration || '60 Mins', durationMinutes: 60, price: Number(rem.price || 300) }],
+              };
+              if (!prev || Number(remNorm.updatedAt || 0) >= Number(prev.updatedAt || 0)) {
+                rideMap.set(rem.id, remNorm);
+              }
+            }
+          }
+
+          const normalizedCatalog = normalizePlaylandRides(
+            Array.from(rideMap.values()),
+            Array.from(delRideSet)
+          );
+
+          // Merge tickets safely with Pending -> Paid -> Refunded lifecycle protection
+          const ticketMap = new Map<string, PlaylandTicket>();
+          for (const t of state.tickets || []) {
+            if (t && t.id && !deletedRecSet.has(t.id)) ticketMap.set(t.id, t);
+          }
+          if (Array.isArray(data.playlandTickets)) {
+            for (const rem of data.playlandTickets) {
+              if (!rem || !rem.id || deletedRecSet.has(rem.id)) continue;
+              ticketMap.set(rem.id, mergePlaylandTicketSafely(ticketMap.get(rem.id), rem));
+            }
+          }
+
+          // Merge customers by id
+          const custMap = new Map<string, PlaylandCustomer>();
+          for (const c of state.customers || []) {
+            if (c && c.id) custMap.set(c.id, c);
+          }
+          if (Array.isArray(data.playlandCustomers)) {
+            for (const rem of data.playlandCustomers) {
+              if (!rem || !rem.id) continue;
+              const prev = custMap.get(rem.id);
+              if (!prev || Number(rem.lastVisited || 0) >= Number(prev.lastVisited || 0)) {
+                custMap.set(rem.id, rem);
+              }
+            }
+          }
+
+          return {
+            rides: normalizedCatalog.rides,
+            deletedRideIds: normalizedCatalog.deletedRideIds,
+            tickets: Array.from(ticketMap.values()).sort((a, b) => Number(b.issuedAt || 0) - Number(a.issuedAt || 0)),
+            customers: Array.from(custMap.values()).sort((a, b) => Number(b.lastVisited || 0) - Number(a.lastVisited || 0)),
+            lastSyncedAt: Date.now(),
+          };
+        });
+      },
+
       syncFromServer: async () => {
         const base = getPlaylandApiBase();
         if (!base) return false;
@@ -918,77 +1010,7 @@ export const usePlaylandStore = create<PlaylandState>()(
           const data = await res.json();
           if (!data || !data.success) return false;
 
-          set((state) => {
-            const delRideSet = new Set<string>([
-              ...(state.deletedRideIds || []),
-              ...(Array.isArray(data.deletedPlaylandRideIds) ? data.deletedPlaylandRideIds : []),
-              ...LEGACY_DUMMY_RIDE_IDS,
-            ]);
-
-            // Merge services by id + updatedAt (never resurrect legacy dummy rides)
-            const rideMap = new Map<string, PlaylandRide>();
-            for (const r of state.rides || []) {
-              if (r && r.id && !delRideSet.has(r.id)) rideMap.set(r.id, r);
-            }
-            if (Array.isArray(data.playlandRides)) {
-              for (const rem of data.playlandRides) {
-                if (!rem || !rem.id || delRideSet.has(rem.id)) continue;
-                const prev = rideMap.get(rem.id);
-                const remNorm: PlaylandRide = {
-                  ...rem,
-                  variants:
-                    Array.isArray(rem.variants) && rem.variants.length > 0
-                      ? rem.variants
-                      : prev?.variants && prev.variants.length > 0
-                        ? prev.variants
-                        : [{ id: `v-${rem.id}-1`, name: rem.duration || '60 Mins', durationMinutes: 60, price: Number(rem.price || 300) }],
-                };
-                if (!prev || Number(remNorm.updatedAt || 0) >= Number(prev.updatedAt || 0)) {
-                  rideMap.set(rem.id, remNorm);
-                }
-              }
-            }
-
-            const normalizedCatalog = normalizePlaylandRides(
-              Array.from(rideMap.values()),
-              Array.from(delRideSet)
-            );
-
-            // Merge tickets safely with Pending -> Paid -> Refunded lifecycle protection
-            const ticketMap = new Map<string, PlaylandTicket>();
-            for (const t of state.tickets || []) {
-              if (t && t.id) ticketMap.set(t.id, t);
-            }
-            if (Array.isArray(data.playlandTickets)) {
-              for (const rem of data.playlandTickets) {
-                if (!rem || !rem.id) continue;
-                ticketMap.set(rem.id, mergePlaylandTicketSafely(ticketMap.get(rem.id), rem));
-              }
-            }
-
-            // Merge customers by id
-            const custMap = new Map<string, PlaylandCustomer>();
-            for (const c of state.customers || []) {
-              if (c && c.id) custMap.set(c.id, c);
-            }
-            if (Array.isArray(data.playlandCustomers)) {
-              for (const rem of data.playlandCustomers) {
-                if (!rem || !rem.id) continue;
-                const prev = custMap.get(rem.id);
-                if (!prev || Number(rem.lastVisited || 0) >= Number(prev.lastVisited || 0)) {
-                  custMap.set(rem.id, rem);
-                }
-              }
-            }
-
-            return {
-              rides: normalizedCatalog.rides,
-              deletedRideIds: normalizedCatalog.deletedRideIds,
-              tickets: Array.from(ticketMap.values()).sort((a, b) => Number(b.issuedAt || 0) - Number(a.issuedAt || 0)),
-              customers: Array.from(custMap.values()).sort((a, b) => Number(b.lastVisited || 0) - Number(a.lastVisited || 0)),
-              lastSyncedAt: Date.now(),
-            };
-          });
+          get().hydrateFromServerState(data);
           return true;
         } catch {
           return false;
@@ -1011,6 +1033,13 @@ export const usePlaylandStore = create<PlaylandState>()(
             }),
           });
           if (!res.ok) return false;
+          try {
+            const data = await res.json();
+            if (data && data.success) {
+              get().hydrateFromServerState(data);
+              return true;
+            }
+          } catch { }
           set({ lastSyncedAt: Date.now() });
           return true;
         } catch {

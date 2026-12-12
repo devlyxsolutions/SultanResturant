@@ -5941,7 +5941,7 @@ function readRequestBody(req) {
 // =========================================================================
 // READ-ONLY SERVER HEALTH TELEMETRY (Zero state mutation, ~0.1ms snapshot)
 // =========================================================================
-const SERVER_WEB_VERSION = 135;
+const SERVER_WEB_VERSION = 136;
 
 /**
  * Resolves the authoritative Shift ID for a Playland ticket based on its payment/issue timestamp.
@@ -9994,7 +9994,16 @@ async function handleRequest(req, res) {
           .slice(0, 1000);
       }
 
+      serverState.lastUpdated = Date.now();
       persistState();
+      // Push lightweight Playland update immediately over WebSocket (no heavy invoices/tickets payload)
+      // so Admin Dashboard & Live Shift & Cash reflect Sharjeel's Playland cash in real time!
+      scheduleCoalescedStateBroadcast({
+        includeInvoices: false,
+        includeTickets: false,
+        includeKitchenConsumption: false,
+        senderId: 'PLAYLAND_STATE',
+      });
       res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
       res.end(JSON.stringify({
         success: true,

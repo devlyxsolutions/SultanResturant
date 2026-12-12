@@ -292,6 +292,10 @@ export default function ShiftManagementScreen() {
   const [newOpeningFloat, setNewOpeningFloat] = useState('5000');
 
   useEffect(() => {
+    usePlaylandStore.getState().syncFromServer().catch(() => {});
+  }, []);
+
+  useEffect(() => {
     if (eligibleCashierStaff.length === 0) return;
     if (!eligibleCashierStaff.some((s) => s.id === newCashierId)) {
       const pick = (isDedicatedCashier && activeStaffRecord ? activeStaffRecord : undefined) || eligibleCashierStaff[0];

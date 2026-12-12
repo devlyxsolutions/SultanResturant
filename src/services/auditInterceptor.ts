@@ -17,6 +17,8 @@ let internalDepth = 0;
 /** Actions that are purely internal plumbing / sync / UI-filter state and must NOT pollute audit logs */
 const IGNORED_ACTIONS = new Set([
   'syncFromServer',
+  'hydrateFromServerState',
+  'pushToServer',
   'setHasHydrated',
   'getActiveShift',
   'getRoleById',
