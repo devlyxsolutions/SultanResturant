@@ -77,6 +77,7 @@ import { filterCashierStaffList, getStaffAssignedFloors, hasCashierOpenedDrawerI
 import {
   findMatchingParkedTakeawayForCheckout,
   findSettledInvoiceForPendingTakeaway,
+  synthesizeOrphanPendingTakeawaysFromTickets,
   type ParkedTakeawayDuplicateMatch,
 } from '../utils/pendingBillsHelper';
 
@@ -401,17 +402,21 @@ export default function POSTerminalScreen({
         settledTwIdSet.add(inv.customer.id);
       }
     }
-    return (pendingTakeaways || [])
-      .filter(
-        (p) =>
-          p &&
-          p.status !== 'settled' &&
-          p.status !== 'cancelled' &&
-          !settledTwIdSet.has(p.id) &&
-          !findSettledInvoiceForPendingTakeaway(p, invoices)
-      )
-      .sort((a, b) => (b.updatedAt || b.createdAt || 0) - (a.updatedAt || a.createdAt || 0));
-  }, [pendingTakeaways, invoices]);
+    const explicitActive = (pendingTakeaways || []).filter(
+      (p) =>
+        p &&
+        p.status !== 'settled' &&
+        p.status !== 'cancelled' &&
+        !settledTwIdSet.has(p.id) &&
+        !findSettledInvoiceForPendingTakeaway(p, invoices)
+    );
+    const recoveredOrphans = synthesizeOrphanPendingTakeawaysFromTickets(pendingTakeaways, tickets, invoices).filter(
+      (p) => !settledTwIdSet.has(p.id)
+    );
+    return [...explicitActive, ...recoveredOrphans].sort(
+      (a, b) => (b.updatedAt || b.createdAt || 0) - (a.updatedAt || a.createdAt || 0)
+    );
+  }, [pendingTakeaways, tickets, invoices]);
   const staff = useRestaurantStore((state) => state.staff) || [];
 
   const systemSettings = useSettingsStore((s) => s.settings);
@@ -2746,6 +2751,20 @@ export default function POSTerminalScreen({
             })
           );
           if (alreadySynced || tableAlreadySettled) {
+            if (alreadySynced && !tableAlreadySettled && job.pendingTakeaway && job.pendingTakeaway.id) {
+              const livePts = Array.isArray(liveStore.pendingTakeaways) ? liveStore.pendingTakeaways : [];
+              const liveMatch = livePts.find((p) => p && p.id === job.pendingTakeaway.id);
+              const isTerminalLocal = Boolean(liveMatch && (liveMatch.status === 'settled' || liveMatch.status === 'cancelled'));
+              if (!isTerminalLocal) {
+                postPosAtomicEndpoint('/api/pos/pending-takeaway', {
+                  action: 'upsert',
+                  entry: {
+                    ...job.pendingTakeaway,
+                    pendingSeq: Number(job.requestedSeq || job.pendingTakeaway.orderSeq || 0) || undefined,
+                  },
+                }).catch(() => { });
+              }
+            }
             if (job.clientRequestId) completedIds.add(job.clientRequestId);
             continue; // Already confirmed on server or settled — cleanly drop from outbox!
           }
@@ -3384,6 +3403,12 @@ export default function POSTerminalScreen({
           updatedAt: Date.now(),
         };
         upsertPendingTakeaway(pendingRecord, { skipSync: true });
+        // Always persist Takeaway Pending directly via atomic endpoint in parallel with /api/pos/send-kot
+        // so a fast LAN-peer/state sync arriving before send-kot can NEVER drop the Takeaway Pending entry!
+        postPosAtomicEndpoint('/api/pos/pending-takeaway', {
+          action: 'upsert',
+          entry: { ...pendingRecord, pendingSeq: unifiedSeq },
+        }).catch(() => { });
       }
     }
 

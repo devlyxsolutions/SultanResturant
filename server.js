@@ -5941,7 +5941,7 @@ function readRequestBody(req) {
 // =========================================================================
 // READ-ONLY SERVER HEALTH TELEMETRY (Zero state mutation, ~0.1ms snapshot)
 // =========================================================================
-const SERVER_WEB_VERSION = 139;
+const SERVER_WEB_VERSION = 141;
 
 /**
  * Resolves the authoritative Shift ID for a Playland ticket based on its payment/issue timestamp.
@@ -10594,9 +10594,54 @@ async function handleRequest(req, res) {
       if (!Array.isArray(serverState.tickets)) serverState.tickets = [];
       const now = Date.now();
 
+      const upsertPendingTakeawayFromSendKot = (twEntry, seqValue, tkRef, origRawId) => {
+        if (!twEntry || typeof twEntry !== 'object' || !twEntry.id) return false;
+        if (!Array.isArray(serverState.pendingTakeaways)) serverState.pendingTakeaways = [];
+        const twId = String(twEntry.id).trim();
+        if (!twId) return false;
+        const existingTw = serverState.pendingTakeaways.find((p) => p && p.id === twId);
+        if (existingTw && (existingTw.status === 'settled' || existingTw.status === 'cancelled')) {
+          return false;
+        }
+        const effectiveSeq = Number(seqValue || tkRef?.unifiedOrderSeq || twEntry.orderSeq || existingTw?.orderSeq || 0);
+        const mergedTicketIds = Array.from(new Set([
+          ...(Array.isArray(existingTw?.ticketIds) ? existingTw.ticketIds : []),
+          ...(Array.isArray(twEntry.ticketIds) ? twEntry.ticketIds : []),
+          ...(tkRef?.id ? [tkRef.id] : []),
+        ].filter((id) => id && !(origRawId && tkRef?.id && origRawId !== tkRef.id && id === origRawId))));
+        const nextTw = {
+          ...(existingTw || {}),
+          ...twEntry,
+          id: twId,
+          ...(effectiveSeq > 0 ? { orderSeq: effectiveSeq, pendingBillId: `INV-${effectiveSeq}` } : {}),
+          hasKotSent: true,
+          ticketIds: mergedTicketIds,
+          createdAt: Number(existingTw?.createdAt || twEntry.createdAt || now),
+          updatedAt: Math.max(now, Number(existingTw?.updatedAt || 0) + 1),
+        };
+        const others = serverState.pendingTakeaways.filter((p) => p && p.id !== twId);
+        serverState.pendingTakeaways = [nextTw, ...others];
+        return true;
+      };
+
       // 1. Strict Idempotency Guard: safe to retry 10x over flaky router without EVER duplicating KOT or printing twice!
       if (clientRequestId && processedKotClientRequestIds.has(clientRequestId)) {
         const existingTk = rawTicket?.id ? serverState.tickets.find((t) => t && t.id === rawTicket.id) : null;
+        if (body?.pendingTakeaway && typeof body.pendingTakeaway === 'object' && body.pendingTakeaway.id) {
+          const alreadyHasTw = Array.isArray(serverState.pendingTakeaways) && serverState.pendingTakeaways.some((p) => p && p.id === String(body.pendingTakeaway.id));
+          if (!alreadyHasTw && upsertPendingTakeawayFromSendKot(body.pendingTakeaway, existingTk?.unifiedOrderSeq || rawTicket?.unifiedOrderSeq || 0, existingTk || rawTicket, rawTicket?.id)) {
+            serverState.lastUpdated = now;
+            lastStateFingerprint = computeStateFingerprint(serverState);
+            persistState({ critical: true });
+            scheduleCoalescedStateBroadcast({
+              includeInvoices: false,
+              includeTickets: true,
+              includeKitchenConsumption: false,
+              senderId: 'POS_SEND_KOT_TW_RECOVER',
+            });
+            pushStateToLanPeers();
+          }
+        }
         res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
         res.end(JSON.stringify({
           success: true,
@@ -10790,6 +10835,32 @@ async function handleRequest(req, res) {
         });
         if (alreadyExistingTicket) {
           if (!rawMinusTicket) {
+            // Even when the ticket already reached the server via fast state sync / LAN peer before /api/pos/send-kot,
+            // NEVER drop the accompanying pendingTakeaway record!
+            if (
+              body?.pendingTakeaway &&
+              typeof body.pendingTakeaway === 'object' &&
+              body.pendingTakeaway.id &&
+              !alreadyExistingTicket.isSettled &&
+              upsertPendingTakeawayFromSendKot(
+                body.pendingTakeaway,
+                alreadyExistingTicket.unifiedOrderSeq || rawTicket.unifiedOrderSeq || 0,
+                alreadyExistingTicket,
+                rawTicket?.id
+              )
+            ) {
+              serverState.lastUpdated = now;
+              lastStateFingerprint = computeStateFingerprint(serverState);
+              persistState({ critical: true });
+              scheduleCoalescedStateBroadcast({
+                includeInvoices: false,
+                includeTickets: true,
+                includeKitchenConsumption: false,
+                senderId: 'POS_SEND_KOT_TW_UPSERT',
+              });
+              pushStateToLanPeers();
+              pushToFirestoreCloud();
+            }
             if (clientRequestId) recordProcessedKotClientRequestId(clientRequestId);
             res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
             res.end(JSON.stringify({
@@ -11289,30 +11360,7 @@ async function handleRequest(req, res) {
 
       // Upsert Pending Takeaway if applicable
       if (body?.pendingTakeaway && typeof body.pendingTakeaway === 'object' && body.pendingTakeaway.id) {
-        if (!Array.isArray(serverState.pendingTakeaways)) serverState.pendingTakeaways = [];
-        const twEntry = body.pendingTakeaway;
-        const twId = String(twEntry.id);
-        const existingTw = serverState.pendingTakeaways.find((p) => p && p.id === twId);
-        if (!existingTw || (existingTw.status !== 'settled' && existingTw.status !== 'cancelled')) {
-          const mergedTicketIds = Array.from(new Set([
-            ...(Array.isArray(existingTw?.ticketIds) ? existingTw.ticketIds : []),
-            ...(Array.isArray(twEntry.ticketIds) ? twEntry.ticketIds : []),
-            ...(finalTicket?.id ? [finalTicket.id] : []),
-          ].filter((id) => id && !(originalRawTicketId && finalTicket?.id && originalRawTicketId !== finalTicket.id && id === originalRawTicketId))));
-          const nextTw = {
-            ...(existingTw || {}),
-            ...twEntry,
-            id: twId,
-            orderSeq,
-            pendingBillId: `INV-${orderSeq}`,
-            hasKotSent: true,
-            ticketIds: mergedTicketIds,
-            createdAt: Number(existingTw?.createdAt || twEntry.createdAt || now),
-            updatedAt: Math.max(now, Number(existingTw?.updatedAt || 0) + 1),
-          };
-          const others = serverState.pendingTakeaways.filter((p) => p && p.id !== twId);
-          serverState.pendingTakeaways = [nextTw, ...others];
-        }
+        upsertPendingTakeawayFromSendKot(body.pendingTakeaway, orderSeq, finalTicket, originalRawTicketId);
       }
 
       if (clientRequestId) {
@@ -11697,11 +11745,33 @@ async function handleRequest(req, res) {
         }
         const existing = serverState.pendingTakeaways.find((p) => p && p.id === targetId);
         const linkedIds = new Set(Array.isArray(existing?.ticketIds) ? existing.ticketIds : []);
-        serverState.pendingTakeaways = serverState.pendingTakeaways.map((p) =>
-          p && p.id === targetId
-            ? { ...p, status: 'cancelled', updatedAt: Math.max(now, Number(p.updatedAt || 0) + 1) }
-            : p
-        );
+        if (existing) {
+          serverState.pendingTakeaways = serverState.pendingTakeaways.map((p) =>
+            p && p.id === targetId
+              ? { ...p, status: 'cancelled', updatedAt: Math.max(now, Number(p.updatedAt || 0) + 1) }
+              : p
+          );
+        } else {
+          // Record a cancelled tombstone even when cancelling a self-healed orphan TW-* KOT so it can never resurrect
+          serverState.pendingTakeaways = [
+            ...serverState.pendingTakeaways,
+            {
+              id: targetId,
+              customerName: String(body?.customerName || 'Takeaway'),
+              items: [],
+              subTotal: 0,
+              discount: 0,
+              tax: 0,
+              total: 0,
+              status: 'cancelled',
+              hasKotSent: true,
+              isBillPrinted: false,
+              ticketIds: [],
+              createdAt: now,
+              updatedAt: now,
+            },
+          ];
+        }
         const removedTicketIds = [];
         if (Array.isArray(serverState.tickets)) {
           serverState.tickets = serverState.tickets.filter((tk) => {

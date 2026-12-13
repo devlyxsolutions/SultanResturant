@@ -219,6 +219,149 @@ export function findMatchingParkedTakeawayForCheckout(params: {
   return itemFallbackMatch;
 }
 
+export function synthesizeOrphanPendingTakeawaysFromTickets(
+  pendingTakeaways: PendingTakeawayOrder[] = [],
+  tickets: Ticket[] = [],
+  invoices: Invoice[] = [],
+  nowMs?: number
+): PendingTakeawayOrder[] {
+  const safePts = Array.isArray(pendingTakeaways) ? pendingTakeaways : [];
+  const safeTickets = Array.isArray(tickets) ? tickets : [];
+  const safeInvoices = Array.isArray(invoices) ? invoices : [];
+  if (safeTickets.length === 0) return [];
+
+  const now = Number(nowMs || Date.now());
+  const existingTwIds = new Set<string>();
+  for (const p of safePts) {
+    if (p && p.id) existingTwIds.add(p.id);
+  }
+  const settledInvoiceTwIds = new Set<string>();
+  for (const inv of safeInvoices) {
+    if (!inv || inv.status === 'voided' || inv.status === 'refunded' || inv.isUnpaidBill === true || inv.status === 'unpaid') {
+      continue;
+    }
+    if (inv.pendingTakeawayId) settledInvoiceTwIds.add(inv.pendingTakeawayId);
+    if (inv.customer?.id && String(inv.customer.id).startsWith('TW-')) settledInvoiceTwIds.add(inv.customer.id);
+    if (inv.tableId && String(inv.tableId).startsWith('TW-')) settledInvoiceTwIds.add(inv.tableId);
+  }
+
+  const isCancelTicket = (tk: Ticket): boolean => {
+    const idStr = String(tk.id || '').toUpperCase();
+    const tblName = String(tk.tableName || '').toLowerCase();
+    return Boolean(
+      (tk as any).isCancelTicket ||
+      idStr.includes('-CANCEL-') ||
+      tblName.includes('cancel')
+    );
+  };
+
+  const grouped = new Map<string, { pos: Ticket[]; cancels: Ticket[] }>();
+  for (const tk of safeTickets) {
+    if (!tk || tk.isSettled) continue;
+    const twId = String(tk.tableId || '').trim();
+    if (!twId.startsWith('TW-')) continue;
+    if (existingTwIds.has(twId) || settledInvoiceTwIds.has(twId)) continue;
+    const placed = Number(tk.timePlaced || 0);
+    // Only self-heal recent operational tickets (within 24h) — never resurrect stale historical leftovers
+    if (placed <= 0 || now - placed > 24 * 3600 * 1000) continue;
+    const bucket = grouped.get(twId) || { pos: [], cancels: [] };
+    if (isCancelTicket(tk)) {
+      bucket.cancels.push(tk);
+    } else {
+      bucket.pos.push(tk);
+    }
+    grouped.set(twId, bucket);
+  }
+
+  const recovered: PendingTakeawayOrder[] = [];
+  for (const [twId, { pos, cancels }] of grouped.entries()) {
+    if (pos.length === 0) continue;
+    pos.sort((a, b) => Number(a.timePlaced || 0) - Number(b.timePlaced || 0));
+
+    // Aggregate positive items and subtract any cancellation tickets for the same TW-* id
+    const itemMap = new Map<string, OrderItem>();
+    const makeKey = (it: OrderItem) => `${String(it.id || it.name || '').trim().toLowerCase()}::${Math.round(Number(it.price || 0))}`;
+    for (const tk of pos) {
+      for (const it of Array.isArray(tk.items) ? tk.items : []) {
+        if (!it) continue;
+        const qty = Math.max(0, Number(it.qty || 0));
+        if (qty <= 0) continue;
+        const k = makeKey(it);
+        const prev = itemMap.get(k);
+        if (prev) {
+          prev.qty = Number(prev.qty || 0) + qty;
+        } else {
+          itemMap.set(k, {
+            id: it.id,
+            name: it.name,
+            price: Number(it.price || 0),
+            qty,
+            completed: false,
+            station: it.station || 'main',
+            ...(it.notes ? { notes: it.notes } : {}),
+          });
+        }
+      }
+    }
+    for (const tk of cancels) {
+      for (const it of Array.isArray(tk.items) ? tk.items : []) {
+        if (!it) continue;
+        const qty = Math.abs(Number(it.qty || 0));
+        if (qty <= 0) continue;
+        const k = makeKey(it);
+        const prev = itemMap.get(k);
+        if (prev) {
+          prev.qty = Math.max(0, Number(prev.qty || 0) - qty);
+        }
+      }
+    }
+
+    const netItems = Array.from(itemMap.values()).filter((it) => Number(it.qty || 0) > 0);
+    if (netItems.length === 0) continue;
+
+    const firstTk = pos[0];
+    const lastTk = pos[pos.length - 1];
+    const subTotal = computeItemsTotal(netItems);
+    const invNumStr = String(firstTk.invoiceNumber || '').trim();
+    const parsedInvSeq = /^INV-(\d+)$/i.exec(invNumStr);
+    const orderSeq = Number(firstTk.unifiedOrderSeq || (parsedInvSeq ? Number(parsedInvSeq[1]) : 0) || 0);
+    const cleanGuest = String(firstTk.tableName || '')
+      .replace(/^Takeaway\s*[•·\-–]?\s*/i, '')
+      .replace(/\s*\(Add-on\)\s*$/i, '')
+      .trim();
+    const customerName = cleanGuest || (orderSeq > 0 ? `Takeaway #${orderSeq}` : `Takeaway ${twId.slice(-4)}`);
+
+    const synthetic: PendingTakeawayOrder = {
+      id: twId,
+      orderSeq: orderSeq || undefined,
+      customerName,
+      items: netItems,
+      subTotal,
+      discount: 0,
+      tax: 0,
+      total: subTotal,
+      server: firstTk.server || firstTk.orderTakenBy || 'POS Counter',
+      cashier: firstTk.orderTakenBy || firstTk.server || 'POS Counter',
+      status: 'kot_pending',
+      hasKotSent: true,
+      isBillPrinted: false,
+      pendingBillId: invNumStr || (orderSeq > 0 ? `INV-${orderSeq}` : undefined),
+      ticketIds: pos.map((t) => t.id).filter(Boolean),
+      createdAt: Number(firstTk.timePlaced || now),
+      updatedAt: Number(lastTk.timePlaced || firstTk.timePlaced || now),
+    };
+
+    // Suppress orphan KOT if a matching Takeaway invoice was already re-punched & paid (e.g., guest + total match)
+    if (findSettledInvoiceForPendingTakeaway(synthetic, safeInvoices)) {
+      continue;
+    }
+
+    recovered.push(synthetic);
+  }
+
+  return recovered.sort((a, b) => Number(b.updatedAt || b.createdAt || 0) - Number(a.updatedAt || a.createdAt || 0));
+}
+
 export function findSettledInvoiceForPendingTakeaway(
   p: PendingTakeawayOrder,
   invoices: Invoice[] = []
@@ -386,8 +529,12 @@ export function collectPendingBills(input: CollectPendingBillsInput): PendingBil
     });
   }
 
-  // 2. Active / Unsettled Pending Takeaways (skip zombie records already backed by a paid invoice)
-  for (const p of pendingTakeaways) {
+  // 2. Active / Unsettled Pending Takeaways (including self-healed orphan TW-* KOTs, skipping already-paid bills)
+  const effectivePendingTakeaways: PendingTakeawayOrder[] = [
+    ...pendingTakeaways,
+    ...synthesizeOrphanPendingTakeawaysFromTickets(pendingTakeaways, tickets, invoices),
+  ];
+  for (const p of effectivePendingTakeaways) {
     if (!p || !p.id || p.status === 'settled' || p.status === 'cancelled') continue;
     if (findSettledInvoiceForPendingTakeaway(p, invoices)) continue;
     const safeItems = Array.isArray(p.items) ? p.items.filter((it) => it && Number(it.qty || 0) > 0) : [];

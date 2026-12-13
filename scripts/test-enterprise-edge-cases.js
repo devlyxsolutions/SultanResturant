@@ -2992,6 +2992,129 @@ async function main() {
       'Missing draft persistence or reload guard'
     );
 
+    // -------------------------------------------------------------------------
+    // #44A–C (v141): Takeaway Pending Persistence Under Sync Race + Orphan TW-* Self-Healing
+    // -------------------------------------------------------------------------
+    const t44Now = Date.now();
+    const tw44Id = `TW-${t44Now}-race`;
+    const tk44Id = `KOT-44-RACE-${t44Now}`;
+    const tk44Payload = {
+      id: tk44Id,
+      tableId: tw44Id,
+      tableName: 'Takeaway • Office Race',
+      server: 'Sharjeel (Cashier)',
+      orderTakenBy: 'Sharjeel (Cashier)',
+      invoiceNumber: 'INV-441',
+      unifiedOrderSeq: 441,
+      roundNumber: 1,
+      status: 'pending',
+      timePlaced: t44Now,
+      items: [
+        { id: 'slt-bev-latte', name: 'Latte', qty: 2, price: 599, station: 'juice' },
+        { id: 'slt-bev-green-tea', name: 'Green Tea', qty: 4, price: 149, station: 'juice' },
+      ],
+    };
+    // Simulate exact Dec 13 race: ticket reaches server via fast state sync / LAN peer WITHOUT pendingTakeaways
+    await postSync({ tickets: [tk44Payload] });
+    // Now /api/pos/send-kot arrives second with the same ticket + pendingTakeaway
+    const r44Race = await httpJson('POST', '/api/pos/send-kot', {
+      clientRequestId: `req_44_race_${t44Now}`,
+      ownerKey: tw44Id,
+      requestedSeq: 441,
+      cartOrders: tk44Payload.items,
+      subTotal: 1794,
+      ticket: tk44Payload,
+      pendingTakeaway: {
+        id: tw44Id,
+        orderSeq: 441,
+        customerName: 'Office Race',
+        items: tk44Payload.items,
+        subTotal: 1794,
+        discount: 0,
+        tax: 0,
+        total: 1794,
+        server: 'Sharjeel (Cashier)',
+        cashier: 'Sharjeel (Cashier)',
+        status: 'kot_pending',
+        hasKotSent: true,
+        isBillPrinted: false,
+        pendingBillId: 'INV-441',
+        ticketIds: [tk44Id],
+        createdAt: t44Now,
+        updatedAt: t44Now,
+      },
+    });
+    const st44AfterRace = await getState();
+    const savedPt44 = (st44AfterRace.pendingTakeaways || []).find((p) => p && p.id === tw44Id);
+    // Also verify cancelling an orphan TW-* records a cancelled tombstone on server
+    const tw44OrphanCancelId = `TW-${t44Now}-orphancancel`;
+    await httpJson('POST', '/api/pos/pending-takeaway', {
+      action: 'cancel',
+      id: tw44OrphanCancelId,
+      customerName: 'Orphan Cancelled Guest',
+    });
+    const st44AfterCancel = await getState();
+    const cancelTomb44 = (st44AfterCancel.pendingTakeaways || []).find((p) => p && p.id === tw44OrphanCancelId);
+    assert(
+      r44Race.status === 200 &&
+      r44Race.json?.duplicateIgnored === true &&
+      Boolean(savedPt44) &&
+      savedPt44.status === 'kot_pending' &&
+      savedPt44.total === 1794 &&
+      savedPt44.customerName === 'Office Race' &&
+      cancelTomb44?.status === 'cancelled',
+      '#44A /api/pos/send-kot early duplicateIgnored return STILL persists pendingTakeaway AND orphan cancel records tombstone',
+      JSON.stringify({ dup: r44Race.json?.duplicateIgnored, savedPt: savedPt44?.status, total: savedPt44?.total, tomb: cancelTomb44?.status })
+    );
+
+    const pbHelper44 = loadTsHelper('src/utils/pendingBillsHelper.ts');
+    const recovered44 = pbHelper44.synthesizeOrphanPendingTakeawaysFromTickets(
+      [
+        { id: 'TW-CANCELLED-1', customerName: 'Cancelled Guy', items: [], subTotal: 0, discount: 0, tax: 0, total: 0, status: 'cancelled', hasKotSent: true, isBillPrinted: false, ticketIds: [], createdAt: t44Now - 60000, updatedAt: t44Now - 30000 },
+      ],
+      [
+        // 1. Genuine unpaid orphan takeaway (with partial cancel ticket reducing 4 Green Tea -> 3)
+        { id: 'KOT-44-UNPAID-1', tableId: 'TW-UNPAID-1', tableName: 'Takeaway • Office Test', invoiceNumber: 'INV-109', unifiedOrderSeq: 109, timePlaced: t44Now - 120000, isSettled: false, items: [{ id: 'latte', name: 'Latte', price: 599, qty: 2 }, { id: 'gt', name: 'Green Tea', price: 149, qty: 4 }] },
+        { id: 'KOT-44-UNPAID-CANCEL-1', tableId: 'TW-UNPAID-1', tableName: 'Takeaway • Office Test (CANCEL)', isCancelTicket: true, timePlaced: t44Now - 90000, isSettled: false, items: [{ id: 'gt', name: 'Green Tea', price: 149, qty: 1 }] },
+        // 2. Re-punched & already settled takeaway (exact Ahsan sab INV-163 Rs 2649 -> INV-168 Rs 2650 scenario)
+        { id: 'KOT-44-AHSAN', tableId: 'TW-AHSAN-163', tableName: 'Takeaway • Ahsan sab', invoiceNumber: 'INV-163', unifiedOrderSeq: 163, timePlaced: t44Now - 300000, isSettled: false, items: [{ id: 'handi', name: 'Makhni Handi', price: 2649, qty: 1 }] },
+        // 3. Cancelled tombstone orphan (must NOT resurrect)
+        { id: 'KOT-44-CAN', tableId: 'TW-CANCELLED-1', tableName: 'Takeaway • Cancelled Guy', invoiceNumber: 'INV-164', unifiedOrderSeq: 164, timePlaced: t44Now - 60000, isSettled: false, items: [{ id: 'tea', name: 'Tea', price: 200, qty: 1 }] },
+        // 4. Stale >24h old orphan (must NOT resurrect)
+        { id: 'KOT-44-OLD', tableId: 'TW-OLD-48H', tableName: 'Takeaway • Old Guest', invoiceNumber: 'INV-10', unifiedOrderSeq: 10, timePlaced: t44Now - 48 * 3600 * 1000, isSettled: false, items: [{ id: 'tea', name: 'Tea', price: 200, qty: 1 }] },
+      ],
+      [
+        { id: 'INV-20261213-168', dailyInvoiceNumber: 'INV-168', orderType: 'takeaway', status: 'settled', total: 2650, customer: { name: 'Ahsan Sab' }, timeSettled: t44Now - 100000, items: [] },
+      ],
+      t44Now
+    );
+    const bills44 = pbHelper44.collectPendingBills({
+      tables: [],
+      pendingTakeaways: [],
+      tickets: [
+        { id: 'KOT-44-UNPAID-1', tableId: 'TW-UNPAID-1', tableName: 'Takeaway • Office Test', invoiceNumber: 'INV-109', unifiedOrderSeq: 109, timePlaced: t44Now - 120000, isSettled: false, items: [{ id: 'latte', name: 'Latte', price: 599, qty: 2 }] },
+      ],
+      invoices: [],
+    });
+    assert(
+      recovered44.length === 1 &&
+      recovered44[0].id === 'TW-UNPAID-1' &&
+      recovered44[0].customerName === 'Office Test' &&
+      recovered44[0].total === 1645 && // 2*599 + 3*149
+      bills44.some((b) => b.kind === 'pending_takeaway' && b.takeawayId === 'TW-UNPAID-1' && b.amount === 1198),
+      '#44B synthesizeOrphanPendingTakeawaysFromTickets self-heals unpaid TW-* KOTs (with cancel subtraction) while suppressing re-punched/settled (Ahsan sab), cancelled, and >24h stale KOTs',
+      JSON.stringify({ recIds: recovered44.map((r) => ({ id: r.id, total: r.total })), bills: bills44.map((b) => ({ id: b.takeawayId, amt: b.amount })) })
+    );
+
+    const posSrc44 = fs.readFileSync(path.join(ROOT_DIR, 'src', 'screens', 'POSTerminalScreen.tsx'), 'utf8');
+    assert(
+      posSrc44.includes('synthesizeOrphanPendingTakeawaysFromTickets(pendingTakeaways, tickets, invoices)') &&
+      posSrc44.includes("postPosAtomicEndpoint('/api/pos/pending-takeaway'") &&
+      posSrc44.includes('alreadySynced && !tableAlreadySettled && job.pendingTakeaway'),
+      '#44C POSTerminalScreen calls atomic /api/pos/pending-takeaway on Takeaway Send KOT, protects alreadySynced outbox drops, and self-heals orphan TW-* KOTs in activePendingTakeaways',
+      'Missing POSTerminalScreen takeaway persistence guard'
+    );
+
     console.log('\n=================================================');
     console.log(`ENTERPRISE 16-EDGE-CASE SUITE RESULT: ${passed}/${passed + failed} PASSED (${failed} FAILED)`);
     console.log('=================================================');
