@@ -11888,6 +11888,83 @@ async function handleRequest(req, res) {
     return;
   }
 
+  // Lightweight 2KB Atomic Invoice Edit endpoint: guarantees Admin/Cashier invoice edits persist & broadcast
+  // immediately to ALL terminals (never dropped behind 5MB full-state WS/HTTP sync payloads!)
+  if (url.pathname === '/api/pos/update-invoice' && req.method === 'POST') {
+    try {
+      const body = await readRequestBody(req);
+      const inc = body && body.invoice && typeof body.invoice === 'object' ? body.invoice : body;
+      const invId = String(inc?.id || '').trim();
+      if (!invId) {
+        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ success: false, error: 'Missing invoice id' }));
+        return;
+      }
+      if (!Array.isArray(serverState.invoices)) serverState.invoices = [];
+      const idx = serverState.invoices.findIndex((i) => i && i.id === invId);
+      if (idx === -1) {
+        res.writeHead(404, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ success: false, error: 'Invoice not found on server' }));
+        return;
+      }
+      const prev = serverState.invoices[idx];
+      const closedShifts = Array.isArray(serverState.shifts)
+        ? serverState.shifts.filter((s) => s && s.status !== 'open')
+        : [];
+      const closedSh = prev.shiftId
+        ? closedShifts.find((s) => s.id === prev.shiftId) || null
+        : null;
+      if (closedSh) {
+        const financialMutated =
+          (inc.status && inc.status !== prev.status && (inc.status === 'voided' || inc.status === 'refunded')) ||
+          Math.round(Number(inc.total ?? prev.total ?? 0)) !== Math.round(Number(prev.total ?? 0)) ||
+          Math.round(Number(inc.discount ?? prev.discount ?? 0)) !== Math.round(Number(prev.discount ?? 0)) ||
+          (Array.isArray(inc.items) && JSON.stringify(inc.items) !== JSON.stringify(prev.items || []));
+        if (financialMutated && inc.closedShiftOverrideAuthorized !== true) {
+          res.writeHead(403, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ success: false, error: `Closed shift ${closedSh.id} invoice requires Master Admin override` }));
+          return;
+        }
+      }
+      const prevIsUnpaid = prev.isUnpaidBill === true || prev.status === 'unpaid';
+      const incIsUnpaid = inc.isUnpaidBill === true || inc.status === 'unpaid';
+      const prevIsPaid = !prevIsUnpaid && prev.status !== 'voided' && prev.status !== 'refunded';
+      if (prevIsPaid && incIsUnpaid) {
+        res.writeHead(409, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ success: false, error: 'Cannot downgrade paid invoice to unpaid' }));
+        return;
+      }
+      const now = Date.now();
+      const mergedInv = {
+        ...prev,
+        ...inc,
+        id: invId,
+        updatedAt: Math.max(now, Number(prev.updatedAt || 0) + 1, Number(inc.updatedAt || 0)),
+      };
+      const nextInvoices = serverState.invoices.slice();
+      nextInvoices[idx] = mergedInv;
+      serverState.invoices = sortInvoicesNewestFirst(sanitizeInvoicesCashierRoleLabels(nextInvoices));
+      serverState.lastUpdated = now;
+      lastStateFingerprint = computeStateFingerprint(serverState);
+      persistState({ critical: true });
+      scheduleCoalescedStateBroadcast({
+        includeInvoices: true,
+        includeTickets: false,
+        includeKitchenConsumption: false,
+        senderId: 'POS_UPDATE_INVOICE',
+      });
+      pushStateToLanPeers();
+      pushToFirestoreCloud();
+      res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+      res.end(JSON.stringify({ success: true, invoice: mergedInv, timestamp: now }));
+    } catch (err) {
+      console.error('[Sultan Hub] /api/pos/update-invoice error:', err.message);
+      res.writeHead(500, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ success: false, error: err.message }));
+    }
+    return;
+  }
+
   // Atomic Table Release / Cancellation (releases table cleanly without billing & prevents stale terminal ping-pong)
   if (url.pathname === '/api/pos/release-table' && req.method === 'POST') {
     try {

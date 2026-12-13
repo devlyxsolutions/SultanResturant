@@ -3275,6 +3275,56 @@ async function main() {
       JSON.stringify({ first: ack46First.dedupSkipped, dup1: ack46Dup1.dedupSkipped, dup2: ack46Dup2.dedupSkipped, chg: ack46Changed.dedupSkipped, wsDelta46 })
     );
 
+    // -------------------------------------------------------------------------
+    // #47 (v142): Lightweight 2KB Atomic POST /api/pos/update-invoice + Broadcast
+    // -------------------------------------------------------------------------
+    const t47Now = Date.now();
+    const inv47Id = `INV-47-EDIT-${t47Now}`;
+    await postSync({
+      invoices: [
+        {
+          id: inv47Id,
+          dailyInvoiceNumber: 'INV-47',
+          orderType: 'dine-in',
+          tableName: 'R-M-02',
+          cashier: 'Tanveer (Cashier)',
+          server: 'Zulfiqar (Order Taker)',
+          status: 'settled',
+          isUnpaidBill: false,
+          items: [{ id: 'roti', name: 'Plain Roti', price: 60, qty: 6 }],
+          subTotal: 8575,
+          total: 8580,
+          payments: [{ type: 'cash', amount: 8580 }],
+          timePlaced: t47Now - 60000,
+          timeSettled: t47Now - 60000,
+        },
+      ],
+    });
+    const r47Upd = await httpJson('POST', '/api/pos/update-invoice', {
+      invoice: {
+        id: inv47Id,
+        items: [{ id: 'roti', name: 'Plain Roti', price: 60, qty: 3 }],
+        subTotal: 4947,
+        total: 4947,
+        payments: [{ type: 'cash', amount: 4947 }],
+        editedBy: 'Master Admin (Admin)',
+        editReason: 'Fixed doubled qty',
+      },
+    });
+    const st47After = await getState();
+    const inv47After = (st47After.invoices || []).find((i) => i && i.id === inv47Id);
+    const invScreenSrc47 = fs.readFileSync(path.join(ROOT_DIR, 'src', 'screens', 'InvoicesScreen.tsx'), 'utf8');
+    assert(
+      r47Upd.status === 200 &&
+      r47Upd.json?.success === true &&
+      inv47After?.total === 4947 &&
+      inv47After?.items?.[0]?.qty === 3 &&
+      Number(inv47After?.updatedAt || 0) > 0 &&
+      invScreenSrc47.includes('/api/pos/update-invoice'),
+      '#47 Atomic POST /api/pos/update-invoice immediately persists & broadcasts edited invoice (Rs. 8,580 -> Rs. 4,947) without relying on 5MB sync',
+      JSON.stringify({ status: r47Upd.status, total: inv47After?.total, qty: inv47After?.items?.[0]?.qty })
+    );
+
     console.log('\n=================================================');
     console.log(`ENTERPRISE 16-EDGE-CASE SUITE RESULT: ${passed}/${passed + failed} PASSED (${failed} FAILED)`);
     console.log('=================================================');

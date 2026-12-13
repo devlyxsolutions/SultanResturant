@@ -28,7 +28,7 @@ import { recordSystemLog } from '../services/auditLogService';
 import { isCancellationPasswordRequired, verifyCancellationPassword } from '../utils/cancellationGuard';
 import { findClosedShiftForInvoice } from '../utils/billingGuards';
 import { usePagination } from '../hooks/usePagination';
-import { broadcastImmediately } from '../services/syncService';
+import { broadcastImmediately, getActiveServerHttpUrl } from '../services/syncService';
 import { useAuthStore } from '../store/authStore';
 import { Invoice, OrderItem, Payment, StaffMember, useRestaurantStore } from '../store/restaurantStore';
 import { useRoleStore, useRolePermissions } from '../store/roleStore';
@@ -1295,6 +1295,34 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
       );
 
       if (updated) {
+        // Lightweight 2KB atomic push guarantees invoice edits sync immediately to ALL terminals (Tanveer/Sharjeel/Admin)
+        // even during busy traffic when a 5MB full-state WS/HTTP sync could be delayed or aborted!
+        const pushEditedInvoiceAtomic = async () => {
+          try {
+            const base = getActiveServerHttpUrl().replace(/\/+$/, '');
+            if (!base) return;
+            const res = await fetch(`${base}/api/pos/update-invoice`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ invoice: updated }),
+            });
+            if (!res.ok && res.status === 404) {
+              // Fallback for older servers without /api/pos/update-invoice: send tiny single-invoice /api/sync
+              await fetch(`${base}/api/sync`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                  type: 'CLIENT_UPDATE',
+                  senderId: 'INVOICE_EDIT_ATOMIC',
+                  packetId: `invedit_${updated.id}_${Date.now()}`,
+                  timestamp: Date.now(),
+                  state: { invoices: [updated] },
+                }),
+              }).catch(() => {});
+            }
+          } catch {}
+        };
+        pushEditedInvoiceAtomic();
         broadcastImmediately();
         if (selectedInvoice && selectedInvoice.id === updated.id) {
           setSelectedInvoice(updated);

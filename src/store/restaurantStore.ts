@@ -6452,6 +6452,7 @@ export const useRestaurantStore = create<RestaurantState>()(
                 const isInvUnpaid = (i: any) => Boolean(i && (i.isUnpaidBill === true || i.status === 'unpaid'));
                 const isInvPaidFinal = (i: any) => Boolean(i && !isInvUnpaid(i) && i.status !== 'voided' && i.status !== 'refunded');
                 const localMap = new Map(state.invoices.filter((i) => i && i.id).map((i) => [i.id, i]));
+                let hasLocallyNewerEdit = false;
                 const remoteList = (remoteState.invoices || [])
                   .filter((i) => i && i.id && !deletedRecSet.has(i.id))
                   .map((rem) => {
@@ -6461,6 +6462,7 @@ export const useRestaurantStore = create<RestaurantState>()(
                     if (isInvPaidFinal(loc) && isInvUnpaid(rem)) return loc;
                     if (isInvPaidFinal(rem) && isInvUnpaid(loc)) return rem;
                     if (Number(loc.updatedAt || 0) > Number(rem.updatedAt || 0)) {
+                      hasLocallyNewerEdit = true;
                       return loc;
                     }
                     return rem;
@@ -6488,7 +6490,7 @@ export const useRestaurantStore = create<RestaurantState>()(
                   (Boolean((remoteState as any).isSlimInvoiceWindow) || remoteList.length >= 250) &&
                   Number.isFinite(remoteOldestTs);
                 const genuinelyUnsynced = localUnsynced.filter((i) => !isSlimWindow || getInvTs(i) > remoteOldestTs);
-                if (genuinelyUnsynced.length > 0) {
+                if (genuinelyUnsynced.length > 0 || hasLocallyNewerEdit) {
                   notifySyncFromServerThrottled();
                 }
                 return [...localUnsynced, ...remoteList].sort((a, b) => getInvTs(b) - getInvTs(a));
