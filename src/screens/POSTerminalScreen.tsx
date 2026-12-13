@@ -1294,7 +1294,7 @@ export default function POSTerminalScreen({
     const targetTable = tables.find((t) => t.id === selectedTableId);
     const tblName = targetTable ? targetTable.name : 'this table';
     const confirmMsg = `Release ${tblName} and reset running bill?`;
-    const executeRelease = () => {
+    const executeRelease = async () => {
       const releaseTargetId = selectedTableId;
       const releaseItems = (
         loadedCart.length > 0
@@ -1315,11 +1315,33 @@ export default function POSTerminalScreen({
         (activeReleaseTk?.unifiedOrderSeq ? `INV-${activeReleaseTk.unifiedOrderSeq}` : `TBL-${tblName}`);
       clearTableTickets(releaseTargetId);
       settleBill(releaseTargetId);
-      postPosAtomicEndpoint('/api/pos/release-table', {
+      const releasePromise = postPosAtomicEndpoint('/api/pos/release-table', {
         tableId: releaseTargetId,
         reason: 'Table released without billing',
       }).catch(() => { });
+      setCart([]);
+      setLoadedCart([]);
+      setOrderNotes('');
+      setSelectedTableId('');
+      setExtraChargeAmount('0');
+      setExtraChargeReason('');
+      setExtraChargeExpanded(false);
+      setRoundOffAmount(0);
+      setRoundOffExpanded(false);
+      setSelectedStaffKhataId('');
+      setStaffKhataNote('');
+      setStaffKhataSearch('');
+      setActiveTakeawayPendingId(null);
+      setActiveDeliverySessionId(null);
+      setTakeawayCustomerName('');
+      setTakeawayNameError(false);
+      setSelectedServer('');
       if (releaseItems.length > 0) {
+        // Wait for /api/pos/release-table ACK before opening blocking window.print() dialog
+        await Promise.race([
+          releasePromise,
+          new Promise<void>((resolve) => setTimeout(resolve, 1500)),
+        ]);
         printCashierCancellationSlip({
           kind: 'TABLE_CANCELLED',
           refNo: releaseRefNo,
@@ -1338,23 +1360,6 @@ export default function POSTerminalScreen({
           totalAmount: releaseItems.reduce((s, it) => s + Math.round(Number(it.price || 0) * Number(it.qty || 1)), 0),
         });
       }
-      setCart([]);
-      setLoadedCart([]);
-      setOrderNotes('');
-      setSelectedTableId('');
-      setExtraChargeAmount('0');
-      setExtraChargeReason('');
-      setExtraChargeExpanded(false);
-      setRoundOffAmount(0);
-      setRoundOffExpanded(false);
-      setSelectedStaffKhataId('');
-      setStaffKhataNote('');
-      setStaffKhataSearch('');
-      setActiveTakeawayPendingId(null);
-      setActiveDeliverySessionId(null);
-      setTakeawayCustomerName('');
-      setTakeawayNameError(false);
-      setSelectedServer('');
     };
     if (isCancellationPasswordRequired(systemSettings)) {
       requestCancellationAuth(
@@ -2848,9 +2853,24 @@ export default function POSTerminalScreen({
                     });
                     return {
                       tickets: deduped,
+                      ...(resp.table && resp.table.id
+                        ? {
+                          tables: (s.tables || []).map((tbl) =>
+                            tbl && tbl.id === resp.table.id ? { ...tbl, ...resp.table } : tbl
+                          ),
+                        }
+                        : {}),
                       ...(resp.invoiceSequenceState ? { invoiceSequenceState: resp.invoiceSequenceState } : {}),
                     };
                   });
+                } else if (resp.table && resp.table.id) {
+                  // Pure Cancel/Minus KOT (no new add ticket): immediately apply server's authoritative reconciled table!
+                  useRestaurantStore.setState((s) => ({
+                    tables: (s.tables || []).map((tbl) =>
+                      tbl && tbl.id === resp.table.id ? { ...tbl, ...resp.table } : tbl
+                    ),
+                    ...(resp.invoiceSequenceState ? { invoiceSequenceState: resp.invoiceSequenceState } : {}),
+                  }));
                 }
               }
               continue; // Successfully ACKed by Master Server -> remove from outbox!
@@ -3369,6 +3389,7 @@ export default function POSTerminalScreen({
 
     // Queue atomic idempotent KOT dispatch in non-blocking durable outbox (zero UI freeze, guaranteed single delivery!)
     // Guard: NEVER enqueue an empty job if neither createdTicket nor cancelTicketPayload exists!
+    let enqueuedOutboxReqId = '';
     if (createdTicket || cancelTicketPayload) {
       const prevTableSettledAt =
         orderType === 'dine-in' && selectedTableId
@@ -3387,6 +3408,7 @@ export default function POSTerminalScreen({
         pendingTakeaway: pendingRecord || null,
         createdAt: Date.now(),
       };
+      enqueuedOutboxReqId = outboxJob.clientRequestId;
       const currentOutbox = readPosKotOutbox();
       writePosKotOutbox([...currentOutbox, outboxJob]);
       flushPosKotOutbox();
@@ -3401,7 +3423,11 @@ export default function POSTerminalScreen({
       }, 6500);
     }
 
-    // State 1 Auto-Print: Print 1 consolidated Cashier Cancellation Slip whenever Cashier sends a CANCEL / MINUS KOT
+    // Sync loadedCart baseline immediately without wiping cart (so customer bill/collection remains intact)
+    setLoadedCart(JSON.parse(JSON.stringify(cart)));
+
+    // State 1 Auto-Print: Wait for /api/pos/send-kot ACK (~15-40ms on LAN) BEFORE opening blocking window.print() dialog
+    // so Edge's modal print dialog NEVER freezes or aborts the server cancellation request (prevents cancelled item resurrection)!
     if (cancelTicketPayload && Array.isArray(cancelTicketPayload.items) && cancelTicketPayload.items.length > 0) {
       const cancelItemsList = cancelTicketPayload.items.map((it: any) => ({
         name: String(it.name || ''),
@@ -3409,8 +3435,8 @@ export default function POSTerminalScreen({
         price: Number(it.price || 0),
         notes: it.notes,
       }));
-      printCashierCancellationSlip({
-        kind: 'ITEM_CANCELLED',
+      const cancelSlipPayload = {
+        kind: 'ITEM_CANCELLED' as const,
         refNo: unifiedSeq > 0 ? `KOT #${unifiedSeq} (INV-${unifiedSeq})` : String(cancelTicketPayload.id || 'CANCEL-KOT'),
         tableName: targetTableName,
         floor: selectedTableObj?.floor,
@@ -3420,11 +3446,24 @@ export default function POSTerminalScreen({
         reason: orderNotes.trim() || 'Punched item(s) cancelled from running order',
         items: cancelItemsList,
         totalAmount: cancelItemsList.reduce((s: number, it: any) => s + Math.round(it.price * it.qty), 0),
+      };
+      (async () => {
+        if (enqueuedOutboxReqId) {
+          const deadline = Date.now() + 2000;
+          while (Date.now() < deadline) {
+            const stillQueued = readPosKotOutbox().some((j) => j && j.clientRequestId === enqueuedOutboxReqId);
+            if (!stillQueued) break;
+            if (!isFlushingKotOutboxRef.current) {
+              flushPosKotOutbox();
+            }
+            await new Promise((r) => setTimeout(r, 40));
+          }
+        }
+        printCashierCancellationSlip(cancelSlipPayload);
+      })().catch(() => {
+        printCashierCancellationSlip(cancelSlipPayload);
       });
     }
-
-    // Sync loadedCart baseline immediately without wiping cart (so customer bill/collection remains intact)
-    setLoadedCart(JSON.parse(JSON.stringify(cart)));
 
     const deltaSummaryParts = [];
     if (addedKotItems.length > 0) {

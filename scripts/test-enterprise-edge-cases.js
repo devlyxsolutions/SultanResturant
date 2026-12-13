@@ -2880,6 +2880,81 @@ async function main() {
       String(slipHtml41 || '').slice(0, 200)
     );
 
+    // #42: Pure Cancel/Minus KOT on an already-billed table removes cancelled item from BOTH server tickets & table
+    // and returns authoritative updated table (so slip print NEVER resurrects cancelled items!)
+    const t42Now = Date.now();
+    const t42TblId = 'tbl-f04-t42';
+    const t42OrigTkId = `KOT-20261213-T42-${t42Now}`;
+    await postSync({
+      tables: [{ id: t42TblId, name: 'F-04-T42', floor: 'Family Floor', status: 'available', orders: [], capacity: 4 }],
+    });
+    await httpJson('POST', '/api/pos/send-kot', {
+      clientRequestId: `req_42_orig_${t42Now}`,
+      ownerKey: t42TblId,
+      tableId: t42TblId,
+      cartOrders: [
+        { id: 'slt-hnd-white', name: 'White Handi (Half)', qty: 1, price: 2199 },
+        { id: 'slt-tan-garlic-naan', name: 'Garlic Naan', qty: 2, price: 110 },
+      ],
+      subTotal: 2419,
+      ticket: {
+        id: t42OrigTkId,
+        tableId: t42TblId,
+        tableName: 'F-04-T42',
+        roundNumber: 1,
+        status: 'pending',
+        timePlaced: t42Now - 60000,
+        items: [
+          { id: 'slt-hnd-white', name: 'White Handi (Half)', qty: 1, price: 2199, station: 'main' },
+          { id: 'slt-tan-garlic-naan', name: 'Garlic Naan', qty: 2, price: 110, station: 'main' },
+        ],
+      },
+    });
+    await httpJson('POST', '/api/pos/mark-billed', {
+      tableId: t42TblId,
+      billTotal: 2419,
+      orders: [
+        { id: 'slt-hnd-white', name: 'White Handi (Half)', qty: 1, price: 2199 },
+        { id: 'slt-tan-garlic-naan', name: 'Garlic Naan', qty: 2, price: 110 },
+      ],
+    });
+    const cancel42Res = await httpJson('POST', '/api/pos/send-kot', {
+      clientRequestId: `req_42_cancel_${t42Now}`,
+      ownerKey: t42TblId,
+      tableId: t42TblId,
+      cartOrders: [
+        { id: 'slt-hnd-white', name: 'White Handi (Half)', qty: 1, price: 2199 },
+      ],
+      subTotal: 2199,
+      ticket: null,
+      minusTicket: {
+        id: `CANCEL-42-${t42Now}`,
+        tableId: t42TblId,
+        tableName: 'F-04-T42',
+        isMinusKot: true,
+        kotType: 'MINUS',
+        timePlaced: t42Now,
+        items: [{ id: 'slt-tan-garlic-naan', name: 'Garlic Naan', qty: 2, price: 110, station: 'main' }],
+      },
+    });
+    const st42After = await getState();
+    const tbl42After = (st42After.tables || []).find((t) => t.id === t42TblId);
+    const tk42After = (st42After.tickets || []).find((t) => t.tableId === t42TblId && !t.isSettled);
+    const restStoreSrc42 = fs.readFileSync(path.join(ROOT_DIR, 'src', 'store', 'restaurantStore.ts'), 'utf8');
+    const posSrc42 = fs.readFileSync(path.join(ROOT_DIR, 'src', 'screens', 'POSTerminalScreen.tsx'), 'utf8');
+    assert(
+      cancel42Res.status === 200 &&
+      cancel42Res.json?.table?.id === t42TblId &&
+      !(cancel42Res.json?.table?.orders || []).some((o) => o.name === 'Garlic Naan') &&
+      !(tbl42After?.orders || []).some((o) => o.name === 'Garlic Naan') &&
+      tbl42After?.billTotal === 2199 &&
+      !(tk42After?.items || []).some((i) => i.name === 'Garlic Naan') &&
+      restStoreSrc42.includes('Number(lt.ordersUpdatedAt || 0) > Number(rt.ordersUpdatedAt || 0)') &&
+      posSrc42.includes('Wait for /api/pos/send-kot ACK'),
+      '#42 Pure Cancel KOT on billed table permanently removes item from server tickets+table AND frontend waits for ACK + protects newer ordersUpdatedAt',
+      JSON.stringify({ respOrders: cancel42Res.json?.table?.orders?.map((o) => o.name), tblOrders: tbl42After?.orders?.map((o) => o.name), tkItems: tk42After?.items?.map((i) => i.name), billTotal: tbl42After?.billTotal })
+    );
+
     console.log('\n=================================================');
     console.log(`ENTERPRISE 16-EDGE-CASE SUITE RESULT: ${passed}/${passed + failed} PASSED (${failed} FAILED)`);
     console.log('=================================================');

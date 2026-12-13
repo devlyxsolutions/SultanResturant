@@ -6306,6 +6306,22 @@ export const useRestaurantStore = create<RestaurantState>()(
                 ) {
                   return lt;
                 }
+                // Protect newer local item reconciliation / cancellation (reconcileTableCartItems) from being overwritten
+                // by an older in-flight SERVER_BROADCAST while /api/pos/send-kot or print dialog is completing!
+                if (
+                  isRecentLocalMutation &&
+                  (lt.status === 'occupied' || lt.status === 'billed') &&
+                  (rt.status === 'occupied' || rt.status === 'billed') &&
+                  Number(lt.ordersUpdatedAt || 0) > Number(rt.ordersUpdatedAt || 0) &&
+                  Array.isArray(lt.orders)
+                ) {
+                  return {
+                    ...rt,
+                    orders: lt.orders,
+                    billTotal: lt.billTotal,
+                    ordersUpdatedAt: lt.ordersUpdatedAt,
+                  };
+                }
                 const localReleaseTs = Math.max(lt.lastSettledAt || 0, (lt.status === 'available' && !lt.lastMovedFrom) ? (lt.lastMovedAt || 0) : 0);
                 const remoteOccTs = Math.max(rt.occupiedSince || 0, rt.ordersUpdatedAt || 0, rt.billedAt || 0, rt.lastMovedAt || 0);
                 let pendingOutboxSettle = false;
