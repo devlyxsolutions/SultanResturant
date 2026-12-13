@@ -3115,6 +3115,166 @@ async function main() {
       'Missing POSTerminalScreen takeaway persistence guard'
     );
 
+    // -------------------------------------------------------------------------
+    // #45A–C (v142): Anti-Doubled Bill Quantity (Exact INV-162 Double-Tap + Old APK Sync)
+    // -------------------------------------------------------------------------
+    const t45TblId = 'T45-RM02';
+    const t45Now = Date.now() + 90000;
+    await postSync({
+      tables: [
+        { id: t45TblId, name: 'R-M-02-T45', floor: 'Rooftop', zone: 'Rooftop', seats: 6, status: 'available' },
+      ],
+    });
+    const r45Items = [
+      { id: 'slt-bbq-malai-boti__v_10 PCS', name: 'Special Malai Boti (10 PCS)', qty: 1, price: 1499, station: 'main' },
+      { id: 'slt-hnd-white-handi__v_Half', name: 'Chicken Makhni Special White Handi (Half)', qty: 1, price: 1399, station: 'main' },
+      { id: 'slt-tan-plain-roti', name: 'Plain Roti', qty: 3, price: 60, station: 'main' },
+      { id: 'slt-sau-mint', name: 'Mint Sauce', qty: 1, price: 150, station: 'main' },
+      { id: 'slt-sau-zeera-raita', name: 'Zeera Raita', qty: 1, price: 150, station: 'main' },
+      { id: 'slt-sal-green', name: 'Fresh Green Salad', qty: 1, price: 250, station: 'main' },
+    ];
+    // Tap 1 from old APK (KOT-T*): normal 1x order (Rs. 3,628)
+    const r45Tap1 = await httpJson('POST', '/api/pos/send-kot', {
+      clientRequestId: `otkot_T45_1_${t45Now}`,
+      ownerKey: t45TblId,
+      tableId: t45TblId,
+      createdAt: t45Now,
+      cartOrders: r45Items,
+      subTotal: 3628,
+      ticket: { id: `KOT-T810548-T45A`, tableId: t45TblId, tableName: 'R-M-02-T45', roundNumber: 1, isAddOn: false, status: 'pending', timePlaced: t45Now, items: r45Items },
+    });
+    // Tap 2 (50ms later) sends duplicate KOT + doubled 2x cartOrders (Rs. 7,256)
+    const r45DoubledOrders = r45Items.map((it) => ({ ...it, qty: it.qty * 2 }));
+    const r45Tap2 = await httpJson('POST', '/api/pos/send-kot', {
+      clientRequestId: `otkot_T45_2_${t45Now}`,
+      ownerKey: t45TblId,
+      tableId: t45TblId,
+      createdAt: t45Now + 50,
+      cartOrders: r45DoubledOrders,
+      subTotal: 7256,
+      ticket: { id: `KOT-T810598-T45B`, tableId: t45TblId, tableName: 'R-M-02-T45', roundNumber: 1, isAddOn: false, status: 'pending', timePlaced: t45Now + 50, items: r45Items },
+    });
+    const st45A = await getState();
+    const tbl45A = (st45A.tables || []).find((t) => t.id === t45TblId);
+    const tks45A = (st45A.tickets || []).filter((k) => k && !k.isSettled && k.tableId === t45TblId);
+    const roti45A = (tbl45A?.orders || []).find((o) => o.name === 'Plain Roti');
+    // Round 2 add-on from Order Taker (1x Karahi Rs. 1,199) should bring total cleanly to 3628 + 1199 = 4827
+    await httpJson('POST', '/api/pos/send-kot', {
+      clientRequestId: `otkot_T45_R2_${t45Now}`,
+      ownerKey: t45TblId,
+      tableId: t45TblId,
+      createdAt: t45Now + 60000,
+      cartOrders: [...r45DoubledOrders, { id: 'slt-krh-special-chicken__v_Half', name: 'Special Chicken Karahi (Half)', qty: 1, price: 1199 }],
+      subTotal: 8455,
+      ticket: { id: `KOT-20261213-W45R2-ABCD`, tableId: t45TblId, tableName: 'R-M-02-T45 (Add-on #2)', roundNumber: 2, isAddOn: true, status: 'pending', timePlaced: t45Now + 60000, items: [{ id: 'slt-krh-special-chicken__v_Half', name: 'Special Chicken Karahi (Half)', qty: 1, price: 1199, station: 'main' }] },
+    });
+    const st45R2 = await getState();
+    const tbl45R2 = (st45R2.tables || []).find((t) => t.id === t45TblId);
+    assert(
+      r45Tap1.status === 200 &&
+      r45Tap2.status === 200 &&
+      tks45A.length === 1 &&
+      tbl45A?.billTotal === 3628 &&
+      roti45A?.qty === 3 &&
+      tbl45R2?.billTotal === 4827,
+      '#45A Double-tap / duplicate KOT + stale 2x cartOrders from Order Taker NEVER doubles table bill (stays Rs. 3,628 -> R2 Rs. 4,827)',
+      JSON.stringify({ tks: tks45A.length, billA: tbl45A?.billTotal, roti: roti45A?.qty, billR2: tbl45R2?.billTotal })
+    );
+
+    // #45B: Legacy APK /api/sync pushing exact 2x inc.orders on unbilled table is rejected while legitimate 1x stays intact
+    const t45SyncTblId = 'T45-SYNC-2X';
+    await postSync({
+      tables: [
+        { id: t45SyncTblId, name: 'R-M-03-T45', floor: 'Rooftop', zone: 'Rooftop', seats: 4, status: 'available' },
+      ],
+    });
+    await httpJson('POST', '/api/pos/send-kot', {
+      clientRequestId: `otkot_T45S_${t45Now}`,
+      ownerKey: t45SyncTblId,
+      tableId: t45SyncTblId,
+      createdAt: t45Now,
+      cartOrders: r45Items,
+      subTotal: 3628,
+      ticket: { id: `KOT-T810999-T45S`, tableId: t45SyncTblId, tableName: 'R-M-03-T45', roundNumber: 1, isAddOn: false, status: 'pending', timePlaced: t45Now, items: r45Items },
+    });
+    await postSync({
+      tables: [
+        { id: t45SyncTblId, name: 'R-M-03-T45', floor: 'Rooftop', zone: 'Rooftop', seats: 4, status: 'occupied', orders: r45DoubledOrders, billTotal: 7256, occupiedSince: t45Now, ordersUpdatedAt: t45Now + 5000 },
+      ],
+    });
+    const st45B = await getState();
+    const tbl45B = (st45B.tables || []).find((t) => t.id === t45SyncTblId);
+    const waiterSrc45 = fs.readFileSync(path.join(ROOT_DIR, 'src', 'app', 'waiter', 'order', '[tableId].tsx'), 'utf8');
+    assert(
+      tbl45B?.billTotal === 3628 &&
+      (tbl45B?.orders || []).find((o) => o.name === 'Plain Roti')?.qty === 3 &&
+      waiterSrc45.includes('isSendingKotRef = useRef(false)') &&
+      waiterSrc45.includes('isSendingKotRef.current = true'),
+      '#45B Legacy APK /api/sync exact-2x echo rejected (keeps Rs. 3,628) AND Waiter order screen enforces synchronous isSendingKotRef lock',
+      JSON.stringify({ billB: tbl45B?.billTotal, rotiB: (tbl45B?.orders || []).find((o) => o.name === 'Plain Roti')?.qty })
+    );
+
+    // -------------------------------------------------------------------------
+    // #46A–B (v142): Server WS Pre-Parse Identical CLIENT_UPDATE Dedup + Client Skip
+    // -------------------------------------------------------------------------
+    const WebSocketClient46 = require('ws');
+    const ws46 = new WebSocketClient46(`ws://127.0.0.1:${TEST_PORT}`);
+    await new Promise((resolve, reject) => {
+      const to = setTimeout(() => reject(new Error('WS #46 open timeout')), 4000);
+      ws46.on('open', () => { clearTimeout(to); resolve(); });
+      ws46.on('error', reject);
+    });
+    const waitAck46 = (expectedPktId) =>
+      new Promise((resolve, reject) => {
+        const to = setTimeout(() => reject(new Error(`SYNC_ACK timeout for ${expectedPktId}`)), 4000);
+        const onMsg = (buf) => {
+          try {
+            const msg = JSON.parse(buf.toString());
+            if (msg.type === 'SYNC_ACK' && msg.packetId === expectedPktId) {
+              clearTimeout(to);
+              ws46.off('message', onMsg);
+              resolve(msg);
+            }
+          } catch (_) { }
+        };
+        ws46.on('message', onMsg);
+      });
+    const bigPad46 = Array.from({ length: 12 }, (_, idx) => ({ id: `pad-46-${idx}`, name: `Sample Dish ${idx}`, price: 100 }));
+    const sendWsUpdate46 = (pktId, extraVal) => {
+      const p = waitAck46(pktId);
+      ws46.send(JSON.stringify({
+        type: 'CLIENT_UPDATE',
+        senderId: 'TEST_WS_46',
+        packetId: pktId,
+        timestamp: Date.now(),
+        state: {
+          systemSettings: { lowStockAlertThreshold: extraVal },
+          categories: bigPad46,
+        },
+      }));
+      return p;
+    };
+    const h46Before = (await httpJson('GET', '/api/server/health')).json;
+    const ack46First = await sendWsUpdate46('pkt46_1', 11);
+    const ack46Dup1 = await sendWsUpdate46('pkt46_2', 11);
+    const ack46Dup2 = await sendWsUpdate46('pkt46_3', 11);
+    const ack46Changed = await sendWsUpdate46('pkt46_4', 12);
+    const h46After = (await httpJson('GET', '/api/server/health')).json;
+    try { ws46.close(); } catch (_) { }
+    const syncSvcSrc46 = fs.readFileSync(path.join(ROOT_DIR, 'src', 'services', 'syncService.ts'), 'utf8');
+    const wsDelta46 = Number(h46After?.performance?.wsUpdatesPerMin || 0) - Number(h46Before?.performance?.wsUpdatesPerMin || 0);
+    assert(
+      !ack46First.dedupSkipped &&
+      ack46Dup1.dedupSkipped === true &&
+      ack46Dup2.dedupSkipped === true &&
+      !ack46Changed.dedupSkipped &&
+      wsDelta46 === 2 &&
+      syncSvcSrc46.includes('lastSentClientStateJson') &&
+      syncSvcSrc46.includes('serializedState === lastSentClientStateJson'),
+      '#46A/B WS pre-parse SHA-1 dedup skips identical CLIENT_UPDATE floods (instant SYNC_ACK, 0 CPU parse) while applying real changes immediately + syncService skips unchanged auto-broadcasts',
+      JSON.stringify({ first: ack46First.dedupSkipped, dup1: ack46Dup1.dedupSkipped, dup2: ack46Dup2.dedupSkipped, chg: ack46Changed.dedupSkipped, wsDelta46 })
+    );
+
     console.log('\n=================================================');
     console.log(`ENTERPRISE 16-EDGE-CASE SUITE RESULT: ${passed}/${passed + failed} PASSED (${failed} FAILED)`);
     console.log('=================================================');

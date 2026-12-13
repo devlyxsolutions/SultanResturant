@@ -1,6 +1,6 @@
 import { Ionicons } from '@expo/vector-icons';
 import { useLocalSearchParams, useRouter } from 'expo-router';
-import React, { memo, useCallback, useEffect, useMemo, useState } from 'react';
+import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -362,6 +362,8 @@ export default function TableOrderScreen() {
   // Pre-KOT Guest Repeat Confirmation Modal (#5)
   const [confirmKotModalVisible, setConfirmKotModalVisible] = useState(false);
   const [isSendingKot, setIsSendingKot] = useState(false);
+  // Synchronous ref guard prevents sub-50ms Android double-tap from firing placeOrder twice (eliminates 2x bill qty!)
+  const isSendingKotRef = useRef(false);
 
   // Post-KOT Confirmation Modal (#6)
   const [kotSentInfo, setKotSentInfo] = useState<{
@@ -624,43 +626,42 @@ export default function TableOrderScreen() {
 
   // STEP #5 -> #6: Confirmed KOT Dispatch via Fast Atomic Master Server /api/pos/send-kot!
   const handleConfirmAndSendKot = async () => {
-    if (cart.length === 0 || isSendingKot) return;
-
-    // Phase 4 #12: Live Out-of-Stock ("Sold Out") Race Check BEFORE sending KOT
-    const liveUnavailable = new Set(
-      (useOpsStore.getState().unavailableItemIds || []).map((x) => String(x || '').trim().toLowerCase())
-    );
-    const liveMenu = useRestaurantStore.getState().menuItems || [];
-    const soldOutInCart: string[] = [];
-    for (const c of cart) {
-      const idLow = String(c.item?.id || '').trim().toLowerCase();
-      const baseId = idLow.replace(/::p\d+(\.\d+)?$/i, '').split('::')[0];
-      const baseNoVar = baseId.replace(/-[^-]+$/, '');
-      const menuRec = liveMenu.find((m) => {
-        if (!m) return false;
-        const mId = String(m.id || '').trim().toLowerCase();
-        return mId === idLow || mId === baseId || mId === baseNoVar;
-      });
-      if (
-        liveUnavailable.has(idLow) ||
-        liveUnavailable.has(baseId) ||
-        liveUnavailable.has(baseNoVar) ||
-        menuRec?.available === false
-      ) {
-        soldOutInCart.push(c.item?.name || c.item?.id || 'Item');
-      }
-    }
-    if (soldOutInCart.length > 0) {
-      const uniqueNames = Array.from(new Set(soldOutInCart));
-      const msg = `⚠️ SOLD OUT! Kitchen ne yeh dish(es) khatam (Out of Stock) mark kar di hain:\n\n• ${uniqueNames.join('\n• ')}\n\nInhein cart se hata kar KOT dobara bhejein.`;
-      if (Platform.OS === 'web') window.alert(msg);
-      else Alert.alert('Dish Sold Out', msg);
-      return;
-    }
-
+    if (cart.length === 0 || isSendingKot || isSendingKotRef.current) return;
+    isSendingKotRef.current = true;
     setIsSendingKot(true);
 
     try {
+      // Phase 4 #12: Live Out-of-Stock ("Sold Out") Race Check BEFORE sending KOT
+      const liveUnavailable = new Set(
+        (useOpsStore.getState().unavailableItemIds || []).map((x) => String(x || '').trim().toLowerCase())
+      );
+      const liveMenu = useRestaurantStore.getState().menuItems || [];
+      const soldOutInCart: string[] = [];
+      for (const c of cart) {
+        const idLow = String(c.item?.id || '').trim().toLowerCase();
+        const baseId = idLow.replace(/::p\d+(\.\d+)?$/i, '').split('::')[0];
+        const baseNoVar = baseId.replace(/-[^-]+$/, '');
+        const menuRec = liveMenu.find((m) => {
+          if (!m) return false;
+          const mId = String(m.id || '').trim().toLowerCase();
+          return mId === idLow || mId === baseId || mId === baseNoVar;
+        });
+        if (
+          liveUnavailable.has(idLow) ||
+          liveUnavailable.has(baseId) ||
+          liveUnavailable.has(baseNoVar) ||
+          menuRec?.available === false
+        ) {
+          soldOutInCart.push(c.item?.name || c.item?.id || 'Item');
+        }
+      }
+      if (soldOutInCart.length > 0) {
+        const uniqueNames = Array.from(new Set(soldOutInCart));
+        const msg = `⚠️ SOLD OUT! Kitchen ne yeh dish(es) khatam (Out of Stock) mark kar di hain:\n\n• ${uniqueNames.join('\n• ')}\n\nInhein cart se hata kar KOT dobara bhejein.`;
+        if (Platform.OS === 'web') window.alert(msg);
+        else Alert.alert('Dish Sold Out', msg);
+        return;
+      }
       const roundNum = activeTickets.length + 1;
       const isAddOn = isExistingOrderActive || activeTickets.length > 0;
       const kotItems = cart.map((c) => ({
@@ -858,6 +859,7 @@ export default function TableOrderScreen() {
         total: sentTotal,
       });
     } finally {
+      isSendingKotRef.current = false;
       setIsSendingKot(false);
     }
   };

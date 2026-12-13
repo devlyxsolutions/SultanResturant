@@ -194,6 +194,8 @@ let hasUnsyncedLocalChanges = false;
 let currentWsUrl = '';
 let unackedPacketId = '';
 let pendingFlushTimer: ReturnType<typeof setInterval> | null = null;
+let lastSentClientStateJson = '';
+let lastSentClientStateAt = 0;
 
 export function markApplyingRemoteUpdate(durationMs = 350) {
   isApplyingRemoteUpdate = true;
@@ -1338,9 +1340,9 @@ export function reconnect() {
 /** Broadcast local state changes to Firebase Cloud Database or WebSocket server */
 function broadcastLocalState(force = false) {
   if (!force && isApplyingRemoteUpdate) return;
+  const hadUnsyncedBefore = hasUnsyncedLocalChanges;
   // Never allow public customer browsers on Netlify/4G (/menu or /feedback) to overwrite POS live_state!
   if (isCustomerPortalRoute() && isPublicCloudHost()) return;
-  hasUnsyncedLocalChanges = true;
   // Keep public cloud menu snapshot fresh only from cloud-enabled hosts (Master Server handles LAN->Cloud menu sync!)
   if (!IS_CLOUD_FIREBASE_DISABLED && !isCustomerPortalRoute()) {
     publishPublicMenuToCloud();
@@ -1351,12 +1353,6 @@ function broadcastLocalState(force = false) {
   const kitchenState = getKitchenSyncState();
   const roleState = useRoleStore.getState();
   const shiftState = useShiftStore.getState();
-  const now = Math.max(getSyncedNow(), lastProcessedRemoteTimestamp + 1, lastLocalBroadcastTimestamp + 1);
-  lastLocalBroadcastTimestamp = now;
-  const broadcastSeq = ++currentBroadcastSeq;
-  const packetId = `${DEVICE_ID}_${now}_${Math.random().toString(36).substring(2, 7)}`;
-  rememberPacketId(packetId);
-  lastProcessedRemoteTimestamp = now;
 
   const safeOpsPayload: Record<string, any> = {};
   for (const [k, v] of Object.entries(opsState)) {
@@ -1373,66 +1369,89 @@ function broadcastLocalState(force = false) {
 
   // Ultra-light ~20KB waiter-only payload on native Android tablets (never serializes 639 invoices/inventory/recipes!)
   const leanWaiterMode = isNativeWaiterSession();
+  const statePayload = leanWaiterMode
+    ? {
+      tables: state.tables,
+      tickets: state.tickets,
+      deletedTicketIds: state.deletedTicketIds || [],
+      tableMoveLogs: (state.tableMoveLogs || []).slice(0, 30),
+      lastTableMoveAlert: state.lastTableMoveAlert || null,
+      cancelledOrderLogs: (state.cancelledOrderLogs || []).slice(0, 30),
+      lastOrderCancelledAlert: state.lastOrderCancelledAlert || null,
+      lastFoodReadyAlert: state.lastFoodReadyAlert,
+      foodReadyAlerts: state.foodReadyAlerts || [],
+      activeStaffSessions: state.activeStaffSessions || [],
+    }
+    : {
+      tables: state.tables,
+      deletedTableIds: state.deletedTableIds || [],
+      deletedFloorIds: state.deletedFloorIds || [],
+      floors: state.floors || [],
+      tickets: state.tickets,
+      pendingTakeaways: state.pendingTakeaways || [],
+      deletedTicketIds: state.deletedTicketIds || [],
+      tableMoveLogs: (state.tableMoveLogs || []).slice(0, 50),
+      lastTableMoveAlert: state.lastTableMoveAlert || null,
+      operationalDayStartAt: state.operationalDayStartAt || 0,
+      invoiceSequenceState: state.invoiceSequenceState,
+      invoices: state.invoices,
+      customers: state.customers,
+      referenceHeads: state.referenceHeads || [],
+      menuItems: state.menuItems,
+      categories: state.categories,
+      regions: state.regions,
+      zones: state.zones,
+      staff: state.staff,
+      attendance: state.attendance || [],
+      salaryPayments: state.salaryPayments || [],
+      staffLedgerEntries: state.staffLedgerEntries || [],
+      feedbacks: state.feedbacks || [],
+      salesReturns: state.salesReturns || [],
+      reservations: state.reservations,
+      onlineOrders: state.onlineOrders,
+      pendingFloorOrderAlert: state.pendingFloorOrderAlert,
+      lastBillPaidAlert: state.lastBillPaidAlert,
+      lastFoodReadyAlert: state.lastFoodReadyAlert,
+      foodReadyAlerts: state.foodReadyAlerts || [],
+      roles: roleState.roles,
+      shifts: shiftState.shifts,
+      activeShiftId: shiftState.activeShiftId,
+      systemSettings: useSettingsStore.getState().settings,
+      activeStaffSessions: state.activeStaffSessions || [],
+      revokedSessions: state.revokedSessions || {},
+      revokedDeviceIds: state.revokedDeviceIds || {},
+      forceLogoutAll: state.forceLogoutAll || null,
+      ...safeOpsPayload,
+      ...safeKitchenPayload,
+    };
+
+  // Skip redundant auto-triggered 3MB WebSocket CLIENT_UPDATE floods when no synced state field actually changed
+  const serializedState = JSON.stringify(statePayload);
+  if (
+    !force &&
+    !hadUnsyncedBefore &&
+    serializedState === lastSentClientStateJson &&
+    Date.now() - lastSentClientStateAt < 10000
+  ) {
+    return;
+  }
+  lastSentClientStateJson = serializedState;
+  lastSentClientStateAt = Date.now();
+  hasUnsyncedLocalChanges = true;
+
+  const now = Math.max(getSyncedNow(), lastProcessedRemoteTimestamp + 1, lastLocalBroadcastTimestamp + 1);
+  lastLocalBroadcastTimestamp = now;
+  const broadcastSeq = ++currentBroadcastSeq;
+  const packetId = `${DEVICE_ID}_${now}_${Math.random().toString(36).substring(2, 7)}`;
+  rememberPacketId(packetId);
+  lastProcessedRemoteTimestamp = now;
+
   const payload = {
     type: 'CLIENT_UPDATE',
     senderId: DEVICE_ID,
     packetId,
     timestamp: now,
-    state: leanWaiterMode
-      ? {
-        tables: state.tables,
-        tickets: state.tickets,
-        deletedTicketIds: state.deletedTicketIds || [],
-        tableMoveLogs: (state.tableMoveLogs || []).slice(0, 30),
-        lastTableMoveAlert: state.lastTableMoveAlert || null,
-        cancelledOrderLogs: (state.cancelledOrderLogs || []).slice(0, 30),
-        lastOrderCancelledAlert: state.lastOrderCancelledAlert || null,
-        lastFoodReadyAlert: state.lastFoodReadyAlert,
-        foodReadyAlerts: state.foodReadyAlerts || [],
-        activeStaffSessions: state.activeStaffSessions || [],
-      }
-      : {
-        tables: state.tables,
-        deletedTableIds: state.deletedTableIds || [],
-        deletedFloorIds: state.deletedFloorIds || [],
-        floors: state.floors || [],
-        tickets: state.tickets,
-        pendingTakeaways: state.pendingTakeaways || [],
-        deletedTicketIds: state.deletedTicketIds || [],
-        tableMoveLogs: (state.tableMoveLogs || []).slice(0, 50),
-        lastTableMoveAlert: state.lastTableMoveAlert || null,
-        operationalDayStartAt: state.operationalDayStartAt || 0,
-        invoiceSequenceState: state.invoiceSequenceState,
-        invoices: state.invoices,
-        customers: state.customers,
-        referenceHeads: state.referenceHeads || [],
-        menuItems: state.menuItems,
-        categories: state.categories,
-        regions: state.regions,
-        zones: state.zones,
-        staff: state.staff,
-        attendance: state.attendance || [],
-        salaryPayments: state.salaryPayments || [],
-        staffLedgerEntries: state.staffLedgerEntries || [],
-        feedbacks: state.feedbacks || [],
-        salesReturns: state.salesReturns || [],
-        reservations: state.reservations,
-        onlineOrders: state.onlineOrders,
-        pendingFloorOrderAlert: state.pendingFloorOrderAlert,
-        lastBillPaidAlert: state.lastBillPaidAlert,
-        lastFoodReadyAlert: state.lastFoodReadyAlert,
-        foodReadyAlerts: state.foodReadyAlerts || [],
-        roles: roleState.roles,
-        shifts: shiftState.shifts,
-        activeShiftId: shiftState.activeShiftId,
-        systemSettings: useSettingsStore.getState().settings,
-        activeStaffSessions: state.activeStaffSessions || [],
-        revokedSessions: state.revokedSessions || {},
-        revokedDeviceIds: state.revokedDeviceIds || {},
-        forceLogoutAll: state.forceLogoutAll || null,
-        ...safeOpsPayload,
-        ...safeKitchenPayload,
-      },
+    state: statePayload,
   };
 
   unackedPacketId = packetId;
@@ -1713,7 +1732,7 @@ export async function initSyncService() {
       if (hasUnsyncedLocalChanges && !isApplyingRemoteUpdate) {
         broadcastLocalState(true);
       }
-    }, IS_NATIVE_LOCAL_ONLY ? 3500 : 2500);
+    }, IS_NATIVE_LOCAL_ONLY ? 4500 : 4000);
     if (Platform.OS === 'web' && typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
       window.addEventListener('online', () => {
         connectWebSocket(true);

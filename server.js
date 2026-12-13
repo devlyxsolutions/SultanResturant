@@ -5941,7 +5941,7 @@ function readRequestBody(req) {
 // =========================================================================
 // READ-ONLY SERVER HEALTH TELEMETRY (Zero state mutation, ~0.1ms snapshot)
 // =========================================================================
-const SERVER_WEB_VERSION = 141;
+const SERVER_WEB_VERSION = 142;
 
 /**
  * Resolves the authoritative Shift ID for a Playland ticket based on its payment/issue timestamp.
@@ -10713,6 +10713,7 @@ async function handleRequest(req, res) {
       // 1b. Permanent Ghost-KOT, Stale-Outbox & Table-Move Redirect Protection
       // Runs ALWAYS when rawTicket is present (even if rawMinusTicket also accompanies it!)
       let skipRawTicketAsDuplicateOrSettled = false;
+      let kotSwallowedAsDuplicate = false;
       let duplicateReturnTicket = null;
       let redirectedFromTableMove = false;
       let redirectOrigFromTableId = '';
@@ -11097,6 +11098,7 @@ async function handleRequest(req, res) {
           }
         }
         if (existingIdx >= 0) {
+          kotSwallowedAsDuplicate = true;
           finalTicket = serverState.tickets[existingIdx];
           if (!strippedAllAlreadySent) {
             queueAutoPrintTicket(finalTicket, 'auto');
@@ -11293,11 +11295,29 @@ async function handleRequest(req, res) {
           return out;
         };
 
+        const isOrderTakerKot = Boolean(
+          String(clientRequestId || '').startsWith('otkot_') ||
+          /^KOT-T\d/i.test(String(rawTicket?.id || '')) ||
+          /^KOT-\d{8}-W/i.test(String(rawTicket?.id || ''))
+        );
+        const isDuplicateKotSwallowed = Boolean(kotSwallowedAsDuplicate || skipRawTicketAsDuplicateOrSettled);
+
         serverState.tables = serverState.tables.map((t) => {
           if (!t || t.id !== tableId) return t;
           let nextOrders;
           if (redirectedFromTableMove) {
             // NEVER overwrite destination table's existing orders with stale pre-move cartOrders from source tablet!
+            const ticketItemsFlat = activeTableTickets.flatMap((tk) => (Array.isArray(tk.items) ? tk.items : []));
+            nextOrders = mergeOrderListByMinQty(Array.isArray(t.orders) ? t.orders : [], ticketItemsFlat);
+          } else if (isDuplicateKotSwallowed && !rawMinusTicket) {
+            // Duplicate KOT swallowed (<30s same-round / double-tap / already-sent): NEVER overwrite table.orders with
+            // a doubled body.cartOrders — preserve existing table.orders & ensure active KOT items are present!
+            const ticketItemsFlat = activeTableTickets.flatMap((tk) => (Array.isArray(tk.items) ? tk.items : []));
+            nextOrders = mergeOrderListByMinQty(Array.isArray(t.orders) ? t.orders : [], ticketItemsFlat);
+          } else if (isOrderTakerKot && !rawMinusTicket && hasRemainingTableTickets) {
+            // Order Taker KOTs (both browser & legacy APK KOT-T*): reconcile strictly from active KOTs merged onto
+            // existing table.orders so double-tap / stale local cartOrders can NEVER double bill quantities, while
+            // still preserving any Cashier counter-only items already on the table!
             const ticketItemsFlat = activeTableTickets.flatMap((tk) => (Array.isArray(tk.items) ? tk.items : []));
             nextOrders = mergeOrderListByMinQty(Array.isArray(t.orders) ? t.orders : [], ticketItemsFlat);
           } else {
@@ -11334,7 +11354,7 @@ async function handleRequest(req, res) {
           }
           const sumOrders = nextOrders.reduce((s, it) => s + Number(it?.price || 0) * Number(it?.qty || 1), 0);
           const nextTotal =
-            redirectedFromTableMove
+            redirectedFromTableMove || (isDuplicateKotSwallowed && !rawMinusTicket) || (isOrderTakerKot && !rawMinusTicket)
               ? sumOrders
               : typeof body.subTotal === 'number'
                 ? Math.max(body.subTotal, sumOrders)
@@ -15058,16 +15078,35 @@ function applyStateUpdate(partialState, senderId, originWs = null, options = {})
               }
               const ticketOrders = Array.from(ticketOrderMap.values());
               const ticketTotal = ticketOrders.reduce((sum, it) => sum + ((it.price || 0) * (it.qty || 1)), 0);
+              // Anti-Double-Tap Guard for legacy APK /api/sync: if an unbilled table sync sends inc.orders where
+              // EVERY single item matches ticketOrders at EXACTLY 2x quantity (sum === 2 * ticketTotal), reject
+              // that doubled echo so a legacy APK double-tap can never inflate the table bill to 2x!
+              const isExactDoubledWaiterEcho = (() => {
+                if (curr.status === 'billed' || inc.status === 'billed') return false;
+                if (!Array.isArray(inc.orders) || inc.orders.length === 0 || ticketOrders.length === 0) return false;
+                if (inc.orders.length !== ticketOrders.length) return false;
+                const incSum = inc.orders.reduce((s, it) => s + (Number(it?.price || 0) * Number(it?.qty || 1)), 0);
+                if (ticketTotal <= 0 || Math.abs(incSum - ticketTotal * 2) > 2) return false;
+                const normNm2 = (x) => String(x?.name || x?.id || '').replace(/\s+/g, ' ').trim().toLowerCase();
+                return ticketOrders.every((tkIt) => {
+                  const tkQty = Number(tkIt?.qty || 1);
+                  const tkNm = normNm2(tkIt);
+                  const match = inc.orders.find(
+                    (io) => io && ((io.id && tkIt.id && io.id === tkIt.id) || (tkNm && normNm2(io) === tkNm))
+                  );
+                  return Boolean(match && Number(match.qty || 1) === tkQty * 2);
+                });
+              })();
               // Strict '>' prevents two terminals carrying equal ordersUpdatedAt/occupiedSince with different orders from ping-ponging forever!
               const base = (inc.status === 'occupied' && (inc.occupiedSince || 0) > (curr.occupiedSince || 0))
                 ? { ...curr, ...inc }
                 : { ...inc, ...curr };
-              const useNewerOrders = incOrdersAt > currOrdersAt && incOrdersAt > 0 && Array.isArray(inc.orders);
+              const useNewerOrders = !isExactDoubledWaiterEcho && incOrdersAt > currOrdersAt && incOrdersAt > 0 && Array.isArray(inc.orders);
               const bestOrders = useNewerOrders
                 ? inc.orders
                 : (currOrdersAt > 0 && Array.isArray(curr.orders) && curr.orders.length > 0)
                   ? curr.orders
-                  : Array.isArray(base.orders) && base.orders.length > 0
+                  : (!isExactDoubledWaiterEcho && Array.isArray(base.orders) && base.orders.length > 0)
                     ? base.orders
                     : ticketOrders;
               const resolvedBill = useNewerOrders && typeof inc.billTotal === 'number'
@@ -17201,13 +17240,50 @@ wss.on('connection', (ws, req) => {
     ws.isAlive = true;
     ws.missedPings = 0;
     try {
-      const data = JSON.parse(message.toString());
+      const rawStr = typeof message === 'string' ? message : message.toString('utf8');
+      // Lossless Pre-Parse Identical CLIENT_UPDATE Short-Circuit:
+      // If a browser/tablet resends the byte-for-byte identical "state" payload within 15s while serverState
+      // has not changed, immediately return SYNC_ACK without paying ~150ms JSON.parse + applyStateUpdate CPU!
+      let clientStateHash = '';
+      const isLikelyClientUpdate = rawStr.length > 256 && rawStr.slice(0, 160).includes('"CLIENT_UPDATE"');
+      if (isLikelyClientUpdate) {
+        const stateKeyIdx = rawStr.indexOf('"state":');
+        if (stateKeyIdx > 0 && stateKeyIdx < 400) {
+          clientStateHash = crypto.createHash('sha1').update(rawStr.slice(stateKeyIdx)).digest('hex');
+          const curServerUpdated = Number(serverState.lastUpdated || 0);
+          if (
+            ws._lastClientStateHash === clientStateHash &&
+            Number(ws._lastServerUpdatedAt || 0) === curServerUpdated &&
+            Date.now() - Number(ws._lastClientStateAt || 0) < 15000
+          ) {
+            const headerSlice = rawStr.slice(0, stateKeyIdx);
+            const pktMatch = /"packetId"\s*:\s*"([^"]+)"/.exec(headerSlice);
+            try {
+              ws.send(JSON.stringify({
+                type: 'SYNC_ACK',
+                packetId: pktMatch ? pktMatch[1] : null,
+                lastUpdated: curServerUpdated,
+                serverTime: Date.now(),
+                timestamp: Date.now(),
+                dedupSkipped: true,
+              }));
+            } catch (_) { }
+            return;
+          }
+        }
+      }
+      const data = JSON.parse(rawStr);
       if (data.type === 'CLIENT_UPDATE' && data.state) {
         recordRollingMetric(serverHealthMetrics.wsUpdateTimestamps);
         const ticketCount = Array.isArray(data.state.tickets) ? data.state.tickets.length : '?';
         console.log(`[Sultan Hub] WS CLIENT_UPDATE from ${data.senderId || 'CLIENT'} tickets=${ticketCount}`);
         if (!hasProcessedServerPacket(data.packetId)) {
           applyStateUpdate(data.state, data.senderId, ws);
+        }
+        if (clientStateHash) {
+          ws._lastClientStateHash = clientStateHash;
+          ws._lastClientStateAt = Date.now();
+          ws._lastServerUpdatedAt = Number(serverState.lastUpdated || 0);
         }
         try {
           ws.send(JSON.stringify({
