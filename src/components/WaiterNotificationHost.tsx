@@ -13,6 +13,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
 import { useRestaurantStore, FoodReadyAlert, Ticket } from '../store/restaurantStore';
 import { useAuthStore } from '../store';
+import { useRolePermissions } from '../store/roleStore';
 import { useSettingsStore } from '../store/settingsStore';
 import { getTableFloor } from '../constants/floors';
 import { broadcastImmediately } from '../services/syncService';
@@ -124,7 +125,9 @@ export default function WaiterNotificationHost() {
   const tickets = useRestaurantStore((state) => state.tickets) || [];
   const staff = useRestaurantStore((state) => state.staff) || [];
   const user = useAuthStore((state) => state.user);
+  const { can } = useRolePermissions();
   const enableKdsNotifications = useSettingsStore((state) => state.settings?.enableKdsNotifications === true);
+  const enableSystemNotifications = useSettingsStore((state) => state.settings?.enableSystemNotifications === true);
 
   // Active Toast State
   const [activeToast, setActiveToast] = useState<{
@@ -151,6 +154,11 @@ export default function WaiterNotificationHost() {
   const userRoleLower = (user?.role || '').toLowerCase();
   const isKitchenOrNonServiceRole =
     userRoleLower === 'kitchen' || userRoleLower === 'juicebar' || userRoleLower === 'playland';
+  const hasPosOrFloorScope =
+    userRoleLower === 'admin' ||
+    can('canAccessPOS') ||
+    can('canAccessFloorPlan') ||
+    can('canAccessInvoices');
 
   const assignedZonesList: string[] = useMemo(() => {
     return currentStaff?.assignedZones && currentStaff.assignedZones.length > 0
@@ -185,6 +193,8 @@ export default function WaiterNotificationHost() {
         return false;
       }
 
+      if (!hasPosOrFloorScope) return false;
+
       if (
         isAllFloors ||
         userRoleLower === 'admin' ||
@@ -208,7 +218,7 @@ export default function WaiterNotificationHost() {
           af.toLowerCase() === (target.zone || '').toLowerCase()
       );
     },
-    [user, isKitchenOrNonServiceRole, isOrderTaker, staff, tickets, isAllFloors, userRoleLower, tables, assignedZonesList]
+    [user, isKitchenOrNonServiceRole, isOrderTaker, staff, tickets, hasPosOrFloorScope, isAllFloors, userRoleLower, tables, assignedZonesList]
   );
 
   // Pick the latest KDS alert authorized for THIS user (prevents another Order Taker's alert from hiding ours!)
@@ -234,8 +244,9 @@ export default function WaiterNotificationHost() {
 
   const isTableAuthorizedForBill = useCallback(
     (tableId: string, tableName?: string): boolean => {
-      // Order Takers ONLY receive KDS status notifications for their own placed orders — NEVER Bill Paid alerts!
-      if (!user || isOrderTaker || isKitchenOrNonServiceRole) return false;
+      // Order Takers, Kitchen/Juice/Playland, and Inventory-only roles (e.g. Store Keeper) NEVER receive Bill Paid alerts!
+      if (!user || isOrderTaker || isKitchenOrNonServiceRole || !hasPosOrFloorScope) return false;
+
       if (
         isAllFloors ||
         userRoleLower === 'admin' ||
@@ -258,7 +269,7 @@ export default function WaiterNotificationHost() {
           af.toLowerCase() === (target.zone || '').toLowerCase()
       );
     },
-    [user, isOrderTaker, isKitchenOrNonServiceRole, isAllFloors, userRoleLower, tables, assignedZonesList]
+    [user, isOrderTaker, isKitchenOrNonServiceRole, hasPosOrFloorScope, isAllFloors, userRoleLower, tables, assignedZonesList]
   );
 
   // 1. One-touch Audio & Web Notification Unlocker
@@ -369,10 +380,15 @@ export default function WaiterNotificationHost() {
     return () => clearTimeout(toastTimer);
   }, [enableKdsNotifications, latestAuthorizedFoodAlert, slideAnim, hideToast]);
 
-  // 3. Watch for Bill Paid Alerts (Admin / Manager / Cashier / Floor Manager ONLY — NEVER Order Takers)
+  // 3. Watch for Bill Paid Alerts (Admin / Manager / Cashier / Floor Manager ONLY — NEVER Order Takers or Store Keepers)
   useEffect(() => {
     if (!lastBillPaidAlert) return;
     const alertId = lastBillPaidAlert.id || `bill_${lastBillPaidAlert.tableId}_${lastBillPaidAlert.time}`;
+    if (!enableSystemNotifications) {
+      lastProcessedBillAlertId.current = alertId;
+      setActiveToast((prev) => (prev?.type === 'bill' ? null : prev));
+      return;
+    }
     if (alertId === lastProcessedBillAlertId.current) return;
     if (lastBillPaidAlert.time && Math.abs(Date.now() - lastBillPaidAlert.time) > 15 * 60 * 1000) return;
     if (!isTableAuthorizedForBill(lastBillPaidAlert.tableId, lastBillPaidAlert.tableName)) return;
@@ -406,7 +422,7 @@ export default function WaiterNotificationHost() {
     }, 14000);
 
     return () => clearTimeout(toastTimer);
-  }, [lastBillPaidAlert, isTableAuthorizedForBill, slideAnim, hideToast]);
+  }, [enableSystemNotifications, lastBillPaidAlert, isTableAuthorizedForBill, slideAnim, hideToast]);
 
   const handleServeNow = () => {
     if (!activeToast) return;

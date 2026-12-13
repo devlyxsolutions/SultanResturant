@@ -2955,6 +2955,43 @@ async function main() {
       JSON.stringify({ respOrders: cancel42Res.json?.table?.orders?.map((o) => o.name), tblOrders: tbl42After?.orders?.map((o) => o.name), tkItems: tk42After?.items?.map((i) => i.name), billTotal: tbl42After?.billTotal })
     );
 
+    // -------------------------------------------------------------------------
+    // #43A–C (v140): Notifications Respect OFF Toggle & Exclude Store Keeper +
+    // Stock-In Draft Auto-Save + CentralUpdateHost Reload Guard + Ops Reference Stability
+    // -------------------------------------------------------------------------
+    const cashierOpsSrc = fs.readFileSync(path.join(ROOT_DIR, 'src', 'components', 'CashierOpsNotificationHost.tsx'), 'utf8');
+    const waiterNotifSrc = fs.readFileSync(path.join(ROOT_DIR, 'src', 'components', 'WaiterNotificationHost.tsx'), 'utf8');
+    const floorNotifSrc = fs.readFileSync(path.join(ROOT_DIR, 'src', 'components', 'FloorManagerNotificationHost.tsx'), 'utf8');
+    assert(
+      cashierOpsSrc.includes('enableSystemNotifications') &&
+      cashierOpsSrc.includes("can('canAccessPOS')") &&
+      cashierOpsSrc.includes('canOpenPosFromToast') &&
+      waiterNotifSrc.includes('enableSystemNotifications') &&
+      waiterNotifSrc.includes('hasPosOrFloorScope') &&
+      floorNotifSrc.includes('enableSystemNotifications') &&
+      floorNotifSrc.includes("can('canAccessPOS')"),
+      '#43A CashierOps, Waiter Bill-Paid & FloorManager notifications strictly enforce enableSystemNotifications & POS/Floor permission scope (excludes Store Keeper)',
+      'Missing settings or role scope gate'
+    );
+
+    const invSrc = fs.readFileSync(path.join(ROOT_DIR, 'src', 'screens', 'InventoryScreen.tsx'), 'utf8');
+    const updSrc = fs.readFileSync(path.join(ROOT_DIR, 'src', 'components', 'CentralUpdateHost.tsx'), 'utf8');
+    const opsSrc = fs.readFileSync(path.join(ROOT_DIR, 'src', 'store', 'opsStore.ts'), 'utf8');
+    const guardSrc = fs.readFileSync(path.join(ROOT_DIR, 'src', 'utils', 'unsavedDraftGuard.ts'), 'utf8');
+    assert(
+      invSrc.includes('const InventorySyncPill = React.memo') &&
+      invSrc.includes('receiveDraftKey') &&
+      invSrc.includes('writeWebDraft') &&
+      invSrc.includes('inventoryDropdownOptions = useMemo') &&
+      invSrc.includes("setUnsavedDraftActive('inventory_receive_modal'") &&
+      updSrc.includes('hasActiveUnsavedDraft()') &&
+      updSrc.includes('Update Ready • Tap to Refresh') &&
+      opsSrc.includes('if (!hasRealChange)') &&
+      guardSrc.includes('export function hasActiveUnsavedDraft'),
+      '#43B InventoryScreen auto-saves Stock-In/Add drafts, isolates sync pill & memoizes dropdowns, opsStore skips unchanged broadcast updates, and CentralUpdateHost defers reload during active drafts',
+      'Missing draft persistence or reload guard'
+    );
+
     console.log('\n=================================================');
     console.log(`ENTERPRISE 16-EDGE-CASE SUITE RESULT: ${passed}/${passed + failed} PASSED (${failed} FAILED)`);
     console.log('=================================================');

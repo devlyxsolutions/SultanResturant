@@ -3,6 +3,8 @@ import { View, Text, StyleSheet, TouchableOpacity, Modal, Vibration, Platform, S
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 import { useAuthStore } from '../store/authStore';
 import { useRestaurantStore, OnlineOrder } from '../store/restaurantStore';
+import { useRolePermissions } from '../store/roleStore';
+import { useSettingsStore } from '../store/settingsStore';
 import { isOrderTakerUser } from '../utils/orderTakerScope';
 
 /**
@@ -42,6 +44,8 @@ function playWebChime() {
 
 export function FloorManagerNotificationHost() {
   const { user } = useAuthStore();
+  const { can } = useRolePermissions();
+  const enableSystemNotifications = useSettingsStore((s) => s.settings?.enableSystemNotifications === true);
   const onlineOrders = useRestaurantStore((s) => s.onlineOrders || []);
   const pendingFloorAlert = useRestaurantStore((s) => s.pendingFloorOrderAlert);
   const staff = useRestaurantStore((s) => s.staff || []);
@@ -53,18 +57,20 @@ export function FloorManagerNotificationHost() {
   const [pulse, setPulse] = useState(false);
   const alertIntervalRef = useRef<NodeJS.Timeout | null>(null);
 
-  // Check if current logged-in user is a Floor Manager, Manager, or Admin (NEVER Order Taker)
+  // Check if current logged-in user is a Floor Manager, Manager, or Admin with POS/Floor scope (NEVER Order Taker or Store Keeper)
   const isFloorStaff = useMemo(() => {
-    if (!user || isOrderTakerUser(user)) return false;
+    if (!enableSystemNotifications || !user || isOrderTakerUser(user)) return false;
     const roleLower = (user.role || '').toLowerCase();
+    if (roleLower === 'admin') return true;
+    const hasPosOrFloorScope = can('canAccessPOS') || can('canAccessFloorPlan');
+    if (!hasPosOrFloorScope) return false;
     return (
       roleLower.includes('floor') ||
       roleLower.includes('manager') ||
-      roleLower.includes('admin') ||
       user.role === 'floor_manager' ||
       user.role === 'Floor Manager'
     );
-  }, [user]);
+  }, [enableSystemNotifications, user, can]);
 
   // Determine user's assigned floor(s)
   const userAssignedFloors = useMemo<string[]>(() => {

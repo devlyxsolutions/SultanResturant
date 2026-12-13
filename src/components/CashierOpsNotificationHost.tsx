@@ -13,6 +13,8 @@ import { Ionicons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
 import { useRestaurantStore } from '../store/restaurantStore';
 import { useAuthStore } from '../store';
+import { useRolePermissions } from '../store/roleStore';
+import { useSettingsStore } from '../store/settingsStore';
 import { isOrderTakerUser } from '../utils/orderTakerScope';
 import { printCashierCancellationSlip } from '../utils/cancellationSlipPrinter';
 import { playNotificationSound } from '../../modules/call-detector/src';
@@ -136,6 +138,8 @@ export default function CashierOpsNotificationHost() {
   const isMobile = width < 600;
 
   const user = useAuthStore((s) => s.user);
+  const enableSystemNotifications = useSettingsStore((s) => s.settings?.enableSystemNotifications === true);
+  const { can } = useRolePermissions();
   const staffRaw = useRestaurantStore((s) => s.staff);
   const staff = useMemo(() => staffRaw || [], [staffRaw]);
   const lastTableMoveAlert = useRestaurantStore((s) => s.lastTableMoveAlert);
@@ -157,7 +161,8 @@ export default function CashierOpsNotificationHost() {
     [staff, user]
   );
 
-  // Strictly notify Cashier, Admin, Manager, and Floor Manager terminals (NOT Order Takers, Kitchen, JuiceBar, Playland)
+  // Strictly notify Cashier, Admin, Manager, and Floor Manager terminals with POS/Floor/Invoice scope
+  // (NEVER Order Takers, Kitchen, JuiceBar, Playland, or Store Keeper / Inventory-only roles)
   const isCashierOrManagement = useMemo(() => {
     if (!user) return false;
     if (isOrderTakerUser(user, currentStaff)) return false;
@@ -167,24 +172,25 @@ export default function CashierOpsNotificationHost() {
     if (roleLower === 'kitchen' || roleLower === 'juicebar' || roleLower === 'playland') {
       return false;
     }
+    if (roleLower === 'admin') return true;
+    const hasOpsPosOrFloorScope =
+      can('canAccessPOS') || can('canAccessFloorPlan') || can('canAccessInvoices');
+    if (!hasOpsPosOrFloorScope) return false;
     return (
       roleLower === 'cashier' ||
-      roleLower === 'admin' ||
       roleLower === 'manager' ||
       roleLower.includes('manager') ||
       roleLower.includes('floor') ||
       customRoleId.includes('cashier') ||
       customRoleId.includes('admin') ||
       customRoleId.includes('manager') ||
-      desigLower.includes('cashier')
+      desigLower.includes('cashier') ||
+      hasOpsPosOrFloorScope
     );
-  }, [user, currentStaff]);
+  }, [user, currentStaff, can]);
 
-  const isAdminOrManager = useMemo(() => {
-    if (!user) return false;
-    const r = String(user.role || '').toLowerCase();
-    return r === 'admin' || r === 'manager';
-  }, [user]);
+  const canOpenPosFromToast = Boolean(user && (String(user.role || '').toLowerCase() === 'admin' || can('canAccessPOS')));
+  const canOpenAuditFromToast = Boolean(user && (String(user.role || '').toLowerCase() === 'admin' || can('canAccessReports')));
 
   const hideToast = useCallback(() => {
     if (hideTimerRef.current) {
@@ -233,7 +239,11 @@ export default function CashierOpsNotificationHost() {
 
   // 1. Watch live Table Move alerts
   useEffect(() => {
-    if (!isCashierOrManagement || !lastTableMoveAlert || !lastTableMoveAlert.id) return;
+    if (!lastTableMoveAlert || !lastTableMoveAlert.id) return;
+    if (!enableSystemNotifications || !isCashierOrManagement) {
+      seenIdsRef.current.add(lastTableMoveAlert.id);
+      return;
+    }
     if (seenIdsRef.current.has(lastTableMoveAlert.id)) return;
     if (lastTableMoveAlert.time && Math.abs(Date.now() - lastTableMoveAlert.time) > 10 * 60 * 1000) return;
 
@@ -275,11 +285,15 @@ export default function CashierOpsNotificationHost() {
       });
     }, 0);
     return () => clearTimeout(toastTimer);
-  }, [isCashierOrManagement, lastTableMoveAlert, showToast]);
+  }, [enableSystemNotifications, isCashierOrManagement, lastTableMoveAlert, showToast]);
 
   // 2. Watch live Punched Order Cancellation alerts
   useEffect(() => {
-    if (!isCashierOrManagement || !lastOrderCancelledAlert || !lastOrderCancelledAlert.id) return;
+    if (!lastOrderCancelledAlert || !lastOrderCancelledAlert.id) return;
+    if (!enableSystemNotifications || !isCashierOrManagement) {
+      seenIdsRef.current.add(lastOrderCancelledAlert.id);
+      return;
+    }
     if (seenIdsRef.current.has(lastOrderCancelledAlert.id)) return;
     if (lastOrderCancelledAlert.time && Math.abs(Date.now() - lastOrderCancelledAlert.time) > 10 * 60 * 1000) return;
 
@@ -321,7 +335,7 @@ export default function CashierOpsNotificationHost() {
       });
     }, 0);
     return () => clearTimeout(toastTimer);
-  }, [isCashierOrManagement, lastOrderCancelledAlert, showToast]);
+  }, [enableSystemNotifications, isCashierOrManagement, lastOrderCancelledAlert, showToast]);
 
   const handleOpenInPos = () => {
     if (!activeToast) return;
@@ -384,7 +398,7 @@ export default function CashierOpsNotificationHost() {
     hideToast();
   };
 
-  if (!isCashierOrManagement || !activeToast) return null;
+  if (!enableSystemNotifications || !isCashierOrManagement || !activeToast) return null;
 
   const isMove = activeToast.kind === 'table_move';
   const accentColor = isMove ? '#D97706' : '#DC2626';
@@ -488,18 +502,20 @@ export default function CashierOpsNotificationHost() {
               </TouchableOpacity>
             )}
 
-            <TouchableOpacity
-              style={[styles.primaryBtn, { backgroundColor: isMove ? accentColor : '#334155' }]}
-              onPress={handleOpenInPos}
-              activeOpacity={0.82}
-            >
-              <Ionicons name="desktop-outline" size={14} color="#FFFFFF" />
-              <Text style={styles.primaryBtnText}>
-                {isMove ? `Open ${activeToast.toTableName} in POS` : 'Open POS'}
-              </Text>
-            </TouchableOpacity>
+            {canOpenPosFromToast && (
+              <TouchableOpacity
+                style={[styles.primaryBtn, { backgroundColor: isMove ? accentColor : '#334155' }]}
+                onPress={handleOpenInPos}
+                activeOpacity={0.82}
+              >
+                <Ionicons name="desktop-outline" size={14} color="#FFFFFF" />
+                <Text style={styles.primaryBtnText}>
+                  {isMove ? `Open ${activeToast.toTableName} in POS` : 'Open POS'}
+                </Text>
+              </TouchableOpacity>
+            )}
 
-            {isAdminOrManager && (
+            {canOpenAuditFromToast && (
               <TouchableOpacity
                 style={styles.secondaryBtn}
                 onPress={handleOpenAuditReport}

@@ -3151,6 +3151,58 @@ export const useOpsStore = create<OpsState>()(
             );
           }
 
+          // Preserve stable array references when incoming POS/table broadcasts did not modify ops collections.
+          // Prevents heavy screens like InventoryScreen (Receive Goods / Add Batch) from re-rendering on every KOT/table move.
+          const stableKeys: (keyof OpsState)[] = [
+            'inventory',
+            'storageZones',
+            'inventoryCategories',
+            'deletedInventoryCategories',
+            'deletedInventoryIds',
+            'deletedStorageZoneIds',
+            'deletedRecordIds',
+            'stockMovements',
+            'chillerHandovers',
+            'suppliers',
+            'purchaseOrders',
+            'supplierPayments',
+            'expenses',
+            'assets',
+            'damageRecords',
+            'serviceRequests',
+            'feedback',
+            'unavailableItemIds',
+            'journalEntries',
+            'customChartAccounts',
+            'assetCategories',
+            'expenseCategories',
+          ];
+          let hasRealChange = state.dummyPurgeVersion !== next.dummyPurgeVersion;
+          for (const key of stableKeys) {
+            if (!(key in next)) continue;
+            const prevVal = state[key];
+            const nextVal = next[key];
+            if (prevVal === nextVal) {
+              delete next[key];
+              continue;
+            }
+            if (Array.isArray(prevVal) && Array.isArray(nextVal) && prevVal.length === nextVal.length) {
+              try {
+                if (JSON.stringify(prevVal) === JSON.stringify(nextVal)) {
+                  delete next[key];
+                  continue;
+                }
+              } catch {
+                // fall through to apply update
+              }
+            }
+            hasRealChange = true;
+          }
+
+          if (!hasRealChange) {
+            return state;
+          }
+
           return { ...state, ...next };
         }),
     }),

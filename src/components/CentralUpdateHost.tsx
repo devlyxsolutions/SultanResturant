@@ -14,9 +14,10 @@ import {
 import { IS_MASTER_ADMIN_APP, MASTER_APP_VERSION_LABEL } from '../constants/appEdition';
 import { isCustomerPortalRoute } from '../services/cloudMenuBridge';
 import { getActiveServerHttpUrl } from '../services/syncService';
+import { hasActiveUnsavedDraft } from '../utils/unsavedDraftGuard';
 
 export const INSTALLED_APK_VERSION = 47;
-export const INSTALLED_WEB_VERSION = 139;
+export const INSTALLED_WEB_VERSION = 140;
 export const APP_VERSION_LABEL = IS_MASTER_ADMIN_APP
   ? MASTER_APP_VERSION_LABEL
   : Platform.OS === 'web'
@@ -32,6 +33,7 @@ export default function CentralUpdateHost() {
   const initialWebHashRef = useRef<string | null>(null);
   const initialApkHashRef = useRef<string | null>(null);
   const [apkUpdateAvailable, setApkUpdateAvailable] = useState(false);
+  const [webUpdatePendingReload, setWebUpdatePendingReload] = useState(false);
   const [pendingApkHash, setPendingApkHash] = useState<string | null>(null);
   const [apkDownloadUrl, setApkDownloadUrl] = useState<string>('');
   const [serverVersion, setServerVersion] = useState<number>(INSTALLED_APK_VERSION);
@@ -70,7 +72,11 @@ export default function CentralUpdateHost() {
 
         // 1. Web / Windows Desktop PCs: Auto-reload UI immediately when Master Server dist/ or webVersion changes
         if (Platform.OS === 'web' && typeof window !== 'undefined') {
-          const clearCachesAndReload = async () => {
+          const clearCachesAndReload = async (force = false) => {
+            if (!force && hasActiveUnsavedDraft()) {
+              if (mounted) setWebUpdatePendingReload(true);
+              return;
+            }
             try {
               if ('caches' in window && window.caches?.keys) {
                 const keys = await window.caches.keys();
@@ -117,6 +123,10 @@ export default function CentralUpdateHost() {
           }
 
           if (remoteWebVer > INSTALLED_WEB_VERSION) {
+            if (hasActiveUnsavedDraft()) {
+              if (mounted) setWebUpdatePendingReload(true);
+              return;
+            }
             try {
               const reloadKey = `sultan_reloaded_web_v${remoteWebVer}`;
               if (!window.sessionStorage?.getItem(reloadKey)) {
@@ -130,8 +140,12 @@ export default function CentralUpdateHost() {
             if (!initialWebHashRef.current) {
               initialWebHashRef.current = data.webBundleHash;
             } else if (initialWebHashRef.current !== data.webBundleHash) {
-              initialWebHashRef.current = data.webBundleHash;
-              void clearCachesAndReload();
+              if (hasActiveUnsavedDraft()) {
+                if (mounted) setWebUpdatePendingReload(true);
+              } else {
+                initialWebHashRef.current = data.webBundleHash;
+                void clearCachesAndReload();
+              }
             }
           }
         }
@@ -176,10 +190,24 @@ export default function CentralUpdateHost() {
     } catch { }
   };
 
+  const handleManualWebRefresh = async () => {
+    if (Platform.OS !== 'web' || typeof window === 'undefined') return;
+    try {
+      if ('caches' in window && window.caches?.keys) {
+        const keys = await window.caches.keys();
+        await Promise.all(keys.map((k) => window.caches.delete(k)));
+      }
+    } catch { }
+    try {
+      window.location?.reload();
+    } catch { }
+  };
+
   if (isPublicGuestPortal) return null;
 
   const hasNewerServerVersion = !IS_MASTER_ADMIN_APP && serverVersion > INSTALLED_APK_VERSION;
   const canTapBadgeToUpdate = !IS_MASTER_ADMIN_APP && Platform.OS === 'android' && (apkUpdateAvailable || hasNewerServerVersion);
+  const canTapWebRefresh = !IS_MASTER_ADMIN_APP && Platform.OS === 'web' && webUpdatePendingReload;
 
   return (
     <>
@@ -198,6 +226,17 @@ export default function CentralUpdateHost() {
             <View style={[styles.versionDot, { backgroundColor: '#F59E0B' }]} />
             <Text style={[styles.versionText, { color: '#FEF3C7' }]}>
               {APP_VERSION_LABEL} → v{serverVersion} UPDATE
+            </Text>
+          </TouchableOpacity>
+        ) : canTapWebRefresh ? (
+          <TouchableOpacity
+            style={[styles.versionPill, styles.versionPillUpdate]}
+            onPress={handleManualWebRefresh}
+            activeOpacity={0.85}
+          >
+            <View style={[styles.versionDot, { backgroundColor: '#F59E0B' }]} />
+            <Text style={[styles.versionText, { color: '#FEF3C7' }]}>
+              Update Ready • Tap to Refresh
             </Text>
           </TouchableOpacity>
         ) : (

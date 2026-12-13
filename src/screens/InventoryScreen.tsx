@@ -47,11 +47,133 @@ import { usePagination } from '../hooks/usePagination';
 import { usePortalBase } from '../hooks/usePortalBase';
 import { useSyncStatus } from '../hooks/useSyncStatus';
 import { broadcastImmediately, getActiveServerHttpUrl } from '../services/syncService';
+import { setUnsavedDraftActive } from '../utils/unsavedDraftGuard';
 import SultanLogo from '../components/SultanLogo';
 import { SULTAN_LOGO_BASE64 } from '../constants/logoBase64';
 import { COMMON_INVENTORY_BY_CATEGORY } from './SuppliersScreen';
 
 const UNITS = ['kg', 'Liters', 'bottles', 'packs', 'grams', 'cylinders', 'pcs', 'cartons', 'crates', 'bags', 'Tins'];
+const DRAFT_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+
+function readWebDraft<T>(storageKey: string): T | null {
+  try {
+    if (Platform.OS !== 'web' || typeof window === 'undefined' || !window.localStorage) return null;
+    const raw = window.localStorage.getItem(storageKey);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object') return null;
+    if (parsed.updatedAt && Date.now() - Number(parsed.updatedAt) > DRAFT_MAX_AGE_MS) {
+      window.localStorage.removeItem(storageKey);
+      return null;
+    }
+    return parsed as T;
+  } catch {
+    return null;
+  }
+}
+
+function writeWebDraft(storageKey: string, payload: Record<string, any>): void {
+  try {
+    if (Platform.OS !== 'web' || typeof window === 'undefined' || !window.localStorage) return;
+    window.localStorage.setItem(storageKey, JSON.stringify({ ...payload, updatedAt: Date.now() }));
+  } catch {
+    // ignore quota / storage errors
+  }
+}
+
+function clearWebDraft(storageKey: string): void {
+  try {
+    if (Platform.OS !== 'web' || typeof window === 'undefined' || !window.localStorage) return;
+    window.localStorage.removeItem(storageKey);
+  } catch {
+    // ignore
+  }
+}
+
+/**
+ * Isolated sync status pill so incoming POS KOT/table WebSocket broadcasts only re-render
+ * this tiny pill instead of re-rendering the entire InventoryScreen and open GRN modals.
+ */
+const InventorySyncPill = React.memo(function InventorySyncPill({
+  onSyncNotice,
+}: {
+  onSyncNotice: (title: string, msg: string) => void;
+}) {
+  const { isConnected, isOffline, lastSyncedAt, forceSyncNow } = useSyncStatus();
+  const [isManualSyncing, setIsManualSyncing] = useState(false);
+
+  const handleManualSync = async () => {
+    try {
+      setIsManualSyncing(true);
+      await forceSyncNow();
+      broadcastImmediately();
+      onSyncNotice('Live Sync Complete', 'Inventory and stock records are fully synchronised with the cloud hub.');
+    } catch {
+      onSyncNotice('Sync Status', 'Synchronisation completed locally.');
+    } finally {
+      setTimeout(() => setIsManualSyncing(false), 500);
+    }
+  };
+
+  return (
+    <View style={styles.syncStatusGroup}>
+      <View
+        style={[
+          styles.syncStatusPill,
+          isConnected
+            ? styles.syncStatusPillConnected
+            : isOffline
+              ? styles.syncStatusPillOffline
+              : styles.syncStatusPillConnecting,
+        ]}
+      >
+        <View
+          style={[
+            styles.syncStatusDot,
+            isConnected
+              ? styles.syncStatusDotConnected
+              : isOffline
+                ? styles.syncStatusDotOffline
+                : styles.syncStatusDotConnecting,
+          ]}
+        />
+        <Text
+          style={[
+            styles.syncStatusText,
+            isConnected
+              ? styles.syncStatusTextConnected
+              : isOffline
+                ? styles.syncStatusTextOffline
+                : styles.syncStatusTextConnecting,
+          ]}
+        >
+          {isConnected
+            ? `Cloud Synced${lastSyncedAt ? ` • ${formatTime(lastSyncedAt)}` : ''}`
+            : isOffline
+              ? 'Offline'
+              : 'Syncing...'}
+        </Text>
+      </View>
+
+      <TouchableOpacity
+        style={styles.syncManualBtn}
+        onPress={handleManualSync}
+        disabled={isManualSyncing}
+        activeOpacity={0.75}
+      >
+        <Ionicons
+          name="sync"
+          size={13}
+          color={BRAND.burgundy}
+          style={isManualSyncing ? ({ transform: [{ rotate: '45deg' }] } as any) : undefined}
+        />
+        <Text style={styles.syncManualBtnText}>
+          {isManualSyncing ? '...' : 'Sync'}
+        </Text>
+      </TouchableOpacity>
+    </View>
+  );
+});
 
 interface Props {
   backRoute?: string;
@@ -138,24 +260,47 @@ export default function InventoryScreen({ backRoute = '/manager/dashboard' }: Pr
   // Menu items & Staff from restaurant store
   const menuItems = useRestaurantStore((s) => s.menuItems);
   const updateMenuItem = useRestaurantStore((s) => s.updateMenuItem);
-  const staffList = useRestaurantStore((s) => s.staff) || [];
+  const staffListRaw = useRestaurantStore((s) => s.staff);
+  const staffList = useMemo(() => staffListRaw || [], [staffListRaw]);
 
-  // Live Cloud & Network Sync
-  const { isConnected, isConnecting, isOffline, lastSyncedAt, forceSyncNow } = useSyncStatus();
-  const [isManualSyncing, setIsManualSyncing] = useState(false);
+  // Scoped localStorage draft keys so unsaved Stock-In & Add Item entries survive reloads/interruptions
+  const draftUserKey = String(user?.staffId || user?.id || user?.username || 'default').replace(/[^a-zA-Z0-9_-]/g, '_');
+  const receiveDraftKey = `@sultan_inv_receive_draft_v1_${draftUserKey}`;
+  const addDraftKey = `@sultan_inv_add_draft_v1_${draftUserKey}`;
 
-  const handleManualSync = async () => {
-    try {
-      setIsManualSyncing(true);
-      await forceSyncNow();
-      broadcastImmediately();
-      alertMsg('Live Sync Complete', 'Inventory and stock records are fully synchronised with the cloud hub.');
-    } catch (e) {
-      alertMsg('Sync Status', 'Synchronisation completed locally.');
-    } finally {
-      setTimeout(() => setIsManualSyncing(false), 500);
-    }
-  };
+  // Memoized dropdown options so Receive Goods rows do not rebuild 800+ options on every render
+  const supplierDropdownOptions = useMemo(
+    () =>
+      suppliers.map((s) => ({
+        label: s.name,
+        value: s.name,
+        badge: s.category,
+        sublabel: s.phone,
+      })),
+    [suppliers]
+  );
+
+  const staffDropdownOptions = useMemo(
+    () =>
+      staffList.map((st) => ({
+        label: st.name,
+        value: st.name,
+        badge: st.role,
+        sublabel: st.phone || st.shift || 'Staff',
+      })),
+    [staffList]
+  );
+
+  const inventoryDropdownOptions = useMemo(
+    () =>
+      inventory.map((inv) => ({
+        label: `${inv.name} (Stock: ${inv.stock} ${inv.unit})`,
+        value: inv.id,
+        sublabel: `${inv.category} • ${inv.itemCode || 'SKU'} • Zone: ${inv.location || 'Store'}`,
+        badge: `${inv.stock} ${inv.unit}`,
+      })),
+    [inventory]
+  );
 
   // UI Navigation Tabs
   const [activeTab, setActiveTab] = useState<TabType>('raw');
@@ -321,6 +466,143 @@ export default function InventoryScreen({ backRoute = '/manager/dashboard' }: Pr
   const [recReceivedBy, setRecReceivedBy] = useState('');
   const [recNotes, setRecNotes] = useState('');
   const [recLines, setRecLines] = useState<ReceiveLineItem[]>([]);
+  const [savedReceiveDraftCount, setSavedReceiveDraftCount] = useState(0);
+  const [savedAddDraftCount, setSavedAddDraftCount] = useState(0);
+
+  type ReceiveDraftSnapshot = {
+    updatedAt: number;
+    recSupplier: string;
+    recCustomSupplier: boolean;
+    recInvoiceNo: string;
+    recReceivedBy: string;
+    recNotes: string;
+    recLines: ReceiveLineItem[];
+  };
+
+  type AddDraftSnapshot = {
+    updatedAt: number;
+    addModalMode: 'batch' | 'single';
+    batchCategory: string;
+    batchItems: BatchInventoryItem[];
+    formItemCode: string;
+    formName: string;
+    formUrduName: string;
+    formCategory: string;
+    formLocation: string;
+    formBeverageStorageMode: BeverageStorageMode;
+    formUnit: string;
+    formStock: string;
+    formThreshold: string;
+    formCost: string;
+    formSupplier: string;
+    formSupplierPhone: string;
+    formBatchNumber: string;
+    formExpiryDays: string;
+    formInvoiceNo: string;
+  };
+
+  const hasMeaningfulReceiveDraft = (lines: ReceiveLineItem[], notes: string) =>
+    lines.length > 1 ||
+    lines.some((l) => Boolean(l.qty?.trim() || l.unitCost?.trim())) ||
+    Boolean(notes.trim());
+
+  const hasMeaningfulAddDraft = (mode: 'batch' | 'single', items: BatchInventoryItem[], singleName: string) =>
+    mode === 'single'
+      ? Boolean(singleName.trim())
+      : items.some((it) => Boolean(it.name?.trim()));
+
+  // Detect any previously auto-saved drafts on mount (e.g. after browser refresh or update)
+  useEffect(() => {
+    const recDraft = readWebDraft<ReceiveDraftSnapshot>(receiveDraftKey);
+    if (recDraft && Array.isArray(recDraft.recLines) && recDraft.recLines.length > 0 && hasMeaningfulReceiveDraft(recDraft.recLines, recDraft.recNotes || '')) {
+      setSavedReceiveDraftCount(recDraft.recLines.length);
+    } else {
+      setSavedReceiveDraftCount(0);
+    }
+    const addDraft = readWebDraft<AddDraftSnapshot>(addDraftKey);
+    if (addDraft && hasMeaningfulAddDraft(addDraft.addModalMode || 'batch', addDraft.batchItems || [], addDraft.formName || '')) {
+      const cnt = addDraft.addModalMode === 'single' ? 1 : (addDraft.batchItems || []).filter((i) => i.name?.trim()).length;
+      setSavedAddDraftCount(Math.max(1, cnt));
+    } else {
+      setSavedAddDraftCount(0);
+    }
+  }, [receiveDraftKey, addDraftKey]);
+
+  // Auto-save Receive Goods modal draft continuously so entries are NEVER lost
+  useEffect(() => {
+    if (!showReceiveModal) return;
+    if (hasMeaningfulReceiveDraft(recLines, recNotes)) {
+      writeWebDraft(receiveDraftKey, {
+        recSupplier,
+        recCustomSupplier,
+        recInvoiceNo,
+        recReceivedBy,
+        recNotes,
+        recLines,
+      });
+      setSavedReceiveDraftCount(recLines.length);
+    }
+  }, [showReceiveModal, receiveDraftKey, recSupplier, recCustomSupplier, recInvoiceNo, recReceivedBy, recNotes, recLines]);
+
+  // Auto-save Add Item / Batch modal draft continuously
+  useEffect(() => {
+    if (!showAddModal) return;
+    if (hasMeaningfulAddDraft(addModalMode, batchItems, formName)) {
+      writeWebDraft(addDraftKey, {
+        addModalMode,
+        batchCategory,
+        batchItems,
+        formItemCode,
+        formName,
+        formUrduName,
+        formCategory,
+        formLocation,
+        formBeverageStorageMode,
+        formUnit,
+        formStock,
+        formThreshold,
+        formCost,
+        formSupplier,
+        formSupplierPhone,
+        formBatchNumber,
+        formExpiryDays,
+        formInvoiceNo,
+      });
+      const cnt = addModalMode === 'single' ? 1 : batchItems.filter((i) => i.name?.trim()).length;
+      setSavedAddDraftCount(Math.max(1, cnt));
+    }
+  }, [
+    showAddModal,
+    addDraftKey,
+    addModalMode,
+    batchCategory,
+    batchItems,
+    formItemCode,
+    formName,
+    formUrduName,
+    formCategory,
+    formLocation,
+    formBeverageStorageMode,
+    formUnit,
+    formStock,
+    formThreshold,
+    formCost,
+    formSupplier,
+    formSupplierPhone,
+    formBatchNumber,
+    formExpiryDays,
+    formInvoiceNo,
+  ]);
+
+  // Tell CentralUpdateHost not to silently auto-reload while any Stock-In / Add Item modal is open
+  useEffect(() => {
+    setUnsavedDraftActive('inventory_receive_modal', showReceiveModal);
+    setUnsavedDraftActive('inventory_add_modal', showAddModal);
+    return () => {
+      setUnsavedDraftActive('inventory_receive_modal', false);
+      setUnsavedDraftActive('inventory_add_modal', false);
+    };
+  }, [showReceiveModal, showAddModal]);
 
   // Last Generated Multi-Item GRN State
   const [lastGrn, setLastGrn] = useState<{
@@ -1052,11 +1334,7 @@ export default function InventoryScreen({ backRoute = '/manager/dashboard' }: Pr
     return candidate;
   };
 
-  const handleOpenAdd = () => {
-    if (!canAddInventory) {
-      alertMsg('Permission Denied', 'You do not have permission to add inventory items.');
-      return;
-    }
+  const resetAddFormFresh = () => {
     const defaultCat = allCategories[0] || INVENTORY_CATEGORIES[0];
     const autoSku = generateNextSkuCode(defaultCat);
     const numMatch = autoSku.match(/(\d+)$/);
@@ -1067,7 +1345,11 @@ export default function InventoryScreen({ backRoute = '/manager/dashboard' }: Pr
     setFormCategory(defaultCat);
     setBatchCategory(defaultCat);
     setAddModalMode('batch');
-    const catalog = getCatalogForCategory(defaultCat);
+    // Only pre-fill catalog items not already present in live inventory (prevents accidental duplicate SKU creation)
+    const existingNames = new Set(inventory.map((it) => (it.name || '').trim().toLowerCase()));
+    const catalog = getCatalogForCategory(defaultCat).filter(
+      (c) => !existingNames.has(c.name.trim().toLowerCase())
+    );
     if (catalog.length > 0) {
       setBatchItems(
         catalog.map((c, i) => ({
@@ -1087,7 +1369,7 @@ export default function InventoryScreen({ backRoute = '/manager/dashboard' }: Pr
           name: '',
           category: defaultCat,
           unit: 'kg',
-          stock: '10',
+          stock: '',
           cost: '',
           threshold: '5',
         },
@@ -1108,6 +1390,57 @@ export default function InventoryScreen({ backRoute = '/manager/dashboard' }: Pr
     setFormBatchNumber(`B-${new Date().getFullYear()}-${seqStr}`);
     setFormExpiryDays('30');
     setFormInvoiceNo('');
+  };
+
+  const handleDiscardAddDraft = () => {
+    const doDiscard = () => {
+      clearWebDraft(addDraftKey);
+      setSavedAddDraftCount(0);
+      resetAddFormFresh();
+    };
+    if (Platform.OS === 'web') {
+      if (window.confirm('Clear unsaved Add Item draft and start fresh?')) doDiscard();
+    } else {
+      Alert.alert('Discard Draft', 'Clear unsaved Add Item draft and start fresh?', [
+        { text: 'Cancel', style: 'cancel' },
+        { text: 'Discard', style: 'destructive', onPress: doDiscard },
+      ]);
+    }
+  };
+
+  const handleOpenAdd = () => {
+    if (!canAddInventory) {
+      alertMsg('Permission Denied', 'You do not have permission to add inventory items.');
+      return;
+    }
+    const saved = readWebDraft<AddDraftSnapshot>(addDraftKey);
+    if (saved && hasMeaningfulAddDraft(saved.addModalMode || 'batch', saved.batchItems || [], saved.formName || '')) {
+      setAddModalMode(saved.addModalMode || 'batch');
+      setBatchCategory(saved.batchCategory || allCategories[0] || INVENTORY_CATEGORIES[0]);
+      setBatchItems(Array.isArray(saved.batchItems) && saved.batchItems.length > 0 ? saved.batchItems : []);
+      setFormItemCode(saved.formItemCode || generateNextSkuCode(saved.formCategory || allCategories[0]));
+      setFormName(saved.formName || '');
+      setFormUrduName(saved.formUrduName || '');
+      setFormCategory(saved.formCategory || allCategories[0] || INVENTORY_CATEGORIES[0]);
+      setFormLocation(saved.formLocation || allStorageZoneNames[0] || 'Main Central Store');
+      setFormBeverageStorageMode(saved.formBeverageStorageMode || 'standard');
+      setFormUnit(saved.formUnit || 'kg');
+      setFormStock(saved.formStock || '');
+      setFormThreshold(saved.formThreshold || String(systemSettings.lowStockAlertThreshold || 10));
+      setFormCost(saved.formCost || '');
+      setFormSupplier(saved.formSupplier || '');
+      setFormSupplierPhone(saved.formSupplierPhone || '');
+      setFormBatchNumber(saved.formBatchNumber || `B-${new Date().getFullYear()}-001`);
+      setFormExpiryDays(saved.formExpiryDays || '30');
+      setFormInvoiceNo(saved.formInvoiceNo || '');
+      setShowInlineCatCreator(false);
+      setInlineNewCatInput('');
+      setShowInlineZoneCreator(false);
+      setInlineNewZoneInput('');
+      setShowAddModal(true);
+      return;
+    }
+    resetAddFormFresh();
     setShowAddModal(true);
   };
 
@@ -1179,11 +1512,7 @@ export default function InventoryScreen({ backRoute = '/manager/dashboard' }: Pr
     };
   };
 
-  const handleOpenReceiveModal = (presetItem?: InventoryItem) => {
-    if (!canAddInventory && !canEditInventory) {
-      alertMsg('Permission Denied', 'You do not have permission to receive inventory stock.');
-      return;
-    }
+  const resetReceiveFormFresh = (presetItem?: InventoryItem) => {
     const item = presetItem || inventory[0];
     const matchedRegistered = presetItem?.supplier
       ? suppliers.find((s) => s.name.trim().toLowerCase() === presetItem.supplier!.trim().toLowerCase())
@@ -1196,6 +1525,50 @@ export default function InventoryScreen({ backRoute = '/manager/dashboard' }: Pr
     setRecReceivedBy(defaultStaff);
     setRecNotes('');
     setRecLines([createReceiveLine(item, 1)]);
+  };
+
+  const handleDiscardReceiveDraft = () => {
+    const doDiscard = () => {
+      clearWebDraft(receiveDraftKey);
+      setSavedReceiveDraftCount(0);
+      resetReceiveFormFresh();
+    };
+    if (Platform.OS === 'web') {
+      if (window.confirm('Discard all unsaved Stock-In / GRN rows and start fresh?')) doDiscard();
+    } else {
+      Alert.alert('Discard Stock-In Draft', 'Discard all unsaved Stock-In / GRN rows and start fresh?', [
+        { text: 'Cancel', style: 'cancel' },
+        { text: 'Discard', style: 'destructive', onPress: doDiscard },
+      ]);
+    }
+  };
+
+  const handleOpenReceiveModal = (presetItem?: InventoryItem) => {
+    if (!canAddInventory && !canEditInventory) {
+      alertMsg('Permission Denied', 'You do not have permission to receive inventory stock.');
+      return;
+    }
+    const saved = readWebDraft<ReceiveDraftSnapshot>(receiveDraftKey);
+    if (
+      saved &&
+      Array.isArray(saved.recLines) &&
+      saved.recLines.length > 0 &&
+      hasMeaningfulReceiveDraft(saved.recLines, saved.recNotes || '')
+    ) {
+      setRecSupplier(saved.recSupplier || suppliers[0]?.name || '');
+      setRecCustomSupplier(Boolean(saved.recCustomSupplier));
+      setRecInvoiceNo(saved.recInvoiceNo || `INV-${Date.now().toString().slice(-4)}`);
+      setRecReceivedBy(saved.recReceivedBy || user?.name || staffList[0]?.name || 'Storekeeper');
+      setRecNotes(saved.recNotes || '');
+      let restoredLines = saved.recLines;
+      if (presetItem && !restoredLines.some((l) => l.itemId === presetItem.id)) {
+        restoredLines = [...restoredLines, createReceiveLine(presetItem, restoredLines.length + 1)];
+      }
+      setRecLines(restoredLines);
+      setShowReceiveModal(true);
+      return;
+    }
+    resetReceiveFormFresh(presetItem);
     setShowReceiveModal(true);
   };
 
@@ -1312,6 +1685,8 @@ export default function InventoryScreen({ backRoute = '/manager/dashboard' }: Pr
       });
 
       broadcastImmediately();
+      clearWebDraft(addDraftKey);
+      setSavedAddDraftCount(0);
       setShowAddModal(false);
       alertMsg(
         'Inventory Added',
@@ -1369,6 +1744,8 @@ export default function InventoryScreen({ backRoute = '/manager/dashboard' }: Pr
       expiryDate: Number.isFinite(expiryDaysNum) && expiryDaysNum > 0 ? Date.now() + expiryDaysNum * 86400000 : undefined,
     });
     broadcastImmediately();
+    clearWebDraft(addDraftKey);
+    setSavedAddDraftCount(0);
 
     setShowAddModal(false);
     alertMsg('Success', `"${formName.trim()}" added to inventory.`);
@@ -1561,6 +1938,8 @@ export default function InventoryScreen({ backRoute = '/manager/dashboard' }: Pr
     });
 
     broadcastImmediately();
+    clearWebDraft(receiveDraftKey);
+    setSavedReceiveDraftCount(0);
 
     setLastGrn({
       grnNo,
@@ -1761,63 +2140,8 @@ Please confirm delivery schedule and send invoice copy. Shukriya!`;
           showsHorizontalScrollIndicator={false}
           contentContainerStyle={{ gap: 8, alignItems: 'center', paddingVertical: 2 }}
         >
-          {/* Live Cloud / LAN Sync Indicator */}
-          <View style={styles.syncStatusGroup}>
-            <View
-              style={[
-                styles.syncStatusPill,
-                isConnected
-                  ? styles.syncStatusPillConnected
-                  : isOffline
-                    ? styles.syncStatusPillOffline
-                    : styles.syncStatusPillConnecting,
-              ]}
-            >
-              <View
-                style={[
-                  styles.syncStatusDot,
-                  isConnected
-                    ? styles.syncStatusDotConnected
-                    : isOffline
-                      ? styles.syncStatusDotOffline
-                      : styles.syncStatusDotConnecting,
-                ]}
-              />
-              <Text
-                style={[
-                  styles.syncStatusText,
-                  isConnected
-                    ? styles.syncStatusTextConnected
-                    : isOffline
-                      ? styles.syncStatusTextOffline
-                      : styles.syncStatusTextConnecting,
-                ]}
-              >
-                {isConnected
-                  ? `Cloud Synced${lastSyncedAt ? ` • ${formatTime(lastSyncedAt)}` : ''}`
-                  : isOffline
-                    ? 'Offline'
-                    : 'Syncing...'}
-              </Text>
-            </View>
-
-            <TouchableOpacity
-              style={styles.syncManualBtn}
-              onPress={handleManualSync}
-              disabled={isManualSyncing}
-              activeOpacity={0.75}
-            >
-              <Ionicons
-                name="sync"
-                size={13}
-                color={BRAND.burgundy}
-                style={isManualSyncing ? ({ transform: [{ rotate: '45deg' }] } as any) : undefined}
-              />
-              <Text style={styles.syncManualBtnText}>
-                {isManualSyncing ? '...' : 'Sync'}
-              </Text>
-            </TouchableOpacity>
-          </View>
+          {/* Isolated Live Cloud / LAN Sync Indicator (prevents full screen re-renders on POS broadcasts) */}
+          <InventorySyncPill onSyncNotice={alertMsg} />
 
           <TouchableOpacity
             style={[styles.addBtn, { backgroundColor: '#FFFFFF', borderWidth: 1, borderColor: BRAND.border }]}
@@ -1884,6 +2208,78 @@ Please confirm delivery schedule and send invoice copy. Shukriya!`;
           )}
         </ScrollView>
       </View>
+
+      {/* Auto-Saved Draft Recovery Banner (Never lose unsaved Stock-In or Add Item entries!) */}
+      {(savedReceiveDraftCount > 0 || savedAddDraftCount > 0) && !showReceiveModal && !showAddModal && (
+        <View
+          style={{
+            flexDirection: 'row',
+            flexWrap: 'wrap',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 10,
+            backgroundColor: '#FFFBEB',
+            borderWidth: 1.5,
+            borderColor: '#F59E0B',
+            borderRadius: 12,
+            paddingHorizontal: 14,
+            paddingVertical: 10,
+            marginBottom: 14,
+          }}
+        >
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, flex: 1, minWidth: 220 }}>
+            <Ionicons name="save-outline" size={20} color="#B45309" />
+            <View style={{ flex: 1 }}>
+              <Text style={{ fontSize: 13, fontWeight: '800', color: '#78350F' }}>
+                Unsaved Draft Protected (Auto-Saved)
+              </Text>
+              <Text style={{ fontSize: 11.5, color: '#92400E', marginTop: 1 }}>
+                {savedReceiveDraftCount > 0
+                  ? `Receive Goods (GRN) draft has ${savedReceiveDraftCount} row${savedReceiveDraftCount > 1 ? 's' : ''} saved safely.`
+                  : `Add SKU draft has ${savedAddDraftCount} item${savedAddDraftCount > 1 ? 's' : ''} saved safely.`}
+              </Text>
+            </View>
+          </View>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+            {savedReceiveDraftCount > 0 && (
+              <TouchableOpacity
+                style={{
+                  backgroundColor: '#D97706',
+                  paddingHorizontal: 12,
+                  paddingVertical: 7,
+                  borderRadius: 8,
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  gap: 5,
+                }}
+                onPress={() => handleOpenReceiveModal()}
+                activeOpacity={0.82}
+              >
+                <Ionicons name="play-circle-outline" size={15} color="#FFFFFF" />
+                <Text style={{ color: '#FFFFFF', fontSize: 12, fontWeight: '800' }}>Resume GRN Draft</Text>
+              </TouchableOpacity>
+            )}
+            {savedAddDraftCount > 0 && (
+              <TouchableOpacity
+                style={{
+                  backgroundColor: BRAND.burgundy,
+                  paddingHorizontal: 12,
+                  paddingVertical: 7,
+                  borderRadius: 8,
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  gap: 5,
+                }}
+                onPress={handleOpenAdd}
+                activeOpacity={0.82}
+              >
+                <Ionicons name="play-circle-outline" size={15} color="#FFFFFF" />
+                <Text style={{ color: '#FFFFFF', fontSize: 12, fontWeight: '800' }}>Resume Add Draft</Text>
+              </TouchableOpacity>
+            )}
+          </View>
+        </View>
+      )}
 
       {/* KPI Cards Row (Liquid Glass Info Boxes) */}
       <View style={styles.kpiGrid}>
@@ -5591,9 +5987,19 @@ Please confirm delivery schedule and send invoice copy. Shukriya!`;
             </ScrollView>
 
             <View style={styles.modalFooter}>
-              <TouchableOpacity style={styles.modalCancelBtn} onPress={() => setShowAddModal(false)}>
-                <Text style={styles.modalCancelBtnText}>Cancel</Text>
-              </TouchableOpacity>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                <TouchableOpacity style={styles.modalCancelBtn} onPress={() => setShowAddModal(false)}>
+                  <Text style={styles.modalCancelBtnText}>Close (Keep Draft)</Text>
+                </TouchableOpacity>
+                {savedAddDraftCount > 0 && (
+                  <TouchableOpacity
+                    style={[styles.modalCancelBtn, { backgroundColor: '#FEF2F2', borderWidth: 1, borderColor: '#FECACA' }]}
+                    onPress={handleDiscardAddDraft}
+                  >
+                    <Text style={[styles.modalCancelBtnText, { color: '#DC2626' }]}>Clear Draft</Text>
+                  </TouchableOpacity>
+                )}
+              </View>
               <TouchableOpacity style={styles.modalSaveBtn} onPress={handleSaveAdd}>
                 <Ionicons name="checkmark-circle" size={18} color="#FFF" style={{ marginRight: 6 }} />
                 <Text style={styles.modalSaveBtnText}>
@@ -5615,7 +6021,12 @@ Please confirm delivery schedule and send invoice copy. Shukriya!`;
           <View style={[styles.modalCard, { maxWidth: 820, width: '96%' }, isMobile && styles.modalCardMobile]}>
             <View style={styles.modalHeader}>
               <View style={{ flex: 1 }}>
-                <Text style={styles.modalTitle}>Receive Goods & Supplier Invoice (Multi-Item GRN)</Text>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                  <Text style={styles.modalTitle}>Receive Goods & Supplier Invoice (Multi-Item GRN)</Text>
+                  <View style={{ backgroundColor: '#ECFDF5', borderWidth: 1, borderColor: '#6EE7B7', paddingHorizontal: 8, paddingVertical: 2, borderRadius: 999 }}>
+                    <Text style={{ fontSize: 10.5, fontWeight: '800', color: '#047857' }}>Auto-Save Protected</Text>
+                  </View>
+                </View>
                 <Text style={styles.modalSubtitle}>
                   Receive multiple items from 1 supplier, pick receiving staff from directory, set per-item unit & expiry, and auto-update stocks
                 </Text>
@@ -5639,12 +6050,7 @@ Please confirm delivery schedule and send invoice copy. Shukriya!`;
                         <RoyalDropdown
                           label="Supplier / Vendor *"
                           placeholder="Search & select supplier..."
-                          options={suppliers.map((s) => ({
-                            label: s.name,
-                            value: s.name,
-                            badge: s.category,
-                            sublabel: s.phone,
-                          }))}
+                          options={supplierDropdownOptions}
                           value={recSupplier}
                           onSelect={(val) => setRecSupplier(val)}
                           icon="business-outline"
@@ -5678,12 +6084,7 @@ Please confirm delivery schedule and send invoice copy. Shukriya!`;
                       <RoyalDropdown
                         label="Received By Staff *"
                         placeholder="Search & select staff member..."
-                        options={staffList.map((st) => ({
-                          label: st.name,
-                          value: st.name,
-                          badge: st.role,
-                          sublabel: st.phone || st.shift || 'Staff',
-                        }))}
+                        options={staffDropdownOptions}
                         value={recReceivedBy}
                         onSelect={(val) => setRecReceivedBy(val)}
                         icon="person-outline"
@@ -5795,12 +6196,7 @@ Please confirm delivery schedule and send invoice copy. Shukriya!`;
                       <RoyalDropdown
                         label="Select Inventory Item / Material *"
                         placeholder="Search & choose item..."
-                        options={inventory.map((inv) => ({
-                          label: `${inv.name} (Stock: ${inv.stock} ${inv.unit})`,
-                          value: inv.id,
-                          sublabel: `${inv.category} • ${inv.itemCode || 'SKU'} • Zone: ${inv.location || 'Store'}`,
-                          badge: `${inv.stock} ${inv.unit}`,
-                        }))}
+                        options={inventoryDropdownOptions}
                         value={line.itemId}
                         onSelect={(val) => handleUpdateReceiveLine(line.rowId, { itemId: val })}
                         searchable
@@ -5916,9 +6312,19 @@ Please confirm delivery schedule and send invoice copy. Shukriya!`;
             </ScrollView>
 
             <View style={styles.modalFooter}>
-              <TouchableOpacity style={styles.modalCancelBtn} onPress={() => setShowReceiveModal(false)}>
-                <Text style={styles.modalCancelBtnText}>Cancel</Text>
-              </TouchableOpacity>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                <TouchableOpacity style={styles.modalCancelBtn} onPress={() => setShowReceiveModal(false)}>
+                  <Text style={styles.modalCancelBtnText}>Close (Keep Draft)</Text>
+                </TouchableOpacity>
+                {savedReceiveDraftCount > 0 && (
+                  <TouchableOpacity
+                    style={[styles.modalCancelBtn, { backgroundColor: '#FEF2F2', borderWidth: 1, borderColor: '#FECACA' }]}
+                    onPress={handleDiscardReceiveDraft}
+                  >
+                    <Text style={[styles.modalCancelBtnText, { color: '#DC2626' }]}>Discard Draft</Text>
+                  </TouchableOpacity>
+                )}
+              </View>
               <TouchableOpacity
                 style={[styles.modalSaveBtn, { backgroundColor: BRAND.success, paddingHorizontal: 18 }]}
                 onPress={handleSaveReceive}
