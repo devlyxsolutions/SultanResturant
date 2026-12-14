@@ -912,7 +912,7 @@ type RestaurantState = {
   feedbacks: InvoiceFeedback[];
   addFeedback: (feedback: Omit<InvoiceFeedback, 'id' | 'createdAt'>) => void;
   deleteFeedback: (id: string) => void;
-  addStaff: (staff: Omit<StaffMember, 'id'>) => void;
+  addStaff: (staff: Omit<StaffMember, 'id'>) => StaffMember;
   updateStaff: (id: string, staff: Partial<Omit<StaffMember, 'id'>>) => void;
   deleteStaff: (id: string) => void;
   // Attendance & Payroll
@@ -4832,9 +4832,17 @@ export const useRestaurantStore = create<RestaurantState>()(
         };
       }),
 
-      deleteInvoice: (invoiceId) => set((state) => ({
-        invoices: state.invoices.filter(inv => inv.id !== invoiceId)
-      })),
+      deleteInvoice: (invoiceId) => {
+        set((state) => ({
+          invoices: state.invoices.filter(inv => inv.id !== invoiceId)
+        }));
+        try {
+          // eslint-disable-next-line @typescript-eslint/no-require-imports
+          const { useOpsStore } = require('./opsStore');
+          useOpsStore?.getState?.()?.markRecordsDeleted?.([invoiceId]);
+        } catch { }
+        notifySync();
+      },
 
       removeRejectedInvoice: (invoiceId) => set((state) => ({
         invoices: (state.invoices || []).filter((inv) => inv && inv.id !== invoiceId),
@@ -5112,9 +5120,17 @@ export const useRestaurantStore = create<RestaurantState>()(
         customers: state.customers.map(c => c.id === id ? { ...c, ...customer } : c)
       })),
 
-      deleteCustomer: (id) => set((state) => ({
-        customers: state.customers.filter(c => c.id !== id)
-      })),
+      deleteCustomer: (id) => {
+        set((state) => ({
+          customers: state.customers.filter(c => c.id !== id)
+        }));
+        try {
+          // eslint-disable-next-line @typescript-eslint/no-require-imports
+          const { useOpsStore } = require('./opsStore');
+          useOpsStore?.getState?.()?.markRecordsDeleted?.([id]);
+        } catch { }
+        notifySync();
+      },
 
       addFeedback: (feedbackData) => set((state) => {
         const newFeedback: InvoiceFeedback = {
@@ -5161,9 +5177,17 @@ export const useRestaurantStore = create<RestaurantState>()(
         };
       }),
 
-      deleteFeedback: (id) => set((state) => ({
-        feedbacks: (state.feedbacks || []).filter(f => f.id !== id)
-      })),
+      deleteFeedback: (id) => {
+        set((state) => ({
+          feedbacks: (state.feedbacks || []).filter(f => f.id !== id)
+        }));
+        try {
+          // eslint-disable-next-line @typescript-eslint/no-require-imports
+          const { useOpsStore } = require('./opsStore');
+          useOpsStore?.getState?.()?.markRecordsDeleted?.([id]);
+        } catch { }
+        notifySync();
+      },
 
       onlineFeedbackUrl: 'https://sultanrestaurant.com.pk',
 
@@ -5226,6 +5250,11 @@ export const useRestaurantStore = create<RestaurantState>()(
         set((state) => ({
           menuItems: state.menuItems.filter(m => m.id !== id)
         }));
+        try {
+          // eslint-disable-next-line @typescript-eslint/no-require-imports
+          const { useOpsStore } = require('./opsStore');
+          useOpsStore?.getState?.()?.markRecordsDeleted?.([id]);
+        } catch { }
         notifySync();
       },
 
@@ -5536,6 +5565,7 @@ export const useRestaurantStore = create<RestaurantState>()(
       },
 
       addStaff: (newStaff) => {
+        let createdMember!: StaffMember;
         set((state) => {
           const existingList = state.staff || [];
           const existingStaffIds = new Set(existingList.map((s) => s?.id).filter(Boolean));
@@ -5564,11 +5594,13 @@ export const useRestaurantStore = create<RestaurantState>()(
               autoUsername = candidate;
             }
           }
+          createdMember = { ...newStaff, id: uniqueId, username: autoUsername || undefined, updatedAt: now };
           return {
-            staff: [...existingList, { ...newStaff, id: uniqueId, username: autoUsername || undefined, updatedAt: now }],
+            staff: [...existingList, createdMember],
           };
         });
         notifySync();
+        return createdMember;
       },
 
       updateStaff: (id, staffUpdates) => {
@@ -5580,9 +5612,17 @@ export const useRestaurantStore = create<RestaurantState>()(
       },
 
       deleteStaff: (id) => {
+        if (!id || id === 'st-master') return;
         set((state) => ({
-          staff: (state.staff || []).filter(s => s.id !== id)
+          staff: (state.staff || []).filter(s => s.id !== id),
+          activeStaffSessions: (state.activeStaffSessions || []).filter((sess) => sess && sess.staffId !== id),
         }));
+        try {
+          // Record deletion tombstone in opsStore so Master Server & peers permanently remove this staff member!
+          // eslint-disable-next-line @typescript-eslint/no-require-imports
+          const { useOpsStore } = require('./opsStore');
+          useOpsStore?.getState?.()?.markRecordsDeleted?.([id]);
+        } catch { }
         notifySync();
       },
 
@@ -5815,12 +5855,19 @@ export const useRestaurantStore = create<RestaurantState>()(
         return { attendance: existingAttendance };
       }),
 
-      deleteAttendanceRecord: (id) => set((state) => {
-        notifySync();
-        return {
-          attendance: (state.attendance || []).filter((a) => a.id !== id),
-        };
-      }),
+      deleteAttendanceRecord: (id) => {
+        try {
+          // eslint-disable-next-line @typescript-eslint/no-require-imports
+          const { useOpsStore } = require('./opsStore');
+          useOpsStore?.getState?.()?.markRecordsDeleted?.([id]);
+        } catch { }
+        set((state) => {
+          notifySync();
+          return {
+            attendance: (state.attendance || []).filter((a) => a.id !== id),
+          };
+        });
+      },
 
       recordSalaryPayment: (payment) => {
         const now = Date.now();
@@ -6531,26 +6578,38 @@ export const useRestaurantStore = create<RestaurantState>()(
               : {}),
             ...(remoteState.staff ? {
               staff: (() => {
-                const deletedRecSet = new Set<string>(
-                  Array.isArray((remoteState as any).deletedRecordIds) ? (remoteState as any).deletedRecordIds : []
-                );
+                let localDelIds: string[] = [];
+                try {
+                  // eslint-disable-next-line @typescript-eslint/no-require-imports
+                  const { useOpsStore } = require('./opsStore');
+                  localDelIds = Array.isArray(useOpsStore?.getState?.()?.deletedRecordIds)
+                    ? useOpsStore.getState().deletedRecordIds
+                    : [];
+                } catch { }
+                const deletedRecSet = new Set<string>([
+                  ...localDelIds,
+                  ...(Array.isArray((remoteState as any).deletedRecordIds) ? (remoteState as any).deletedRecordIds : []),
+                ]);
+                const isDeletedStaff = (sid?: string) => Boolean(sid && sid !== 'st-master' && deletedRecSet.has(sid));
                 const cleanRemote = (Array.isArray(remoteState.staff) ? remoteState.staff : []).filter(
-                  (s) => s && s.id && !isLegacyDummyStaff(s) && !deletedRecSet.has(s.id)
+                  (s) => s && s.id && !isLegacyDummyStaff(s) && !isDeletedStaff(s.id)
                 );
                 const localMap = new Map<string, StaffMember>(
-                  (state.staff || []).filter(s => s && s.id && !isLegacyDummyStaff(s) && !deletedRecSet.has(s.id)).map(s => [s.id, s])
+                  (state.staff || []).filter(s => s && s.id && !isLegacyDummyStaff(s) && !isDeletedStaff(s.id)).map(s => [s.id, s])
                 );
                 const sMap = new Map<string, StaffMember>();
                 for (const initS of INITIAL_STAFF) {
-                  if (!deletedRecSet.has(initS.id)) {
+                  if (!isDeletedStaff(initS.id)) {
                     sMap.set(initS.id, { ...initS });
                   }
                 }
+                let hasLocallyNewerOrUnsyncedStaff = false;
                 for (const rem of cleanRemote) {
                   const base = sMap.get(rem.id);
                   const local = localMap.get(rem.id);
                   if (local && (local.updatedAt || 0) > (rem.updatedAt || 0)) {
                     sMap.set(rem.id, { ...(base || {}), ...rem, ...local });
+                    hasLocallyNewerOrUnsyncedStaff = true;
                     continue;
                   }
                   const merged: StaffMember = {
@@ -6568,15 +6627,36 @@ export const useRestaurantStore = create<RestaurantState>()(
                   sMap.set(rem.id, merged);
                 }
                 // Permanent additive union: preserve any local non-deleted staff not yet present in remote snapshot
+                // AND auto-push them up to the Master Server so they never stay trapped on one browser!
                 for (const loc of localMap.values()) {
                   if (!sMap.has(loc.id)) {
                     sMap.set(loc.id, loc);
+                    hasLocallyNewerOrUnsyncedStaff = true;
                   }
+                }
+                if (hasLocallyNewerOrUnsyncedStaff) {
+                  notifySyncFromServerThrottled();
                 }
                 return Array.from(sMap.values());
               })()
             } : {}),
-            ...(remoteState.attendance ? { attendance: remoteState.attendance } : {}),
+            ...(remoteState.attendance ? {
+              attendance: (() => {
+                let localDelIds: string[] = [];
+                try {
+                  // eslint-disable-next-line @typescript-eslint/no-require-imports
+                  const { useOpsStore } = require('./opsStore');
+                  localDelIds = Array.isArray(useOpsStore?.getState?.()?.deletedRecordIds)
+                    ? useOpsStore.getState().deletedRecordIds
+                    : [];
+                } catch { }
+                const delSet = new Set<string>([
+                  ...localDelIds,
+                  ...(Array.isArray((remoteState as any).deletedRecordIds) ? (remoteState as any).deletedRecordIds : []),
+                ]);
+                return (Array.isArray(remoteState.attendance) ? remoteState.attendance : []).filter((a) => a && (!a.id || !delSet.has(a.id)));
+              })()
+            } : {}),
             ...(Array.isArray(remoteState.salaryPayments) ? {
               salaryPayments: (() => {
                 let localDelIds: string[] = [];
@@ -6633,7 +6713,23 @@ export const useRestaurantStore = create<RestaurantState>()(
                 return Array.from(lMap.values()).sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
               })(),
             } : {}),
-            ...(remoteState.customers ? { customers: remoteState.customers } : {}),
+            ...(remoteState.customers ? {
+              customers: (() => {
+                let localDelIds: string[] = [];
+                try {
+                  // eslint-disable-next-line @typescript-eslint/no-require-imports
+                  const { useOpsStore } = require('./opsStore');
+                  localDelIds = Array.isArray(useOpsStore?.getState?.()?.deletedRecordIds)
+                    ? useOpsStore.getState().deletedRecordIds
+                    : [];
+                } catch { }
+                const delSet = new Set<string>([
+                  ...localDelIds,
+                  ...(Array.isArray((remoteState as any).deletedRecordIds) ? (remoteState as any).deletedRecordIds : []),
+                ]);
+                return (Array.isArray(remoteState.customers) ? remoteState.customers : []).filter((c) => c && (!c.id || !delSet.has(c.id)));
+              })()
+            } : {}),
             ...(Array.isArray(remoteState.referenceHeads) ? {
               referenceHeads: (() => {
                 let localDelIds: string[] = [];

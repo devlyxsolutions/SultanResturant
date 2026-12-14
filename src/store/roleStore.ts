@@ -931,6 +931,11 @@ export const useRoleStore = create<RoleState>()(
         set((state) => ({
           roles: state.roles.filter((r) => r.id !== id),
         }));
+        try {
+          // eslint-disable-next-line @typescript-eslint/no-require-imports
+          const { useOpsStore } = require('./opsStore');
+          useOpsStore?.getState?.()?.markRecordsDeleted?.([id]);
+        } catch { }
         notifySync();
         return true;
       },
@@ -1032,9 +1037,23 @@ export const useRoleStore = create<RoleState>()(
         if (!Array.isArray(incoming) || incoming.length === 0) return;
 
         set((current) => {
-          const normalizedIncoming = normalizeRolesList(incoming);
+          let localDelIds: string[] = [];
+          try {
+            // eslint-disable-next-line @typescript-eslint/no-require-imports
+            const { useOpsStore } = require('./opsStore');
+            localDelIds = Array.isArray(useOpsStore?.getState?.()?.deletedRecordIds)
+              ? useOpsStore.getState().deletedRecordIds
+              : [];
+          } catch { }
+          const delRecSet = new Set<string>([
+            ...localDelIds,
+            ...(Array.isArray(remoteState.deletedRecordIds) ? remoteState.deletedRecordIds : []),
+          ]);
+          const isDeletedCustomRole = (r: CustomRole) =>
+            Boolean(r && r.id && !r.isSystem && r.id !== 'role-admin' && delRecSet.has(r.id));
+          const normalizedIncoming = normalizeRolesList(incoming).filter((r) => !isDeletedCustomRole(r));
           const now = Date.now();
-          const currentMap = new Map(current.roles.map((r) => [r.id, r]));
+          const currentMap = new Map(current.roles.filter((r) => !isDeletedCustomRole(r)).map((r) => [r.id, r]));
 
           // Protect very recent (<12s) in-flight local edits and newly added roles from being rolled back by a stale server echo
           const merged = normalizedIncoming.map((incRole) => {

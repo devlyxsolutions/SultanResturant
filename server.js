@@ -3836,18 +3836,20 @@ function normalizeServerRole(role) {
   };
 }
 
-function mergeServerRolesSafely(existingRoles, incomingRoles) {
+function mergeServerRolesSafely(existingRoles, incomingRoles, deletedRecSet = null) {
   const extList = Array.isArray(existingRoles) ? existingRoles.map(normalizeServerRole) : [];
   const incList = Array.isArray(incomingRoles) ? incomingRoles.map(normalizeServerRole) : [];
-  if (incList.length === 0) return extList;
-  if (extList.length === 0) return incList;
+  const isDeletedCustomRole = (r) =>
+    Boolean(deletedRecSet && r && r.id && !r.isSystem && r.id !== 'role-admin' && deletedRecSet.has(r.id));
+  if (incList.length === 0) return extList.filter((r) => !isDeletedCustomRole(r));
+  if (extList.length === 0) return incList.filter((r) => !isDeletedCustomRole(r));
 
   const roleMap = new Map();
   for (const extRole of extList) {
-    if (extRole && extRole.id) roleMap.set(extRole.id, extRole);
+    if (extRole && extRole.id && !isDeletedCustomRole(extRole)) roleMap.set(extRole.id, extRole);
   }
   for (const incRole of incList) {
-    if (!incRole || !incRole.id) continue;
+    if (!incRole || !incRole.id || isDeletedCustomRole(incRole)) continue;
     const extRole = roleMap.get(incRole.id);
     if (!extRole) {
       roleMap.set(incRole.id, incRole);
@@ -5941,7 +5943,7 @@ function readRequestBody(req) {
 // =========================================================================
 // READ-ONLY SERVER HEALTH TELEMETRY (Zero state mutation, ~0.1ms snapshot)
 // =========================================================================
-const SERVER_WEB_VERSION = 144;
+const SERVER_WEB_VERSION = 145;
 
 /**
  * Resolves the authoritative Shift ID for a Playland ticket based on its payment/issue timestamp.
@@ -6003,6 +6005,7 @@ const serverHealthMetrics = {
   stateBroadcastTimestamps: [],
   syncPostTimestamps: [],
   wsUpdateTimestamps: [],
+  wsSenderEvents: [],
   kotSendTimestamps: [],
   totalKotsSinceStart: 0,
   recentBroadcasts: [],
@@ -6338,6 +6341,23 @@ function buildServerHealthSnapshot() {
       stateBroadcastsPerMin,
       syncPostsPerMin,
       wsUpdatesPerMin,
+      topWsSenders: (() => {
+        const cutoff = now - 60000;
+        const counts = new Map();
+        for (const ev of (serverHealthMetrics.wsSenderEvents || [])) {
+          if (!ev || ev.t < cutoff) continue;
+          const k = `${ev.sender}|${ev.ip}`;
+          const cur = counts.get(k) || { sender: ev.sender, ip: ev.ip, count: 0, avgKb: 0, totalKb: 0 };
+          cur.count += 1;
+          cur.totalKb += ev.kb || 0;
+          cur.avgKb = Math.round((cur.totalKb / cur.count) * 10) / 10;
+          counts.set(k, cur);
+        }
+        return Array.from(counts.values())
+          .sort((a, b) => b.count - a.count)
+          .slice(0, 6)
+          .map(({ sender, ip, count, avgKb }) => ({ sender, ip, count, avgKb }));
+      })(),
       kotsPerMin,
       totalKotsSinceStart: serverHealthMetrics.totalKotsSinceStart,
       recentBroadcasts: serverHealthMetrics.recentBroadcasts.slice(-6),
@@ -12059,6 +12079,118 @@ async function handleRequest(req, res) {
     return;
   }
 
+  // Atomic Staff Add / Edit / Delete endpoint (lightweight ~1-2KB write with permanent deletion tombstones!)
+  // Guarantees staff creation, role/PIN updates, and deletions persist immediately on Master Server & broadcast to ALL PCs/Tablets!
+  if (url.pathname === '/api/admin/staff-sync' && req.method === 'POST') {
+    try {
+      const body = await readRequestBody(req);
+      const now = Date.now();
+      const action = String(body?.action || 'upsert').trim().toLowerCase();
+      if (!Array.isArray(serverState.staff)) serverState.staff = [...(INITIAL_STATE.staff || [])];
+      if (!Array.isArray(serverState.deletedRecordIds)) serverState.deletedRecordIds = [];
+
+      if (action === 'delete') {
+        const rawIds = [
+          ...(body?.staffId ? [body.staffId] : []),
+          ...(Array.isArray(body?.deletedIds) ? body.deletedIds : []),
+        ]
+          .map((x) => String(x || '').trim())
+          .filter((id) => Boolean(id) && id !== 'st-master');
+        if (rawIds.length === 0) {
+          res.writeHead(400, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ success: false, error: 'Missing valid staffId to delete (st-master is protected)' }));
+          return;
+        }
+        const delSet = new Set(rawIds);
+        serverState.deletedRecordIds = Array.from(new Set([...serverState.deletedRecordIds, ...rawIds])).slice(-2000);
+        serverState.staff = serverState.staff.filter((s) => s && s.id && !delSet.has(s.id));
+        if (Array.isArray(serverState.activeStaffSessions)) {
+          serverState.activeStaffSessions = serverState.activeStaffSessions.filter(
+            (sess) => sess && !delSet.has(String(sess.staffId || ''))
+          );
+        }
+        serverState.lastUpdated = now;
+        lastStateFingerprint = computeStateFingerprint(serverState);
+        persistState({ critical: true });
+        scheduleCoalescedStateBroadcast({
+          includeInvoices: false,
+          includeTickets: false,
+          includeKitchenConsumption: false,
+          senderId: 'ADMIN_STAFF_DELETE',
+        });
+        pushStateToLanPeers();
+        pushToFirestoreCloud();
+        res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+        res.end(JSON.stringify({
+          success: true,
+          action: 'delete',
+          deletedIds: rawIds,
+          staffCount: serverState.staff.length,
+          staff: serverState.staff,
+          deletedRecordIds: serverState.deletedRecordIds,
+          timestamp: now,
+        }));
+        return;
+      }
+
+      const incomingMembers = [
+        ...(body?.member && typeof body.member === 'object' ? [body.member] : []),
+        ...(Array.isArray(body?.members) ? body.members : []),
+      ].filter((m) => m && typeof m === 'object' && String(m.id || '').trim());
+
+      if (incomingMembers.length === 0) {
+        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ success: false, error: 'Missing staff member payload' }));
+        return;
+      }
+
+      const upsertedIds = new Set(incomingMembers.map((m) => String(m.id).trim()));
+      // If an ID is explicitly upserted, ensure it is not blocked by an older tombstone
+      serverState.deletedRecordIds = serverState.deletedRecordIds.filter((id) => !upsertedIds.has(String(id || '')));
+
+      const sMap = new Map();
+      for (const curr of serverState.staff) {
+        if (curr && curr.id) sMap.set(curr.id, curr);
+      }
+      for (const inc of incomingMembers) {
+        const sid = String(inc.id).trim();
+        const prev = sMap.get(sid);
+        sMap.set(sid, {
+          ...(prev || {}),
+          ...inc,
+          id: sid,
+          updatedAt: Math.max(Number(inc.updatedAt || 0), now),
+        });
+      }
+      serverState.staff = Array.from(sMap.values());
+      serverState.lastUpdated = now;
+      lastStateFingerprint = computeStateFingerprint(serverState);
+      persistState({ critical: true });
+      scheduleCoalescedStateBroadcast({
+        includeInvoices: false,
+        includeTickets: false,
+        includeKitchenConsumption: false,
+        senderId: 'ADMIN_STAFF_UPSERT',
+      });
+      pushStateToLanPeers();
+      pushToFirestoreCloud();
+      res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+      res.end(JSON.stringify({
+        success: true,
+        action: 'upsert',
+        staffCount: serverState.staff.length,
+        staff: serverState.staff,
+        deletedRecordIds: serverState.deletedRecordIds,
+        timestamp: now,
+      }));
+    } catch (err) {
+      console.error('[Sultan Hub] /api/admin/staff-sync error:', err.message);
+      res.writeHead(500, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ success: false, error: err.message }));
+    }
+    return;
+  }
+
   // Atomic Table Release / Cancellation (releases table cleanly without billing & prevents stale terminal ping-pong)
   if (url.pathname === '/api/pos/release-table' && req.method === 'POST') {
     try {
@@ -14435,7 +14567,7 @@ function applyStateUpdate(partialState, senderId, originWs = null, options = {})
       (id) => id && !liveInvoiceIds.has(id) && !/^INV-([1-9]\d{0,2})$/i.test(String(id))
     );
     if (filteredDeletedRecs.length > 0) {
-      serverState.deletedRecordIds = Array.from(new Set([...serverState.deletedRecordIds, ...filteredDeletedRecs])).slice(-800);
+      serverState.deletedRecordIds = Array.from(new Set([...serverState.deletedRecordIds, ...filteredDeletedRecs])).slice(-2000);
       modified = true;
     }
   }
@@ -15589,7 +15721,10 @@ function applyStateUpdate(partialState, senderId, originWs = null, options = {})
       } else if (key === 'menuItems') {
         const incoming = Array.isArray(partialState.menuItems) ? partialState.menuItems.filter(m => !isLegacyDummyDish(m)) : [];
         if (incoming.length > 0) {
-          const deletedMenuSet = new Set(Array.isArray(serverState.deletedMenuItemIds) ? serverState.deletedMenuItemIds : []);
+          const deletedMenuSet = new Set([
+            ...(Array.isArray(serverState.deletedMenuItemIds) ? serverState.deletedMenuItemIds : []),
+            ...Array.from(deletedRecSet),
+          ]);
           const mergedMap = new Map();
           for (const ext of (serverState.menuItems || [])) {
             if (ext && ext.id && !deletedMenuSet.has(ext.id) && !isLegacyDummyDish(ext)) {
@@ -15709,7 +15844,7 @@ function applyStateUpdate(partialState, senderId, originWs = null, options = {})
         }
       } else if (key === 'roles') {
         if (Array.isArray(partialState.roles) && partialState.roles.length > 0) {
-          serverState.roles = mergeServerRolesSafely(serverState.roles, partialState.roles);
+          serverState.roles = mergeServerRolesSafely(serverState.roles, partialState.roles, deletedRecSet);
           modified = true;
         }
       } else if (key === 'forceLogoutAll') {
@@ -15934,18 +16069,19 @@ function applyStateUpdate(partialState, senderId, originWs = null, options = {})
           const incStaff = Array.isArray(sanitized) ? sanitized : [];
           const masterOnly = INITIAL_STATE.staff[0];
           const initMap = new Map((INITIAL_STATE.staff || []).filter(s => s && s.id).map(s => [s.id, s]));
+          const isDeletedStaff = (sid) => Boolean(sid && sid !== 'st-master' && deletedRecSet.has(sid));
           const sMap = new Map();
           for (const initSt of (INITIAL_STATE.staff || [])) {
-            if (initSt && initSt.id) sMap.set(initSt.id, { ...initSt });
+            if (initSt && initSt.id && !isDeletedStaff(initSt.id)) sMap.set(initSt.id, { ...initSt });
           }
           for (const curr of (serverState.staff || [])) {
-            if (curr && curr.id && (!LEGACY_DUMMY_SEED_IDS.staff.has(curr.id))) {
+            if (curr && curr.id && !LEGACY_DUMMY_SEED_IDS.staff.has(curr.id) && !isDeletedStaff(curr.id)) {
               sMap.set(curr.id, { ...(sMap.get(curr.id) || {}), ...curr });
             }
           }
           if (incStaff.length > 1) {
             for (const inc of incStaff) {
-              if (inc && inc.id && (!LEGACY_DUMMY_SEED_IDS.staff.has(inc.id))) {
+              if (inc && inc.id && !LEGACY_DUMMY_SEED_IDS.staff.has(inc.id) && !isDeletedStaff(inc.id)) {
                 const prev = sMap.get(inc.id);
                 const prevTs = Number(prev?.updatedAt) || 0;
                 const incTs = Number(inc?.updatedAt) || 0;
@@ -15976,7 +16112,7 @@ function applyStateUpdate(partialState, senderId, originWs = null, options = {})
           // Already merged into serverState sets above
         } else if (isStaleInventoryClient && (key === 'inventory' || key === 'inventoryCategories' || key === 'stockMovements' || key === 'chillerHandovers')) {
           // Ignore stale pre-reset inventory/categories/movements from older devices!
-        } else if (['suppliers', 'purchaseOrders', 'supplierPayments', 'expenses', 'journalEntries', 'customChartAccounts', 'salaryPayments', 'staffLedgerEntries', 'assets', 'damageRecords', 'recipes', 'invoices', 'customers', 'referenceHeads'].includes(key)) {
+        } else if (['suppliers', 'purchaseOrders', 'supplierPayments', 'expenses', 'journalEntries', 'customChartAccounts', 'salaryPayments', 'staffLedgerEntries', 'attendance', 'feedbacks', 'assets', 'damageRecords', 'recipes', 'invoices', 'customers', 'referenceHeads'].includes(key)) {
           const incArr = Array.isArray(sanitized) ? sanitized : [];
           const currArr = Array.isArray(serverState[key]) ? serverState[key] : [];
           if (incArr.length === 0 && currArr.length > 0 && !currArr.every((r) => r && deletedRecSet.has(r.id))) {
@@ -17530,6 +17666,15 @@ wss.on('connection', (ws, req) => {
       const data = JSON.parse(rawStr);
       if (data.type === 'CLIENT_UPDATE' && data.state) {
         recordRollingMetric(serverHealthMetrics.wsUpdateTimestamps);
+        serverHealthMetrics.wsSenderEvents.push({
+          t: Date.now(),
+          sender: String(data.senderId || 'CLIENT').slice(0, 32),
+          ip: String(remoteIp || '').replace(/^::ffff:/, ''),
+          kb: Math.round((rawStr.length / 1024) * 10) / 10,
+        });
+        if (serverHealthMetrics.wsSenderEvents.length > 600) {
+          serverHealthMetrics.wsSenderEvents.splice(0, serverHealthMetrics.wsSenderEvents.length - 400);
+        }
         const ticketCount = Array.isArray(data.state.tickets) ? data.state.tickets.length : '?';
         console.log(`[Sultan Hub] WS CLIENT_UPDATE from ${data.senderId || 'CLIENT'} tickets=${ticketCount}`);
         if (!hasProcessedServerPacket(data.packetId)) {

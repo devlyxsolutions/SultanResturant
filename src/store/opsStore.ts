@@ -2066,7 +2066,7 @@ export const useOpsStore = create<OpsState>()(
       markRecordsDeleted: (ids) => {
         if (!Array.isArray(ids) || ids.length === 0) return;
         set((state) => ({
-          deletedRecordIds: Array.from(new Set([...(state.deletedRecordIds || []), ...ids.filter(Boolean)])).slice(-800),
+          deletedRecordIds: Array.from(new Set([...(state.deletedRecordIds || []), ...ids.filter(Boolean)])).slice(-2000),
         }));
         notifySync();
       },

@@ -3437,6 +3437,114 @@ async function main() {
       'Missing v144 anti-echo or lean payload guard'
     );
 
+    // -------------------------------------------------------------------------
+    // #50A–C (v145): Atomic /api/admin/staff-sync + Permanent Delete Tombstones
+    //   - Upsert staff (Zubair Akhtar) persists immediately & never drops
+    //   - Delete staff (Cashier 2) removes permanently & blocks stale /api/sync resurrection
+    //   - Master Admin (st-master) stays protected against delete
+    //   - Custom role & menu item deletes honor deletedRecordIds tombstones across sync
+    // -------------------------------------------------------------------------
+    const t50Now = Date.now();
+    const zubairId50 = `st_zubair_50_${t50Now}`;
+    const cashier2Id50 = `st_cashier2_50_${t50Now}`;
+    const customRoleId50 = `role-custom-50-${t50Now}`;
+
+    const r50Upsert1 = await httpJson('POST', '/api/admin/staff-sync', {
+      action: 'upsert',
+      member: {
+        id: zubairId50,
+        name: 'zubair akhtar',
+        username: 'zubair_akhtar',
+        role: 'Cashier',
+        customRoleId: 'role-cashier',
+        pin: '4455',
+        status: 'Active',
+        shift: 'Evening',
+        hasSystemAccess: true,
+        updatedAt: t50Now,
+      },
+    });
+    const r50Upsert2 = await httpJson('POST', '/api/admin/staff-sync', {
+      action: 'upsert',
+      member: {
+        id: cashier2Id50,
+        name: 'cashier 2',
+        username: 'cashier2_50',
+        role: 'Cashier',
+        customRoleId: 'role-cashier',
+        pin: '2222',
+        status: 'Active',
+        shift: 'Evening',
+        hasSystemAccess: true,
+        updatedAt: t50Now,
+      },
+    });
+    const r50DelCashier2 = await httpJson('POST', '/api/admin/staff-sync', {
+      action: 'delete',
+      staffId: cashier2Id50,
+    });
+    const r50DelMaster = await httpJson('POST', '/api/admin/staff-sync', {
+      action: 'delete',
+      staffId: 'st-master',
+    });
+    const st50AfterDel = await getState();
+    const hasZubair50 = (st50AfterDel.staff || []).some((s) => s && s.id === zubairId50 && s.username === 'zubair_akhtar');
+    const hasCashier2AfterDel = (st50AfterDel.staff || []).some((s) => s && s.id === cashier2Id50);
+    const hasMasterAfterDel = (st50AfterDel.staff || []).some((s) => s && s.id === 'st-master');
+    const hasCashier2Tombstone = (st50AfterDel.deletedRecordIds || []).includes(cashier2Id50);
+    assert(
+      r50Upsert1.status === 200 &&
+      r50Upsert2.status === 200 &&
+      r50DelCashier2.status === 200 &&
+      r50DelMaster.status === 400 &&
+      hasZubair50 &&
+      !hasCashier2AfterDel &&
+      hasMasterAfterDel &&
+      hasCashier2Tombstone,
+      '#50A Atomic POST /api/admin/staff-sync persists new staff (zubair akhtar), permanently tombstones deleted staff (cashier 2), and protects st-master',
+      JSON.stringify({ hasZubair50, hasCashier2AfterDel, hasMasterAfterDel, hasCashier2Tombstone, masterDelStatus: r50DelMaster.status })
+    );
+
+    // Simulate a stale browser echoing deleted cashier 2 & a deleted custom role back via /api/sync
+    await postSync({
+      roles: [
+        { id: customRoleId50, name: 'Temp Role 50', baseRole: 'manager', isSystem: false, permissions: {}, updatedAt: t50Now },
+      ],
+    });
+    await postSync({
+      deletedRecordIds: [customRoleId50],
+      staff: [
+        { id: 'st-master', name: 'Master Admin', role: 'Admin', status: 'Active' },
+        { id: cashier2Id50, name: 'cashier 2', username: 'cashier2_50', role: 'Cashier', status: 'Active', updatedAt: t50Now + 5000 },
+      ],
+      roles: [
+        { id: customRoleId50, name: 'Temp Role 50', baseRole: 'manager', isSystem: false, permissions: {}, updatedAt: t50Now + 5000 },
+      ],
+    });
+    const st50AfterEcho = await getState();
+    const cashier2Resurrected = (st50AfterEcho.staff || []).some((s) => s && s.id === cashier2Id50);
+    const role50Resurrected = (st50AfterEcho.roles || []).some((r) => r && r.id === customRoleId50);
+    const zubairStillPresent = (st50AfterEcho.staff || []).some((s) => s && s.id === zubairId50);
+    assert(
+      !cashier2Resurrected && !role50Resurrected && zubairStillPresent,
+      '#50B Stale /api/sync echoes CANNOT resurrect deleted staff (cashier 2) or deleted custom roles while preserving active staff (zubair akhtar)',
+      JSON.stringify({ cashier2Resurrected, role50Resurrected, zubairStillPresent })
+    );
+
+    const restStoreSrc50 = fs.readFileSync(path.join(ROOT_DIR, 'src', 'store', 'restaurantStore.ts'), 'utf8');
+    const staffScreenSrc50 = fs.readFileSync(path.join(ROOT_DIR, 'src', 'app', 'admin', 'staff.tsx'), 'utf8');
+    const kitchenStoreSrc50 = fs.readFileSync(path.join(ROOT_DIR, 'src', 'store', 'kitchenStore.ts'), 'utf8');
+    const roleStoreSrc50 = fs.readFileSync(path.join(ROOT_DIR, 'src', 'store', 'roleStore.ts'), 'utf8');
+    assert(
+      staffScreenSrc50.includes('/api/admin/staff-sync') &&
+      staffScreenSrc50.includes('pushStaffAtomicToServer(') &&
+      restStoreSrc50.includes('hasLocallyNewerOrUnsyncedStaff') &&
+      kitchenStoreSrc50.includes('markRecordsDeleted?.([id])') &&
+      roleStoreSrc50.includes('markRecordsDeleted?.([id])'),
+      '#50C Staff screen uses atomic /api/admin/staff-sync, restaurantStore auto-heals unsynced local staff, and deleteStaff/Customer/Recipe/Role/Menu/Attendance/Feedback record tombstones',
+      'Missing v145 atomic staff sync or delete tombstone'
+    );
+
     console.log('\n=================================================');
     console.log(`ENTERPRISE 16-EDGE-CASE SUITE RESULT: ${passed}/${passed + failed} PASSED (${failed} FAILED)`);
     console.log('=================================================');

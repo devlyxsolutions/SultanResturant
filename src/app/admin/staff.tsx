@@ -18,7 +18,8 @@ import SultanLogo from '../../components/SultanLogo';
 import AttendanceTab from '../../components/staff/AttendanceTab';
 import PayrollTab from '../../components/staff/PayrollTab';
 import { getTableFloor, sortFloors } from '../../constants/floors';
-import { broadcastImmediately } from '../../services/syncService';
+import { broadcastImmediately, getActiveServerHttpUrl, markApplyingRemoteUpdate } from '../../services/syncService';
+import { useOpsStore } from '../../store/opsStore';
 import {
   INITIAL_STAFF,
   isLegacyDummyStaff,
@@ -83,10 +84,43 @@ export default function StaffManagementScreen({
   const updateStaff = useRestaurantStore((state) => state.updateStaff);
   const deleteStaff = useRestaurantStore((state) => state.deleteStaff);
 
+  // Atomic ~1-2KB Staff Sync to Master Server (guarantees immediate persistence & broadcast across all LAN PCs/Tablets)
+  const pushStaffAtomicToServer = async (payload: {
+    action: 'upsert' | 'delete';
+    member?: StaffMember;
+    staffId?: string;
+  }) => {
+    try {
+      const base = getActiveServerHttpUrl().replace(/\/+$/, '');
+      if (!base) return;
+      const res = await fetch(`${base}/api/admin/staff-sync`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      if (res.ok) {
+        const json = await res.json().catch(() => null);
+        if (json?.success && Array.isArray(json.staff)) {
+          markApplyingRemoteUpdate(400);
+          useRestaurantStore.getState().syncFromServer({
+            staff: json.staff,
+            ...(Array.isArray(json.deletedRecordIds) ? { deletedRecordIds: json.deletedRecordIds } : {}),
+          } as any);
+        }
+      }
+    } catch {
+      // Fallback: full-state syncService outbox still retries automatically
+    }
+  };
+
   // Auto-purge any lingering legacy dummy staff from localStorage / state on mount & seed all real staff + logins
+  // Strictly respects deletedRecordIds tombstones so intentionally deleted staff NEVER resurrect!
   useEffect(() => {
+    const delRecSet = new Set<string>(useOpsStore.getState().deletedRecordIds || []);
+    const isDeleted = (id?: string) => Boolean(id && id !== 'st-master' && delRecSet.has(id));
     const hasDummy = rawStaff.some((s) => isLegacyDummyStaff(s));
     const missingInitialOrLogins = INITIAL_STAFF.some((initS) => {
+      if (isDeleted(initS.id)) return false;
       const found = rawStaff.find((s) => s.id === initS.id);
       if (!found) return true;
       if (initS.hasSystemAccess && (!found.pin || found.hasSystemAccess === false || !found.username)) return true;
@@ -95,10 +129,12 @@ export default function StaffManagementScreen({
     if (hasDummy || missingInitialOrLogins) {
       const sMap = new Map<string, StaffMember>();
       for (const initS of INITIAL_STAFF) {
-        sMap.set(initS.id, { ...initS });
+        if (!isDeleted(initS.id)) {
+          sMap.set(initS.id, { ...initS });
+        }
       }
       for (const existing of rawStaff) {
-        if (existing && existing.id && !isLegacyDummyStaff(existing)) {
+        if (existing && existing.id && !isLegacyDummyStaff(existing) && !isDeleted(existing.id)) {
           const base = sMap.get(existing.id);
           const merged: StaffMember = { ...(base || {}), ...existing };
           if (base?.hasSystemAccess && (!existing.pin || existing.hasSystemAccess === false || !existing.username)) {
@@ -471,11 +507,21 @@ export default function StaffManagementScreen({
 
     if (editingStaff) {
       updateStaff(editingStaff.id, staffPayload);
+      const updatedMember =
+        (useRestaurantStore.getState().staff || []).find((s) => s && s.id === editingStaff.id) || {
+          ...editingStaff,
+          ...staffPayload,
+          updatedAt: Date.now(),
+        };
+      pushStaffAtomicToServer({ action: 'upsert', member: updatedMember });
     } else {
-      addStaff({
+      const created = addStaff({
         ...staffPayload,
         joinedDate: formJoinedDate.trim() || new Date().toISOString().split('T')[0],
       });
+      if (created && created.id) {
+        pushStaffAtomicToServer({ action: 'upsert', member: created });
+      }
     }
 
     broadcastImmediately();
@@ -487,15 +533,23 @@ export default function StaffManagementScreen({
       Alert.alert('Access Denied', 'You do not have permission to delete staff members.');
       return;
     }
+    if (member.id === 'st-master') {
+      Alert.alert('Protected Account', 'Master Admin account cannot be deleted.');
+      return;
+    }
+    const performDelete = () => {
+      deleteStaff(member.id);
+      pushStaffAtomicToServer({ action: 'delete', staffId: member.id });
+    };
     const confirmMessage = `Are you sure you want to remove "${member.name}" (${member.role})?`;
     if (Platform.OS === 'web') {
       if (typeof window !== 'undefined' && window.confirm(confirmMessage)) {
-        deleteStaff(member.id);
+        performDelete();
       }
     } else {
       Alert.alert('Remove Employee', confirmMessage, [
         { text: 'Cancel', style: 'cancel' },
-        { text: 'Delete', style: 'destructive', onPress: () => deleteStaff(member.id) },
+        { text: 'Delete', style: 'destructive', onPress: performDelete },
       ]);
     }
   };

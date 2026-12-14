@@ -168,7 +168,12 @@ export const useKitchenStore = create<KitchenState>()(
         return id;
       },
 
-      deleteRecipe: (id) => set((state) => ({ recipes: state.recipes.filter((r) => r.id !== id) })),
+      deleteRecipe: (id) => {
+        set((state) => ({ recipes: state.recipes.filter((r) => r.id !== id) }));
+        try {
+          useOpsStore.getState()?.markRecordsDeleted?.([id]);
+        } catch { }
+      },
 
       // ---------------- Settings ----------------
       updateSettings: (patch) =>
@@ -692,7 +697,15 @@ export const useKitchenStore = create<KitchenState>()(
 
       syncFromServer: (remote) => {
         const next: Partial<KitchenData> = {};
-        if (Array.isArray(remote.recipes)) next.recipes = remote.recipes;
+        const rawLocalDel = useOpsStore.getState()?.deletedRecordIds;
+        const localDelIds: string[] = Array.isArray(rawLocalDel) ? rawLocalDel : [];
+        const delRecSet = new Set<string>([
+          ...localDelIds,
+          ...(Array.isArray((remote as any)?.deletedRecordIds) ? (remote as any).deletedRecordIds : []),
+        ]);
+        if (Array.isArray(remote.recipes)) {
+          next.recipes = remote.recipes.filter((r) => r && (!r.id || !delRecSet.has(r.id)));
+        }
         if (Array.isArray(remote.kitchenSessions)) next.kitchenSessions = remote.kitchenSessions;
         if (Array.isArray(remote.kitchenConsumption)) next.kitchenConsumption = remote.kitchenConsumption;
         if (Array.isArray(remote.kitchenManualUsage)) next.kitchenManualUsage = remote.kitchenManualUsage;
