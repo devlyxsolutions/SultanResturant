@@ -46,7 +46,7 @@ import RoyalDropdown from '../components/RoyalDropdown';
 import { usePagination } from '../hooks/usePagination';
 import { usePortalBase } from '../hooks/usePortalBase';
 import { useSyncStatus } from '../hooks/useSyncStatus';
-import { broadcastImmediately, getActiveServerHttpUrl } from '../services/syncService';
+import { broadcastImmediately, getActiveServerHttpUrl, markApplyingRemoteUpdate } from '../services/syncService';
 import { setUnsavedDraftActive } from '../utils/unsavedDraftGuard';
 import SultanLogo from '../components/SultanLogo';
 import { SULTAN_LOGO_BASE64 } from '../constants/logoBase64';
@@ -824,6 +824,7 @@ export default function InventoryScreen({ backRoute = '/manager/dashboard' }: Pr
         });
         const json = await res.json();
         if (json.success && json.state) {
+          markApplyingRemoteUpdate(400);
           useOpsStore.getState().syncFromServer(json.state);
           setShowBackupModal(false);
           alertMsg(
@@ -895,6 +896,7 @@ export default function InventoryScreen({ backRoute = '/manager/dashboard' }: Pr
       });
       const json = await res.json();
       if (json.success && json.found && json.state) {
+        markApplyingRemoteUpdate(400);
         useOpsStore.getState().syncFromServer(json.state);
         await handleOpenBackupRestoreModal();
         alertMsg(
@@ -929,6 +931,7 @@ export default function InventoryScreen({ backRoute = '/manager/dashboard' }: Pr
         });
         const json = await res.json();
         if (json.success && json.state) {
+          markApplyingRemoteUpdate(400);
           useOpsStore.getState().syncFromServer(json.state);
           setSelectedCategory('All');
           setShowBackupModal(false);

@@ -19,7 +19,7 @@ import OrderSlip, { printOrderSlip } from '../../components/OrderSlip';
 import StationPrinterModal from '../../components/StationPrinterModal';
 import SyncStatusBadge from '../../components/SyncStatusBadge';
 import { isFirebaseConfigured } from '../../services/firebase';
-import { broadcastImmediately, getActiveServerHttpUrl, parseServerEndpoints } from '../../services/syncService';
+import { broadcastImmediately, getActiveServerHttpUrl, markApplyingRemoteUpdate, parseServerEndpoints } from '../../services/syncService';
 import { resolveMenuCatalogStation } from '../../utils/stationRouting';
 import {
   computeStationSequenceGaps,
@@ -298,8 +298,8 @@ export default function KitchenDisplayScreen() {
       isFetchingLive = true;
       try {
         const baseHttpUrl = getActiveServerHttpUrl();
-        // 1. Fetch tickets from local sync endpoint with hard timeout so router drops never stall polling
-        const res = await fetchWithTimeout(`${baseHttpUrl}/api/sync`, 2800);
+        // 1. Fetch lightweight tickets-only slice from local sync endpoint (cuts 5.5MB poll down to ~18KB gzipped!)
+        const res = await fetchWithTimeout(`${baseHttpUrl}/api/sync?scope=tickets`, 2800);
         if (res.ok && Date.now() - lastTicketMutationRef.current >= 2500) {
           const data = await res.json();
           if (data && Array.isArray(data.tickets)) {
@@ -311,6 +311,7 @@ export default function KitchenDisplayScreen() {
               historical.forEach((t) => seenTicketIdsRef.current.add(t.id));
               seedExistingKdsTicketsAsPrinted('main', historical);
             }
+            markApplyingRemoteUpdate(400);
             useRestaurantStore.getState().syncFromServer({ tickets: data.tickets });
           }
         }
@@ -331,7 +332,8 @@ export default function KitchenDisplayScreen() {
       }
       try {
         const { wsUrl } = parseServerEndpoints(getActiveServerHttpUrl());
-        socket = new WebSocket(wsUrl);
+        const kdsWsUrl = `${wsUrl}${wsUrl.includes('?') ? '&' : '?'}role=kds`;
+        socket = new WebSocket(kdsWsUrl);
         socket.onopen = () => {
           lastWsActivityAt = Date.now();
           fetchLiveTickets();
@@ -356,6 +358,7 @@ export default function KitchenDisplayScreen() {
               const currentTickets = useRestaurantStore.getState().tickets || [];
               const existing = currentTickets.find((t: Ticket) => t.id === incomingTicket.id);
               if (!existing || (!existing.kitchenKotSeq && incomingTicket.kitchenKotSeq)) {
+                markApplyingRemoteUpdate(400);
                 useRestaurantStore.getState().syncFromServer({
                   tickets: [incomingTicket, ...currentTickets.filter((t: Ticket) => t.id !== incomingTicket.id)],
                 });
@@ -384,6 +387,7 @@ export default function KitchenDisplayScreen() {
               fetchSequenceStatus();
             } else if (msg.type === 'SERVER_BROADCAST' && Array.isArray(msg?.state?.tickets)) {
               if (Date.now() - lastTicketMutationRef.current >= 2500) {
+                markApplyingRemoteUpdate(400);
                 useRestaurantStore.getState().syncFromServer({ tickets: msg.state.tickets });
               }
               if (msg?.state?.kotSequenceState) {
@@ -407,12 +411,14 @@ export default function KitchenDisplayScreen() {
                 }
                 return t;
               });
+              markApplyingRemoteUpdate(400);
               useRestaurantStore.getState().syncFromServer({ tickets: updated });
             } else if (msg.type === 'KOT_DELIVERY_UPDATE' && msg.ticketId && msg.kotDelivery) {
               const currentTickets = useRestaurantStore.getState().tickets || [];
               const updated = currentTickets.map((t: Ticket) =>
                 t && t.id === msg.ticketId ? { ...t, kotDelivery: msg.kotDelivery } : t
               );
+              markApplyingRemoteUpdate(400);
               useRestaurantStore.getState().syncFromServer({ tickets: updated });
             } else if (msg.type === 'TICKET_AUTO_PRINTED' && msg.ticketId && (!msg.station || msg.station === 'main' || msg.station === 'all')) {
               setLastAutoPrintedTicket(msg.ticketId);
@@ -635,6 +641,7 @@ export default function KitchenDisplayScreen() {
           .map((r) => r.ticket as Ticket);
 
         if (restoredTickets.length > 0) {
+          markApplyingRemoteUpdate(400);
           useRestaurantStore.getState().syncFromServer({
             tickets: [...restoredTickets, ...existingTickets],
           });

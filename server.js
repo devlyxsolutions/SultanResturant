@@ -5941,7 +5941,7 @@ function readRequestBody(req) {
 // =========================================================================
 // READ-ONLY SERVER HEALTH TELEMETRY (Zero state mutation, ~0.1ms snapshot)
 // =========================================================================
-const SERVER_WEB_VERSION = 143;
+const SERVER_WEB_VERSION = 144;
 
 /**
  * Resolves the authoritative Shift ID for a Playland ticket based on its payment/issue timestamp.
@@ -10483,8 +10483,27 @@ async function handleRequest(req, res) {
   }
 
   if (url.pathname === '/api/sync' && req.method === 'GET') {
-    const rawSyncJson = getCachedFullSyncJson();
+    const scope = String(url.searchParams.get('scope') || '').trim().toLowerCase();
     const acceptEnc = String(req.headers['accept-encoding'] || '');
+    if (scope === 'tickets') {
+      const rawTicketsJson = getCachedTicketsSyncJson();
+      if (/\bgzip\b/i.test(acceptEnc)) {
+        const gzBuf = getGzippedTicketsSyncPayload(rawTicketsJson);
+        res.writeHead(200, {
+          'Content-Type': 'application/json',
+          'Content-Encoding': 'gzip',
+          'Content-Length': gzBuf.length,
+          'Vary': 'Accept-Encoding',
+          'Cache-Control': 'no-store',
+        });
+        res.end(gzBuf);
+      } else {
+        res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+        res.end(rawTicketsJson);
+      }
+      return;
+    }
+    const rawSyncJson = getCachedFullSyncJson();
     if (/\bgzip\b/i.test(acceptEnc)) {
       const gzBuf = getGzippedSyncPayload(rawSyncJson);
       res.writeHead(200, {
@@ -13757,6 +13776,34 @@ function getGzippedSyncPayload(rawJson) {
   }
   const gz = zlib.gzipSync(Buffer.from(rawJson, 'utf8'), { level: 1 });
   syncGzipCache = { raw: rawJson, gzipped: gz };
+  return gz;
+}
+
+let ticketsSyncRawCache = { key: '', raw: '' };
+function getCachedTicketsSyncJson() {
+  const ticketsArr = Array.isArray(serverState.tickets) ? serverState.tickets : [];
+  const kss = serverState.kotSequenceState || null;
+  const cacheKey = `${Number(serverState.lastUpdated || 0)}:${ticketsArr.length}:${kss ? `${kss.kitchenSeq || 0}:${kss.juiceSeq || 0}` : ''}:${lastStateFingerprint}`;
+  if (ticketsSyncRawCache.key === cacheKey && ticketsSyncRawCache.raw) {
+    return ticketsSyncRawCache.raw;
+  }
+  const raw = JSON.stringify({
+    tickets: ticketsArr,
+    kotSequenceState: kss,
+    lastUpdated: Number(serverState.lastUpdated || 0),
+    serverTime: Date.now(),
+  });
+  ticketsSyncRawCache = { key: cacheKey, raw };
+  return raw;
+}
+
+let ticketsSyncGzipCache = { raw: '', gzipped: null };
+function getGzippedTicketsSyncPayload(rawJson) {
+  if (ticketsSyncGzipCache.raw === rawJson && ticketsSyncGzipCache.gzipped) {
+    return ticketsSyncGzipCache.gzipped;
+  }
+  const gz = zlib.gzipSync(Buffer.from(rawJson, 'utf8'), { level: 1 });
+  ticketsSyncGzipCache = { raw: rawJson, gzipped: gz };
   return gz;
 }
 
@@ -17419,18 +17466,20 @@ wss.on('connection', (ws, req) => {
   const remoteIp = req.socket.remoteAddress;
   const reqUrlStr = String(req?.url || '');
   const isWaiterClient = reqUrlStr.includes('role=waiter');
+  const isKdsClient = reqUrlStr.includes('role=kds');
   ws.isWaiterClient = isWaiterClient;
+  ws.isKdsClient = isKdsClient;
   ws.isAlive = true;
   ws.missedPings = 0;
   ws.on('pong', () => {
     ws.isAlive = true;
     ws.missedPings = 0;
   });
-  console.log(`[Sultan Hub] New device connected from ${remoteIp}${isWaiterClient ? ' (waiter-lean)' : ''}. Total devices: ${wss.clients.size}`);
+  console.log(`[Sultan Hub] New device connected from ${remoteIp}${isWaiterClient ? ' (waiter-lean)' : isKdsClient ? ' (kds-lean)' : ''}. Total devices: ${wss.clients.size}`);
 
-  // Send lean state on INIT_STATE (cuts 5MB raw dump down to ~350KB for Waiter tablets & ~1.2MB for POS/Admin — prevents Wi-Fi choke & reconnect loops!)
+  // Send lean state on INIT_STATE (cuts 5MB raw dump down to ~350KB for Waiter/KDS & ~1.2MB for POS/Admin — prevents Wi-Fi choke & reconnect loops!)
   const initPayloadState = buildLeanBroadcastState(serverState, {
-    includeInvoices: !isWaiterClient,
+    includeInvoices: !isWaiterClient && !isKdsClient,
     includeTickets: true,
     includeKitchenConsumption: false,
   });
@@ -17460,7 +17509,7 @@ wss.on('connection', (ws, req) => {
           if (
             ws._lastClientStateHash === clientStateHash &&
             Number(ws._lastServerUpdatedAt || 0) === curServerUpdated &&
-            Date.now() - Number(ws._lastClientStateAt || 0) < 15000
+            Date.now() - Number(ws._lastClientStateAt || 0) < 60000
           ) {
             const headerSlice = rawStr.slice(0, stateKeyIdx);
             const pktMatch = /"packetId"\s*:\s*"([^"]+)"/.exec(headerSlice);

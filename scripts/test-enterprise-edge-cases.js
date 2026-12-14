@@ -3380,6 +3380,63 @@ async function main() {
       'Missing client inventory dedup or atomic sync'
     );
 
+    // -------------------------------------------------------------------------
+    // #49A–C (v144): Server CPU & WS Echo Storm Prevention
+    //   - Lightweight GET /api/sync?scope=tickets (tickets + kotSequenceState only)
+    //   - role=kds lean WS INIT_STATE (no heavy invoices array)
+    //   - Partial recent-invoices CLIENT_UPDATE preserves older historical invoices
+    //   - Remote-update guards on KDS, Juice KDS, InventoryScreen & WS alert handlers
+    // -------------------------------------------------------------------------
+    const r49TicketsOnly = await httpJson('GET', '/api/sync?scope=tickets');
+    assert(
+      r49TicketsOnly.status === 200 &&
+      Array.isArray(r49TicketsOnly.json?.tickets) &&
+      r49TicketsOnly.json?.invoices === undefined &&
+      r49TicketsOnly.json?.inventory === undefined &&
+      r49TicketsOnly.json?.kitchenConsumption === undefined,
+      '#49A GET /api/sync?scope=tickets returns lightweight tickets-only slice without invoices, inventory, or kitchenConsumption',
+      JSON.stringify({ status: r49TicketsOnly.status, keys: Object.keys(r49TicketsOnly.json || {}) })
+    );
+
+    // Verify historical invoice preservation when a POS client sends a trimmed recent-invoices slice
+    const t49Now = Date.now();
+    const oldInv49Id = `INV-OLD-49-${t49Now}`;
+    const newInv49Id = `INV-NEW-49-${t49Now}`;
+    await postSync({
+      invoices: [
+        { id: oldInv49Id, dailyInvoiceNumber: 'INV-4901', orderType: 'takeaway', status: 'settled', total: 1200, timePlaced: t49Now - 10 * 86400000, timeSettled: t49Now - 10 * 86400000, items: [] },
+      ],
+    });
+    // Now send a trimmed CLIENT_UPDATE containing ONLY the brand-new invoice
+    await postSync({
+      invoices: [
+        { id: newInv49Id, dailyInvoiceNumber: 'INV-4902', orderType: 'takeaway', status: 'settled', total: 2400, timePlaced: t49Now, timeSettled: t49Now, items: [] },
+      ],
+    });
+    const st49AfterTrim = await getState();
+    const hasOld49 = (st49AfterTrim.invoices || []).some((i) => i && i.id === oldInv49Id);
+    const hasNew49 = (st49AfterTrim.invoices || []).some((i) => i && i.id === newInv49Id);
+    assert(
+      hasOld49 && hasNew49,
+      '#49B Trimmed recent-invoices sync preserves all older historical server invoices losslessly while merging new ones',
+      JSON.stringify({ hasOld49, hasNew49 })
+    );
+
+    const kdsMainSrc49 = fs.readFileSync(path.join(ROOT_DIR, 'src', 'app', 'kitchen', 'kds.tsx'), 'utf8');
+    const kdsJuiceSrc49 = fs.readFileSync(path.join(ROOT_DIR, 'src', 'app', 'juicebar', 'kds.tsx'), 'utf8');
+    const syncSvcSrc49 = fs.readFileSync(path.join(ROOT_DIR, 'src', 'services', 'syncService.ts'), 'utf8');
+    assert(
+      kdsMainSrc49.includes('/api/sync?scope=tickets') &&
+      kdsMainSrc49.includes('markApplyingRemoteUpdate(') &&
+      kdsJuiceSrc49.includes('/api/sync?scope=tickets') &&
+      kdsJuiceSrc49.includes('markApplyingRemoteUpdate(') &&
+      syncSvcSrc49.includes('isKdsBrowserRoute()') &&
+      syncSvcSrc49.includes('isWaiterBrowserRoute() || isKdsBrowserRoute()') &&
+      syncSvcSrc49.includes('trimmedInvoicesForSync'),
+      '#49C KDS & Juice KDS use /api/sync?scope=tickets + markApplyingRemoteUpdate(), WS alert handlers guard against echo storms, and Waiter/KDS browsers use lean payloads',
+      'Missing v144 anti-echo or lean payload guard'
+    );
+
     console.log('\n=================================================');
     console.log(`ENTERPRISE 16-EDGE-CASE SUITE RESULT: ${passed}/${passed + failed} PASSED (${failed} FAILED)`);
     console.log('=================================================');

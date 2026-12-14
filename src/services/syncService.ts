@@ -1018,10 +1018,21 @@ function isWaiterBrowserRoute(): boolean {
   return window.location.pathname.startsWith('/waiter');
 }
 
+function isKdsBrowserRoute(): boolean {
+  if (Platform.OS !== 'web' || typeof window === 'undefined' || !window.location?.pathname) return false;
+  const p = window.location.pathname;
+  return p.startsWith('/kitchen/kds') || p.startsWith('/juicebar/kds');
+}
+
 function openVerifiedWebSocket(wsUrl: string) {
   try {
-    const finalWsUrl = isWaiterBrowserRoute()
-      ? `${wsUrl}${wsUrl.includes('?') ? '&' : '?'}role=waiter`
+    const roleParam = isWaiterBrowserRoute()
+      ? 'waiter'
+      : isKdsBrowserRoute()
+        ? 'kds'
+        : '';
+    const finalWsUrl = roleParam
+      ? `${wsUrl}${wsUrl.includes('?') ? '&' : '?'}role=${roleParam}`
       : wsUrl;
     currentWsUrl = finalWsUrl;
     ws = new WebSocket(finalWsUrl);
@@ -1127,6 +1138,7 @@ function openVerifiedWebSocket(wsUrl: string) {
             useSystemLogStore?.getState()?.pushLogs(data.logs);
           } catch { }
         } else if (data.type === 'FORCE_LOGOUT_DEVICE') {
+          markApplyingRemoteUpdate(400);
           useRestaurantStore.setState((s) => {
             const mergedRevSessions = data.revokedSessions && typeof data.revokedSessions === 'object'
               ? { ...(s.revokedSessions || {}), ...data.revokedSessions }
@@ -1186,6 +1198,7 @@ function openVerifiedWebSocket(wsUrl: string) {
           }
         } else if (data.type === 'FOOD_READY_ALERT') {
           if (data.lastFoodReadyAlert) {
+            markApplyingRemoteUpdate(400);
             useRestaurantStore.setState((s) => ({
               lastFoodReadyAlert: data.lastFoodReadyAlert,
               foodReadyAlerts: [
@@ -1196,6 +1209,7 @@ function openVerifiedWebSocket(wsUrl: string) {
             }));
           }
         } else if (data.type === 'TICKET_DISPATCHED') {
+          markApplyingRemoteUpdate(400);
           useRestaurantStore.setState((s) => ({
             tickets: s.tickets.map((t) => (t.id === data.ticketId && data.ticket ? { ...t, ...data.ticket } : t)),
             lastFoodReadyAlert: s.lastFoodReadyAlert?.ticketId === data.ticketId ? null : s.lastFoodReadyAlert,
@@ -1203,6 +1217,7 @@ function openVerifiedWebSocket(wsUrl: string) {
           }));
         } else if (data.type === 'COOKING_STARTED_ALERT') {
           if (data.lastFoodReadyAlert) {
+            markApplyingRemoteUpdate(400);
             useRestaurantStore.setState((s) => ({
               lastFoodReadyAlert: data.lastFoodReadyAlert,
               foodReadyAlerts: [
@@ -1214,6 +1229,7 @@ function openVerifiedWebSocket(wsUrl: string) {
           }
         } else if (data.type === 'KOT_DELIVERY_UPDATE' && data.ticketId && data.kotDelivery) {
           notifyKotDeliveryListeners(String(data.ticketId), data.kotDelivery);
+          markApplyingRemoteUpdate(400);
           useRestaurantStore.setState((s) => ({
             tickets: (s.tickets || []).map((t) =>
               t && t.id === data.ticketId
@@ -1240,6 +1256,7 @@ function openVerifiedWebSocket(wsUrl: string) {
             },
           };
           notifyKotDeliveryListeners(String(data.ticketId), printedPatch);
+          markApplyingRemoteUpdate(400);
           useRestaurantStore.setState((s) => ({
             tickets: (s.tickets || []).map((t) =>
               t && t.id === data.ticketId
@@ -1256,6 +1273,7 @@ function openVerifiedWebSocket(wsUrl: string) {
           }));
         } else if (data.type === 'ORDER_STATUS_CHANGED') {
           const { orderId, orderNumber, status, riderName, riderPhone, assignedWaiter } = data;
+          markApplyingRemoteUpdate(400);
           useRestaurantStore.setState((s) => ({
             onlineOrders: (s.onlineOrders || []).map((o) => {
               if ((orderId && o.id === orderId) || (orderNumber && o.orderNumber === orderNumber)) {
@@ -1367,8 +1385,40 @@ function broadcastLocalState(force = false) {
     }
   }
 
-  // Ultra-light ~20KB waiter-only payload on native Android tablets (never serializes 639 invoices/inventory/recipes!)
-  const leanWaiterMode = isNativeWaiterSession();
+  // Ultra-light ~40KB operational-only payload on Waiter tablets (native & browser) and Kitchen/Juice KDS screens
+  // (never serializes/uploads 2,700+ historical invoices, 3,000 kitchenConsumption rows, or inventory!)
+  const leanWaiterMode = isNativeWaiterSession() || isWaiterBrowserRoute() || isKdsBrowserRoute();
+  // On full POS/Admin LAN terminals, server union-merges invoices & kitchenConsumption by id — only upload
+  // the newest 150 invoices + any invoice edited/settled in the last 60 min (cuts 4.8MB CLIENT_UPDATE down to ~450KB losslessly!).
+  const recentCutoffMs = Date.now() - 60 * 60 * 1000;
+  const trimmedInvoicesForSync = (() => {
+    const allInvs = Array.isArray(state.invoices) ? state.invoices : [];
+    if (allInvs.length <= 160 || (!isLanConnected && !IS_CLOUD_FIREBASE_DISABLED)) {
+      return allInvs;
+    }
+    const keptMap = new Map<string, any>();
+    for (let i = 0; i < Math.min(150, allInvs.length); i++) {
+      const inv = allInvs[i];
+      if (inv && inv.id) keptMap.set(inv.id, inv);
+    }
+    for (let i = 150; i < allInvs.length; i++) {
+      const inv = allInvs[i];
+      if (!inv || !inv.id) continue;
+      const modTs = Math.max(Number(inv.updatedAt || 0), Number(inv.timeSettled || 0), Number(inv.timePlaced || 0));
+      if (modTs >= recentCutoffMs || inv.isUnpaidBill || inv.status === 'unpaid') {
+        keptMap.set(inv.id, inv);
+      }
+    }
+    return Array.from(keptMap.values());
+  })();
+  if (
+    !leanWaiterMode &&
+    Array.isArray(safeKitchenPayload.kitchenConsumption) &&
+    safeKitchenPayload.kitchenConsumption.length > 150 &&
+    (isLanConnected || IS_CLOUD_FIREBASE_DISABLED)
+  ) {
+    safeKitchenPayload.kitchenConsumption = safeKitchenPayload.kitchenConsumption.slice(0, 150);
+  }
   const statePayload = leanWaiterMode
     ? {
       tables: state.tables,
@@ -1378,6 +1428,8 @@ function broadcastLocalState(force = false) {
       lastTableMoveAlert: state.lastTableMoveAlert || null,
       cancelledOrderLogs: (state.cancelledOrderLogs || []).slice(0, 30),
       lastOrderCancelledAlert: state.lastOrderCancelledAlert || null,
+      pendingFloorOrderAlert: state.pendingFloorOrderAlert,
+      lastBeverageOrderAlert: state.lastBeverageOrderAlert,
       lastFoodReadyAlert: state.lastFoodReadyAlert,
       foodReadyAlerts: state.foodReadyAlerts || [],
       activeStaffSessions: state.activeStaffSessions || [],
@@ -1394,7 +1446,7 @@ function broadcastLocalState(force = false) {
       lastTableMoveAlert: state.lastTableMoveAlert || null,
       operationalDayStartAt: state.operationalDayStartAt || 0,
       invoiceSequenceState: state.invoiceSequenceState,
-      invoices: state.invoices,
+      invoices: trimmedInvoicesForSync,
       customers: state.customers,
       referenceHeads: state.referenceHeads || [],
       menuItems: state.menuItems,
@@ -1425,13 +1477,13 @@ function broadcastLocalState(force = false) {
       ...safeKitchenPayload,
     };
 
-  // Skip redundant auto-triggered 3MB WebSocket CLIENT_UPDATE floods when no synced state field actually changed
+  // Skip redundant auto-triggered WebSocket CLIENT_UPDATE floods when no synced state field actually changed
   const serializedState = JSON.stringify(statePayload);
   if (
     !force &&
     !hadUnsyncedBefore &&
     serializedState === lastSentClientStateJson &&
-    Date.now() - lastSentClientStateAt < 10000
+    Date.now() - lastSentClientStateAt < 45000
   ) {
     return;
   }

@@ -183,6 +183,11 @@ export async function fetchPublicMenuFromCloud(): Promise<boolean> {
     if (Array.isArray(data.floors) && data.floors.length > 0) patch.floors = data.floors;
     if (Array.isArray(data.tables) && data.tables.length > 0) patch.tables = data.tables;
 
+    try {
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      const { markApplyingRemoteUpdate } = require('./syncService');
+      if (typeof markApplyingRemoteUpdate === 'function') markApplyingRemoteUpdate(400);
+    } catch { }
     if (Object.keys(patch).length > 0) {
       useRestaurantStore.getState().syncFromServer(patch);
     }
