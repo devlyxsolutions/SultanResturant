@@ -3660,6 +3660,21 @@ async function main() {
       'Missing v146 handover guard or atomic sync hook'
     );
 
+    // -------------------------------------------------------------------------
+    // #52 (v147): Kitchen/Juice Handover Full Category Visibility + Boot Tombstone Guard
+    // -------------------------------------------------------------------------
+    const khScreenSrc52 = fs.readFileSync(path.join(ROOT_DIR, 'src', 'screens', 'KitchenHandoverScreen.tsx'), 'utf8');
+    const jhScreenSrc52 = fs.readFileSync(path.join(ROOT_DIR, 'src', 'screens', 'JuiceHandoverScreen.tsx'), 'utf8');
+    const serverSrc52 = fs.readFileSync(path.join(ROOT_DIR, 'server.js'), 'utf8');
+    assert(
+      !khScreenSrc52.includes("['Meat', 'Produce', 'Dairy', 'Grains', 'Pantry', 'Fuel'].includes(i.category)") &&
+      khScreenSrc52.includes("catLower === 'housekeeping'") &&
+      jhScreenSrc52.includes("catLower === 'beverage'") &&
+      serverSrc52.includes("if (initSt.id !== 'st-master' && bootDelRecSet.has(initSt.id)) continue;"),
+      '#52 KitchenHandover shows all real raw-material categories (not just Dairy), JuiceHandover matches singular Beverage, and server boot honors deletedRecordIds tombstones',
+      'Missing v147 handover category filter or boot staff tombstone guard'
+    );
+
     console.log('\n=================================================');
     console.log(`ENTERPRISE 16-EDGE-CASE SUITE RESULT: ${passed}/${passed + failed} PASSED (${failed} FAILED)`);
     console.log('=================================================');

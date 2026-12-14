@@ -81,14 +81,19 @@ export default function KitchenHandoverScreen({ backRoute = '/admin/dashboard' }
     [staff]
   );
 
-  // Focus inventory on items that actually exist in recipes
+  // Show all real store/kitchen raw materials (excluding pure Housekeeping unless linked in a recipe)
+  // so every live category (Spices, Meat & Poultry, Grocery, Sauces, Dairy, Vegetable, Ghee & Oil, Baking, etc.) appears!
   const linkedItemIds = useMemo(() => recipeItemIds(recipes), [recipes]);
   const cookingItems = useMemo(() => {
-    return inventory.filter(
-      (i) =>
-        linkedItemIds.has(i.id) ||
-        ['Meat', 'Produce', 'Dairy', 'Grains', 'Pantry', 'Fuel'].includes(i.category)
-    );
+    return inventory.filter((i) => {
+      if (!i || !i.id) return false;
+      if (linkedItemIds.has(i.id)) return true;
+      const catLower = String(i.category || '').trim().toLowerCase();
+      if (catLower === 'housekeeping' || catLower === 'cleaning' || catLower === 'janitorial') {
+        return false;
+      }
+      return true;
+    });
   }, [inventory, linkedItemIds]);
 
   // Suggested requisition quantities based on par and last 3 days consumption

@@ -3153,11 +3153,18 @@ try {
       return false;
     };
     if (!Array.isArray(serverState.staff) || serverState.staff.length === 0) {
-      serverState.staff = INITIAL_STATE.staff;
+      serverState.staff = (INITIAL_STATE.staff || []).filter(
+        (initSt) => initSt && initSt.id && (initSt.id === 'st-master' || !bootDelRecSet.has(initSt.id))
+      );
     } else {
-      serverState.staff = serverState.staff.filter(s => s && s.id && !LEGACY_DUMMY_STAFF_SET.has(s.id));
+      serverState.staff = serverState.staff.filter(
+        (s) => s && s.id && !LEGACY_DUMMY_STAFF_SET.has(s.id) && (s.id === 'st-master' || !bootDelRecSet.has(s.id))
+      );
       serverState.staff = serverState.staff.filter(s => !isDummyStaffServer(s));
       for (const initSt of (INITIAL_STATE.staff || [])) {
+        if (!initSt || !initSt.id) continue;
+        // Strictly honor deletedRecordIds tombstones on boot so intentionally deleted seeded staff (e.g. cashier 2) NEVER resurrect on server restart!
+        if (initSt.id !== 'st-master' && bootDelRecSet.has(initSt.id)) continue;
         const existing = serverState.staff.find(s => s && s.id === initSt.id);
         if (!existing) {
           serverState.staff.push({ ...initSt });
@@ -5943,7 +5950,7 @@ function readRequestBody(req) {
 // =========================================================================
 // READ-ONLY SERVER HEALTH TELEMETRY (Zero state mutation, ~0.1ms snapshot)
 // =========================================================================
-const SERVER_WEB_VERSION = 146;
+const SERVER_WEB_VERSION = 147;
 
 /**
  * Resolves the authoritative Shift ID for a Playland ticket based on its payment/issue timestamp.

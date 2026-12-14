@@ -80,10 +80,14 @@ export default function JuiceHandoverScreen({ backRoute = '/juicebar/kds' }: { b
       const name = item.name.toLowerCase();
       const loc = (item.location || '').toLowerCase();
 
-      // Check if item belongs to Juice Bar domain
+      // Check if item belongs to Juice Bar domain (matches both singular 'Beverage' and plural 'Beverages')
+      const catLower = cat.trim().toLowerCase();
       const isJuiceDomain =
-        cat === 'Juice & Fruits' ||
-        cat === 'Beverages' ||
+        catLower === 'juice & fruits' ||
+        catLower === 'beverage' ||
+        catLower === 'beverages' ||
+        catLower.includes('juice') ||
+        catLower.includes('drink') ||
         name.includes('juice') ||
         name.includes('milk') ||
         name.includes('fruit') ||
