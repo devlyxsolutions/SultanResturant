@@ -3959,11 +3959,13 @@ export default function POSTerminalScreen({
         printInvoiceReceipt(invoice);
       });
 
-      // Late reconciliation if server took >450ms and returned duplicateBlocked
+      // Late reconciliation if server took >450ms and returned duplicateBlocked, or warn on temporary network retry
       settlePromise.then((serverRes: any) => {
         if (serverRes && serverRes.duplicateBlocked) {
           useRestaurantStore.getState().removeRejectedInvoice(invoice.id);
           showKdsToast(`🛡️ ${serverRes.message || 'Duplicate settlement blocked by Master Server'}`);
+        } else if (!serverRes || (!serverRes.ok && !serverRes.rejected)) {
+          showKdsToast(`⚠️ Bill ${invoice.dailyInvoiceNumber || invoice.id} queued locally — auto-syncing to server...`);
         }
       });
 
@@ -4602,6 +4604,14 @@ export default function POSTerminalScreen({
       showKdsToast(
         `✅ Received Rs. ${col.totalAmount.toLocaleString()} from ${col.collectedByWaiter} & settled ${targetTable.name}!`
       );
+    });
+    handoverSettlePromise.then((serverRes: any) => {
+      if (serverRes && serverRes.duplicateBlocked) {
+        useRestaurantStore.getState().removeRejectedInvoice(invoice.id);
+        showKdsToast(`🛡️ ${serverRes.message || 'Waiter handover already settled by another cashier!'}`);
+      } else if (!serverRes || (!serverRes.ok && !serverRes.rejected)) {
+        showKdsToast(`⚠️ Bill ${invoice.dailyInvoiceNumber || invoice.id} queued locally — auto-syncing to server...`);
+      }
     });
   };
 

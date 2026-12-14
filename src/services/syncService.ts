@@ -1409,6 +1409,13 @@ function broadcastLocalState(force = false) {
         keptMap.set(inv.id, inv);
       }
     }
+    // Always include any durable outbox pending settled invoices so LAN sync also guarantees zero invoice loss
+    for (const job of readPosSettleOutbox()) {
+      const outInv = job?.payload?.invoice;
+      if (outInv && outInv.id && !keptMap.has(outInv.id)) {
+        keptMap.set(outInv.id, outInv);
+      }
+    }
     return Array.from(keptMap.values());
   })();
   if (
@@ -1784,6 +1791,10 @@ export async function initSyncService() {
       if (hasUnsyncedLocalChanges && !isApplyingRemoteUpdate) {
         broadcastLocalState(true);
       }
+      // Auto-retry any queued POS bill settlements even while WebSocket stays open (zero overhead when empty)
+      if (readPosSettleOutbox().length > 0) {
+        flushPosSettleOutbox().catch(() => 0);
+      }
     }, IS_NATIVE_LOCAL_ONLY ? 4500 : 4000);
     if (Platform.OS === 'web' && typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
       window.addEventListener('online', () => {
@@ -2077,7 +2088,7 @@ async function sendSettleBillRequest(payload: Record<string, any>): Promise<PosS
   for (const base of candidates) {
     try {
       const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
-      const timer = controller ? setTimeout(() => controller.abort(), 4500) : null;
+      const timer = controller ? setTimeout(() => controller.abort(), 8000) : null;
       const res = await fetch(`${base.replace(/\/+$/, '')}/api/pos/settle-bill`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -2165,6 +2176,11 @@ export async function postPosSettleWithOutbox(payload: Record<string, any>): Pro
         }));
       } catch { }
     }
+  } else {
+    // Immediate short retry in case of a brief Wi-Fi/router blip (periodic timer also keeps retrying until confirmed)
+    setTimeout(() => {
+      flushPosSettleOutbox().catch(() => 0);
+    }, 3000);
   }
   return res;
 }
