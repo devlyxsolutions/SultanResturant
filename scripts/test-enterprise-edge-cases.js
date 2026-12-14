@@ -3545,6 +3545,121 @@ async function main() {
       'Missing v145 atomic staff sync or delete tombstone'
     );
 
+    // -------------------------------------------------------------------------
+    // #51A–D (v146): Kitchen/Juice Handover & Zone/Chiller Transfer Persistence
+    //   - Atomic POST /api/ops/kitchen-handover-sync persists sessions, manual usage,
+    //     kitchen cash, inventory deductions & movements + advances state fingerprint
+    //   - Stale /api/sync with older draft/empty sessions CANNOT wipe or downgrade issued/closed sessions
+    //   - Atomic /api/ops/inventory-sync persists chillerHandovers & full-stack move tombstones
+    // -------------------------------------------------------------------------
+    const t51Now = Date.now();
+    const ks51Id = `ks_test51_${t51Now}`;
+    const mu51Id = `mu_test51_${t51Now}`;
+    const kc51Id = `kc_test51_${t51Now}`;
+    const inv51Id = `inv_test51_${t51Now}`;
+    const mv51Id = `mv_test51_${t51Now}`;
+    const ch51Id = `hnd_test51_${t51Now}`;
+
+    const fp51Before = (await httpJson('GET', '/health')).json?.fingerprint;
+    const r51Kitchen = await httpJson('POST', '/api/ops/kitchen-handover-sync', {
+      sessions: [
+        {
+          id: ks51Id,
+          dayLabel: '2026-12-14 Evening',
+          shift: 'evening',
+          station: 'main',
+          headChef: 'Chef Sajid',
+          status: 'issued',
+          createdAt: t51Now - 5000,
+          issuedAt: t51Now,
+          issuedBy: 'Taimoor Ali',
+          lines: [{ itemId: inv51Id, itemName: 'Chicken Breast 51', unit: 'kg', requested: 10, issued: 10, topUp: 2, localPurchased: 0, costPerUnit: 650 }],
+        },
+      ],
+      manualUsage: [
+        { id: mu51Id, sessionId: ks51Id, itemId: inv51Id, itemName: 'Chicken Breast 51', delta: 1.5, reason: 'wastage', by: 'Chef Sajid', at: t51Now },
+      ],
+      kitchenCash: [
+        { id: kc51Id, sessionId: ks51Id, amount: 850, note: 'Fresh coriander purchase', by: 'Chef Sajid', at: t51Now },
+      ],
+      inventoryItems: [
+        { id: inv51Id, name: 'Chicken Breast 51', category: 'Meat', location: 'Main Central Store', unit: 'kg', stock: 28, threshold: 5, costPerUnit: 650, updatedAt: t51Now },
+      ],
+      stockMovements: [
+        { id: mv51Id, itemId: inv51Id, itemName: 'Chicken Breast 51', type: 'usage', qty: 10, delta: -10, by: 'Taimoor Ali', at: t51Now },
+      ],
+    });
+    const fp51After = (await httpJson('GET', '/health')).json?.fingerprint;
+    const st51After = await getState();
+    const savedKs51 = (st51After.kitchenSessions || []).find((s) => s && s.id === ks51Id);
+    const savedMu51 = (st51After.kitchenManualUsage || []).some((m) => m && m.id === mu51Id);
+    const savedKc51 = (st51After.kitchenCash || []).some((c) => c && c.id === kc51Id);
+    assert(
+      r51Kitchen.status === 200 &&
+      r51Kitchen.json?.success === true &&
+      fp51Before !== fp51After &&
+      savedKs51?.status === 'issued' &&
+      savedKs51?.lines?.[0]?.topUp === 2 &&
+      savedMu51 &&
+      savedKc51,
+      '#51A Atomic POST /api/ops/kitchen-handover-sync persists kitchen sessions, manual usage & cash and advances state fingerprint',
+      JSON.stringify({ status: r51Kitchen.status, fpChanged: fp51Before !== fp51After, ksStatus: savedKs51?.status, savedMu51, savedKc51 })
+    );
+
+    // Stale peer sends older 'draft' version of ks51Id with topUp=0 AND empty manualUsage -> must NOT downgrade or wipe!
+    await postSync({
+      kitchenSessions: [
+        {
+          id: ks51Id,
+          dayLabel: '2026-12-14 Evening',
+          status: 'draft',
+          createdAt: t51Now - 5000,
+          lines: [{ itemId: inv51Id, itemName: 'Chicken Breast 51', unit: 'kg', requested: 10, issued: 0, topUp: 0, localPurchased: 0, costPerUnit: 650 }],
+        },
+      ],
+      kitchenManualUsage: [],
+      kitchenCash: [],
+    });
+    const st51AfterStale = await getState();
+    const ks51Protected = (st51AfterStale.kitchenSessions || []).find((s) => s && s.id === ks51Id);
+    assert(
+      ks51Protected?.status === 'issued' &&
+      ks51Protected?.lines?.[0]?.topUp === 2 &&
+      (st51AfterStale.kitchenManualUsage || []).some((m) => m && m.id === mu51Id) &&
+      (st51AfterStale.kitchenCash || []).some((c) => c && c.id === kc51Id),
+      '#51B Stale /api/sync with older draft or empty arrays CANNOT downgrade or wipe issued kitchenSessions, manualUsage, or kitchenCash',
+      JSON.stringify({ status: ks51Protected?.status, topUp: ks51Protected?.lines?.[0]?.topUp })
+    );
+
+    // Verify atomic /api/ops/inventory-sync persists chillerHandovers AND zone-merge deletion tombstones
+    const r51Chiller = await httpJson('POST', '/api/ops/inventory-sync', {
+      chillerHandovers: [
+        { id: ch51Id, itemId: inv51Id, itemName: 'Pepsi Tin 51', qty: 24, toFloor: 'Rooftop', toChiller: 'Rooftop Chiller', at: t51Now, status: 'transferred' },
+      ],
+      deletedIds: [`inv_merged_src_${t51Now}`],
+    });
+    const st51Chiller = await getState();
+    assert(
+      r51Chiller.status === 200 &&
+      (st51Chiller.chillerHandovers || []).some((h) => h && h.id === ch51Id) &&
+      (st51Chiller.deletedInventoryIds || []).includes(`inv_merged_src_${t51Now}`),
+      '#51C Atomic POST /api/ops/inventory-sync persists chillerHandovers & zone-merge deletedInventoryIds tombstones',
+      JSON.stringify({ status: r51Chiller.status, hasCh: (st51Chiller.chillerHandovers || []).some((h) => h && h.id === ch51Id) })
+    );
+
+    const opsSrc51 = fs.readFileSync(path.join(ROOT_DIR, 'src', 'store', 'opsStore.ts'), 'utf8');
+    const ksSrc51 = fs.readFileSync(path.join(ROOT_DIR, 'src', 'store', 'kitchenStore.ts'), 'utf8');
+    const invScreenSrc51 = fs.readFileSync(path.join(ROOT_DIR, 'src', 'screens', 'InventoryScreen.tsx'), 'utf8');
+    assert(
+      opsSrc51.includes("if (mode === 'issue' && (availableStock <= 0 || qty > availableStock + 0.0001))") &&
+      opsSrc51.includes('nextDeletedInvIds = Array.from(new Set([...nextDeletedInvIds, item.id])).slice(-2000)') &&
+      ksSrc51.includes('/api/ops/kitchen-handover-sync') &&
+      ksSrc51.includes('mergeKitchenSessionsClient(') &&
+      invScreenSrc51.includes('chillerHandovers: latestChillerHnd ? [latestChillerHnd] : []'),
+      '#51D opsStore blocks over-issuing & tombstones full-stack merges, kitchenStore pushes atomic handover sync + lossless merge, and InventoryScreen syncs Chiller Refill & Zone Transfer atomically',
+      'Missing v146 handover guard or atomic sync hook'
+    );
+
     console.log('\n=================================================');
     console.log(`ENTERPRISE 16-EDGE-CASE SUITE RESULT: ${passed}/${passed + failed} PASSED (${failed} FAILED)`);
     console.log('=================================================');

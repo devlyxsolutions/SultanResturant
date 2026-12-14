@@ -1308,20 +1308,27 @@ export const useOpsStore = create<OpsState>()(
           const cleanTo = (toLocation || 'Cooking Line / Kitchen').trim();
           if (cleanFrom === cleanTo && mode === 'move') return state;
 
-          const transferQty = Math.min(qty, Math.max(0, item.stock));
+          const availableStock = Math.max(0, Number(item.stock || 0));
+          // Prevent over-issuing more than available store stock (avoids false negative ledger mismatch!)
+          if (mode === 'issue' && (availableStock <= 0 || qty > availableStock + 0.0001)) {
+            return state;
+          }
+          const transferQty = Math.min(qty, availableStock);
+          if (transferQty <= 0) return state;
           const now = Date.now();
           let nextInventory = [...state.inventory];
+          let nextDeletedInvIds = state.deletedInventoryIds || [];
 
           if (mode === 'issue') {
             // Issue & deduct stock for station consumption (e.g. Main Store -> Kitchen / Juice Bar)
             nextInventory = nextInventory.map((i) =>
               i.id === itemId
-                ? { ...i, stock: Math.max(0, Number((i.stock - qty).toFixed(3))), updatedAt: now }
+                ? { ...i, stock: Math.max(0, Number((i.stock - transferQty).toFixed(3))), updatedAt: now }
                 : i
             );
           } else {
             // Physical zone relocation / split stack between storage zones
-            if (qty >= item.stock) {
+            if (qty >= availableStock) {
               // Check if destination already has same item name + unit to merge cleanly
               const destMatch = nextInventory.find(
                 (i) =>
@@ -1334,9 +1341,11 @@ export const useOpsStore = create<OpsState>()(
                   .filter((i) => i.id !== item.id)
                   .map((i) =>
                     i.id === destMatch.id
-                      ? { ...i, stock: Number((i.stock + item.stock).toFixed(3)), updatedAt: now }
+                      ? { ...i, stock: Number((i.stock + availableStock).toFixed(3)), updatedAt: now }
                       : i
                   );
+                // Tombstone merged source item ID so stale peers never resurrect old stack & double stock!
+                nextDeletedInvIds = Array.from(new Set([...nextDeletedInvIds, item.id])).slice(-2000);
               } else {
                 nextInventory = nextInventory.map((i) =>
                   i.id === itemId ? { ...i, location: cleanTo, updatedAt: now } : i
@@ -1381,9 +1390,9 @@ export const useOpsStore = create<OpsState>()(
             itemCode: item.itemCode,
             unit: item.unit,
             type: mode === 'issue' ? 'handover' : 'transfer',
-            qty,
-            delta: mode === 'issue' ? -qty : 0,
-            note: `${mode === 'issue' ? 'Station Issue' : 'Zone Transfer'}: ${cleanFrom} ➔ ${cleanTo} (${qty} ${item.unit})${receivedBy ? ` | Received by: ${receivedBy}` : ''}${notes ? ` | ${notes}` : ''}`,
+            qty: transferQty,
+            delta: mode === 'issue' ? -transferQty : 0,
+            note: `${mode === 'issue' ? 'Station Issue' : 'Zone Transfer'}: ${cleanFrom} ➔ ${cleanTo} (${transferQty} ${item.unit})${receivedBy ? ` | Received by: ${receivedBy}` : ''}${notes ? ` | ${notes}` : ''}`,
             by: by || 'Store Manager',
             at: now,
             fromLocation: cleanFrom,
@@ -1393,6 +1402,7 @@ export const useOpsStore = create<OpsState>()(
           success = true;
           return {
             inventory: nextInventory,
+            deletedInventoryIds: nextDeletedInvIds,
             stockMovements: [movement, ...state.stockMovements].slice(0, MAX_MOVEMENTS),
           };
         });

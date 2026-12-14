@@ -138,6 +138,99 @@ export const INITIAL_KITCHEN_SESSIONS: KitchenSession[] = [];
 
 export const INITIAL_MANUAL_USAGE: ManualUsage[] = [];
 
+function pushKitchenHandoverAtomicToServer(opts: {
+  sessionIds?: string[];
+  manualUsageIds?: string[];
+  cashIds?: string[];
+  affectedItemIds?: string[];
+}) {
+  setTimeout(() => {
+    try {
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      const { getActiveServerHttpUrl, broadcastImmediately } = require('../services/syncService');
+      const kState = useKitchenStore.getState();
+      const oState = useOpsStore.getState();
+      const base = typeof getActiveServerHttpUrl === 'function' ? String(getActiveServerHttpUrl() || '').replace(/\/+$/, '') : '';
+      if (base) {
+        const sIds = new Set(opts.sessionIds || []);
+        const mIds = new Set(opts.manualUsageIds || []);
+        const cIds = new Set(opts.cashIds || []);
+        const iIds = new Set(opts.affectedItemIds || []);
+        const sessions = sIds.size > 0
+          ? (kState.kitchenSessions || []).filter((s) => s && sIds.has(s.id))
+          : [];
+        const manualUsage = mIds.size > 0
+          ? (kState.kitchenManualUsage || []).filter((m) => m && mIds.has(m.id))
+          : [];
+        const kitchenCash = cIds.size > 0
+          ? (kState.kitchenCash || []).filter((c) => c && cIds.has(c.id))
+          : [];
+        const inventoryItems = iIds.size > 0
+          ? (oState.inventory || []).filter((it) => it && iIds.has(it.id))
+          : [];
+        const stockMovements = iIds.size > 0
+          ? (oState.stockMovements || []).filter((mv) => mv && iIds.has(mv.itemId)).slice(0, 60)
+          : [];
+        if (sessions.length > 0 || manualUsage.length > 0 || kitchenCash.length > 0 || inventoryItems.length > 0) {
+          fetch(`${base}/api/ops/kitchen-handover-sync`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              sessions,
+              manualUsage,
+              kitchenCash,
+              inventoryItems,
+              stockMovements,
+            }),
+          }).catch(() => {});
+        }
+      }
+      if (typeof broadcastImmediately === 'function') {
+        broadcastImmediately();
+      }
+    } catch { }
+  }, 0);
+}
+
+function mergeKitchenSessionsClient(
+  localList: KitchenSession[],
+  remoteList: KitchenSession[],
+  delRecSet: Set<string>
+): KitchenSession[] {
+  const rank = (st?: string) => (st === 'closed' ? 4 : st === 'pending_approval' ? 3 : st === 'issued' ? 2 : 1);
+  const ts = (s?: KitchenSession) =>
+    Math.max(
+      Number(s?.approvedAt || 0),
+      Number(s?.closingSubmittedAt || 0),
+      Number(s?.acknowledgedAt || 0),
+      Number(s?.issuedAt || 0),
+      Number(s?.createdAt || 0)
+    );
+  const map = new Map<string, KitchenSession>();
+  for (const r of remoteList || []) {
+    if (r && r.id && !delRecSet.has(r.id)) map.set(r.id, r);
+  }
+  for (const loc of localList || []) {
+    if (!loc || !loc.id || delRecSet.has(loc.id)) continue;
+    const rem = map.get(loc.id);
+    if (!rem) {
+      map.set(loc.id, loc);
+      continue;
+    }
+    const rRank = rank(rem.status);
+    const lRank = rank(loc.status);
+    const isExplicitLocalReject = rem.status === 'pending_approval' && loc.status === 'issued' && Boolean(loc.rejectionNote);
+    const remTopUp = (rem.lines || []).reduce((s, l) => s + Number(l?.topUp || 0) + Number(l?.localPurchased || 0), 0);
+    const locTopUp = (loc.lines || []).reduce((s, l) => s + Number(l?.topUp || 0) + Number(l?.localPurchased || 0), 0);
+    if (isExplicitLocalReject || lRank > rRank || (lRank === rRank && (ts(loc) > ts(rem) || locTopUp > remTopUp))) {
+      map.set(loc.id, loc);
+    }
+  }
+  return Array.from(map.values())
+    .sort((a, b) => Number(b.createdAt || b.issuedAt || 0) - Number(a.createdAt || a.issuedAt || 0))
+    .slice(0, MAX_SESSIONS);
+}
+
 export const useKitchenStore = create<KitchenState>()(
   persist(
     (set, get) => ({
@@ -263,6 +356,7 @@ export const useKitchenStore = create<KitchenState>()(
             ? s.kitchenSessions.map((x) => (x.id === id ? session : x))
             : [session, ...s.kitchenSessions].slice(0, MAX_SESSIONS),
         }));
+        pushKitchenHandoverAtomicToServer({ sessionIds: [id] });
         return { ok: true, id };
       },
 
@@ -289,8 +383,10 @@ export const useKitchenStore = create<KitchenState>()(
 
         if (lines.every((l) => l.issued <= 0)) return fail('None of the requested ingredients are currently available in store stock.');
 
+        const affectedItemIds: string[] = [];
         lines.forEach((l) => {
           if (l.issued > 0) {
+            affectedItemIds.push(l.itemId);
             ops.recordStockMovement(
               l.itemId,
               'usage',
@@ -306,15 +402,18 @@ export const useKitchenStore = create<KitchenState>()(
             x.id === id ? { ...x, status: 'issued', lines, issuedAt: now, issuedBy: by } : x
           ),
         }));
+        pushKitchenHandoverAtomicToServer({ sessionIds: [id], affectedItemIds });
         return { ok: true, id };
       },
 
-      acknowledgeSession: (id, chef) =>
+      acknowledgeSession: (id, chef) => {
         set((state) => ({
           kitchenSessions: state.kitchenSessions.map((s) =>
             s.id === id ? { ...s, acknowledgedAt: Date.now(), acknowledgedBy: chef } : s
           ),
-        })),
+        }));
+        pushKitchenHandoverAtomicToServer({ sessionIds: [id] });
+      },
 
       issueTopUp: (sessionId, itemId, qty, by) => {
         const state = get();
@@ -354,6 +453,7 @@ export const useKitchenStore = create<KitchenState>()(
             return { ...x, lines };
           }),
         }));
+        pushKitchenHandoverAtomicToServer({ sessionIds: [sessionId], affectedItemIds: [itemId] });
         return { ok: true };
       },
 
@@ -377,6 +477,7 @@ export const useKitchenStore = create<KitchenState>()(
           at: Date.now(),
         };
         set((s) => ({ kitchenManualUsage: [entry, ...s.kitchenManualUsage].slice(0, MAX_MANUAL) }));
+        pushKitchenHandoverAtomicToServer({ manualUsageIds: [entry.id] });
         return { ok: true, id: entry.id };
       },
 
@@ -448,6 +549,7 @@ export const useKitchenStore = create<KitchenState>()(
               })
             : s.kitchenSessions,
         }));
+        pushKitchenHandoverAtomicToServer({ sessionIds: [sessionId], cashIds: [entry.id] });
         return { ok: true, id: entry.id };
       },
 
@@ -502,6 +604,7 @@ export const useKitchenStore = create<KitchenState>()(
               : x
           ),
         }));
+        pushKitchenHandoverAtomicToServer({ sessionIds: [sessionId] });
         return { ok: true, id: sessionId };
       },
 
@@ -511,9 +614,11 @@ export const useKitchenStore = create<KitchenState>()(
         if (!session || session.status !== 'pending_approval') return fail('No shift session awaiting approval.');
 
         const ops = useOpsStore.getState();
+        const returnedItemIds: string[] = [];
         session.lines.forEach((l) => {
           const back = l.returned ?? 0;
           if (back > 0) {
+            returnedItemIds.push(l.itemId);
             ops.recordStockMovement(
               l.itemId,
               'receive',
@@ -552,6 +657,7 @@ export const useKitchenStore = create<KitchenState>()(
               : x
           ),
         }));
+        pushKitchenHandoverAtomicToServer({ sessionIds: [sessionId], affectedItemIds: returnedItemIds });
         return { ok: true, id: sessionId };
       },
 
@@ -565,13 +671,20 @@ export const useKitchenStore = create<KitchenState>()(
               : x
           ),
         }));
+        pushKitchenHandoverAtomicToServer({ sessionIds: [sessionId] });
         return { ok: true };
       },
 
-      cancelSession: (sessionId) =>
+      cancelSession: (sessionId) => {
+        const target = get().kitchenSessions.find((s) => s.id === sessionId && s.status === 'draft');
+        if (!target) return;
         set((state) => ({
           kitchenSessions: state.kitchenSessions.filter((s) => !(s.id === sessionId && s.status === 'draft')),
-        })),
+        }));
+        try {
+          useOpsStore.getState()?.markRecordsDeleted?.([sessionId]);
+        } catch { }
+      },
 
       // ---------------- Auto deduction ----------------
       processNewTickets: () => {
@@ -696,6 +809,7 @@ export const useKitchenStore = create<KitchenState>()(
       },
 
       syncFromServer: (remote) => {
+        const cur = get();
         const next: Partial<KitchenData> = {};
         const rawLocalDel = useOpsStore.getState()?.deletedRecordIds;
         const localDelIds: string[] = Array.isArray(rawLocalDel) ? rawLocalDel : [];
@@ -706,10 +820,22 @@ export const useKitchenStore = create<KitchenState>()(
         if (Array.isArray(remote.recipes)) {
           next.recipes = remote.recipes.filter((r) => r && (!r.id || !delRecSet.has(r.id)));
         }
-        if (Array.isArray(remote.kitchenSessions)) next.kitchenSessions = remote.kitchenSessions;
+        if (Array.isArray(remote.kitchenSessions)) {
+          next.kitchenSessions = mergeKitchenSessionsClient(cur.kitchenSessions || [], remote.kitchenSessions, delRecSet);
+        }
         if (Array.isArray(remote.kitchenConsumption)) next.kitchenConsumption = remote.kitchenConsumption;
-        if (Array.isArray(remote.kitchenManualUsage)) next.kitchenManualUsage = remote.kitchenManualUsage;
-        if (Array.isArray(remote.kitchenCash)) next.kitchenCash = remote.kitchenCash;
+        if (Array.isArray(remote.kitchenManualUsage)) {
+          const muMap = new Map<string, ManualUsage>();
+          for (const m of cur.kitchenManualUsage || []) { if (m && m.id && !delRecSet.has(m.id)) muMap.set(m.id, m); }
+          for (const m of remote.kitchenManualUsage) { if (m && m.id && !delRecSet.has(m.id)) muMap.set(m.id, m); }
+          next.kitchenManualUsage = Array.from(muMap.values()).sort((a, b) => (b.at || 0) - (a.at || 0)).slice(0, MAX_MANUAL);
+        }
+        if (Array.isArray(remote.kitchenCash)) {
+          const kcMap = new Map<string, CashEntry>();
+          for (const c of cur.kitchenCash || []) { if (c && c.id && !delRecSet.has(c.id)) kcMap.set(c.id, c); }
+          for (const c of remote.kitchenCash) { if (c && c.id && !delRecSet.has(c.id)) kcMap.set(c.id, c); }
+          next.kitchenCash = Array.from(kcMap.values()).sort((a, b) => (b.at || 0) - (a.at || 0)).slice(0, MAX_CASH);
+        }
         if (remote.kitchenSettings && typeof remote.kitchenSettings === 'object') {
           next.kitchenSettings = withKitchenDefaults(remote.kitchenSettings);
         }

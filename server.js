@@ -5943,7 +5943,7 @@ function readRequestBody(req) {
 // =========================================================================
 // READ-ONLY SERVER HEALTH TELEMETRY (Zero state mutation, ~0.1ms snapshot)
 // =========================================================================
-const SERVER_WEB_VERSION = 145;
+const SERVER_WEB_VERSION = 146;
 
 /**
  * Resolves the authoritative Shift ID for a Playland ticket based on its payment/issue timestamp.
@@ -12041,6 +12041,21 @@ async function handleRequest(req, res) {
           .slice(0, 500);
       }
 
+      const incomingChillerHandovers = Array.isArray(body?.chillerHandovers) ? body.chillerHandovers : [];
+      if (incomingChillerHandovers.length > 0) {
+        if (!Array.isArray(serverState.chillerHandovers)) serverState.chillerHandovers = [];
+        const chMap = new Map();
+        for (const h of serverState.chillerHandovers) {
+          if (h && h.id) chMap.set(h.id, h);
+        }
+        for (const h of incomingChillerHandovers) {
+          if (h && h.id) chMap.set(h.id, h);
+        }
+        serverState.chillerHandovers = Array.from(chMap.values())
+          .sort((a, b) => Number(b.at || 0) - Number(a.at || 0))
+          .slice(0, 150);
+      }
+
       const incomingCats = Array.isArray(body?.categories) ? body.categories : [];
       if (incomingCats.length > 0) {
         const seenCat = new Set(serverState.inventoryCategories.map((c) => String(c || '').trim().toLowerCase()));
@@ -12069,10 +12084,96 @@ async function handleRequest(req, res) {
         success: true,
         inventoryCount: serverState.inventory.length,
         movementsCount: serverState.stockMovements.length,
+        chillerHandoversCount: Array.isArray(serverState.chillerHandovers) ? serverState.chillerHandovers.length : 0,
         timestamp: now,
       }));
     } catch (err) {
       console.error('[Sultan Hub] /api/ops/inventory-sync error:', err.message);
+      res.writeHead(500, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ success: false, error: err.message }));
+    }
+    return;
+  }
+
+  // Atomic Kitchen & Juice Bar Handover Sync endpoint (lightweight ~2-5KB write):
+  // Guarantees Kitchen/Juice handover drafts, issues, top-ups, returns, approvals, manual usage & cash
+  // persist immediately to disk and broadcast across all PCs/tablets without ever being overwritten by stale peers!
+  if (url.pathname === '/api/ops/kitchen-handover-sync' && req.method === 'POST') {
+    try {
+      const body = await readRequestBody(req);
+      const now = Date.now();
+      if (!Array.isArray(serverState.kitchenSessions)) serverState.kitchenSessions = [];
+      if (!Array.isArray(serverState.kitchenManualUsage)) serverState.kitchenManualUsage = [];
+      if (!Array.isArray(serverState.kitchenCash)) serverState.kitchenCash = [];
+      if (!Array.isArray(serverState.inventory)) serverState.inventory = [];
+      if (!Array.isArray(serverState.stockMovements)) serverState.stockMovements = [];
+      if (!Array.isArray(serverState.deletedInventoryIds)) serverState.deletedInventoryIds = [];
+      const delRecSet = new Set(Array.isArray(serverState.deletedRecordIds) ? serverState.deletedRecordIds : []);
+
+      const incomingSessions = Array.isArray(body?.sessions) ? body.sessions : [];
+      if (incomingSessions.length > 0) {
+        serverState.kitchenSessions = mergeKitchenSessionsSafely(serverState.kitchenSessions, incomingSessions, delRecSet);
+      }
+
+      const incomingManual = Array.isArray(body?.manualUsage) ? body.manualUsage : [];
+      if (incomingManual.length > 0) {
+        const muMap = new Map();
+        for (const c of serverState.kitchenManualUsage) { if (c && c.id && !delRecSet.has(c.id)) muMap.set(c.id, c); }
+        for (const inc of incomingManual) { if (inc && inc.id && !delRecSet.has(inc.id)) muMap.set(inc.id, inc); }
+        serverState.kitchenManualUsage = Array.from(muMap.values())
+          .sort((a, b) => Number(b.at || 0) - Number(a.at || 0))
+          .slice(0, 600);
+      }
+
+      const incomingCash = Array.isArray(body?.kitchenCash) ? body.kitchenCash : [];
+      if (incomingCash.length > 0) {
+        const kcMap = new Map();
+        for (const c of serverState.kitchenCash) { if (c && c.id && !delRecSet.has(c.id)) kcMap.set(c.id, c); }
+        for (const inc of incomingCash) { if (inc && inc.id && !delRecSet.has(inc.id)) kcMap.set(inc.id, inc); }
+        serverState.kitchenCash = Array.from(kcMap.values())
+          .sort((a, b) => Number(b.at || 0) - Number(a.at || 0))
+          .slice(0, 400);
+      }
+
+      const incomingItems = Array.isArray(body?.inventoryItems) ? body.inventoryItems : [];
+      if (incomingItems.length > 0) {
+        const deletedInvSet = new Set(serverState.deletedInventoryIds);
+        const mergedInv = mergeInventoryWithNameLocDedup(serverState.inventory, incomingItems, deletedInvSet, serverState.deletedInventoryIds);
+        serverState.inventory = mergedInv.inventory;
+        serverState.deletedInventoryIds = mergedInv.deletedInventoryIds;
+      }
+
+      const incomingMovements = Array.isArray(body?.stockMovements) ? body.stockMovements : [];
+      if (incomingMovements.length > 0) {
+        const mvMap = new Map();
+        for (const m of serverState.stockMovements) { if (m && m.id) mvMap.set(m.id, m); }
+        for (const m of incomingMovements) { if (m && m.id) mvMap.set(m.id, m); }
+        serverState.stockMovements = Array.from(mvMap.values())
+          .sort((a, b) => Number(b.at || b.timestamp || 0) - Number(a.at || a.timestamp || 0))
+          .slice(0, 500);
+      }
+
+      serverState.lastUpdated = now;
+      lastStateFingerprint = computeStateFingerprint(serverState);
+      persistState({ critical: true });
+      scheduleCoalescedStateBroadcast({
+        includeInvoices: false,
+        includeTickets: false,
+        includeKitchenConsumption: false,
+        senderId: 'OPS_KITCHEN_HANDOVER_SYNC',
+      });
+      pushStateToLanPeers();
+      pushToFirestoreCloud();
+      res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+      res.end(JSON.stringify({
+        success: true,
+        sessionsCount: serverState.kitchenSessions.length,
+        manualUsageCount: serverState.kitchenManualUsage.length,
+        kitchenCashCount: serverState.kitchenCash.length,
+        timestamp: now,
+      }));
+    } catch (err) {
+      console.error('[Sultan Hub] /api/ops/kitchen-handover-sync error:', err.message);
       res.writeHead(500, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ success: false, error: err.message }));
     }
@@ -14203,6 +14304,19 @@ function computeStateFingerprint(st) {
       expenseCategoriesKey: Array.isArray(st.expenseCategories) ? st.expenseCategories.join('|') : '',
       suppliersLen: Array.isArray(st.suppliers) ? st.suppliers.length : 0,
       recipesLen: Array.isArray(st.recipes) ? st.recipes.length : 0,
+      kitchenSessionsKey: Array.isArray(st.kitchenSessions)
+        ? st.kitchenSessions.slice(0, 40).map((ks) =>
+          ks
+            ? `${ks.id}:${ks.status}:${ks.issuedAt || 0}:${ks.acknowledgedAt || 0}:${ks.closingSubmittedAt || 0}:${ks.approvedAt || 0}:${Array.isArray(ks.lines) ? ks.lines.reduce((s, l) => s + Number(l?.issued || 0) + Number(l?.topUp || 0) + Number(l?.returned || 0), 0) : 0}:${ks.rejectionNote ? 1 : 0}`
+            : ''
+        ).sort().join('|')
+        : '',
+      kitchenManualUsageKey: Array.isArray(st.kitchenManualUsage)
+        ? `${st.kitchenManualUsage.length}:${st.kitchenManualUsage[0]?.id || ''}`
+        : '0',
+      kitchenCashKey: Array.isArray(st.kitchenCash)
+        ? `${st.kitchenCash.length}:${st.kitchenCash[0]?.id || ''}`
+        : '0',
       expensesLen: Array.isArray(st.expenses) ? st.expenses.length : 0,
       salaryPaymentsLen: Array.isArray(st.salaryPayments) ? st.salaryPayments.length : 0,
       staffLedgerLen: Array.isArray(st.staffLedgerEntries)
@@ -14328,6 +14442,55 @@ function buildServerInventoryNameLocKey(item) {
   const nm = String(item.name || '').replace(/\s+/g, ' ').trim().toLowerCase();
   const loc = String(item.location || 'Main Central Store').replace(/\s+/g, ' ').trim().toLowerCase();
   return nm ? `${nm}::${loc}` : '';
+}
+
+function mergeKitchenSessionsSafely(currList, incList, deletedRecSet = null) {
+  const statusRank = (st) => {
+    if (st === 'closed') return 4;
+    if (st === 'pending_approval') return 3;
+    if (st === 'issued') return 2;
+    return 1; // draft
+  };
+  const sessionFreshnessTs = (s) => Math.max(
+    Number(s?.approvedAt || 0),
+    Number(s?.closingSubmittedAt || 0),
+    Number(s?.acknowledgedAt || 0),
+    Number(s?.issuedAt || 0),
+    Number(s?.createdAt || 0),
+    Number(s?.updatedAt || 0)
+  );
+  const sMap = new Map();
+  for (const c of (Array.isArray(currList) ? currList : [])) {
+    if (c && c.id && (!deletedRecSet || !deletedRecSet.has(c.id))) {
+      sMap.set(c.id, c);
+    }
+  }
+  for (const inc of (Array.isArray(incList) ? incList : [])) {
+    if (!inc || !inc.id || (deletedRecSet && deletedRecSet.has(inc.id))) continue;
+    const prev = sMap.get(inc.id);
+    if (!prev) {
+      sMap.set(inc.id, inc);
+      continue;
+    }
+    const prevRank = statusRank(prev.status);
+    const incRank = statusRank(inc.status);
+    const prevTs = sessionFreshnessTs(prev);
+    const incTs = sessionFreshnessTs(inc);
+    // Allow explicit reject (pending_approval -> issued with rejectionNote) OR status progression OR newer timestamp / topUp increment
+    const isExplicitReject = prev.status === 'pending_approval' && inc.status === 'issued' && Boolean(inc.rejectionNote);
+    const prevTopUpSum = Array.isArray(prev.lines) ? prev.lines.reduce((s, l) => s + Number(l?.topUp || 0) + Number(l?.localPurchased || 0), 0) : 0;
+    const incTopUpSum = Array.isArray(inc.lines) ? inc.lines.reduce((s, l) => s + Number(l?.topUp || 0) + Number(l?.localPurchased || 0), 0) : 0;
+    if (
+      isExplicitReject ||
+      incRank > prevRank ||
+      (incRank === prevRank && (incTs > prevTs || incTopUpSum > prevTopUpSum || (incTs === prevTs && Boolean(inc.acknowledgedAt) && !prev.acknowledgedAt)))
+    ) {
+      sMap.set(inc.id, { ...prev, ...inc });
+    }
+  }
+  return Array.from(sMap.values())
+    .sort((a, b) => Number(b.createdAt || b.issuedAt || 0) - Number(a.createdAt || a.issuedAt || 0))
+    .slice(0, 60);
 }
 
 function mergeInventoryWithNameLocDedup(currInv, incInv, deletedInvSet, existingDeletedIds = []) {
@@ -16442,6 +16605,21 @@ function applyStateUpdate(partialState, senderId, originWs = null, options = {})
             serverState.playlandTickets = Array.from(plMap.values())
               .sort((a, b) => Number(b.issuedAt || 0) - Number(a.issuedAt || 0))
               .slice(0, 1000);
+          }
+        } else if (key === 'kitchenSessions' && Array.isArray(sanitized)) {
+          if (sanitized.length > 0 || !Array.isArray(serverState.kitchenSessions) || serverState.kitchenSessions.length === 0) {
+            serverState.kitchenSessions = mergeKitchenSessionsSafely(serverState.kitchenSessions, sanitized, deletedRecSet);
+          }
+        } else if ((key === 'kitchenManualUsage' || key === 'kitchenCash') && Array.isArray(sanitized)) {
+          const currK = Array.isArray(serverState[key]) ? serverState[key] : [];
+          if (sanitized.length > 0 || currK.length === 0) {
+            const kMap = new Map();
+            for (const c of currK) { if (c && c.id && !deletedRecSet.has(c.id)) kMap.set(c.id, c); }
+            for (const inc of sanitized) { if (inc && inc.id && !deletedRecSet.has(inc.id)) kMap.set(inc.id, inc); }
+            const lim = key === 'kitchenManualUsage' ? 600 : 400;
+            serverState[key] = Array.from(kMap.values())
+              .sort((a, b) => Number(b.at || 0) - Number(a.at || 0))
+              .slice(0, lim);
           }
         } else if (key === 'kitchenConsumption' && Array.isArray(sanitized)) {
           // Union-merge kitchenConsumption by id so stale clients/peers never shrink/flip the ledger back and forth

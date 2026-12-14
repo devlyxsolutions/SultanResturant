@@ -17,7 +17,7 @@ import { getActiveServerHttpUrl } from '../services/syncService';
 import { hasActiveUnsavedDraft } from '../utils/unsavedDraftGuard';
 
 export const INSTALLED_APK_VERSION = 47;
-export const INSTALLED_WEB_VERSION = 145;
+export const INSTALLED_WEB_VERSION = 146;
 export const APP_VERSION_LABEL = IS_MASTER_ADMIN_APP
   ? MASTER_APP_VERSION_LABEL
   : Platform.OS === 'web'

@@ -58,6 +58,7 @@ const DRAFT_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 function pushInventoryAtomicToServer(payload: {
   items?: InventoryItem[];
   movements?: StockMovement[];
+  chillerHandovers?: any[];
   deletedIds?: string[];
   categories?: string[];
 }) {
@@ -6533,6 +6534,16 @@ Please confirm delivery schedule and send invoice copy. Shukriya!`;
                   });
 
                   if (ok) {
+                    const opsAfterRefill = useOpsStore.getState();
+                    const refilledItem = (opsAfterRefill.inventory || []).find((i) => i && i.id === handoverItemId);
+                    const latestMove = (opsAfterRefill.stockMovements || []).find((m) => m && m.itemId === handoverItemId);
+                    const latestChillerHnd = (opsAfterRefill.chillerHandovers || []).find((h) => h && h.itemId === handoverItemId);
+                    pushInventoryAtomicToServer({
+                      items: refilledItem ? [refilledItem] : [],
+                      movements: latestMove ? [latestMove] : [],
+                      chillerHandovers: latestChillerHnd ? [latestChillerHnd] : [],
+                    });
+                    broadcastImmediately();
                     setShowHandoverModal(false);
                     setHandoverQty('');
                     setHandoverNotes('');
@@ -6721,6 +6732,15 @@ Please confirm delivery schedule and send invoice copy. Shukriya!`;
                     return;
                   }
 
+                  const srcItemBefore = (useOpsStore.getState().inventory || []).find((i) => i && i.id === kitchenItemId);
+                  if (kitchenTransferMode === 'issue' && srcItemBefore && numQty > Number(srcItemBefore.stock || 0) + 0.0001) {
+                    alertMsg(
+                      'Insufficient Stock',
+                      `Store mein sirf ${srcItemBefore.stock} ${srcItemBefore.unit} "${srcItemBefore.name}" available hai (requested: ${numQty}).`
+                    );
+                    return;
+                  }
+                  const prevDelCount = (useOpsStore.getState().deletedInventoryIds || []).length;
                   const ok = transferStockBetweenZones({
                     itemId: kitchenItemId,
                     qty: numQty,
@@ -6733,6 +6753,19 @@ Please confirm delivery schedule and send invoice copy. Shukriya!`;
                   });
 
                   if (ok) {
+                    const opsAfterTransfer = useOpsStore.getState();
+                    const srcNameLower = (srcItemBefore?.name || '').trim().toLowerCase();
+                    const affectedItems = (opsAfterTransfer.inventory || []).filter(
+                      (i) => i && (i.id === kitchenItemId || (srcNameLower && i.name.trim().toLowerCase() === srcNameLower))
+                    );
+                    const latestMove = (opsAfterTransfer.stockMovements || [])[0];
+                    const newlyDeletedIds = (opsAfterTransfer.deletedInventoryIds || []).slice(prevDelCount);
+                    pushInventoryAtomicToServer({
+                      items: affectedItems,
+                      movements: latestMove ? [latestMove] : [],
+                      deletedIds: newlyDeletedIds,
+                    });
+                    broadcastImmediately();
                     setShowKitchenHandoverModal(false);
                     setKitchenQty('');
                     setKitchenNotes('');
@@ -6741,7 +6774,12 @@ Please confirm delivery schedule and send invoice copy. Shukriya!`;
                       `Successfully ${kitchenTransferMode === 'move' ? 'moved' : 'issued'} ${numQty} units (${kitchenFromLoc} ➔ ${kitchenToStation}).`
                     );
                   } else {
-                    alertMsg('Invalid Transfer', 'Source and destination zones must be different when moving stock.');
+                    alertMsg(
+                      'Invalid Transfer',
+                      kitchenTransferMode === 'issue'
+                        ? 'Insufficient stock in store for this station handover.'
+                        : 'Source and destination zones must be different when moving stock.'
+                    );
                   }
                 }}
               >
