@@ -1056,6 +1056,12 @@ function ensureOfficialSultanCatalog(
   };
 }
 
+export function buildInventoryNameLocKey(name?: string, location?: string): string {
+  const nm = String(name || '').replace(/\s+/g, ' ').trim().toLowerCase();
+  const loc = String(location || 'Main Central Store').replace(/\s+/g, ' ').trim().toLowerCase();
+  return nm ? `${nm}::${loc}` : '';
+}
+
 export const useOpsStore = create<OpsState>()(
   persist(
     (set, get) => ({
@@ -1129,6 +1135,34 @@ export const useOpsStore = create<OpsState>()(
           const nextCats = cat && !currentCats.some((c) => c.toLowerCase() === cat.toLowerCase())
             ? [...currentCats, cat]
             : currentCats;
+          const now = Date.now();
+          const nameLocKey = buildInventoryNameLocKey(item.name, item.location);
+          const existingIdx = nameLocKey
+            ? state.inventory.findIndex((it) => it && buildInventoryNameLocKey(it.name, it.location) === nameLocKey)
+            : -1;
+          if (existingIdx >= 0) {
+            // Permanent Anti-Duplicate Guard: update existing canonical SKU instead of pushing a duplicate row!
+            const prev = state.inventory[existingIdx];
+            const nextInv = state.inventory.slice();
+            nextInv[existingIdx] = {
+              ...prev,
+              ...(item.urduName ? { urduName: item.urduName } : {}),
+              ...(cat ? { category: cat } : {}),
+              ...(item.unit ? { unit: item.unit } : {}),
+              ...(Number(item.costPerUnit || 0) > 0 ? { costPerUnit: Number(item.costPerUnit) } : {}),
+              ...(Number(item.threshold || 0) > 0 ? { threshold: Number(item.threshold) } : {}),
+              ...(item.supplier ? { supplier: item.supplier } : {}),
+              ...(item.supplierPhone ? { supplierPhone: item.supplierPhone } : {}),
+              ...(item.batchNumber ? { batchNumber: item.batchNumber } : {}),
+              ...(item.invoiceNo ? { invoiceNo: item.invoiceNo } : {}),
+              ...(item.expiryDate ? { expiryDate: item.expiryDate } : {}),
+              updatedAt: now,
+            };
+            return {
+              inventory: nextInv,
+              inventoryCategories: nextCats,
+            };
+          }
           let finalCode = (item.itemCode || '').trim();
           if (!finalCode) {
             let maxNum = 0;
@@ -1144,7 +1178,7 @@ export const useOpsStore = create<OpsState>()(
             finalCode = `SKU-${pref}-${String(Math.max(maxNum + 1, state.inventory.length + 1)).padStart(3, '0')}`;
           }
           return {
-            inventory: [...state.inventory, { ...item, itemCode: finalCode, id: uid('inv'), updatedAt: Date.now() }],
+            inventory: [...state.inventory, { ...item, itemCode: finalCode, id: uid('inv'), updatedAt: now }],
             inventoryCategories: nextCats,
           };
         });
@@ -1174,7 +1208,7 @@ export const useOpsStore = create<OpsState>()(
       deleteInventoryItem: (id) => {
         set((state) => ({
           inventory: state.inventory.filter((i) => i.id !== id),
-          deletedInventoryIds: Array.from(new Set([...(state.deletedInventoryIds || []), id])).slice(-500),
+          deletedInventoryIds: Array.from(new Set([...(state.deletedInventoryIds || []), id])).slice(-2000),
         }));
         notifySync();
       },
@@ -2948,7 +2982,7 @@ export const useOpsStore = create<OpsState>()(
           if (Array.isArray(remote.deletedInventoryIds)) {
             next.deletedInventoryIds = Array.from(
               new Set([...(state.deletedInventoryIds || []), ...remote.deletedInventoryIds])
-            ).slice(-500);
+            ).slice(-2000);
           }
           if (Array.isArray(remote.deletedStorageZoneIds)) {
             next.deletedStorageZoneIds = Array.from(
@@ -2979,16 +3013,51 @@ export const useOpsStore = create<OpsState>()(
             const cleanLocalInv = state.inventory.filter((i) => i && i.id && !isDummyInvId(i.id));
             if (cleanRemoteInv.length > 0 || cleanLocalInv.every((i) => delInvSet.has(i.id))) {
               const iMap = new Map<string, InventoryItem>();
-              cleanLocalInv.forEach((c) => {
-                if (c && c.id && !delInvSet.has(c.id)) iMap.set(c.id, c);
-              });
+              const nameLocToId = new Map<string, string>();
+              // Server canonical inventory items establish authoritative IDs per (name + location)
               cleanRemoteInv.forEach((inc) => {
                 if (!inc || !inc.id || delInvSet.has(inc.id)) return;
-                const prev = iMap.get(inc.id);
-                if (!prev || (inc.updatedAt || 0) >= (prev.updatedAt || 0)) {
-                  iMap.set(inc.id, inc);
+                const k = buildInventoryNameLocKey(inc.name, inc.location);
+                if (k && nameLocToId.has(k)) {
+                  const existingId = nameLocToId.get(k)!;
+                  const prev = iMap.get(existingId);
+                  if (prev && (inc.updatedAt || 0) > (prev.updatedAt || 0)) {
+                    iMap.set(existingId, { ...prev, ...inc, id: existingId });
+                  }
+                  return;
                 }
+                iMap.set(inc.id, inc);
+                if (k) nameLocToId.set(k, inc.id);
               });
+              // Overlay locally-newer edits or brand-new unsynced local SKUs (without ever creating duplicates!)
+              let hasLocallyNewerInv = false;
+              cleanLocalInv.forEach((loc) => {
+                if (!loc || !loc.id || delInvSet.has(loc.id)) return;
+                const byId = iMap.get(loc.id);
+                if (byId) {
+                  if ((loc.updatedAt || 0) > (byId.updatedAt || 0)) {
+                    iMap.set(loc.id, loc);
+                    hasLocallyNewerInv = true;
+                  }
+                  return;
+                }
+                const k = buildInventoryNameLocKey(loc.name, loc.location);
+                if (k && nameLocToId.has(k)) {
+                  const canonId = nameLocToId.get(k)!;
+                  const canon = iMap.get(canonId);
+                  if (canon && (loc.updatedAt || 0) > (canon.updatedAt || 0)) {
+                    iMap.set(canonId, { ...canon, ...loc, id: canonId, itemCode: canon.itemCode || loc.itemCode });
+                    hasLocallyNewerInv = true;
+                  }
+                  return;
+                }
+                iMap.set(loc.id, loc);
+                if (k) nameLocToId.set(k, loc.id);
+                hasLocallyNewerInv = true;
+              });
+              if (hasLocallyNewerInv) {
+                notifySync();
+              }
               next.inventory = Array.from(iMap.values());
             } else {
               next.inventory = cleanLocalInv;

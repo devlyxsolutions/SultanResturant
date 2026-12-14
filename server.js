@@ -5941,7 +5941,7 @@ function readRequestBody(req) {
 // =========================================================================
 // READ-ONLY SERVER HEALTH TELEMETRY (Zero state mutation, ~0.1ms snapshot)
 // =========================================================================
-const SERVER_WEB_VERSION = 142;
+const SERVER_WEB_VERSION = 143;
 
 /**
  * Resolves the authoritative Shift ID for a Playland ticket based on its payment/issue timestamp.
@@ -11965,6 +11965,81 @@ async function handleRequest(req, res) {
     return;
   }
 
+  // Lightweight Atomic Inventory & Stock-Movement Sync endpoint (2-10KB):
+  // Guarantees Store Keeper GRN Stock-In, Add SKU, Edit, Stock-Out/Usage, and Delete persist & broadcast
+  // immediately across ALL terminals even during peak dinner rush (never dropped behind 5MB full-state sync!)
+  if (url.pathname === '/api/ops/inventory-sync' && req.method === 'POST') {
+    try {
+      const body = await readRequestBody(req);
+      const now = Date.now();
+      if (!Array.isArray(serverState.inventory)) serverState.inventory = [];
+      if (!Array.isArray(serverState.stockMovements)) serverState.stockMovements = [];
+      if (!Array.isArray(serverState.deletedInventoryIds)) serverState.deletedInventoryIds = [];
+      if (!Array.isArray(serverState.inventoryCategories)) serverState.inventoryCategories = [];
+
+      const incomingDeleted = Array.isArray(body?.deletedIds) ? body.deletedIds.map((x) => String(x || '').trim()).filter(Boolean) : [];
+      if (incomingDeleted.length > 0) {
+        serverState.deletedInventoryIds = Array.from(new Set([...serverState.deletedInventoryIds, ...incomingDeleted])).slice(-2000);
+      }
+      const deletedInvSet = new Set(serverState.deletedInventoryIds);
+
+      const incomingItems = Array.isArray(body?.items) ? body.items : [];
+      const mergedInvResult = mergeInventoryWithNameLocDedup(serverState.inventory, incomingItems, deletedInvSet, serverState.deletedInventoryIds);
+      serverState.inventory = mergedInvResult.inventory;
+      serverState.deletedInventoryIds = mergedInvResult.deletedInventoryIds;
+
+      const incomingMovements = Array.isArray(body?.movements) ? body.movements : [];
+      if (incomingMovements.length > 0) {
+        const mvMap = new Map();
+        for (const m of serverState.stockMovements) {
+          if (m && m.id) mvMap.set(m.id, m);
+        }
+        for (const m of incomingMovements) {
+          if (m && m.id) mvMap.set(m.id, m);
+        }
+        serverState.stockMovements = Array.from(mvMap.values())
+          .sort((a, b) => Number(b.at || b.timestamp || 0) - Number(a.at || a.timestamp || 0))
+          .slice(0, 500);
+      }
+
+      const incomingCats = Array.isArray(body?.categories) ? body.categories : [];
+      if (incomingCats.length > 0) {
+        const seenCat = new Set(serverState.inventoryCategories.map((c) => String(c || '').trim().toLowerCase()));
+        for (const c of incomingCats) {
+          const clean = String(c || '').trim();
+          if (clean && !seenCat.has(clean.toLowerCase())) {
+            seenCat.add(clean.toLowerCase());
+            serverState.inventoryCategories.push(clean);
+          }
+        }
+      }
+
+      serverState.lastUpdated = now;
+      lastStateFingerprint = computeStateFingerprint(serverState);
+      persistState({ critical: true });
+      scheduleCoalescedStateBroadcast({
+        includeInvoices: false,
+        includeTickets: false,
+        includeKitchenConsumption: false,
+        senderId: 'OPS_INVENTORY_SYNC',
+      });
+      pushStateToLanPeers();
+      pushToFirestoreCloud();
+      res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+      res.end(JSON.stringify({
+        success: true,
+        inventoryCount: serverState.inventory.length,
+        movementsCount: serverState.stockMovements.length,
+        timestamp: now,
+      }));
+    } catch (err) {
+      console.error('[Sultan Hub] /api/ops/inventory-sync error:', err.message);
+      res.writeHead(500, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ success: false, error: err.message }));
+    }
+    return;
+  }
+
   // Atomic Table Release / Cancellation (releases table cleanly without billing & prevents stale terminal ping-pong)
   if (url.pathname === '/api/pos/release-table' && req.method === 'POST') {
     try {
@@ -14069,6 +14144,69 @@ function reconcileZombiePendingTakeawaysServer(st) {
   return fixedCount;
 }
 
+function buildServerInventoryNameLocKey(item) {
+  if (!item) return '';
+  const nm = String(item.name || '').replace(/\s+/g, ' ').trim().toLowerCase();
+  const loc = String(item.location || 'Main Central Store').replace(/\s+/g, ' ').trim().toLowerCase();
+  return nm ? `${nm}::${loc}` : '';
+}
+
+function mergeInventoryWithNameLocDedup(currInv, incInv, deletedInvSet, existingDeletedIds = []) {
+  const nextDeletedIds = Array.isArray(existingDeletedIds) ? [...existingDeletedIds] : [];
+  const invMap = new Map();
+  const nameLocToCanonId = new Map();
+
+  for (const c of (Array.isArray(currInv) ? currInv : [])) {
+    if (!c || !c.id || deletedInvSet.has(c.id)) continue;
+    const k = buildServerInventoryNameLocKey(c);
+    if (k && nameLocToCanonId.has(k)) {
+      const canonId = nameLocToCanonId.get(k);
+      const prev = invMap.get(canonId);
+      if (prev && (Number(c.updatedAt) || 0) > (Number(prev.updatedAt) || 0)) {
+        invMap.set(canonId, { ...prev, ...c, id: canonId, itemCode: prev.itemCode || c.itemCode });
+      }
+      if (!deletedInvSet.has(c.id)) {
+        deletedInvSet.add(c.id);
+        nextDeletedIds.push(c.id);
+      }
+      continue;
+    }
+    invMap.set(c.id, c);
+    if (k) nameLocToCanonId.set(k, c.id);
+  }
+
+  for (const inc of (Array.isArray(incInv) ? incInv : [])) {
+    if (!inc || !inc.id || deletedInvSet.has(inc.id)) continue;
+    const prevById = invMap.get(inc.id);
+    if (prevById) {
+      if ((Number(inc.updatedAt) || 0) >= (Number(prevById.updatedAt) || 0)) {
+        invMap.set(inc.id, { ...prevById, ...inc });
+      }
+      continue;
+    }
+    const k = buildServerInventoryNameLocKey(inc);
+    if (k && nameLocToCanonId.has(k)) {
+      const canonId = nameLocToCanonId.get(k);
+      const canon = invMap.get(canonId);
+      if (canon && (Number(inc.updatedAt) || 0) > (Number(canon.updatedAt) || 0)) {
+        invMap.set(canonId, { ...canon, ...inc, id: canonId, name: canon.name || String(inc.name || '').replace(/\s+/g, ' ').trim(), itemCode: canon.itemCode || inc.itemCode });
+      }
+      if (inc.id !== canonId && !deletedInvSet.has(inc.id)) {
+        deletedInvSet.add(inc.id);
+        nextDeletedIds.push(inc.id);
+      }
+      continue;
+    }
+    invMap.set(inc.id, inc);
+    if (k) nameLocToCanonId.set(k, inc.id);
+  }
+
+  return {
+    inventory: Array.from(invMap.values()),
+    deletedInventoryIds: Array.from(new Set(nextDeletedIds)).slice(-2000),
+  };
+}
+
 function applyStateUpdate(partialState, senderId, originWs = null, options = {}) {
   if (!partialState || typeof partialState !== 'object') return;
 
@@ -14272,7 +14410,7 @@ function applyStateUpdate(partialState, senderId, originWs = null, options = {})
   }
   const deletedInvCatSet = new Set((serverState.deletedInventoryCategories || []).map((c) => String(c).toLowerCase()));
   if (!isStaleInventoryClient && Array.isArray(partialState.deletedInventoryIds) && partialState.deletedInventoryIds.length > 0) {
-    serverState.deletedInventoryIds = Array.from(new Set([...serverState.deletedInventoryIds, ...partialState.deletedInventoryIds])).slice(-500);
+    serverState.deletedInventoryIds = Array.from(new Set([...serverState.deletedInventoryIds, ...partialState.deletedInventoryIds])).slice(-2000);
     modified = true;
   }
   if (Array.isArray(partialState.deletedStorageZoneIds) && partialState.deletedStorageZoneIds.length > 0) {
@@ -15967,18 +16105,9 @@ function applyStateUpdate(partialState, senderId, originWs = null, options = {})
           if (incInv.length === 0 && currInv.length > 0 && !currInv.every((i) => i && deletedInvSet.has(i.id))) {
             // Ignore empty array wipe attempt
           } else {
-            const invMap = new Map();
-            for (const c of currInv) {
-              if (c && c.id && !deletedInvSet.has(c.id)) invMap.set(c.id, c);
-            }
-            for (const inc of incInv) {
-              if (!inc || !inc.id || deletedInvSet.has(inc.id)) continue;
-              const prev = invMap.get(inc.id);
-              if (!prev || (Number(inc.updatedAt) || 0) >= (Number(prev.updatedAt) || 0)) {
-                invMap.set(inc.id, { ...(prev || {}), ...inc });
-              }
-            }
-            const nextInv = Array.from(invMap.values());
+            const mergedResult = mergeInventoryWithNameLocDedup(currInv, incInv, deletedInvSet, serverState.deletedInventoryIds);
+            const nextInv = mergedResult.inventory;
+            serverState.deletedInventoryIds = mergedResult.deletedInventoryIds;
             if (currInv.length - nextInv.length >= 3) {
               try {
                 if (!fs.existsSync(BACKUP_DIR)) fs.mkdirSync(BACKUP_DIR, { recursive: true });

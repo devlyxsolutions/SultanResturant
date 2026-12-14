@@ -55,6 +55,23 @@ import { COMMON_INVENTORY_BY_CATEGORY } from './SuppliersScreen';
 const UNITS = ['kg', 'Liters', 'bottles', 'packs', 'grams', 'cylinders', 'pcs', 'cartons', 'crates', 'bags', 'Tins'];
 const DRAFT_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 
+function pushInventoryAtomicToServer(payload: {
+  items?: InventoryItem[];
+  movements?: StockMovement[];
+  deletedIds?: string[];
+  categories?: string[];
+}) {
+  try {
+    const base = getActiveServerHttpUrl().replace(/\/+$/, '');
+    if (!base) return;
+    fetch(`${base}/api/ops/inventory-sync`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }).catch(() => {});
+  } catch {}
+}
+
 function readWebDraft<T>(storageKey: string): T | null {
   try {
     if (Platform.OS !== 'web' || typeof window === 'undefined' || !window.localStorage) return null;
@@ -1684,6 +1701,13 @@ export default function InventoryScreen({ backRoute = '/manager/dashboard' }: Pr
         });
       });
 
+      const latestOpsAfterBulk = useOpsStore.getState();
+      const addedNamesLower = new Set(validItems.map((v) => v.name.trim().toLowerCase()));
+      const bulkSyncedItems = (latestOpsAfterBulk.inventory || []).filter((i) => i && addedNamesLower.has(i.name.trim().toLowerCase()));
+      pushInventoryAtomicToServer({
+        items: bulkSyncedItems,
+        categories: latestOpsAfterBulk.inventoryCategories,
+      });
       broadcastImmediately();
       clearWebDraft(addDraftKey);
       setSavedAddDraftCount(0);
@@ -1743,6 +1767,14 @@ export default function InventoryScreen({ backRoute = '/manager/dashboard' }: Pr
       invoiceNo: formInvoiceNo.trim() || undefined,
       expiryDate: Number.isFinite(expiryDaysNum) && expiryDaysNum > 0 ? Date.now() + expiryDaysNum * 86400000 : undefined,
     });
+    const latestOpsAfterSingle = useOpsStore.getState();
+    const singleMatched = (latestOpsAfterSingle.inventory || []).filter(
+      (i) => i && i.name.trim().toLowerCase() === formName.trim().toLowerCase()
+    );
+    pushInventoryAtomicToServer({
+      items: singleMatched,
+      categories: latestOpsAfterSingle.inventoryCategories,
+    });
     broadcastImmediately();
     clearWebDraft(addDraftKey);
     setSavedAddDraftCount(0);
@@ -1796,6 +1828,13 @@ export default function InventoryScreen({ backRoute = '/manager/dashboard' }: Pr
       invoiceNo: formInvoiceNo.trim() || undefined,
       expiryDate: Number.isFinite(expiryDaysNum) && expiryDaysNum > 0 ? Date.now() + expiryDaysNum * 86400000 : undefined,
     });
+    const editedRec = (useOpsStore.getState().inventory || []).find((i) => i && i.id === selectedItem.id);
+    if (editedRec) {
+      pushInventoryAtomicToServer({
+        items: [editedRec],
+        categories: useOpsStore.getState().inventoryCategories,
+      });
+    }
     broadcastImmediately();
 
     setShowEditModal(false);
@@ -1822,6 +1861,13 @@ export default function InventoryScreen({ backRoute = '/manager/dashboard' }: Pr
       movementNote.trim() || undefined,
       'Staff'
     );
+    const opsAfterMv = useOpsStore.getState();
+    const mvItem = (opsAfterMv.inventory || []).find((i) => i && i.id === selectedItem.id);
+    const mvRec = (opsAfterMv.stockMovements || []).find((m) => m && m.itemId === selectedItem.id);
+    pushInventoryAtomicToServer({
+      items: mvItem ? [mvItem] : [],
+      movements: mvRec ? [mvRec] : [],
+    });
     broadcastImmediately();
 
     setShowMovementModal(false);
@@ -1937,6 +1983,14 @@ export default function InventoryScreen({ backRoute = '/manager/dashboard' }: Pr
       };
     });
 
+    const opsAfterGrn = useOpsStore.getState();
+    const grnItemIds = new Set(validEntries.map((e) => e.inv.id));
+    const updatedGrnItems = (opsAfterGrn.inventory || []).filter((i) => i && grnItemIds.has(i.id));
+    const newGrnMoves = (opsAfterGrn.stockMovements || []).filter((m) => m && m.grnNo === grnNo);
+    pushInventoryAtomicToServer({
+      items: updatedGrnItems,
+      movements: newGrnMoves,
+    });
     broadcastImmediately();
     clearWebDraft(receiveDraftKey);
     setSavedReceiveDraftCount(0);
@@ -1971,6 +2025,13 @@ export default function InventoryScreen({ backRoute = '/manager/dashboard' }: Pr
         `Disposed expired / spoiled batch ${item.batchNumber || ''}`,
         'Kitchen Supervisor'
       );
+      const opsAfterWaste = useOpsStore.getState();
+      const wasteItem = (opsAfterWaste.inventory || []).find((i) => i && i.id === item.id);
+      const wasteMove = (opsAfterWaste.stockMovements || []).find((m) => m && m.itemId === item.id);
+      pushInventoryAtomicToServer({
+        items: wasteItem ? [wasteItem] : [],
+        movements: wasteMove ? [wasteMove] : [],
+      });
       broadcastImmediately();
       alertMsg('Disposed', `${item.stock} ${item.unit} marked as wastage.`);
     };
@@ -2022,6 +2083,7 @@ Please confirm delivery schedule and send invoice copy. Shukriya!`;
     const confirmText = `Are you sure you want to delete "${item.name}" from inventory?`;
     const executeDelete = () => {
       deleteInventoryItem(item.id);
+      pushInventoryAtomicToServer({ deletedIds: [item.id] });
       broadcastImmediately();
     };
     if (Platform.OS === 'web') {

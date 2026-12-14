@@ -3325,6 +3325,61 @@ async function main() {
       JSON.stringify({ status: r47Upd.status, total: inv47After?.total, qty: inv47After?.items?.[0]?.qty })
     );
 
+    // -------------------------------------------------------------------------
+    // #48A–C (v143): Atomic /api/ops/inventory-sync + Server & Store Anti-Duplicate SKU Guards
+    // -------------------------------------------------------------------------
+    const t48Now = Date.now();
+    const r48Create = await httpJson('POST', '/api/ops/inventory-sync', {
+      items: [
+        { id: `inv48_canon_${t48Now}`, itemCode: 'SKU-RM-480', name: 'Cooking Oil Premium 48', category: 'Cooking Oil', location: 'Main Central Store', unit: 'Liters', stock: 25, threshold: 5, costPerUnit: 550, updatedAt: t48Now },
+      ],
+      movements: [
+        { id: `mv48_${t48Now}`, itemId: `inv48_canon_${t48Now}`, itemName: 'Cooking Oil Premium 48', type: 'receive', qty: 25, delta: 25, grnNo: 'GRN-480001', by: 'Taimoor Ali', at: t48Now },
+      ],
+      categories: ['Cooking Oil'],
+    });
+    // Now simulate another terminal sending a duplicate SKU with DIFFERENT id for the exact same (name + location)
+    const r48DupAtomic = await httpJson('POST', '/api/ops/inventory-sync', {
+      items: [
+        { id: `inv48_dup1_${t48Now}`, itemCode: 'SKU-RM-999', name: '  cooking   oil premium 48 ', category: 'Cooking Oil', location: 'Main Central Store', unit: 'Liters', stock: 30, threshold: 5, costPerUnit: 560, updatedAt: t48Now + 2000 },
+      ],
+    });
+    // Also simulate a dormant browser pushing a 2nd duplicate ID via /api/sync with OLDER timestamp
+    await postSync({
+      inventory: [
+        { id: `inv48_dup2_${t48Now}`, itemCode: 'SKU-RM-998', name: 'Cooking Oil Premium 48', category: 'Cooking Oil', location: 'Main Central Store', unit: 'Liters', stock: 10, threshold: 5, costPerUnit: 500, updatedAt: t48Now - 5000 },
+      ],
+    });
+    const st48 = await getState();
+    const matched48 = (st48.inventory || []).filter((i) => i && String(i.name || '').trim().toLowerCase() === 'cooking oil premium 48');
+    const del48 = new Set(st48.deletedInventoryIds || []);
+    const mv48Found = (st48.stockMovements || []).some((m) => m && m.id === `mv48_${t48Now}`);
+    assert(
+      r48Create.status === 200 &&
+      r48DupAtomic.status === 200 &&
+      matched48.length === 1 &&
+      matched48[0].id === `inv48_canon_${t48Now}` &&
+      matched48[0].stock === 30 &&
+      matched48[0].costPerUnit === 560 &&
+      del48.has(`inv48_dup1_${t48Now}`) &&
+      del48.has(`inv48_dup2_${t48Now}`) &&
+      mv48Found,
+      '#48A/B Atomic POST /api/ops/inventory-sync & /api/sync collapse duplicate (name+location) SKUs into canonical ID, tombstone redundant IDs, and persist GRN stockMovements immediately',
+      JSON.stringify({ count: matched48.length, id: matched48[0]?.id, stock: matched48[0]?.stock, dup1Del: del48.has(`inv48_dup1_${t48Now}`), dup2Del: del48.has(`inv48_dup2_${t48Now}`), mv48Found })
+    );
+
+    const opsSrc48 = fs.readFileSync(path.join(ROOT_DIR, 'src', 'store', 'opsStore.ts'), 'utf8');
+    const invScreenSrc48 = fs.readFileSync(path.join(ROOT_DIR, 'src', 'screens', 'InventoryScreen.tsx'), 'utf8');
+    assert(
+      opsSrc48.includes('export function buildInventoryNameLocKey') &&
+      opsSrc48.includes('slice(-2000)') &&
+      opsSrc48.includes('hasLocallyNewerInv') &&
+      invScreenSrc48.includes('/api/ops/inventory-sync') &&
+      invScreenSrc48.includes('pushInventoryAtomicToServer('),
+      '#48C opsStore deduplicates addInventoryItem & syncFromServer by (name+location), raises deletedInventoryIds cap to 2000, and InventoryScreen pushes atomic /api/ops/inventory-sync on GRN/Add/Edit/Delete',
+      'Missing client inventory dedup or atomic sync'
+    );
+
     console.log('\n=================================================');
     console.log(`ENTERPRISE 16-EDGE-CASE SUITE RESULT: ${passed}/${passed + failed} PASSED (${failed} FAILED)`);
     console.log('=================================================');
