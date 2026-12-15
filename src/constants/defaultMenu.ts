@@ -55,6 +55,7 @@ export const SULTAN_DEFAULT_CATEGORIES = [
   "Hot Coffee & Tea",
   "Ice Coffee",
   "Mocktail",
+  "Smoothies",
   "Ice Cream",
   "Cold Drinks & Water"
 ];
@@ -73,6 +74,17 @@ export const SULTAN_DEFAULT_REGIONS = [
 ];
 
 export const SULTAN_DEFAULT_MENU: MenuItem[] = [
+  {
+    "id": "slt-sal-fattoush",
+    "name": "Fattoush",
+    "price": 550,
+    "category": "Salad",
+    "region": "Arabic",
+    "station": "main",
+    "prepTimeMin": 10,
+    "imageUri": "/menu-images/slt-sal-fattoush.jpg",
+    "description": "Fresh garden vegetables with our signature sauces & pita breads cubes."
+  },
   {
     "id": "slt-sal-caesar",
     "name": "Caesar Salad",
@@ -125,9 +137,9 @@ export const SULTAN_DEFAULT_MENU: MenuItem[] = [
     "region": "Continental",
     "station": "main",
     "prepTimeMin": 14,
-    "badge": "Chef Special",
     "imageUri": "/menu-images/slt-app-dynamite-prawns.jpg",
-    "description": "Crispy battered fried prawns tossed in Dynamite sauce, served with Iceberg"
+    "description": "Crispy battered fried prawns tossed in Dynamite sauce, served with Iceberg",
+    "badge": "Chef Special"
   },
   {
     "id": "slt-app-loaded-hummus",
@@ -231,36 +243,66 @@ export const SULTAN_DEFAULT_MENU: MenuItem[] = [
   {
     "id": "slt-sop-sultan-special",
     "name": "Sultan Special Soup",
-    "price": 1450,
+    "price": 749,
     "category": "Soup",
     "region": "Chinese",
     "station": "main",
     "prepTimeMin": 15,
-    "badge": "Chef Special",
     "imageUri": "/menu-images/slt-sop-sultan-special.jpg",
-    "description": "Signature special soup loaded with chicken, Black Mushrooms, Fish, Prawn, vegetables, Topped on Dry Nuts and secret spices"
+    "description": "Signature special soup loaded with chicken, Black Mushrooms, Fish, Prawn, vegetables, Topped on Dry Nuts and secret spices",
+    "badge": "Chef Special",
+    "variants": [
+      {
+        "name": "Single",
+        "price": 749
+      },
+      {
+        "name": "Family",
+        "price": 1449
+      }
+    ]
   },
   {
     "id": "slt-sop-hot-sour",
     "name": "Hot & Sour Soup",
-    "price": 1050,
+    "price": 649,
     "category": "Soup",
     "region": "Chinese",
     "station": "main",
     "prepTimeMin": 12,
     "imageUri": "/menu-images/slt-sop-hot-sour.jpg",
-    "description": "Classic hot & sour soup with chicken & tangy spices"
+    "description": "Classic hot & sour soup with chicken & tangy spices",
+    "variants": [
+      {
+        "name": "Single",
+        "price": 649
+      },
+      {
+        "name": "Family",
+        "price": 1049
+      }
+    ]
   },
   {
     "id": "slt-sop-chicken-corn",
     "name": "Chicken Corn Soup",
-    "price": 1050,
+    "price": 649,
     "category": "Soup",
     "region": "Chinese",
     "station": "main",
     "prepTimeMin": 12,
     "imageUri": "/menu-images/slt-sop-chicken-corn.jpg",
-    "description": "Chicken corn soup with sweet corn & tender chicken pieces"
+    "description": "Chicken corn soup with sweet corn & tender chicken pieces",
+    "variants": [
+      {
+        "name": "Single",
+        "price": 649
+      },
+      {
+        "name": "Family",
+        "price": 1049
+      }
+    ]
   },
   {
     "id": "slt-cnt-fish-steak",
@@ -347,9 +389,9 @@ export const SULTAN_DEFAULT_MENU: MenuItem[] = [
     "region": "Continental",
     "station": "main",
     "prepTimeMin": 22,
-    "badge": "Chef Special",
     "imageUri": "/menu-images/slt-cnt-stuffed-chicken.jpg",
-    "description": "Signature stuffed chicken breast filled with cheese & herbs, topped with special creamy sauce, served with crispy fries or mashed potatoes"
+    "description": "Signature stuffed chicken breast filled with cheese & herbs, topped with special creamy sauce, served with crispy fries or mashed potatoes",
+    "badge": "Chef Special"
   },
   {
     "id": "slt-cnt-arrabbiata-pasta",
@@ -365,13 +407,13 @@ export const SULTAN_DEFAULT_MENU: MenuItem[] = [
   {
     "id": "slt-chn-cashew-nut",
     "name": "Chicken Cashew Nut",
-    "price": 1499,
+    "price": 1599,
     "category": "Chinese",
     "region": "Chinese",
     "station": "main",
     "prepTimeMin": 18,
     "imageUri": "/menu-images/slt-chn-cashew-nut.jpg",
-    "description": "Tender chicken cooked with roasted cashew nuts, Spring Onion, capsicum in a mild spicy gravy"
+    "description": "Tender chicken cooked with roasted cashew nuts, Spring Onion, capsicum in a mild spicy gravy with rice"
   },
   {
     "id": "slt-chn-manchurian",
@@ -392,9 +434,9 @@ export const SULTAN_DEFAULT_MENU: MenuItem[] = [
     "region": "Chinese",
     "station": "main",
     "prepTimeMin": 16,
-    "badge": "Popular",
     "imageUri": "/menu-images/slt-chn-chilli-dry.jpg",
-    "description": "Crispy fried chicken tossed in dry spicy chilli sauce with capsicum, onion, green chillies & fresh ginger"
+    "description": "Crispy fried chicken tossed in dry spicy chilli sauce with capsicum, onion, green chillies & fresh ginger",
+    "badge": "Popular"
   },
   {
     "id": "slt-chn-chowmein",
@@ -415,9 +457,9 @@ export const SULTAN_DEFAULT_MENU: MenuItem[] = [
     "region": "Chinese",
     "station": "main",
     "prepTimeMin": 15,
-    "badge": "Chef Special",
     "imageUri": "/menu-images/slt-chn-special-rice.jpg",
-    "description": "Signature fried rice loaded with chicken, prawns, egg, fruits, nuts & fresh vegetables"
+    "description": "Signature fried rice loaded with chicken, prawns, egg, fruits, nuts & fresh vegetables",
+    "badge": "Chef Special"
   },
   {
     "id": "slt-chn-masala-rice",
@@ -449,9 +491,9 @@ export const SULTAN_DEFAULT_MENU: MenuItem[] = [
     "region": "Italian",
     "station": "main",
     "prepTimeMin": 25,
-    "badge": "Grand Feast",
     "imageUri": "/menu-images/slt-piz-train.jpg",
     "description": "Three Flavours of Your Choice: Veggie Pizza, Kabab Crust Pizza, Tikka Pizza",
+    "badge": "Grand Feast",
     "variants": [
       {
         "name": "Family",
@@ -467,9 +509,9 @@ export const SULTAN_DEFAULT_MENU: MenuItem[] = [
     "region": "Italian",
     "station": "main",
     "prepTimeMin": 20,
-    "badge": "Chef Special",
     "imageUri": "/menu-images/slt-piz-sultan-special.jpg",
     "description": "Chef's royal recipe with premium mozzarella, smoked chicken, pepperoni, veggies & secret sauce",
+    "badge": "Chef Special",
     "variants": [
       {
         "name": "Medium (M)",
@@ -518,9 +560,9 @@ export const SULTAN_DEFAULT_MENU: MenuItem[] = [
     "region": "Italian",
     "station": "main",
     "prepTimeMin": 22,
-    "badge": "Signature Crust",
     "imageUri": "/menu-images/slt-piz-crown-crust.jpg",
     "description": "Crown-shaped crust filled with creamy cheese & spicy chicken chunks with rich toppings",
+    "badge": "Signature Crust",
     "variants": [
       {
         "name": "Medium (M)",
@@ -611,9 +653,9 @@ export const SULTAN_DEFAULT_MENU: MenuItem[] = [
     "region": "Fast Food",
     "station": "main",
     "prepTimeMin": 16,
-    "badge": "Top Rated",
     "imageUri": "/menu-images/slt-fst-beef-smash.jpg",
-    "description": "Premium beef patty smashed on grill loaded with melted cheese, caramelized onions, lettuce, tomato & special sauce, served with fries & coleslaw"
+    "description": "Premium beef patty smashed on grill loaded with melted cheese, caramelized onions, lettuce, tomato & special sauce, served with fries & coleslaw",
+    "badge": "Top Rated"
   },
   {
     "id": "slt-fst-chicken-smash",
@@ -640,14 +682,14 @@ export const SULTAN_DEFAULT_MENU: MenuItem[] = [
   {
     "id": "slt-fst-zinger-burger",
     "name": "Zinger Chicken Burger",
-    "price": 450,
+    "price": 550,
     "category": "Fast Food",
     "region": "Fast Food",
     "station": "main",
     "prepTimeMin": 12,
-    "badge": "Crispy Bestseller",
     "imageUri": "/menu-images/slt-fst-zinger-burger.jpg",
-    "description": "Crispy, spicy Zinger with fresh lettuce & creamy mayo, served with crispy golden fries & coleslaw"
+    "description": "Crispy, spicy Zinger with fresh lettuce & creamy mayo, served with crispy golden fries & coleslaw",
+    "badge": "Crispy Bestseller"
   },
   {
     "id": "slt-fst-sultan-panini",
@@ -657,9 +699,9 @@ export const SULTAN_DEFAULT_MENU: MenuItem[] = [
     "region": "Fast Food",
     "station": "main",
     "prepTimeMin": 14,
-    "badge": "Chef Special",
     "imageUri": "/menu-images/slt-fst-sultan-panini.jpg",
-    "description": "Double chicken, double cheese, Sun-dried Tomato, Pepperoni & Sultan special secret sauce, served with crispy fries & coleslaw"
+    "description": "Double chicken, double cheese, Sun-dried Tomato, Pepperoni & Sultan special secret sauce, served with crispy fries & coleslaw",
+    "badge": "Chef Special"
   },
   {
     "id": "slt-fst-jalapeno-panini",
@@ -702,9 +744,9 @@ export const SULTAN_DEFAULT_MENU: MenuItem[] = [
     "region": "Fast Food",
     "station": "main",
     "prepTimeMin": 20,
-    "badge": "Golden Crispy",
     "imageUri": "/menu-images/slt-brs-chicken-broast.jpg",
     "description": "Crispy, juicy chicken broast with a delicious special flavor",
+    "badge": "Golden Crispy",
     "variants": [
       {
         "name": "Half",
@@ -712,7 +754,7 @@ export const SULTAN_DEFAULT_MENU: MenuItem[] = [
       },
       {
         "name": "Full",
-        "price": 2299
+        "price": 2399
       }
     ]
   },
@@ -724,9 +766,9 @@ export const SULTAN_DEFAULT_MENU: MenuItem[] = [
     "region": "Turkish",
     "station": "main",
     "prepTimeMin": 30,
-    "badge": "Royal Dish",
     "imageUri": "/menu-images/slt-tur-roghan-josh.jpg",
-    "description": "Special Turkish mutton masala with mughlai spices, tender mutton pieces in aromatic gravy"
+    "description": "Special Turkish mutton masala with mughlai spices, tender mutton pieces in aromatic gravy",
+    "badge": "Royal Dish"
   },
   {
     "id": "slt-tur-pasha-gosht",
@@ -736,9 +778,9 @@ export const SULTAN_DEFAULT_MENU: MenuItem[] = [
     "region": "Turkish",
     "station": "main",
     "prepTimeMin": 30,
-    "badge": "Pasha Royal",
     "imageUri": "/menu-images/slt-tur-pasha-gosht.jpg",
-    "description": "Royal Pasha style mutton curry, premium cut mutton in rich & flavorful Turkish gravy"
+    "description": "Royal Pasha style mutton curry, premium cut mutton in rich & flavorful Turkish gravy",
+    "badge": "Pasha Royal"
   },
   {
     "id": "slt-tur-mutton-larva",
@@ -759,9 +801,9 @@ export const SULTAN_DEFAULT_MENU: MenuItem[] = [
     "region": "BBQ",
     "station": "main",
     "prepTimeMin": 25,
-    "badge": "Chef Special",
     "imageUri": "/menu-images/slt-bbq-mutton-champ.jpg",
     "description": "Tender prime mutton ribs grilled over charcoal with royal aromatic rub",
+    "badge": "Chef Special",
     "variants": [
       {
         "name": "06 PCS",
@@ -811,9 +853,9 @@ export const SULTAN_DEFAULT_MENU: MenuItem[] = [
     "region": "BBQ",
     "station": "main",
     "prepTimeMin": 18,
-    "badge": "Signature",
     "imageUri": "/menu-images/slt-bbq-mint-cheese-kabab.jpg",
     "description": "Grilled skewers with melted mozzarella cheese center and refreshing wild mint",
+    "badge": "Signature",
     "variants": [
       {
         "name": "05 PCS",
@@ -841,7 +883,7 @@ export const SULTAN_DEFAULT_MENU: MenuItem[] = [
   {
     "id": "slt-bbq-fish-tikka",
     "name": "Fish Tikka",
-    "price": 2299,
+    "price": 2499,
     "category": "BBQ",
     "region": "BBQ",
     "station": "main",
@@ -851,7 +893,7 @@ export const SULTAN_DEFAULT_MENU: MenuItem[] = [
     "variants": [
       {
         "name": "10 PCS",
-        "price": 2299
+        "price": 2499
       }
     ]
   },
@@ -914,9 +956,9 @@ export const SULTAN_DEFAULT_MENU: MenuItem[] = [
     "region": "BBQ",
     "station": "main",
     "prepTimeMin": 18,
-    "badge": "Most Popular",
     "imageUri": "/menu-images/slt-bbq-malai-boti.jpg",
     "description": "Mouth melting chicken chunks marinated with thick dairy cream, cheese and mild white pepper",
+    "badge": "Most Popular",
     "variants": [
       {
         "name": "10 PCS",
@@ -926,14 +968,14 @@ export const SULTAN_DEFAULT_MENU: MenuItem[] = [
   },
   {
     "id": "slt-bbq-tandoori-boti",
-    "name": "Chicken Tandoori Boti with Bone",
+    "name": "Chicken Tikka Boti with Bone",
     "price": 1499,
     "category": "BBQ",
     "region": "BBQ",
     "station": "main",
     "prepTimeMin": 22,
     "imageUri": "/menu-images/slt-bbq-tandoori-boti.jpg",
-    "description": "Traditional bone-in chicken cuts marinated in vibrant red tandoori spices and charred on coals",
+    "description": "Spicy tandoori chicken boti grilled in clay oven style.",
     "variants": [
       {
         "name": "10 PCS",
@@ -944,14 +986,14 @@ export const SULTAN_DEFAULT_MENU: MenuItem[] = [
   {
     "id": "slt-bir-mutton-biryani",
     "name": "Sultan Special Mutton Biryani",
-    "price": 1499,
+    "price": 1599,
     "category": "Biryani",
     "region": "Pakistani",
     "station": "main",
     "prepTimeMin": 15,
-    "badge": "Chef Special",
     "imageUri": "/menu-images/slt-bir-mutton-biryani.jpg",
-    "description": "Topped with Cashew Nuts & Brown Onion"
+    "description": "Topped with Cashew Nuts & Brown Onion",
+    "badge": "Chef Special"
   },
   {
     "id": "slt-bir-chicken-biryani",
@@ -961,9 +1003,9 @@ export const SULTAN_DEFAULT_MENU: MenuItem[] = [
     "region": "Pakistani",
     "station": "main",
     "prepTimeMin": 15,
-    "badge": "Chef Special",
     "imageUri": "/menu-images/slt-bir-chicken-biryani.jpg",
-    "description": "Topped with Cashew Nuts & Brown Onion"
+    "description": "Topped with Cashew Nuts & Brown Onion",
+    "badge": "Chef Special"
   },
   {
     "id": "slt-dal-makhni",
@@ -973,9 +1015,9 @@ export const SULTAN_DEFAULT_MENU: MenuItem[] = [
     "region": "Pakistani",
     "station": "main",
     "prepTimeMin": 15,
-    "badge": "Royal Daal",
     "imageUri": "/menu-images/slt-dal-makhni.jpg",
-    "description": "Rich and creamy blend of lentils, slow-cooked with aromatic spices, butter, and fresh cream"
+    "description": "Rich and creamy blend of lentils, slow-cooked with aromatic spices, butter, and fresh cream",
+    "badge": "Royal Daal"
   },
   {
     "id": "slt-hnd-white-handi",
@@ -985,9 +1027,9 @@ export const SULTAN_DEFAULT_MENU: MenuItem[] = [
     "region": "Pakistani",
     "station": "main",
     "prepTimeMin": 22,
-    "badge": "Chef Special",
     "imageUri": "/menu-images/slt-hnd-white-handi.jpg",
     "description": "Velvety smooth boneless chicken cooked in pure dairy butter, cream, almonds and white pepper",
+    "badge": "Chef Special",
     "variants": [
       {
         "name": "Half",
@@ -1105,16 +1147,60 @@ export const SULTAN_DEFAULT_MENU: MenuItem[] = [
     ]
   },
   {
+    "id": "slt-krh-sultan-chicken-makhan",
+    "name": "Sultan Special Chicken Makhan Karahi",
+    "price": 1499,
+    "category": "Pakistani - Karahi",
+    "region": "Pakistani",
+    "station": "main",
+    "prepTimeMin": 25,
+    "imageUri": "/menu-images/slt-krh-sultan-chicken-makhan.jpg",
+    "description": "Tender chicken cooked in pure desi Makhan with tomatoes, ginger & green chilies, finished with fresh cream & aromatic spices. Rich & buttery.",
+    "badge": "Chef Special",
+    "variants": [
+      {
+        "name": "Half",
+        "price": 1499
+      },
+      {
+        "name": "Full",
+        "price": 2799
+      }
+    ]
+  },
+  {
+    "id": "slt-krh-sultan-mutton-makhan",
+    "name": "Sultan Special Mutton Makhan Karahi",
+    "price": 2649,
+    "category": "Pakistani - Karahi",
+    "region": "Pakistani",
+    "station": "main",
+    "prepTimeMin": 35,
+    "imageUri": "/menu-images/slt-krh-sultan-mutton-makhan.jpg",
+    "description": "Tender mutton cooked in pure desi Makhan with tomatoes, ginger & green chilies, finished with fresh cream & aromatic spices. Rich & buttery.",
+    "badge": "Chef Special",
+    "variants": [
+      {
+        "name": "Half",
+        "price": 2649
+      },
+      {
+        "name": "Full",
+        "price": 4999
+      }
+    ]
+  },
+  {
     "id": "slt-krh-sultan-mutton-white",
-    "name": "Sultan Special Mutton Makhni White Karahi",
+    "name": "Mutton Makhni White Karahi",
     "price": 2399,
     "category": "Pakistani - Karahi",
     "region": "Pakistani",
     "station": "main",
     "prepTimeMin": 35,
-    "badge": "Chef Special",
     "imageUri": "/menu-images/slt-krh-sultan-mutton-white.jpg",
     "description": "Tender mountain mutton cooked in cast iron wok with fresh cream, butter, green chilies and white pepper",
+    "badge": "Chef Special",
     "variants": [
       {
         "name": "Half",
@@ -1155,9 +1241,9 @@ export const SULTAN_DEFAULT_MENU: MenuItem[] = [
     "region": "Pakistani",
     "station": "main",
     "prepTimeMin": 35,
-    "badge": "Shinwari Authentic",
     "imageUri": "/menu-images/slt-krh-mutton-shanwari.jpg",
     "description": "Traditional Khyber tribal recipe prepared only with fresh tomatoes, salt and animal fat",
+    "badge": "Shinwari Authentic",
     "variants": [
       {
         "name": "Half",
@@ -1198,9 +1284,9 @@ export const SULTAN_DEFAULT_MENU: MenuItem[] = [
     "region": "Pakistani",
     "station": "main",
     "prepTimeMin": 35,
-    "badge": "Tribal Classic",
     "imageUri": "/menu-images/slt-krh-dumba-shanwari.jpg",
     "description": "Authentic Shinwari style dumba lamb, slow seared with tomatoes and mild green peppers",
+    "badge": "Tribal Classic",
     "variants": [
       {
         "name": "Half",
@@ -1220,9 +1306,9 @@ export const SULTAN_DEFAULT_MENU: MenuItem[] = [
     "region": "Pakistani",
     "station": "main",
     "prepTimeMin": 30,
-    "badge": "Organic Desi",
     "imageUri": "/menu-images/slt-krh-desi-murgh.jpg",
     "description": "Country chicken slow-cooked in pure desi ghee with crushed coriander and farm tomatoes",
+    "badge": "Organic Desi",
     "variants": [
       {
         "name": "Half",
@@ -1236,7 +1322,7 @@ export const SULTAN_DEFAULT_MENU: MenuItem[] = [
   },
   {
     "id": "slt-krh-white-chicken",
-    "name": "Special White Chicken Karahi",
+    "name": "Chicken White Karahi",
     "price": 1399,
     "category": "Pakistani - Karahi",
     "region": "Pakistani",
@@ -1309,38 +1395,113 @@ export const SULTAN_DEFAULT_MENU: MenuItem[] = [
     "description": "200g pure desi makhan dollop for extra richness in your Karahi or Handi"
   },
   {
+    "id": "slt-plt-bbq-chicken-mandi",
+    "name": "Bar B Q Chicken Mix Mandi Platter",
+    "price": 6499,
+    "category": "Mandi Platter",
+    "region": "Arabic",
+    "station": "main",
+    "prepTimeMin": 30,
+    "imageUri": "/menu-images/slt-plt-bbq-chicken-mandi.jpg",
+    "description": "Malai Boti 5 pcs, Sheeshtok Boti 5 pcs, Tikka Boti 5 pcs, Haryali Boti 5 pcs, Chicken Kabab 2 pcs, Turkish Kabab 2 pcs, Mutton Kabab 2 pcs — Served with rice, grilled vegetables, special BBQ sauces & garlic naan.",
+    "badge": "Platter",
+    "isDeal": true
+  },
+  {
+    "id": "slt-mnd-chicken-madbi",
+    "name": "Chicken Madbi",
+    "price": 1949,
+    "category": "Mandi Platter",
+    "region": "Arabic",
+    "station": "main",
+    "prepTimeMin": 22,
+    "imageUri": "/menu-images/slt-mnd-chicken-madbi.jpg",
+    "description": "Grilled chicken, Served with Mandi Rice Special Sauce.",
+    "variants": [
+      {
+        "name": "Half",
+        "price": 1949
+      },
+      {
+        "name": "Full",
+        "price": 3349
+      }
+    ]
+  },
+  {
+    "id": "slt-mnd-rice",
+    "name": "Mandi Rice",
+    "price": 599,
+    "category": "Mandi Platter",
+    "region": "Arabic",
+    "station": "main",
+    "prepTimeMin": 12,
+    "imageUri": "/menu-images/slt-mnd-dajaj.jpg",
+    "description": "Aromatic traditional Arabic Mandi Rice."
+  },
+  {
     "id": "slt-mnd-lahm",
-    "name": "Lahm Mandi",
-    "price": 5499,
+    "name": "Mutton Mandi",
+    "price": 2849,
     "category": "Mandi Platter",
     "region": "Arabic",
     "station": "main",
     "prepTimeMin": 25,
-    "badge": "Royal Arabic",
     "imageUri": "/menu-images/slt-mnd-lahm.jpg",
-    "description": "Juicy grilled mutton Turkish kabab, special Mandi rice, grilled vegetables, boiled eggs, Mandi & garlic sauces, dry nuts"
+    "description": "Arabic Steam Mutton, Served with Mandi Rice, Special Sauce",
+    "badge": "Royal Arabic",
+    "variants": [
+      {
+        "name": "Half",
+        "price": 2849
+      },
+      {
+        "name": "Full",
+        "price": 5449
+      }
+    ]
   },
   {
     "id": "slt-mnd-fish",
     "name": "Fish Mandi",
-    "price": 3399,
+    "price": 1999,
     "category": "Mandi Platter",
     "region": "Arabic",
     "station": "main",
     "prepTimeMin": 22,
     "imageUri": "/menu-images/slt-mnd-fish.jpg",
-    "description": "Juicy grilled Fish Turkish kabab, special Mandi rice, grilled vegetables, boiled eggs, Mandi & garlic sauces, dry nuts"
+    "description": "Grilled Fish, Served with Mandi Rice, Special Sauce",
+    "variants": [
+      {
+        "name": "Half",
+        "price": 1999
+      },
+      {
+        "name": "Full",
+        "price": 3099
+      }
+    ]
   },
   {
     "id": "slt-mnd-dajaj",
-    "name": "Dajaj Mandi",
-    "price": 3199,
+    "name": "Chicken Mandi",
+    "price": 1849,
     "category": "Mandi Platter",
     "region": "Arabic",
     "station": "main",
     "prepTimeMin": 22,
     "imageUri": "/menu-images/slt-mnd-dajaj.jpg",
-    "description": "Juicy grilled Chicken Turkish kabab, special Mandi rice, grilled vegetables, boiled eggs, Mandi & garlic sauces, dry nuts"
+    "description": "Arabic Steam Chicken, Served with Mandi Rice, Special Sauce",
+    "variants": [
+      {
+        "name": "Half",
+        "price": 1849
+      },
+      {
+        "name": "Full",
+        "price": 3249
+      }
+    ]
   },
   {
     "id": "slt-mnd-lahm-kuzzu",
@@ -1354,6 +1515,19 @@ export const SULTAN_DEFAULT_MENU: MenuItem[] = [
     "description": "Signature Mandi Rice, Topped on Mutton, Brown Onion, Cashew Nuts, Served with Kuzzu Yakhni"
   },
   {
+    "id": "slt-plt-chef-special",
+    "name": "Chef Special Platter",
+    "price": 9999,
+    "category": "Special Platters",
+    "region": "Pakistani",
+    "station": "main",
+    "prepTimeMin": 35,
+    "imageUri": "/menu-images/slt-plt-chef-special.jpg",
+    "description": "Turkish Pomi Boti 8 pcs, Qandhari Boti 8 pcs, Haryali Boti 8 pcs, Malai Boti 8 pcs, Tikka Boti 8 pcs, Turkish Chicken Kabab 3 pcs, Turkish Mutton Kabab 3 pcs, Long Metro Kabab — Served with Mandi Rice, Boiled Egg, Grilled Vegetables, Pita Bread, Special BBQ Sauces, Zeera Raita & Mint Raita.",
+    "badge": "Chef Special",
+    "isDeal": true
+  },
+  {
     "id": "slt-plt-chicken-bbq-mix",
     "name": "Chicken BBQ Mix Platter",
     "price": 2999,
@@ -1361,23 +1535,23 @@ export const SULTAN_DEFAULT_MENU: MenuItem[] = [
     "region": "BBQ",
     "station": "main",
     "prepTimeMin": 25,
-    "badge": "Serving 2-3",
-    "isDeal": true,
     "imageUri": "/menu-images/slt-plt-chicken-bbq-mix.jpg",
-    "description": "Serving: 02-03 Persons | Includes: Chicken Tandoori Boti 3 pcs, Fish Tikka 3 pcs, Chicken Malai Boti 3 pcs, Chicken Haryali Boti 3 pcs, Chicken Turkish Kabab 2 pcs, Sheeshtok 3 pcs, Grilled Vegetables, Special BBQ Sauce, Green Mint Sauce"
+    "description": "Serving: 02-03 Persons | Includes: Chicken Tandoori Boti 3 pcs, Fish Tikka 3 pcs, Chicken Malai Boti 3 pcs, Chicken Haryali Boti 3 pcs, Chicken Turkish Kabab 2 pcs, Sheeshtok 3 pcs, Grilled Vegetables, Special BBQ Sauce, Green Mint Sauce",
+    "badge": "Serving 2-3",
+    "isDeal": true
   },
   {
     "id": "slt-plt-king-sultan",
     "name": "King Sultan Platter",
-    "price": 12999,
+    "price": 14999,
     "category": "Special Platters",
     "region": "Pakistani",
     "station": "main",
     "prepTimeMin": 35,
-    "badge": "Serving 10-12",
-    "isDeal": true,
     "imageUri": "/menu-images/slt-plt-king-sultan.jpg",
-    "description": "Serving: 10-12 Persons | Includes: Mix Mutton Turkish 750g, Chicken Turkish Kabab 2 pcs, Fish Tikka 10 pcs, Mutton Kabab 4 pcs, Kastoori Boti 10 pcs, Special Malai Boti 10 pcs, Tandoori Boti 10 pcs, Haryali Boti 10 pcs, Chicken Kabab 4 pcs, Mandi Rice, Boiled Eggs, Vegetables with Sweet Garnish, Zeera Raita, BBQ Sauce, Mint Sauce"
+    "description": "Serving: 10-12 Persons | Includes: Mix Mutton Turkish 750g, Chicken Turkish Kabab 2 pcs, Fish Tikka 10 pcs, Mutton Kabab 4 pcs, Kastoori Boti 10 pcs, Special Malai Boti 10 pcs, Tandoori Boti 10 pcs, Haryali Boti 10 pcs, Chicken Kabab 4 pcs, Mandi Rice, Boiled Eggs, Vegetables with Sweet Garnish, Zeera Raita, BBQ Sauce, Mint Sauce",
+    "badge": "Serving 10-12",
+    "isDeal": true
   },
   {
     "id": "slt-plt-grand-sultan",
@@ -1387,10 +1561,10 @@ export const SULTAN_DEFAULT_MENU: MenuItem[] = [
     "region": "Pakistani",
     "station": "main",
     "prepTimeMin": 60,
-    "badge": "Emperor Feast (22-25)",
-    "isDeal": true,
     "imageUri": "/menu-images/slt-plt-grand-sultan.jpg",
-    "description": "Serving: 22-25 Persons | Includes: Grilled Tender Juicy Full Goat, Mutton Kabab, Chicken Turkish Kabab, Dajaj Mandi, Pome Boti, Malai Boti, Haryali Boti, Cashew Nut, Almond, Black Raisins, Bread Crouton, Turkish Bread, Grilled Vegetables, Roasted Potatoes, Sweet Garnish, Fries, Mandi Rice, Hummus, Kachumbar Salad, Thoam Sauce, Mandi Sauce, Mint Sauce, BBQ Sauce, Boiled Eggs"
+    "description": "Serving: 22-25 Persons | Includes: Grilled Tender Juicy Full Goat, Mutton Kabab, Chicken Turkish Kabab, Dajaj Mandi, Pome Boti, Malai Boti, Haryali Boti, Cashew Nut, Almond, Black Raisins, Bread Crouton, Turkish Bread, Grilled Vegetables, Roasted Potatoes, Sweet Garnish, Fries, Mandi Rice, Hummus, Kachumbar Salad, Thoam Sauce, Mandi Sauce, Mint Sauce, BBQ Sauce, Boiled Eggs",
+    "badge": "Emperor Feast (22-25)",
+    "isDeal": true
   },
   {
     "id": "slt-tan-mix-basket",
@@ -1503,6 +1677,28 @@ export const SULTAN_DEFAULT_MENU: MenuItem[] = [
     "description": "Sweet and tangy slow-simmered tamarind dip infused with spices"
   },
   {
+    "id": "slt-des-caramel-crunch-cake",
+    "name": "Caramel Crunch Cake",
+    "price": 3300,
+    "category": "Bakery & Desserts",
+    "region": "Bakery & Desserts",
+    "station": "main",
+    "prepTimeMin": 5,
+    "imageUri": "/menu-images/slt-des-lotus-cheesecake.jpg",
+    "description": "Whole Caramel Crunch Cake."
+  },
+  {
+    "id": "slt-des-kitkat-2lb",
+    "name": "KitKat Cake (2 Pound)",
+    "price": 3900,
+    "category": "Bakery & Desserts",
+    "region": "Bakery & Desserts",
+    "station": "main",
+    "prepTimeMin": 5,
+    "imageUri": "/menu-images/slt-des-choc-brownie.jpg",
+    "description": "Whole 2 Pound Rich Chocolate KitKat Cake."
+  },
+  {
     "id": "slt-des-choc-brownie",
     "name": "Chocolate Hot Brownie",
     "price": 899,
@@ -1521,9 +1717,9 @@ export const SULTAN_DEFAULT_MENU: MenuItem[] = [
     "region": "Bakery & Desserts",
     "station": "main",
     "prepTimeMin": 6,
-    "badge": "Popular",
     "imageUri": "/menu-images/slt-des-lotus-cheesecake.jpg",
-    "description": "New York baked cheesecake topped with Lotus spread & Lotus biscuit"
+    "description": "New York baked cheesecake topped with Lotus spread & Lotus biscuit",
+    "badge": "Popular"
   },
   {
     "id": "slt-des-hot-skillet-brownie",
@@ -1555,9 +1751,9 @@ export const SULTAN_DEFAULT_MENU: MenuItem[] = [
     "region": "Turkish",
     "station": "main",
     "prepTimeMin": 14,
-    "badge": "Royal Dessert",
     "imageUri": "/menu-images/slt-des-kunafa.jpg",
-    "description": "Crunchy golden spun kataifi pastry filled with sweet cheese, orange blossom syrup & pistachios"
+    "description": "Crunchy golden spun kataifi pastry filled with sweet cheese, orange blossom syrup & pistachios",
+    "badge": "Royal Dessert"
   },
   {
     "id": "slt-des-molten-lava",
@@ -1579,7 +1775,17 @@ export const SULTAN_DEFAULT_MENU: MenuItem[] = [
     "station": "main",
     "prepTimeMin": 6,
     "imageUri": "/menu-images/slt-des-three-milk-cake.jpg",
-    "description": "Vanilla sponge dipped in special milky sauce sprinkled with Lotus biscuit"
+    "description": "Vanilla sponge dipped in special milky sauce sprinkled with Lotus biscuit",
+    "variants": [
+      {
+        "name": "Slice",
+        "price": 799
+      },
+      {
+        "name": "2 Pound",
+        "price": 4800
+      }
+    ]
   },
   {
     "id": "slt-des-bread-pudding",
@@ -1594,14 +1800,24 @@ export const SULTAN_DEFAULT_MENU: MenuItem[] = [
   },
   {
     "id": "slt-des-red-velvet",
-    "name": "Red Velvet Cake/Slice",
+    "name": "Red Velvet Cake",
     "price": 699,
     "category": "Bakery & Desserts",
     "region": "Bakery & Desserts",
     "station": "main",
     "prepTimeMin": 6,
     "imageUri": "/menu-images/slt-des-red-velvet.jpg",
-    "description": "Moist red cocoa sponge layered with smooth, tangy cream cheese frosting"
+    "description": "Moist red cocoa sponge layered with smooth, tangy cream cheese frosting",
+    "variants": [
+      {
+        "name": "Slice",
+        "price": 699
+      },
+      {
+        "name": "2 Pound",
+        "price": 3900
+      }
+    ]
   },
   {
     "id": "slt-des-nutella-brownie",
@@ -1635,6 +1851,17 @@ export const SULTAN_DEFAULT_MENU: MenuItem[] = [
     "prepTimeMin": 5,
     "imageUri": "/menu-images/slt-des-gulab-jamun.jpg",
     "description": "Soft khoya dumplings dipped in hot green cardamom and saffron rose syrup"
+  },
+  {
+    "id": "slt-bev-spanish-latte",
+    "name": "Spanish Latte (Hot)",
+    "price": 599,
+    "category": "Hot Coffee & Tea",
+    "region": "Beverages",
+    "station": "juice",
+    "prepTimeMin": 6,
+    "imageUri": "/menu-images/slt-bev-spanish-latte.jpg",
+    "description": "Rich hot espresso blended with textured steamed milk and sweet condensed milk."
   },
   {
     "id": "slt-bev-cappuccino",
@@ -1754,9 +1981,9 @@ export const SULTAN_DEFAULT_MENU: MenuItem[] = [
     "region": "Pakistani",
     "station": "juice",
     "prepTimeMin": 6,
-    "badge": "Desi Favorite",
     "imageUri": "/menu-images/slt-bev-karak-tea.jpg",
-    "description": "Strong, slow-brewed tea simmered with milk, cardamom and caramelized sugar"
+    "description": "Strong, slow-brewed tea simmered with milk, cardamom and caramelized sugar",
+    "badge": "Desi Favorite"
   },
   {
     "id": "slt-bev-green-tea",
@@ -1799,9 +2026,9 @@ export const SULTAN_DEFAULT_MENU: MenuItem[] = [
     "region": "Beverages",
     "station": "juice",
     "prepTimeMin": 6,
-    "badge": "Trending",
     "imageUri": "/menu-images/slt-ice-spanish-latte.jpg",
-    "description": "Iced espresso poured over sweetened condensed milk and cold fresh milk"
+    "description": "Iced espresso poured over sweetened condensed milk and cold fresh milk",
+    "badge": "Trending"
   },
   {
     "id": "slt-ice-caramel-coffee",
@@ -1848,6 +2075,18 @@ export const SULTAN_DEFAULT_MENU: MenuItem[] = [
     "description": "Nutty roasted hazelnut cold coffee served chilled over ice"
   },
   {
+    "id": "slt-mck-saudi-champagne",
+    "name": "Saudi Champagne",
+    "price": 1199,
+    "category": "Mocktail",
+    "region": "Beverages",
+    "station": "juice",
+    "prepTimeMin": 7,
+    "imageUri": "/menu-images/slt-mck-saudi-champagne.jpg",
+    "description": "Refreshing sparkling Arabic apple & citrus mocktail infused with sliced fruits and fresh mint.",
+    "badge": "Signature"
+  },
+  {
     "id": "slt-mck-pina-colada",
     "name": "Pina Colada",
     "price": 599,
@@ -1855,9 +2094,9 @@ export const SULTAN_DEFAULT_MENU: MenuItem[] = [
     "region": "Beverages",
     "station": "juice",
     "prepTimeMin": 6,
-    "badge": "Popular",
     "imageUri": "/menu-images/slt-mck-pina-colada.jpg",
-    "description": "Tropical blend of fresh pineapple juice and rich coconut cream served over ice"
+    "description": "Tropical blend of fresh pineapple juice and rich coconut cream served over ice",
+    "badge": "Popular"
   },
   {
     "id": "slt-mck-strawberry-colada",
@@ -1889,9 +2128,9 @@ export const SULTAN_DEFAULT_MENU: MenuItem[] = [
     "region": "Beverages",
     "station": "juice",
     "prepTimeMin": 5,
-    "badge": "Signature Cooler",
     "imageUri": "/menu-images/slt-mck-mint-margarita.jpg",
-    "description": "Ice-cold crushed mint leaves, fresh lime juice and sparkling soda"
+    "description": "Ice-cold crushed mint leaves, fresh lime juice and sparkling soda",
+    "badge": "Signature Cooler"
   },
   {
     "id": "slt-mck-strawberry-margarita",
@@ -1906,7 +2145,7 @@ export const SULTAN_DEFAULT_MENU: MenuItem[] = [
   },
   {
     "id": "slt-mck-blueberry-lagoon",
-    "name": "Blueberry Lagoon",
+    "name": "Blue Lagoon",
     "price": 399,
     "category": "Mocktail",
     "region": "Beverages",
@@ -1947,6 +2186,62 @@ export const SULTAN_DEFAULT_MENU: MenuItem[] = [
     "prepTimeMin": 4,
     "imageUri": "/menu-images/slt-mck-fresh-lime.jpg",
     "description": "Freshly squeezed Persian lime with salt or sweet syrup topped with sparkling soda"
+  },
+  {
+    "id": "slt-smt-sultan-special",
+    "name": "Sultan Special Smoothie",
+    "price": 599,
+    "category": "Smoothies",
+    "region": "Beverages",
+    "station": "juice",
+    "prepTimeMin": 7,
+    "imageUri": "/menu-images/slt-smt-sultan-special.jpg",
+    "description": "Sultan signature house smoothie blended with mixed exotic fruits, cream and honey.",
+    "badge": "Chef Special"
+  },
+  {
+    "id": "slt-smt-mango",
+    "name": "Mango Smoothie",
+    "price": 499,
+    "category": "Smoothies",
+    "region": "Beverages",
+    "station": "juice",
+    "prepTimeMin": 6,
+    "imageUri": "/menu-images/slt-smt-mango.jpg",
+    "description": "Rich tropical smoothie blended thick and cold from sweet ripe mangoes."
+  },
+  {
+    "id": "slt-smt-peach",
+    "name": "Peach Smoothie",
+    "price": 499,
+    "category": "Smoothies",
+    "region": "Beverages",
+    "station": "juice",
+    "prepTimeMin": 6,
+    "imageUri": "/menu-images/slt-smt-peach.jpg",
+    "description": "Velvety chilled peach smoothie blended with sweet sun-ripened peaches."
+  },
+  {
+    "id": "slt-smt-strawberry",
+    "name": "Strawberry Smoothie",
+    "price": 499,
+    "category": "Smoothies",
+    "region": "Beverages",
+    "station": "juice",
+    "prepTimeMin": 6,
+    "imageUri": "/menu-images/slt-smt-strawberry.jpg",
+    "description": "Thick chilled creamy smoothie blended with sweet ripe strawberries."
+  },
+  {
+    "id": "slt-crm-cookies-cream-shake",
+    "name": "Cookies & Cream Shake",
+    "price": 499,
+    "category": "Ice Cream",
+    "region": "Beverages",
+    "station": "juice",
+    "prepTimeMin": 7,
+    "imageUri": "/menu-images/slt-crm-cookies-cream-shake.jpg",
+    "description": "Thick vanilla ice cream milkshake blended with crunchy chocolate sandwich cookies and whipped cream."
   },
   {
     "id": "slt-crm-shake",
