@@ -1,6 +1,6 @@
 import { Ionicons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Alert,
   Modal,
@@ -30,6 +30,50 @@ import {
   recipeItemIds,
   roundQty,
 } from '../utils/kitchenMath';
+import { setUnsavedDraftActive } from '../utils/unsavedDraftGuard';
+
+const KH_DRAFT_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+
+type KitchenFormDraftSnapshot = {
+  updatedAt: number;
+  headChef: string;
+  notes: string;
+  cashHandedOver: string;
+  shift: ShiftKind;
+  station: ShiftStation;
+  quantities: Record<string, string>;
+};
+
+function readKitchenFormDraft(key: string): KitchenFormDraftSnapshot | null {
+  if (Platform.OS !== 'web' || typeof window === 'undefined' || !window.localStorage) return null;
+  try {
+    const raw = window.localStorage.getItem(key);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as KitchenFormDraftSnapshot;
+    if (!parsed || typeof parsed !== 'object') return null;
+    if (parsed.updatedAt && Date.now() - Number(parsed.updatedAt) > KH_DRAFT_MAX_AGE_MS) {
+      window.localStorage.removeItem(key);
+      return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+function writeKitchenFormDraft(key: string, payload: Omit<KitchenFormDraftSnapshot, 'updatedAt'>): void {
+  if (Platform.OS !== 'web' || typeof window === 'undefined' || !window.localStorage) return;
+  try {
+    window.localStorage.setItem(key, JSON.stringify({ ...payload, updatedAt: Date.now() }));
+  } catch { }
+}
+
+function clearKitchenFormDraft(key: string): void {
+  if (Platform.OS !== 'web' || typeof window === 'undefined' || !window.localStorage) return;
+  try {
+    window.localStorage.removeItem(key);
+  } catch { }
+}
 
 const BRAND = {
   burgundy: '#52171B',
@@ -67,6 +111,9 @@ export default function KitchenHandoverScreen({ backRoute = '/admin/dashboard' }
   // Admin AND manager can both hand over; record who actually did it.
   const authUser = useAuthStore((s) => s.user);
   const actor = authUser?.name || (authUser?.role === 'manager' ? 'Manager' : 'Admin');
+  const khDraftKey = `@sultan_kh_form_draft_v1_${String(authUser?.staffId || authUser?.id || authUser?.username || 'default').replace(/[^a-zA-Z0-9_-]/g, '_')}`;
+  const restoredLocalDraft = useMemo(() => readKitchenFormDraft(khDraftKey), [khDraftKey]);
+  const lastAppliedRemoteDraftIdRef = useRef<string | null>(null);
 
   // Several handovers can be live on the same day - pick which one to look at.
   const activeSessions = getActiveSessions(kitchenSessions);
@@ -102,16 +149,20 @@ export default function KitchenHandoverScreen({ backRoute = '/admin/dashboard' }
     [kitchenSessions, kitchenConsumption]
   );
 
-  // Form state
+  // Form state (restores server draft or auto-saved local browser draft so refresh never loses work)
   const [headChef, setHeadChef] = useState<string>(
-    draftSession?.headChef || kitchenStaff[0]?.name || 'Chef Omar'
+    draftSession?.headChef || restoredLocalDraft?.headChef || kitchenStaff[0]?.name || 'Chef Omar'
   );
-  const [notes, setNotes] = useState<string>(draftSession?.notes || 'Morning shift issue');
+  const [notes, setNotes] = useState<string>(
+    draftSession?.notes ?? restoredLocalDraft?.notes ?? 'Morning shift issue'
+  );
   const [cashHandedOver, setCashHandedOver] = useState<string>(
-    draftSession ? String(draftSession.cashHandedOver) : '5000'
+    draftSession
+      ? String(draftSession.cashHandedOver)
+      : restoredLocalDraft?.cashHandedOver ?? '5000'
   );
-  const [shift, setShift] = useState<ShiftKind>(draftSession?.shift || 'full');
-  const [station, setStation] = useState<ShiftStation>(draftSession?.station || 'all');
+  const [shift, setShift] = useState<ShiftKind>(draftSession?.shift || restoredLocalDraft?.shift || 'full');
+  const [station, setStation] = useState<ShiftStation>(draftSession?.station || restoredLocalDraft?.station || 'all');
 
   // Line quantities entered by user: { [itemId]: string }
   const [quantities, setQuantities] = useState<Record<string, string>>(() => {
@@ -119,6 +170,10 @@ export default function KitchenHandoverScreen({ backRoute = '/admin/dashboard' }
     if (draftSession) {
       draftSession.lines.forEach((l) => {
         init[l.itemId] = String(l.requested);
+      });
+    } else if (restoredLocalDraft?.quantities && Object.keys(restoredLocalDraft.quantities).length > 0) {
+      Object.entries(restoredLocalDraft.quantities).forEach(([k, v]) => {
+        if ((parseFloat(v) || 0) > 0) init[k] = v;
       });
     } else {
       cookingItems.forEach((i) => {
@@ -137,6 +192,8 @@ export default function KitchenHandoverScreen({ backRoute = '/admin/dashboard' }
   const [searchQuery, setSearchQuery] = useState('');
   const [showOnlyRequested, setShowOnlyRequested] = useState(false);
   const [showOnlyLowStock, setShowOnlyLowStock] = useState(false);
+  const [currentPage, setCurrentPage] = useState<number>(1);
+  const [pageSize, setPageSize] = useState<number>(25);
 
   // Top up modal state
   const [showTopUpModal, setShowTopUpModal] = useState(false);
@@ -184,11 +241,81 @@ export default function KitchenHandoverScreen({ backRoute = '/admin/dashboard' }
       }
       if (searchQuery.trim()) {
         const q = searchQuery.toLowerCase();
-        return i.name.toLowerCase().includes(q) || i.category.toLowerCase().includes(q);
+        return (
+          i.name.toLowerCase().includes(q) ||
+          i.category.toLowerCase().includes(q) ||
+          (i.itemCode || '').toLowerCase().includes(q)
+        );
       }
       return true;
     });
   }, [cookingItems, filterCategory, searchQuery, showOnlyRequested, showOnlyLowStock, quantities]);
+
+  // Pagination derived state (selections in `quantities` stay preserved across all pages)
+  const effectivePageSize = pageSize <= 0 ? Math.max(1, filteredItems.length) : pageSize;
+  const totalPages = Math.max(1, Math.ceil(filteredItems.length / effectivePageSize));
+  const safePage = Math.min(Math.max(1, currentPage), totalPages);
+  const pageStartIdx = (safePage - 1) * effectivePageSize;
+  const pageEndIdx = Math.min(filteredItems.length, pageStartIdx + effectivePageSize);
+  const paginatedItems = useMemo(
+    () => filteredItems.slice(pageStartIdx, pageEndIdx),
+    [filteredItems, pageStartIdx, pageEndIdx]
+  );
+
+  // Reset to page 1 when search/filters/page-size change
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [searchQuery, filterCategory, showOnlyRequested, showOnlyLowStock, pageSize]);
+
+  // Clamp page if filtered list shrinks
+  useEffect(() => {
+    if (currentPage > totalPages) setCurrentPage(totalPages);
+  }, [currentPage, totalPages]);
+
+  // Hydrate form if a synced remote draftSession arrives while local form is still empty
+  useEffect(() => {
+    if (!draftSession || draftSession.id === lastAppliedRemoteDraftIdRef.current) return;
+    if (requestedCount > 0) return;
+    lastAppliedRemoteDraftIdRef.current = draftSession.id;
+    setHeadChef(draftSession.headChef || kitchenStaff[0]?.name || 'Chef Omar');
+    setNotes(draftSession.notes || '');
+    setCashHandedOver(String(draftSession.cashHandedOver ?? 5000));
+    setShift(draftSession.shift || 'full');
+    setStation(draftSession.station || 'all');
+    const nextQty: Record<string, string> = {};
+    draftSession.lines.forEach((l) => {
+      if (l.requested > 0) nextQty[l.itemId] = String(l.requested);
+    });
+    setQuantities(nextQty);
+  }, [draftSession, requestedCount, kitchenStaff]);
+
+  // Continuously auto-save unsaved requisition entries so browser refresh never wipes them
+  useEffect(() => {
+    const cleanQty: Record<string, string> = {};
+    Object.entries(quantities).forEach(([id, val]) => {
+      if ((parseFloat(val) || 0) > 0) cleanQty[id] = val;
+    });
+    if (Object.keys(cleanQty).length > 0) {
+      writeKitchenFormDraft(khDraftKey, {
+        headChef,
+        notes,
+        cashHandedOver,
+        shift,
+        station,
+        quantities: cleanQty,
+      });
+    } else {
+      clearKitchenFormDraft(khDraftKey);
+    }
+  }, [khDraftKey, headChef, notes, cashHandedOver, shift, station, quantities]);
+
+  // Prevent silent auto-reload while user has unsaved requisition items selected
+  useEffect(() => {
+    setUnsavedDraftActive('kitchen_handover_form', requestedCount > 0);
+    return () => {
+      setUnsavedDraftActive('kitchen_handover_form', false);
+    };
+  }, [requestedCount]);
 
   const totalRequisitionValue = useMemo(() => {
     return Object.entries(quantities).reduce((sum, [id, qtyStr]) => {
@@ -228,6 +355,7 @@ export default function KitchenHandoverScreen({ backRoute = '/admin/dashboard' }
 
   const handleClearAllQuantities = () => {
     setQuantities({});
+    clearKitchenFormDraft(khDraftKey);
   };
 
   const handleSetItemPar = (itemId: string, parVal: number) => {
@@ -332,6 +460,17 @@ export default function KitchenHandoverScreen({ backRoute = '/admin/dashboard' }
       return;
     }
 
+    const cappedWarnings: string[] = [];
+    lines.forEach((l) => {
+      const inv = inventory.find((i) => i.id === l.itemId);
+      const avail = Number(inv?.stock || 0);
+      if (l.requested > avail + 0.0001) {
+        cappedWarnings.push(
+          `• ${inv?.name || l.itemId}: requested ${l.requested} ${inv?.unit || ''}, issued ${Math.max(0, avail)} ${inv?.unit || ''} (store limit)`
+        );
+      }
+    });
+
     const sessionId = draftRes.id as string;
     const issueRes = issueSession(sessionId, actor);
     if (issueRes.ok) {
@@ -339,9 +478,17 @@ export default function KitchenHandoverScreen({ backRoute = '/admin/dashboard' }
       // Start the next handover (another chef / shift) from a clean sheet.
       setQuantities({});
       setNotes('');
+      clearKitchenFormDraft(khDraftKey);
+      lastAppliedRemoteDraftIdRef.current = null;
+      const cappedNote =
+        cappedWarnings.length > 0
+          ? `\n\nNote (Adjusted to Available Store Stock):\n${cappedWarnings.slice(0, 6).join('\n')}${
+              cappedWarnings.length > 6 ? `\n...and ${cappedWarnings.length - 6} more` : ''
+            }`
+          : '';
       showAlert(
         'Handover Successful',
-        `Inventory deducted from store and handed over to ${headChef}. POS sales will now be tracked against this handover.`
+        `Inventory deducted from store and handed over to ${headChef}. POS sales will now be tracked against this handover.${cappedNote}`
       );
     } else {
       showAlert('Issue Failed', issueRes.error);
@@ -829,6 +976,72 @@ export default function KitchenHandoverScreen({ backRoute = '/admin/dashboard' }
 
           {/* Requisition Table */}
           <View style={styles.reqTable}>
+            {/* Top Pagination & Auto-Save Info Strip */}
+            <View
+              style={{
+                flexDirection: 'row',
+                flexWrap: 'wrap',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 8,
+                paddingHorizontal: 12,
+                paddingVertical: 8,
+                backgroundColor: '#FFFDF7',
+                borderBottomWidth: 1,
+                borderBottomColor: '#E2E8F0',
+              }}
+            >
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                <Text style={{ fontSize: 12, fontWeight: '700', color: BRAND.muted }}>
+                  {filteredItems.length === 0
+                    ? '0 items'
+                    : `Showing ${pageStartIdx + 1}–${pageEndIdx} of ${filteredItems.length} items • Page ${safePage} of ${totalPages}`}
+                </Text>
+                {requestedCount > 0 && (
+                  <View
+                    style={{
+                      backgroundColor: '#ECFDF5',
+                      borderWidth: 1,
+                      borderColor: '#6EE7B7',
+                      paddingHorizontal: 8,
+                      paddingVertical: 2,
+                      borderRadius: 999,
+                    }}
+                  >
+                    <Text style={{ fontSize: 10.5, fontWeight: '800', color: '#047857' }}>
+                      Auto-Save Protected ({requestedCount} selected)
+                    </Text>
+                  </View>
+                )}
+              </View>
+
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4, flexWrap: 'wrap' }}>
+                <Text style={{ fontSize: 11.5, fontWeight: '700', color: BRAND.muted, marginRight: 4 }}>Per page:</Text>
+                {[20, 25, 50, 100, 0].map((sz) => {
+                  const active = pageSize === sz;
+                  return (
+                    <TouchableOpacity
+                      key={sz}
+                      onPress={() => setPageSize(sz)}
+                      style={{
+                        paddingHorizontal: 8,
+                        paddingVertical: 4,
+                        borderRadius: 6,
+                        borderWidth: 1,
+                        borderColor: active ? BRAND.burgundy : '#CBD5E1',
+                        backgroundColor: active ? BRAND.burgundy : '#FFFFFF',
+                      }}
+                      activeOpacity={0.8}
+                    >
+                      <Text style={{ fontSize: 11, fontWeight: '800', color: active ? '#FFFFFF' : BRAND.ink }}>
+                        {sz === 0 ? 'All' : String(sz)}
+                      </Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
+            </View>
+
             <ScrollView
               horizontal={width < 768}
               showsHorizontalScrollIndicator={false}
@@ -843,7 +1056,7 @@ export default function KitchenHandoverScreen({ backRoute = '/admin/dashboard' }
                   <Text style={[styles.th, { flex: 1.8, textAlign: 'right' }]}>Line Value</Text>
                 </View>
 
-                {filteredItems.map((item) => {
+                {paginatedItems.map((item) => {
                   const reqVal = quantities[item.id] || '';
                   const reqNum = parseFloat(reqVal) || 0;
                   const isOverStock = reqNum > item.stock;
@@ -968,6 +1181,135 @@ export default function KitchenHandoverScreen({ backRoute = '/admin/dashboard' }
                 >
                   <Text style={styles.resetFilterBtnText}>Reset All Filters</Text>
                 </TouchableOpacity>
+              </View>
+            )}
+
+            {/* Bottom Pagination Controls */}
+            {filteredItems.length > 0 && totalPages > 1 && (
+              <View
+                style={{
+                  flexDirection: 'row',
+                  flexWrap: 'wrap',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: 10,
+                  paddingHorizontal: 14,
+                  paddingVertical: 11,
+                  backgroundColor: '#F8FAFC',
+                  borderTopWidth: 1,
+                  borderTopColor: '#E2E8F0',
+                }}
+              >
+                <Text style={{ fontSize: 12, fontWeight: '700', color: BRAND.muted }}>
+                  Page {safePage} of {totalPages} • Showing {pageStartIdx + 1}–{pageEndIdx} of {filteredItems.length}
+                </Text>
+
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5, flexWrap: 'wrap' }}>
+                  <TouchableOpacity
+                    disabled={safePage <= 1}
+                    onPress={() => setCurrentPage(1)}
+                    style={{
+                      paddingHorizontal: 9,
+                      paddingVertical: 6,
+                      borderRadius: 6,
+                      borderWidth: 1,
+                      borderColor: '#CBD5E1',
+                      backgroundColor: safePage <= 1 ? '#F1F5F9' : '#FFFFFF',
+                      opacity: safePage <= 1 ? 0.5 : 1,
+                    }}
+                  >
+                    <Text style={{ fontSize: 11.5, fontWeight: '800', color: BRAND.ink }}>« First</Text>
+                  </TouchableOpacity>
+
+                  <TouchableOpacity
+                    disabled={safePage <= 1}
+                    onPress={() => setCurrentPage((p) => Math.max(1, p - 1))}
+                    style={{
+                      paddingHorizontal: 10,
+                      paddingVertical: 6,
+                      borderRadius: 6,
+                      borderWidth: 1,
+                      borderColor: '#CBD5E1',
+                      backgroundColor: safePage <= 1 ? '#F1F5F9' : '#FFFFFF',
+                      opacity: safePage <= 1 ? 0.5 : 1,
+                    }}
+                  >
+                    <Text style={{ fontSize: 11.5, fontWeight: '800', color: BRAND.ink }}>‹ Prev</Text>
+                  </TouchableOpacity>
+
+                  {(() => {
+                    const pages: (number | 'ellipsis-l' | 'ellipsis-r')[] = [];
+                    const windowStart = Math.max(2, safePage - 1);
+                    const windowEnd = Math.min(totalPages - 1, safePage + 1);
+                    pages.push(1);
+                    if (windowStart > 2) pages.push('ellipsis-l');
+                    for (let p = windowStart; p <= windowEnd; p++) pages.push(p);
+                    if (windowEnd < totalPages - 1) pages.push('ellipsis-r');
+                    if (totalPages > 1) pages.push(totalPages);
+                    return pages.map((p) => {
+                      if (typeof p !== 'number') {
+                        return (
+                          <Text key={p} style={{ paddingHorizontal: 4, fontSize: 12, fontWeight: '800', color: BRAND.muted }}>
+                            …
+                          </Text>
+                        );
+                      }
+                      const active = p === safePage;
+                      return (
+                        <TouchableOpacity
+                          key={p}
+                          onPress={() => setCurrentPage(p)}
+                          style={{
+                            minWidth: 30,
+                            alignItems: 'center',
+                            paddingHorizontal: 8,
+                            paddingVertical: 6,
+                            borderRadius: 6,
+                            borderWidth: 1,
+                            borderColor: active ? BRAND.burgundy : '#CBD5E1',
+                            backgroundColor: active ? BRAND.burgundy : '#FFFFFF',
+                          }}
+                        >
+                          <Text style={{ fontSize: 11.5, fontWeight: '800', color: active ? '#FFFFFF' : BRAND.ink }}>
+                            {p}
+                          </Text>
+                        </TouchableOpacity>
+                      );
+                    });
+                  })()}
+
+                  <TouchableOpacity
+                    disabled={safePage >= totalPages}
+                    onPress={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
+                    style={{
+                      paddingHorizontal: 10,
+                      paddingVertical: 6,
+                      borderRadius: 6,
+                      borderWidth: 1,
+                      borderColor: '#CBD5E1',
+                      backgroundColor: safePage >= totalPages ? '#F1F5F9' : '#FFFFFF',
+                      opacity: safePage >= totalPages ? 0.5 : 1,
+                    }}
+                  >
+                    <Text style={{ fontSize: 11.5, fontWeight: '800', color: BRAND.ink }}>Next ›</Text>
+                  </TouchableOpacity>
+
+                  <TouchableOpacity
+                    disabled={safePage >= totalPages}
+                    onPress={() => setCurrentPage(totalPages)}
+                    style={{
+                      paddingHorizontal: 9,
+                      paddingVertical: 6,
+                      borderRadius: 6,
+                      borderWidth: 1,
+                      borderColor: '#CBD5E1',
+                      backgroundColor: safePage >= totalPages ? '#F1F5F9' : '#FFFFFF',
+                      opacity: safePage >= totalPages ? 0.5 : 1,
+                    }}
+                  >
+                    <Text style={{ fontSize: 11.5, fontWeight: '800', color: BRAND.ink }}>Last »</Text>
+                  </TouchableOpacity>
+                </View>
               </View>
             )}
           </View>

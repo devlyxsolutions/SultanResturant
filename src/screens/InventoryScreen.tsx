@@ -701,17 +701,107 @@ export default function InventoryScreen({ backRoute = '/manager/dashboard' }: Pr
   const [selectedChillerFloorView, setSelectedChillerFloorView] = useState<string>('All');
   const [chillerSubView, setChillerSubView] = useState<'floors' | 'products' | 'separated' | 'kitchen'>('floors');
 
-  // Kitchen / Inter-Zone Stock Transfer State
+  // Kitchen / Inter-Zone Multi-Item Stock Transfer & Handover State
+  type KitchenHandoverLine = {
+    rowId: string;
+    itemId: string;
+    qty: string;
+    fromLocation: string;
+  };
   const [showKitchenHandoverModal, setShowKitchenHandoverModal] = useState(false);
+
+  // Prevent silent auto-reload while Multi-Item Kitchen Handover modal is open
+  useEffect(() => {
+    setUnsavedDraftActive('inventory_kitchen_handover_modal', showKitchenHandoverModal);
+    return () => {
+      setUnsavedDraftActive('inventory_kitchen_handover_modal', false);
+    };
+  }, [showKitchenHandoverModal]);
   const [kitchenTransferMode, setKitchenTransferMode] = useState<'move' | 'issue'>('issue');
-  const [kitchenItemId, setKitchenItemId] = useState('');
-  const [kitchenQty, setKitchenQty] = useState('');
+  const [kitchenLines, setKitchenLines] = useState<KitchenHandoverLine[]>([]);
   const [kitchenFromLoc, setKitchenFromLoc] = useState('Main Central Store');
   const [kitchenToStation, setKitchenToStation] = useState('Cooking Line / Kitchen');
   const [kitchenHandedBy, setKitchenHandedBy] = useState(user?.name || 'Storekeeper');
   const [kitchenReceivedBy, setKitchenReceivedBy] = useState('');
   const [kitchenNotes, setKitchenNotes] = useState('');
   const [selectedStorageZoneFilter, setSelectedStorageZoneFilter] = useState<string>('All');
+
+  const createKitchenHandoverLine = (
+    preset?: InventoryItem,
+    index = 1,
+    fallbackLoc = 'Main Central Store'
+  ): KitchenHandoverLine => ({
+    rowId: `khl_${Date.now()}_${index}_${Math.floor(100 + Math.random() * 900)}`,
+    itemId: preset?.id || '',
+    qty: '',
+    fromLocation: preset?.location || fallbackLoc,
+  });
+
+  const handleOpenKitchenHandoverModal = (opts?: {
+    presetItem?: InventoryItem;
+    mode?: 'move' | 'issue';
+    fromLoc?: string;
+    toStation?: string;
+  }) => {
+    const defaultItem =
+      opts?.presetItem ||
+      inventory.find((i) => Number(i.stock || 0) > 0) ||
+      inventory[0];
+    const fromLoc = opts?.fromLoc || defaultItem?.location || 'Main Central Store';
+    const toStation = opts?.toStation || 'Cooking Line / Kitchen';
+    setKitchenTransferMode(opts?.mode || 'issue');
+    setKitchenFromLoc(fromLoc);
+    setKitchenToStation(toStation);
+    setKitchenLines([createKitchenHandoverLine(defaultItem, 1, fromLoc)]);
+    setKitchenNotes('');
+    setShowKitchenHandoverModal(true);
+  };
+
+  const handleAddKitchenHandoverLine = () => {
+    const usedIds = new Set(kitchenLines.map((l) => l.itemId).filter(Boolean));
+    const nextItem =
+      inventory.find((i) => !usedIds.has(i.id) && Number(i.stock || 0) > 0) ||
+      inventory.find((i) => !usedIds.has(i.id)) ||
+      inventory[0];
+    setKitchenLines((prev) => [
+      ...prev,
+      createKitchenHandoverLine(nextItem, prev.length + 1, kitchenFromLoc || 'Main Central Store'),
+    ]);
+  };
+
+  const handleRemoveKitchenHandoverLine = (rowId: string) => {
+    setKitchenLines((prev) => (prev.length > 1 ? prev.filter((l) => l.rowId !== rowId) : prev));
+  };
+
+  const handleUpdateKitchenHandoverLine = (rowId: string, patch: Partial<KitchenHandoverLine>) => {
+    setKitchenLines((prev) =>
+      prev.map((line) => {
+        if (line.rowId !== rowId) return line;
+        const updated = { ...line, ...patch };
+        if (patch.itemId && patch.itemId !== line.itemId) {
+          const inv = inventory.find((x) => x.id === patch.itemId);
+          if (inv?.location) {
+            updated.fromLocation = inv.location;
+          }
+        }
+        return updated;
+      })
+    );
+  };
+
+  const kitchenHandoverSummary = useMemo(() => {
+    let validCount = 0;
+    let totalValue = 0;
+    kitchenLines.forEach((l) => {
+      const q = parseFloat(l.qty) || 0;
+      const inv = inventory.find((i) => i.id === l.itemId);
+      if (inv && q > 0) {
+        validCount++;
+        totalValue += q * (inv.costPerUnit || 0);
+      }
+    });
+    return { validCount, totalValue };
+  }, [kitchenLines, inventory]);
 
   // Storage Zone Management CRUD Modal State
   const [showZoneManageModal, setShowZoneManageModal] = useState(false);
@@ -2718,10 +2808,7 @@ Please confirm delivery schedule and send invoice copy. Shukriya!`;
               paddingVertical: 6,
               borderRadius: 8,
             }}
-            onPress={() => {
-              if (inventory.length > 0) setKitchenItemId(inventory[0].id);
-              setShowKitchenHandoverModal(true);
-            }}
+            onPress={() => handleOpenKitchenHandoverModal({ mode: 'issue' })}
           >
             <Ionicons name="restaurant-outline" size={14} color="#FFFFFF" />
             <Text style={{ fontSize: 11.5, fontWeight: '700', color: '#FFFFFF' }}>
@@ -3601,14 +3688,13 @@ Please confirm delivery schedule and send invoice copy. Shukriya!`;
 
               <TouchableOpacity
                 style={[styles.addBtn, { backgroundColor: '#10B981', paddingHorizontal: 14 }]}
-                onPress={() => {
-                  if (inventory.length > 0) setKitchenItemId(inventory[0].id);
-                  setKitchenQty('');
-                  setKitchenTransferMode('issue');
-                  setKitchenFromLoc('Main Central Store');
-                  setKitchenToStation('Cooking Line / Kitchen');
-                  setShowKitchenHandoverModal(true);
-                }}
+                onPress={() =>
+                  handleOpenKitchenHandoverModal({
+                    mode: 'issue',
+                    fromLoc: 'Main Central Store',
+                    toStation: 'Cooking Line / Kitchen',
+                  })
+                }
               >
                 <Ionicons name="swap-horizontal-outline" size={18} color="#FFF" />
                 <Text style={styles.addBtnText}>⇄ Transfer / Hand Over Stock</Text>
@@ -3695,15 +3781,14 @@ Please confirm delivery schedule and send invoice copy. Shukriya!`;
                   <View style={{ flexDirection: 'row', gap: 6, marginTop: 10, paddingTop: 8, borderTopWidth: 1, borderTopColor: '#F1F5F9' }}>
                     <TouchableOpacity
                       style={{ flex: 1, backgroundColor: '#ECFDF5', borderColor: '#A7F3D0', borderWidth: 1, borderRadius: 6, paddingVertical: 5, alignItems: 'center', flexDirection: 'row', justifyContent: 'center', gap: 4 }}
-                      onPress={() => {
-                        const zoneItem = stats.items[0] || inventory[0];
-                        if (zoneItem) setKitchenItemId(zoneItem.id);
-                        setKitchenFromLoc(zone.name);
-                        setKitchenToStation(zone.type === 'kitchen' ? 'Main Central Store' : 'Cooking Line / Kitchen');
-                        setKitchenTransferMode('move');
-                        setKitchenQty('');
-                        setShowKitchenHandoverModal(true);
-                      }}
+                      onPress={() =>
+                        handleOpenKitchenHandoverModal({
+                          presetItem: stats.items[0] || inventory[0],
+                          fromLoc: zone.name,
+                          toStation: zone.type === 'kitchen' ? 'Main Central Store' : 'Cooking Line / Kitchen',
+                          mode: 'move',
+                        })
+                      }
                     >
                       <Ionicons name="swap-horizontal" size={13} color="#059669" />
                       <Text style={{ fontSize: 11, fontWeight: '700', color: '#059669' }}>Transfer</Text>
@@ -3855,11 +3940,13 @@ Please confirm delivery schedule and send invoice copy. Shukriya!`;
                         paddingVertical: 5,
                         alignItems: 'center',
                       }}
-                      onPress={() => {
-                        setKitchenItemId(item.id);
-                        setKitchenFromLoc(item.location || 'Main Central Store');
-                        setShowKitchenHandoverModal(true);
-                      }}
+                      onPress={() =>
+                        handleOpenKitchenHandoverModal({
+                          presetItem: item,
+                          fromLoc: item.location || 'Main Central Store',
+                          mode: 'issue',
+                        })
+                      }
                     >
                       <Text style={{ fontSize: 11, fontWeight: '700', color: '#059669' }}>
                         🍳 Transfer this item to Kitchen Station
@@ -6822,16 +6909,16 @@ Please confirm delivery schedule and send invoice copy. Shukriya!`;
       </Modal>
 
       {/* ========================================================================= */}
-      {/* MODAL: INTER-ZONE TRANSFER & STATION HANDOVER */}
+      {/* MODAL: MULTI-ITEM INTER-ZONE TRANSFER & STATION HANDOVER */}
       {/* ========================================================================= */}
       <Modal visible={showKitchenHandoverModal} transparent animationType="fade">
         <View style={styles.modalBackdrop}>
-          <View style={[styles.modalCard, isMobile && styles.modalCardMobile]}>
+          <View style={[styles.modalCard, { maxWidth: 780, width: '96%' }, isMobile && styles.modalCardMobile]}>
             <View style={styles.modalHeader}>
-              <View>
-                <Text style={styles.modalTitle}>⇄ Storage Zone Transfer & Station Handover</Text>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.modalTitle}>⇄ Multi-Item Zone Transfer & Kitchen Handover</Text>
                 <Text style={styles.modalSubtitle}>
-                  Move stock between any Storage Zones or issue ingredients to Kitchen / Juice Bar
+                  Issue or move multiple inventory items to Kitchen / Juice Bar / Storage Zones in a single handover
                 </Text>
               </View>
               <TouchableOpacity onPress={() => setShowKitchenHandoverModal(false)}>
@@ -6839,7 +6926,7 @@ Please confirm delivery schedule and send invoice copy. Shukriya!`;
               </TouchableOpacity>
             </View>
 
-            <ScrollView style={{ maxHeight: 500 }} showsVerticalScrollIndicator={false}>
+            <ScrollView style={{ maxHeight: 540 }} showsVerticalScrollIndicator={false}>
               {/* Transfer Mode Toggle */}
               <View style={{ flexDirection: 'row', gap: 8, marginBottom: 14 }}>
                 <TouchableOpacity
@@ -6885,91 +6972,240 @@ Please confirm delivery schedule and send invoice copy. Shukriya!`;
                 </TouchableOpacity>
               </View>
 
-              {/* Item Selection */}
-              <Text style={styles.inputLabel}>Select Item / Ingredient (سامان منتخب کریں) *</Text>
-              <RoyalDropdown
-                options={inventory.map((i) => ({
-                  label: `${i.name} [${i.location || 'Main Store'}] • Balance: ${i.stock} ${i.unit}`,
-                  value: i.id,
-                }))}
-                value={kitchenItemId}
-                onSelect={(val) => {
-                  setKitchenItemId(val);
-                  const found = inventory.find((x) => x.id === val);
-                  if (found?.location) setKitchenFromLoc(found.location);
+              {/* Destination, Staff & Notes Card */}
+              <View style={{ backgroundColor: '#F8FAFC', borderRadius: 12, padding: 12, borderWidth: 1, borderColor: '#E2E8F0', marginBottom: 14 }}>
+                <Text style={{ fontSize: 11.5, fontWeight: '800', color: BRAND.burgundy, textTransform: 'uppercase', letterSpacing: 0.4, marginBottom: 8 }}>
+                  1. Destination Station & Staff Details
+                </Text>
+
+                <View style={styles.formRow2}>
+                  <View style={{ flex: 1, minWidth: 180 }}>
+                    <RoyalDropdown
+                      label="Default Source Zone"
+                      options={allStorageZoneNames}
+                      value={kitchenFromLoc}
+                      onSelect={(val) => setKitchenFromLoc(val)}
+                      icon="location-outline"
+                      searchable
+                      style={{ marginBottom: 10 }}
+                    />
+                  </View>
+                  <View style={{ flex: 1, minWidth: 180 }}>
+                    <RoyalDropdown
+                      label="To Destination Zone / Station *"
+                      options={allStorageZoneNames}
+                      value={kitchenToStation}
+                      onSelect={(val) => setKitchenToStation(val)}
+                      icon="navigate-outline"
+                      searchable
+                      style={{ marginBottom: 10 }}
+                    />
+                  </View>
+                </View>
+
+                <View style={styles.formRow2}>
+                  <View style={{ flex: 1, minWidth: 160 }}>
+                    <Text style={styles.inputLabel}>Handed Over By (اسٹور انچارج)</Text>
+                    <TextInput
+                      style={[styles.input, { marginBottom: 8 }]}
+                      placeholder="Storekeeper / Manager"
+                      value={kitchenHandedBy}
+                      onChangeText={setKitchenHandedBy}
+                    />
+                  </View>
+                  <View style={{ flex: 1, minWidth: 160 }}>
+                    <Text style={styles.inputLabel}>Received By (وصول کنندہ)</Text>
+                    <TextInput
+                      style={[styles.input, { marginBottom: 8 }]}
+                      placeholder="e.g. Head Chef / Juice Bar Master"
+                      value={kitchenReceivedBy}
+                      onChangeText={setKitchenReceivedBy}
+                    />
+                  </View>
+                </View>
+
+                <Text style={styles.inputLabel}>Transfer / Handover Notes (Optional)</Text>
+                <TextInput
+                  style={[styles.input, { marginBottom: 0 }]}
+                  placeholder="e.g. Dinner service handover / moved to Kitchen Station"
+                  value={kitchenNotes}
+                  onChangeText={setKitchenNotes}
+                />
+              </View>
+
+              {/* SECTION 2: MULTIPLE ITEMS LIST */}
+              <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8, marginBottom: 10 }}>
+                <View style={{ flex: 1, minWidth: 200 }}>
+                  <Text style={{ fontSize: 12.5, fontWeight: '800', color: BRAND.burgundy, textTransform: 'uppercase', letterSpacing: 0.4 }}>
+                    2. Items to Hand Over ({kitchenLines.length} Item{kitchenLines.length > 1 ? 's' : ''})
+                  </Text>
+                  <Text style={{ fontSize: 11.5, color: '#64748B' }}>
+                    Add multiple items to hand over or transfer together in one batch
+                  </Text>
+                </View>
+                <TouchableOpacity
+                  style={{
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    backgroundColor: '#FEF3C7',
+                    borderWidth: 1,
+                    borderColor: '#D5A943',
+                    paddingHorizontal: 12,
+                    paddingVertical: 8,
+                    borderRadius: 8,
+                  }}
+                  onPress={handleAddKitchenHandoverLine}
+                  activeOpacity={0.82}
+                >
+                  <Ionicons name="add-circle" size={16} color={BRAND.burgundy} style={{ marginRight: 5 }} />
+                  <Text style={{ fontSize: 12.5, fontWeight: '800', color: BRAND.burgundy }}>+ Add Another Item</Text>
+                </TouchableOpacity>
+              </View>
+
+              <View style={{ gap: 10, marginBottom: 12 }}>
+                {kitchenLines.map((line, index) => {
+                  const inv = inventory.find((x) => x.id === line.itemId);
+                  const qtyNum = parseFloat(line.qty) || 0;
+                  const avail = Number(inv?.stock || 0);
+                  const isOver = Boolean(inv) && qtyNum > avail + 0.0001;
+                  const lineVal = inv && qtyNum > 0 ? qtyNum * (inv.costPerUnit || 0) : 0;
+
+                  return (
+                    <View
+                      key={line.rowId}
+                      style={{
+                        backgroundColor: isOver ? '#FEF2F2' : '#FFFFFF',
+                        borderRadius: 12,
+                        borderWidth: 1.5,
+                        borderColor: isOver ? '#FCA5A5' : '#E2E8F0',
+                        padding: 12,
+                      }}
+                    >
+                      <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8, flexWrap: 'wrap', gap: 6 }}>
+                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                          <View style={{ backgroundColor: BRAND.burgundy, paddingHorizontal: 8, paddingVertical: 2, borderRadius: 6 }}>
+                            <Text style={{ color: '#FFF', fontSize: 11, fontWeight: '800' }}>Item #{index + 1}</Text>
+                          </View>
+                          {inv && (
+                            <View style={{ backgroundColor: avail > 0 ? '#ECFDF5' : '#FEE2E2', paddingHorizontal: 8, paddingVertical: 2, borderRadius: 6 }}>
+                              <Text style={{ color: avail > 0 ? '#047857' : '#DC2626', fontSize: 11, fontWeight: '800' }}>
+                                Available: {avail} {inv.unit}
+                              </Text>
+                            </View>
+                          )}
+                          {lineVal > 0 && (
+                            <View style={{ backgroundColor: '#FEF3C7', paddingHorizontal: 8, paddingVertical: 2, borderRadius: 6 }}>
+                              <Text style={{ color: '#92400E', fontSize: 11, fontWeight: '800' }}>
+                                Value: {money(lineVal)}
+                              </Text>
+                            </View>
+                          )}
+                        </View>
+                        {kitchenLines.length > 1 && (
+                          <TouchableOpacity
+                            style={{ flexDirection: 'row', alignItems: 'center', gap: 4, backgroundColor: '#FEE2E2', paddingHorizontal: 8, paddingVertical: 4, borderRadius: 6 }}
+                            onPress={() => handleRemoveKitchenHandoverLine(line.rowId)}
+                          >
+                            <Ionicons name="trash-outline" size={13} color="#DC2626" />
+                            <Text style={{ fontSize: 11, fontWeight: '700', color: '#DC2626' }}>Remove</Text>
+                          </TouchableOpacity>
+                        )}
+                      </View>
+
+                      <RoyalDropdown
+                        label="Select Item / Ingredient (سامان منتخب کریں) *"
+                        placeholder="Search & choose item..."
+                        options={inventory.map((i) => ({
+                          label: `${i.name} [${i.location || 'Main Store'}] • Balance: ${i.stock} ${i.unit}`,
+                          value: i.id,
+                          badge: `${i.stock} ${i.unit}`,
+                        }))}
+                        value={line.itemId}
+                        onSelect={(val) => handleUpdateKitchenHandoverLine(line.rowId, { itemId: val })}
+                        icon="cube-outline"
+                        searchable
+                        searchPlaceholder="Search item by name..."
+                        style={{ marginBottom: 10 }}
+                      />
+
+                      <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+                        <View style={{ flex: 1, minWidth: 130 }}>
+                          <Text style={styles.inputLabel}>
+                            Quantity ({inv?.unit || 'units'}) *
+                          </Text>
+                          <TextInput
+                            style={[
+                              styles.input,
+                              { marginBottom: 0, fontWeight: '800', fontSize: 15 },
+                              isOver && { borderColor: '#DC2626', backgroundColor: '#FFFFFF' },
+                            ]}
+                            placeholder="e.g. 5"
+                            keyboardType="numeric"
+                            value={line.qty}
+                            onChangeText={(t) => handleUpdateKitchenHandoverLine(line.rowId, { qty: t })}
+                          />
+                          {isOver && (
+                            <Text style={{ fontSize: 11, fontWeight: '700', color: '#DC2626', marginTop: 3 }}>
+                              Only {avail} {inv?.unit} available in stock!
+                            </Text>
+                          )}
+                        </View>
+
+                        <View style={{ flex: 1.4, minWidth: 170 }}>
+                          <RoyalDropdown
+                            label="From Zone"
+                            options={allStorageZoneNames}
+                            value={line.fromLocation}
+                            onSelect={(val) => handleUpdateKitchenHandoverLine(line.rowId, { fromLocation: val })}
+                            icon="location-outline"
+                            searchable
+                          />
+                        </View>
+                      </View>
+                    </View>
+                  );
+                })}
+              </View>
+
+              {/* Quick Bottom Add Another Item Bar */}
+              <TouchableOpacity
+                style={{
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  paddingVertical: 10,
+                  borderRadius: 10,
+                  borderWidth: 1.5,
+                  borderStyle: 'dashed',
+                  borderColor: '#D5A943',
+                  backgroundColor: '#FFFBEB',
+                  marginBottom: 12,
                 }}
-                icon="cube-outline"
-                searchable
-                style={{ marginBottom: 12 }}
-              />
+                onPress={handleAddKitchenHandoverLine}
+              >
+                <Ionicons name="add-circle-outline" size={18} color={BRAND.burgundy} style={{ marginRight: 6 }} />
+                <Text style={{ fontSize: 13, fontWeight: '800', color: BRAND.burgundy }}>
+                  + Add Another Item to This Handover
+                </Text>
+              </TouchableOpacity>
 
-              {/* Source & Destination Storage Zones */}
-              <View style={styles.formRow2}>
-                <View style={{ flex: 1 }}>
-                  <RoyalDropdown
-                    label="From Source Zone *"
-                    options={allStorageZoneNames}
-                    value={kitchenFromLoc}
-                    onSelect={(val) => setKitchenFromLoc(val)}
-                    icon="location-outline"
-                    searchable
-                    style={{ marginBottom: 12 }}
-                  />
+              {/* Handover Summary Banner */}
+              <View style={[styles.impactBox, { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingVertical: 10, paddingHorizontal: 14 }]}>
+                <View>
+                  <Text style={styles.impactLabel}>
+                    Handover Summary ({kitchenHandoverSummary.validCount} of {kitchenLines.length} item{kitchenLines.length > 1 ? 's' : ''} ready)
+                  </Text>
+                  <Text style={{ fontSize: 11.5, color: '#475569', marginTop: 2 }}>
+                    {kitchenTransferMode === 'move'
+                      ? `Moves selected items to "${kitchenToStation}"`
+                      : `Deducts selected items from store & logs handover to "${kitchenToStation}"`}
+                  </Text>
                 </View>
-                <View style={{ flex: 1 }}>
-                  <RoyalDropdown
-                    label="To Destination Zone *"
-                    options={allStorageZoneNames}
-                    value={kitchenToStation}
-                    onSelect={(val) => setKitchenToStation(val)}
-                    icon="navigate-outline"
-                    searchable
-                    style={{ marginBottom: 12 }}
-                  />
+                <View style={{ alignItems: 'flex-end' }}>
+                  <Text style={{ fontSize: 10.5, fontWeight: '700', color: '#64748B', textTransform: 'uppercase' }}>Est. Value</Text>
+                  <Text style={[styles.impactValue, { fontSize: 18 }]}>{money(kitchenHandoverSummary.totalValue)}</Text>
                 </View>
               </View>
-
-              {/* Quantity */}
-              <Text style={styles.inputLabel}>Quantity to Transfer (تعداد / وزن) *</Text>
-              <TextInput
-                style={styles.input}
-                placeholder="e.g. 10"
-                keyboardType="numeric"
-                value={kitchenQty}
-                onChangeText={setKitchenQty}
-              />
-
-              {/* Staff */}
-              <View style={styles.formRow2}>
-                <View style={{ flex: 1, marginRight: 8 }}>
-                  <Text style={styles.inputLabel}>Handed Over By (اسٹور انچارج)</Text>
-                  <TextInput
-                    style={styles.input}
-                    placeholder="Storekeeper / Manager"
-                    value={kitchenHandedBy}
-                    onChangeText={setKitchenHandedBy}
-                  />
-                </View>
-                <View style={{ flex: 1, marginLeft: 8 }}>
-                  <Text style={styles.inputLabel}>Received By (وصول کنندہ)</Text>
-                  <TextInput
-                    style={styles.input}
-                    placeholder="e.g. Head Chef / Juice Bar Master"
-                    value={kitchenReceivedBy}
-                    onChangeText={setKitchenReceivedBy}
-                  />
-                </View>
-              </View>
-
-              {/* Notes */}
-              <Text style={styles.inputLabel}>Transfer / Handover Notes (Optional)</Text>
-              <TextInput
-                style={[styles.input, { height: 60, textAlignVertical: 'top' }]}
-                multiline
-                placeholder="e.g. Moved to Extras Store / Issued 10kg chicken for dinner service"
-                value={kitchenNotes}
-                onChangeText={setKitchenNotes}
-              />
             </ScrollView>
 
             <View style={styles.modalFooter}>
@@ -6977,71 +7213,113 @@ Please confirm delivery schedule and send invoice copy. Shukriya!`;
                 <Text style={styles.modalCancelBtnText}>Cancel</Text>
               </TouchableOpacity>
               <TouchableOpacity
-                style={[styles.modalSaveBtn, { backgroundColor: kitchenTransferMode === 'move' ? '#4F46E5' : '#10B981' }]}
+                style={[styles.modalSaveBtn, { backgroundColor: kitchenTransferMode === 'move' ? '#4F46E5' : '#10B981', paddingHorizontal: 18 }]}
                 onPress={() => {
-                  const numQty = Number(kitchenQty);
-                  if (!kitchenItemId) {
-                    alertMsg('Select Item', 'Please select an item to transfer.');
-                    return;
+                  const destZone = kitchenToStation.trim() || 'Cooking Line / Kitchen';
+                  const currentInv = useOpsStore.getState().inventory || [];
+                  const validated: {
+                    item: InventoryItem;
+                    qty: number;
+                    fromLocation: string;
+                  }[] = [];
+                  const requestedPerItem = new Map<string, number>();
+
+                  for (let idx = 0; idx < kitchenLines.length; idx++) {
+                    const line = kitchenLines[idx];
+                    const inv = currentInv.find((i) => i && i.id === line.itemId);
+                    const numQty = parseFloat(line.qty);
+                    if (!inv) {
+                      alertMsg('Select Item', `Item #${idx + 1}: Please select an inventory item.`);
+                      return;
+                    }
+                    if (!Number.isFinite(numQty) || numQty <= 0) {
+                      alertMsg('Invalid Quantity', `Item #${idx + 1} (${inv.name}): Please enter a valid quantity greater than 0.`);
+                      return;
+                    }
+                    const fromZone = (line.fromLocation || inv.location || kitchenFromLoc || 'Main Central Store').trim();
+                    if (kitchenTransferMode === 'move' && fromZone.toLowerCase() === destZone.toLowerCase()) {
+                      alertMsg(
+                        'Same Source & Destination',
+                        `Item #${idx + 1} (${inv.name}): Source zone and destination zone cannot be the same ("${destZone}") in Move mode.`
+                      );
+                      return;
+                    }
+                    const combinedQty = (requestedPerItem.get(inv.id) || 0) + numQty;
+                    if (combinedQty > Number(inv.stock || 0) + 0.0001) {
+                      alertMsg(
+                        'Insufficient Stock',
+                        `Store mein sirf ${inv.stock} ${inv.unit} "${inv.name}" available hai (total requested: ${combinedQty}).`
+                      );
+                      return;
+                    }
+                    requestedPerItem.set(inv.id, combinedQty);
+                    validated.push({ item: inv, qty: numQty, fromLocation: fromZone });
                   }
-                  if (!numQty || numQty <= 0) {
-                    alertMsg('Invalid Quantity', 'Please enter a valid positive quantity.');
+
+                  if (validated.length === 0) {
+                    alertMsg('No Items', 'Please add at least one item to hand over.');
                     return;
                   }
 
-                  const srcItemBefore = (useOpsStore.getState().inventory || []).find((i) => i && i.id === kitchenItemId);
-                  if (kitchenTransferMode === 'issue' && srcItemBefore && numQty > Number(srcItemBefore.stock || 0) + 0.0001) {
-                    alertMsg(
-                      'Insufficient Stock',
-                      `Store mein sirf ${srcItemBefore.stock} ${srcItemBefore.unit} "${srcItemBefore.name}" available hai (requested: ${numQty}).`
-                    );
-                    return;
-                  }
-                  const prevDelCount = (useOpsStore.getState().deletedInventoryIds || []).length;
-                  const ok = transferStockBetweenZones({
-                    itemId: kitchenItemId,
-                    qty: numQty,
-                    fromLocation: kitchenFromLoc.trim() || 'Main Central Store',
-                    toLocation: kitchenToStation.trim() || 'Cooking Line / Kitchen',
-                    mode: kitchenTransferMode,
-                    by: kitchenHandedBy.trim() || user?.name || 'Storekeeper',
-                    receivedBy: kitchenReceivedBy.trim() || undefined,
-                    notes: kitchenNotes.trim(),
+                  const opsBefore = useOpsStore.getState();
+                  const prevMoveIds = new Set((opsBefore.stockMovements || []).map((m) => m.id));
+                  const prevDelCount = (opsBefore.deletedInventoryIds || []).length;
+                  const affectedIds = new Set<string>();
+                  const affectedNamesLower = new Set<string>();
+                  let succeeded = 0;
+
+                  validated.forEach((entry) => {
+                    const ok = transferStockBetweenZones({
+                      itemId: entry.item.id,
+                      qty: entry.qty,
+                      fromLocation: entry.fromLocation,
+                      toLocation: destZone,
+                      mode: kitchenTransferMode,
+                      by: kitchenHandedBy.trim() || user?.name || 'Storekeeper',
+                      receivedBy: kitchenReceivedBy.trim() || undefined,
+                      notes: kitchenNotes.trim(),
+                    });
+                    if (ok) {
+                      succeeded++;
+                      affectedIds.add(entry.item.id);
+                      affectedNamesLower.add(entry.item.name.trim().toLowerCase());
+                    }
                   });
 
-                  if (ok) {
+                  if (succeeded > 0) {
                     const opsAfterTransfer = useOpsStore.getState();
-                    const srcNameLower = (srcItemBefore?.name || '').trim().toLowerCase();
                     const affectedItems = (opsAfterTransfer.inventory || []).filter(
-                      (i) => i && (i.id === kitchenItemId || (srcNameLower && i.name.trim().toLowerCase() === srcNameLower))
+                      (i) => i && (affectedIds.has(i.id) || affectedNamesLower.has(i.name.trim().toLowerCase()))
                     );
-                    const latestMove = (opsAfterTransfer.stockMovements || [])[0];
+                    const newMoves = (opsAfterTransfer.stockMovements || []).filter((m) => m && !prevMoveIds.has(m.id));
                     const newlyDeletedIds = (opsAfterTransfer.deletedInventoryIds || []).slice(prevDelCount);
                     pushInventoryAtomicToServer({
                       items: affectedItems,
-                      movements: latestMove ? [latestMove] : [],
+                      movements: newMoves,
                       deletedIds: newlyDeletedIds,
                     });
                     broadcastImmediately();
                     setShowKitchenHandoverModal(false);
-                    setKitchenQty('');
+                    setKitchenLines([]);
                     setKitchenNotes('');
                     alertMsg(
-                      kitchenTransferMode === 'move' ? 'Zone Transfer Complete' : 'Station Handover Complete',
-                      `Successfully ${kitchenTransferMode === 'move' ? 'moved' : 'issued'} ${numQty} units (${kitchenFromLoc} ➔ ${kitchenToStation}).`
+                      kitchenTransferMode === 'move' ? 'Zone Transfer Complete' : 'Kitchen Handover Complete',
+                      `Successfully ${kitchenTransferMode === 'move' ? 'moved' : 'handed over'} ${succeeded} item${succeeded > 1 ? 's' : ''} to ${destZone}.`
                     );
                   } else {
                     alertMsg(
-                      'Invalid Transfer',
-                      kitchenTransferMode === 'issue'
-                        ? 'Insufficient stock in store for this station handover.'
-                        : 'Source and destination zones must be different when moving stock.'
+                      'Transfer Failed',
+                      'Could not complete handover. Please verify stock availability and zone selections.'
                     );
                   }
                 }}
               >
                 <Ionicons name="checkmark-done-circle" size={18} color="#FFF" style={{ marginRight: 6 }} />
-                <Text style={styles.modalSaveBtnText}>Confirm Kitchen Handover</Text>
+                <Text style={styles.modalSaveBtnText}>
+                  {kitchenTransferMode === 'move'
+                    ? `Confirm Move (${kitchenLines.length} Item${kitchenLines.length > 1 ? 's' : ''})`
+                    : `Confirm Handover (${kitchenLines.length} Item${kitchenLines.length > 1 ? 's' : ''})`}
+                </Text>
               </TouchableOpacity>
             </View>
           </View>

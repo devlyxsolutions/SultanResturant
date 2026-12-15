@@ -332,6 +332,7 @@ export const useKitchenStore = create<KitchenState>()(
                 : x
             ),
           }));
+          pushKitchenHandoverAtomicToServer({ sessionIds: [existing.id] });
           return { ok: true, id: existing.id };
         }
 
@@ -684,6 +685,7 @@ export const useKitchenStore = create<KitchenState>()(
         try {
           useOpsStore.getState()?.markRecordsDeleted?.([sessionId]);
         } catch { }
+        pushKitchenHandoverAtomicToServer({});
       },
 
       // ---------------- Auto deduction ----------------
