@@ -3756,6 +3756,146 @@ async function main() {
       'Missing v148 localStorage partialize, scope=pos routing, outbox self-heal, or kitchen watcher guard'
     );
 
+    // -------------------------------------------------------------------------
+    // #54 (v149): Most Ordered Items Search + Floor-Wise Water & Soft Drinks
+    // (Paid/Settled only, exact 4 drink items, Admin/Manager Dashboard + Shift Report PDF)
+    // -------------------------------------------------------------------------
+    const itemAnalytics54 = loadTsHelper('src/utils/itemAnalytics.ts', {});
+    const tables54 = [
+      { id: 't-g1', name: 'G-01', floor: 'Ground Floor', zone: 'Ground Floor', status: 'available' },
+      { id: 't-f1', name: 'F-01', floor: 'Family Floor', zone: 'Family Floor', status: 'available' },
+      { id: 't-r1', name: 'R-01', floor: 'Rooftop', zone: 'Rooftop', status: 'available' },
+    ];
+    const floors54 = [
+      { id: 'fl-gf', name: 'Ground Floor' },
+      { id: 'fl-ff', name: 'Family Floor' },
+      { id: 'fl-rt', name: 'Rooftop' },
+    ];
+    const now54 = Date.now();
+    const invs54 = [
+      {
+        id: 'INV-54-1',
+        orderType: 'dine-in',
+        tableId: 't-g1',
+        tableName: 'G-01',
+        status: 'settled',
+        total: 1510,
+        timePlaced: now54 - 30000,
+        timeSettled: now54 - 30000,
+        items: [
+          { id: 'slt-fst-zinger-burger', name: 'Zinger Chicken Burger', price: 450, qty: 2 },
+          { id: 'slt-drk-water__v_Large', name: 'Water (Large)', price: 120, qty: 2 },
+          { id: 'slt-drk-soft-drink__v_Tin', name: 'Soft Drink (Tin)', price: 150, qty: 1 },
+          { id: 'slt-drk-water__v_Small', name: 'Water (Small)', price: 70, qty: 1 },
+          { id: 'slt-mck-mint', name: 'Mint Margarita', price: 399, qty: 2 },
+          { id: 'slt-juc-watermelon', name: 'Watermelon Juice', price: 350, qty: 1 },
+        ],
+        payments: [{ type: 'cash', amount: 1510 }],
+      },
+      {
+        id: 'INV-54-2',
+        orderType: 'dine-in',
+        tableId: 't-r1',
+        tableName: 'R-01',
+        status: 'settled',
+        total: 1600,
+        timePlaced: now54 - 20000,
+        timeSettled: now54 - 20000,
+        items: [
+          { id: 'slt-fst-zinger-burger', name: 'Zinger Chicken Burger', price: 450, qty: 3 },
+          { id: 'slt-drk-soft-drink__v_1.5 Ltr', name: 'Soft Drink (1.5 Ltr)', price: 250, qty: 1 },
+          { id: 'slt-bev-green-tea', name: 'Green Tea', price: 149, qty: 4 },
+        ],
+        payments: [{ type: 'card', amount: 1600 }],
+      },
+      {
+        id: 'INV-54-3',
+        orderType: 'takeaway',
+        tableName: 'Takeaway • Guest',
+        status: 'settled',
+        total: 240,
+        timePlaced: now54 - 10000,
+        timeSettled: now54 - 10000,
+        items: [{ id: 'slt-drk-water__v_Large', name: 'Water (Large)', price: 120, qty: 2 }],
+        payments: [{ type: 'cash', amount: 240 }],
+      },
+      {
+        id: 'INV-54-VOID',
+        orderType: 'dine-in',
+        tableId: 't-f1',
+        tableName: 'F-01',
+        status: 'voided',
+        total: 900,
+        timePlaced: now54 - 5000,
+        timeSettled: now54 - 5000,
+        items: [
+          { id: 'slt-fst-zinger-burger', name: 'Zinger Chicken Burger', price: 450, qty: 2 },
+          { id: 'slt-drk-water__v_Large', name: 'Water (Large)', price: 120, qty: 5 },
+        ],
+        payments: [{ type: 'cash', amount: 900 }],
+      },
+      {
+        id: 'INV-54-UNPAID',
+        orderType: 'dine-in',
+        tableId: 't-f1',
+        tableName: 'F-01',
+        status: 'unpaid',
+        isUnpaidBill: true,
+        total: 450,
+        timePlaced: now54 - 2000,
+        items: [{ id: 'slt-fst-zinger-burger', name: 'Zinger Chicken Burger', price: 450, qty: 1 }],
+        payments: [],
+      },
+    ];
+    const itemStats54 = itemAnalytics54.buildItemOrderAnalytics(invs54, tables54);
+    const zinger54 = itemStats54.items.find((x) => x.name === 'Zinger Chicken Burger');
+    const drinks54 = itemAnalytics54.buildFloorColdDrinksSummary(invs54, tables54, floors54);
+    const gfDrinks54 = drinks54.rows.find((r) => r.floor === 'Ground Floor');
+    const rtDrinks54 = drinks54.rows.find((r) => r.floor === 'Rooftop');
+    const twDrinks54 = drinks54.rows.find((r) => r.floor === 'Takeaway');
+    const ffDrinks54 = drinks54.rows.find((r) => r.floor === 'Family Floor');
+    assert(
+      itemStats54.totalPaidInvoices === 3 &&
+      itemStats54.items[0]?.name === 'Zinger Chicken Burger' &&
+      zinger54?.qty === 5 &&
+      zinger54?.ordersCount === 2 &&
+      zinger54?.revenue === 2250 &&
+      zinger54?.floors['Ground Floor'] === 2 &&
+      zinger54?.floors['Rooftop'] === 3 &&
+      gfDrinks54?.waterSmall === 1 &&
+      gfDrinks54?.waterLarge === 2 &&
+      gfDrinks54?.softDrinkTin === 1 &&
+      gfDrinks54?.totalWater === 3 &&
+      gfDrinks54?.totalSoftDrinks === 1 &&
+      rtDrinks54?.softDrink15L === 1 &&
+      rtDrinks54?.totalSoftDrinks === 1 &&
+      twDrinks54?.waterLarge === 2 &&
+      ffDrinks54?.totalQty === 0 &&
+      drinks54.totals.waterSmall === 1 &&
+      drinks54.totals.waterLarge === 4 &&
+      drinks54.totals.softDrinkTin === 1 &&
+      drinks54.totals.softDrink15L === 1 &&
+      drinks54.totals.totalWater === 5 &&
+      drinks54.totals.totalSoftDrinks === 2 &&
+      drinks54.totals.revenue === 950,
+      '#54A itemAnalytics counts ONLY paid/settled invoices, ranks Zinger Burger #1 (5 qty across 2 bills), and tracks ONLY exact 4 Water/Soft Drink items per floor (ignoring Mint Margarita, Green Tea, Watermelon Juice, voided & unpaid)',
+      JSON.stringify({ zinger54, totals: drinks54.totals, gfDrinks54, rtDrinks54, twDrinks54 })
+    );
+
+    const adminDashSrc54 = fs.readFileSync(path.join(ROOT_DIR, 'src', 'app', 'admin', 'dashboard.tsx'), 'utf8');
+    const mgrDashSrc54 = fs.readFileSync(path.join(ROOT_DIR, 'src', 'app', 'manager', 'dashboard.tsx'), 'utf8');
+    const shiftScreenSrc54 = fs.readFileSync(path.join(ROOT_DIR, 'src', 'screens', 'ShiftManagementScreen.tsx'), 'utf8');
+    const shiftHelperSrc54 = fs.readFileSync(path.join(ROOT_DIR, 'src', 'utils', 'shiftReportHelpers.ts'), 'utf8');
+    assert(
+      adminDashSrc54.includes('<ItemSalesAndDrinksPanel') &&
+      mgrDashSrc54.includes('<ItemSalesAndDrinksPanel') &&
+      shiftScreenSrc54.includes('<ItemSalesAndDrinksPanel') &&
+      shiftHelperSrc54.includes('Floor-Wise Water &amp; Soft Drinks Summary') &&
+      shiftHelperSrc54.includes('Item-Wise Order Count'),
+      '#54B ItemSalesAndDrinksPanel wired into Admin Dashboard, Manager Dashboard, Shift Reports UI, and Printable Shift Report PDF HTML',
+      'Missing ItemSalesAndDrinksPanel integration or Shift Report HTML sections'
+    );
+
     console.log('\n=================================================');
     console.log(`ENTERPRISE 16-EDGE-CASE SUITE RESULT: ${passed}/${passed + failed} PASSED (${failed} FAILED)`);
     console.log('=================================================');

@@ -21,6 +21,7 @@ import {
   DenominationCounterGrid,
 } from '../components/DenominationCounterBox';
 import { TouchNumericKeypad } from '../components/TouchNumericKeypad';
+import { ItemSalesAndDrinksPanel } from '../components/ItemSalesAndDrinksPanel';
 import { broadcastImmediately, flushPosSettleOutbox, getActiveServerHttpUrl } from '../services/syncService';
 import { useAuthStore } from '../store/authStore';
 import { useKitchenStore } from '../store/kitchenStore';
@@ -95,6 +96,7 @@ export default function ShiftManagementScreen() {
   const staff = useRestaurantStore((s) => s.staff) || [];
   const invoices = useRestaurantStore((s) => s.invoices) || [];
   const tables = useRestaurantStore((s) => s.tables) || [];
+  const floors = useRestaurantStore((s) => s.floors) || [];
   const tickets = useRestaurantStore((s) => s.tickets) || [];
   const pendingTakeaways = useRestaurantStore((s) => s.pendingTakeaways) || [];
   const salesReturns = useRestaurantStore((s) => s.salesReturns) || [];
@@ -4008,7 +4010,7 @@ export default function ShiftManagementScreen() {
                   [
                     { key: 'overview', label: 'Overview & Cashiers', icon: 'pie-chart-outline' },
                     { key: 'invoices', label: `Invoices (${fullShiftReport.invoices.length})`, icon: 'receipt-outline' },
-                    { key: 'dishes', label: `Top Dishes (${fullShiftReport.topDishes.length})`, icon: 'restaurant-outline' },
+                    { key: 'dishes', label: `Items & Drinks (${fullShiftReport.topDishes.length})`, icon: 'restaurant-outline' },
                     { key: 'kitchen', label: `Kitchen & Audit (${fullShiftReport.kitchen.totalKots} KOT)`, icon: 'flame-outline' },
                   ] as const
                 ).map((t) => {
@@ -4446,47 +4448,18 @@ export default function ShiftManagementScreen() {
                   </View>
                 )}
 
-                {/* TAB 3: TOP DISHES SOLD */}
+                {/* TAB 3: MOST ORDERED ITEMS & FLOOR-WISE WATER / SOFT DRINKS */}
                 {fullReportTab === 'dishes' && (
-                  <View style={{ gap: 8 }}>
-                    {fullShiftReport.topDishes.length === 0 ? (
-                      <Text style={{ textAlign: 'center', color: '#64748B', paddingVertical: 24 }}>
-                        No dishes sold in this shift yet.
-                      </Text>
-                    ) : (
-                      fullShiftReport.topDishes.map((d, idx) => {
-                        const maxRev = fullShiftReport.topDishes[0]?.revenue || 1;
-                        const pct = Math.max(6, Math.min(100, Math.round((d.revenue / maxRev) * 100)));
-                        return (
-                          <View
-                            key={`${d.name}_${idx}`}
-                            style={{
-                              borderWidth: 1,
-                              borderColor: '#E2E8F0',
-                              borderRadius: 10,
-                              padding: 10,
-                              backgroundColor: '#FFFFFF',
-                              gap: 5,
-                            }}
-                          >
-                            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
-                              <Text style={{ fontSize: 13, fontWeight: '800', color: '#0F172A', flex: 1 }}>
-                                {idx + 1}. {d.name}
-                              </Text>
-                              <Text style={{ fontSize: 12, fontWeight: '800', color: '#475569', marginRight: 10 }}>
-                                {d.qty} qty
-                              </Text>
-                              <Text style={{ fontSize: 13, fontWeight: '900', color: '#52171B' }}>
-                                Rs. {Math.round(d.revenue).toLocaleString()}
-                              </Text>
-                            </View>
-                            <View style={{ height: 5, borderRadius: 4, backgroundColor: '#F1F5F9', overflow: 'hidden' }}>
-                              <View style={{ width: `${pct}%`, height: '100%', backgroundColor: '#D5A943' }} />
-                            </View>
-                          </View>
-                        );
-                      })
-                    )}
+                  <View style={{ gap: 10 }}>
+                    <ItemSalesAndDrinksPanel
+                      invoices={fullShiftReport.invoices}
+                      tables={tables}
+                      floors={floors}
+                      scopeLabel={`Shift ${fullShiftReport.shift.id}`}
+                      canViewRevenue={!isCashierPrivacy}
+                      compact
+                      isMobile={isMobile}
+                    />
                   </View>
                 )}
 

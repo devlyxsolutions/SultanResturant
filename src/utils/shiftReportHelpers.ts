@@ -7,6 +7,12 @@ import type { ChillerHandoverRecord, DamageRecord, Expense, InventoryItem } from
 import type { CashDenominations, CashierDrawerEntry, ShiftRecord } from '../store/shiftStore';
 import type { PlaylandTicket } from '../store/playlandStore';
 import type { CashEntry, ConsumptionEntry, KitchenSession, ManualUsage } from '../types/kitchen';
+import {
+  buildFloorColdDrinksSummary,
+  buildItemOrderAnalytics,
+  type FloorColdDrinksSummary,
+  type ItemOrderAnalyticsResult,
+} from './itemAnalytics';
 
 export const PKR_DENOMINATION_META: {
   key: keyof CashDenominations;
@@ -219,6 +225,8 @@ export interface FullShiftDetailedReport {
   cashierReport: ReturnType<typeof computeCashierWiseShiftReport>;
   floorBreakdown: FloorChannelSummaryRow[];
   topDishes: { name: string; qty: number; revenue: number }[];
+  itemOrderAnalytics: ItemOrderAnalyticsResult;
+  floorColdDrinks: FloorColdDrinksSummary;
   kitchen: KitchenAnalyticsSummary;
 }
 
@@ -1365,7 +1373,9 @@ export function buildFullShiftDetailedReport(params: {
     playlandTickets: shiftPlaylandTickets,
     cashierReport,
     floorBreakdown: Array.from(floorMap.values()).sort((a, b) => b.revenue - a.revenue),
-    topDishes: Array.from(dishMap.values()).sort((a, b) => b.revenue - a.revenue || b.qty - a.qty),
+    topDishes: Array.from(dishMap.values()).sort((a, b) => b.qty - a.qty || b.revenue - a.revenue),
+    itemOrderAnalytics: buildItemOrderAnalytics(shiftInvoices, params.tables),
+    floorColdDrinks: buildFloorColdDrinksSummary(shiftInvoices, params.tables),
     kitchen,
   };
 }
@@ -1451,17 +1461,45 @@ export function buildFullShiftReportPrintHtml(report: FullShiftDetailedReport): 
     })
     .join('');
 
-  const dishRows = topDishes
-    .slice(0, 25)
+  const itemAnalytics = report.itemOrderAnalytics || buildItemOrderAnalytics(invoices);
+  const floorDrinks = report.floorColdDrinks || buildFloorColdDrinksSummary(invoices);
+
+  const dishRows = itemAnalytics.items
     .map(
       (d, idx) => `<tr>
         <td>${idx + 1}</td>
         <td><b>${escapeHtml(d.name)}</b></td>
-        <td class="num">${d.qty}</td>
+        <td class="num"><b>${d.qty}</b></td>
+        <td class="num">${d.ordersCount}</td>
         <td class="num"><b>${fmtRs(d.revenue)}</b></td>
       </tr>`
     )
     .join('');
+
+  const floorDrinkRows = floorDrinks.rows
+    .map(
+      (r) => `<tr>
+        <td><b>${escapeHtml(r.floor)}</b></td>
+        <td class="num">${r.waterSmall}</td>
+        <td class="num">${r.waterLarge}</td>
+        <td class="num">${r.softDrinkTin}</td>
+        <td class="num">${r.softDrink15L}</td>
+        <td class="num"><b>${r.totalWater}</b></td>
+        <td class="num"><b>${r.totalSoftDrinks}</b></td>
+        <td class="num"><b>${fmtRs(r.revenue)}</b></td>
+      </tr>`
+    )
+    .join('');
+  const floorDrinkTotalRow = `<tr style="background:#FDF2F4;font-weight:900;">
+        <td><b>GRAND TOTAL</b></td>
+        <td class="num"><b>${floorDrinks.totals.waterSmall}</b></td>
+        <td class="num"><b>${floorDrinks.totals.waterLarge}</b></td>
+        <td class="num"><b>${floorDrinks.totals.softDrinkTin}</b></td>
+        <td class="num"><b>${floorDrinks.totals.softDrink15L}</b></td>
+        <td class="num"><b>${floorDrinks.totals.totalWater}</b></td>
+        <td class="num"><b>${floorDrinks.totals.totalSoftDrinks}</b></td>
+        <td class="num"><b>${fmtRs(floorDrinks.totals.revenue)}</b></td>
+      </tr>`;
 
   const expenseRows = cashExpenses
     .map(
@@ -1549,8 +1587,11 @@ export function buildFullShiftReportPrintHtml(report: FullShiftDetailedReport): 
       <div class="kpi"><div class="kpi-lbl">Kitchen Cash / Damage</div><div class="kpi-val">${fmtRs(kitchen.kitchenCashSpent)} / ${fmtRs(kitchen.totalDamageLoss)}</div></div>
     </div>
 
-    <h2>4. Top Dishes Sold (${topDishes.length} unique items)</h2>
-    <table><thead><tr><th>#</th><th>Dish Name</th><th class="num">Qty Sold</th><th class="num">Revenue</th></tr></thead><tbody>${dishRows || '<tr><td colspan="4">No dishes sold</td></tr>'}</tbody></table>
+    <h2>4. Item-Wise Order Count — Most Ordered First (${itemAnalytics.items.length} dishes • ${itemAnalytics.totalUnitsSold} total units)</h2>
+    <table><thead><tr><th>#</th><th>Item Name</th><th class="num">Qty Ordered</th><th class="num">Bills</th><th class="num">Revenue</th></tr></thead><tbody>${dishRows || '<tr><td colspan="5">No items sold</td></tr>'}</tbody></table>
+
+    <h2>4B. Floor-Wise Water &amp; Soft Drinks Summary (${floorDrinks.totals.totalWater} Water • ${floorDrinks.totals.totalSoftDrinks} Soft Drinks)</h2>
+    <table><thead><tr><th>Floor / Channel</th><th class="num">Water (S)</th><th class="num">Water (L)</th><th class="num">Soft (Tin)</th><th class="num">Soft (1.5L)</th><th class="num">Total Water</th><th class="num">Total Drinks</th><th class="num">Revenue</th></tr></thead><tbody>${floorDrinkRows}${floorDrinkTotalRow}</tbody></table>
 
     ${cashExpenses.length > 0 ? `<h2>5. Cash Expenses & Payouts (${cashExpenses.length})</h2><table><thead><tr><th>Time</th><th>Category</th><th>Note</th><th>Paid By</th><th class="num">Amount</th></tr></thead><tbody>${expenseRows}</tbody></table>` : ''}
 

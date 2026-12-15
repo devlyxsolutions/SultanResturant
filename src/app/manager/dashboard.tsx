@@ -30,6 +30,7 @@ import {
   isPaidPlaylandTicket,
 } from '../../utils/shiftReportHelpers';
 import { broadcastImmediately } from '../../services/syncService';
+import { ItemSalesAndDrinksPanel } from '../../components/ItemSalesAndDrinksPanel';
 import SultanLogo from '../../components/SultanLogo';
 
 const BRAND = {
@@ -75,6 +76,7 @@ export default function ManagerDashboard() {
   const invoices = useRestaurantStore(state => state.invoices);
   const tickets = useRestaurantStore(state => state.tickets);
   const tables = useRestaurantStore(state => state.tables);
+  const floors = useRestaurantStore(state => state.floors) || [];
   const staff = useRestaurantStore(state => state.staff);
   const playlandTickets = usePlaylandStore(state => state.tickets) || [];
   const operationalDayStartAt = useRestaurantStore(state => state.operationalDayStartAt) || 0;
@@ -159,6 +161,34 @@ export default function ManagerDashboard() {
     if (!isDedicatedCashier) return base;
     return base.filter(inv => doesInvoiceBelongToCashier(inv, myCashierKeys, activeShift?.cashierName));
   }, [invoices, activeShift, effectiveTodayStart, isDedicatedCashier, myCashierKeys]);
+
+  const itemPanelData = useMemo(() => {
+    if (!activeShift && todaysInvoices.length === 0 && shifts.length > 0) {
+      const recentShift = shifts[0];
+      const base = invoices.filter(
+        inv =>
+          inv &&
+          inv.status !== 'voided' &&
+          inv.status !== 'refunded' &&
+          !inv.isUnpaidBill &&
+          inv.status !== 'unpaid' &&
+          doesInvoiceBelongToShift(inv, recentShift)
+      );
+      const scoped = isDedicatedCashier
+        ? base.filter(inv => doesInvoiceBelongToCashier(inv, myCashierKeys, recentShift.cashierName))
+        : base;
+      return {
+        invoices: scoped,
+        label: isDedicatedCashier ? `My Last Shift (${recentShift.id})` : `Last Shift (${recentShift.id})`,
+      };
+    }
+    return {
+      invoices: todaysInvoices,
+      label: activeShift
+        ? (isDedicatedCashier ? `My Active Shift (${activeShift.id})` : `Active Shift (${activeShift.id})`)
+        : (isDedicatedCashier ? 'My Bills Today' : 'Today'),
+    };
+  }, [activeShift, todaysInvoices, shifts, invoices, isDedicatedCashier, myCashierKeys]);
 
   // Filter paid Playland tickets for active shift / today, scoped strictly to self for dedicated Cashiers
   const todaysPlaylandTickets = useMemo(() => {
@@ -1204,6 +1234,16 @@ export default function ManagerDashboard() {
           </TouchableOpacity>
         </View>
       </View>
+
+      {/* 3.5 Most Ordered Items Search & Floor-Wise Water / Soft Drinks */}
+      <ItemSalesAndDrinksPanel
+        invoices={itemPanelData.invoices}
+        tables={tables}
+        floors={floors}
+        scopeLabel={itemPanelData.label}
+        canViewRevenue={canViewRevenue}
+        isMobile={isMobile}
+      />
 
       {/* 4. Shift Tables */}
       <View style={styles.tablesRow}>

@@ -17,6 +17,7 @@ import { useOpsStore } from '../../store/opsStore';
 import { useRolePermissions } from '../../store/roleStore';
 import { computeCashierWiseShiftReport, doesInvoiceBelongToShift, doesPlaylandTicketBelongToShift, getEffectiveBusinessDayStart, hasAnyDenominationCount, isPaidPlaylandTicket } from '../../utils/shiftReportHelpers';
 import { DenominationBreakdownPills } from '../../components/DenominationCounterBox';
+import { ItemSalesAndDrinksPanel } from '../../components/ItemSalesAndDrinksPanel';
 import SultanLogo from '../../components/SultanLogo';
 import { 
   SvgDonutChart, 
@@ -66,6 +67,7 @@ export default function AdminDashboard() {
   const invoices = useRestaurantStore(state => state.invoices);
   const tickets = useRestaurantStore(state => state.tickets);
   const tables = useRestaurantStore(state => state.tables);
+  const floors = useRestaurantStore(state => state.floors) || [];
   const customers = useRestaurantStore(state => state.customers);
   const menuItems = useRestaurantStore(state => state.menuItems);
   const regions = useRestaurantStore(state => state.regions) || [];
@@ -151,6 +153,33 @@ export default function AdminDashboard() {
       return true;
     });
   }, [invoices, filterScope, activeShift, effectiveTodayStart]);
+
+  const itemPanelData = useMemo(() => {
+    if (filterScope === 'active' && !activeShift) {
+      const recentShift = shifts[0] || null;
+      if (recentShift) {
+        const recentInvs = invoices.filter(
+          inv =>
+            inv &&
+            inv.status !== 'voided' &&
+            inv.status !== 'refunded' &&
+            !inv.isUnpaidBill &&
+            inv.status !== 'unpaid' &&
+            doesInvoiceBelongToShift(inv, recentShift)
+        );
+        return { invoices: recentInvs, label: `Last Shift (${recentShift.id})` };
+      }
+    }
+    const lbl =
+      filterScope === 'active' && activeShift
+        ? `Active Shift (${activeShift.id})`
+        : filterScope === 'all'
+          ? 'All Time'
+          : activeShift
+            ? `Active Shift (${activeShift.id})`
+            : 'Today';
+    return { invoices: todaysInvoices, label: lbl };
+  }, [filterScope, activeShift, shifts, invoices, todaysInvoices]);
 
   const todaysPlaylandTickets = useMemo(() => {
     return (playlandTickets || []).filter(pt => {
@@ -1680,6 +1709,16 @@ export default function AdminDashboard() {
           </View>
         </View>
       </View>
+
+      {/* ================= 3.4 MOST ORDERED ITEMS SEARCH & FLOOR-WISE COLD DRINKS ================= */}
+      <ItemSalesAndDrinksPanel
+        invoices={itemPanelData.invoices}
+        tables={tables}
+        floors={floors}
+        scopeLabel={itemPanelData.label}
+        canViewRevenue={canViewRevenue}
+        isMobile={isMobile}
+      />
 
       {/* ================= 3.5 CULINARY PERFORMANCE (REGION, CATEGORY & TOP ITEMS CHARTS) ================= */}
       <View style={styles.culinarySectionContainer}>
