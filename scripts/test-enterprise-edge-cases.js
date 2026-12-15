@@ -3896,6 +3896,58 @@ async function main() {
       'Missing ItemSalesAndDrinksPanel integration or Shift Report HTML sections'
     );
 
+    // -------------------------------------------------------------------------
+    // #55 (Hotfix): applyStateUpdate with non-empty pendingTakeaways MUST NEVER
+    // throw ReferenceError (deletedTicketSet -> deletedSet) or abort tables/invoices!
+    // -------------------------------------------------------------------------
+    const t55Now = Date.now();
+    const tw55Id = `TW-55-${t55Now}`;
+    const inv55Id = `INV-55-${t55Now}`;
+    const r55Sync = await httpJson('POST', '/api/sync', {
+      type: 'CLIENT_UPDATE',
+      senderId: 'TEST55_POS',
+      packetId: `pkt_55_${t55Now}`,
+      timestamp: t55Now,
+      state: {
+        pendingTakeaways: [
+          {
+            id: tw55Id,
+            customerName: 'Sync Guard Guest',
+            items: [{ id: 'slt-fst-zinger-burger', name: 'Zinger Chicken Burger', price: 450, qty: 1 }],
+            total: 450,
+            status: 'kot_sent',
+            hasKotSent: true,
+            createdAt: t55Now,
+            updatedAt: t55Now,
+          },
+        ],
+        invoices: [
+          {
+            id: inv55Id,
+            dailyInvoiceNumber: 'INV-55',
+            orderType: 'takeaway',
+            tableName: 'Takeaway • Sync Guard',
+            status: 'settled',
+            subTotal: 450,
+            total: 450,
+            cashier: 'Tanveer (Cashier)',
+            timePlaced: t55Now,
+            timeSettled: t55Now,
+            items: [{ id: 'slt-fst-zinger-burger', name: 'Zinger Chicken Burger', price: 450, qty: 1 }],
+            payments: [{ type: 'cash', amount: 450 }],
+          },
+        ],
+      },
+    });
+    const st55 = await getState();
+    assert(
+      r55Sync.status === 200 &&
+      (st55.pendingTakeaways || []).some((p) => p && p.id === tw55Id) &&
+      (st55.invoices || []).some((i) => i && i.id === inv55Id),
+      '#55 POST /api/sync with non-empty pendingTakeaways completes without ReferenceError and persists both pendingTakeaways & invoices',
+      JSON.stringify({ status: r55Sync.status, hasTw: (st55.pendingTakeaways || []).some((p) => p?.id === tw55Id), hasInv: (st55.invoices || []).some((i) => i?.id === inv55Id), body: r55Sync.json })
+    );
+
     console.log('\n=================================================');
     console.log(`ENTERPRISE 16-EDGE-CASE SUITE RESULT: ${passed}/${passed + failed} PASSED (${failed} FAILED)`);
     console.log('=================================================');

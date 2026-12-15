@@ -15835,7 +15835,7 @@ function applyStateUpdate(partialState, senderId, originWs = null, options = {})
           const curDayStart = Number(serverState.operationalDayStartAt || 0);
           for (const rawInc of incList) {
             if (!rawInc || !rawInc.id) continue;
-            if (deletedRecSet.has(rawInc.id) || deletedTicketSet.has(rawInc.id)) continue;
+            if (deletedRecSet.has(rawInc.id) || deletedSet.has(rawInc.id)) continue;
             const inc = {
               ...rawInc,
               createdAt: clampTs(rawInc.createdAt),
