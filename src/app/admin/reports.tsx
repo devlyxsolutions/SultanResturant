@@ -2250,7 +2250,7 @@ export default function ReportsScreen() {
                 <View style={[styles.chartCol, { flex: 1 }]}>
                   <View style={[styles.chartPanel, { flex: 1, justifyContent: 'space-between' }]}>
                     <View>
-                      <View style={styles.chartPanelHeader}>
+                      <View style={[styles.chartPanelHeader, { marginBottom: 10 }]}>
                         <Text style={styles.chartPanelTitle}>Financial Structure Overview</Text>
                         <Text style={styles.chartPanelSub}>
                           Tap any column to inspect exact PKR contribution
@@ -2259,6 +2259,7 @@ export default function ReportsScreen() {
                       <SvgVerticalBarChart
                         plain
                         fitContainer
+                        percentBase={financialData.totalGrossRevenue}
                         data={[
                           {
                             label: 'Gross Sales',
@@ -2297,7 +2298,7 @@ export default function ReportsScreen() {
                             sublabel: `${financialData.netProfitMargin.toFixed(0)}% Margin`,
                           },
                         ]}
-                        height={285}
+                        height={295}
                         barWidth={40}
                       />
                     </View>

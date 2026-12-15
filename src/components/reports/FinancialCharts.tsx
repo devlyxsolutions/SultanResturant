@@ -518,6 +518,7 @@ export function SvgVerticalBarChart({
   barWidth = 42,
   valuePrefix = 'Rs. ',
   showPercentages = true,
+  percentBase,
   plain = false,
   fitContainer = false,
 }: {
@@ -526,6 +527,7 @@ export function SvgVerticalBarChart({
   barWidth?: number;
   valuePrefix?: string;
   showPercentages?: boolean;
+  percentBase?: number;
   plain?: boolean;
   fitContainer?: boolean;
 }) {
@@ -539,149 +541,203 @@ export function SvgVerticalBarChart({
   const animProgress = useEaseProgress(`vbar-${dataKey}`, 760);
 
   const maxValue = Math.max(...data.map((d) => Math.abs(d.value)), 1);
-  const chartHeight = height - 56;
+  const topHeadroom = 42;
+  const bottomLabelsH = 44;
+  const plotHeight = Math.max(96, height - topHeadroom - bottomLabelsH);
+  const totalCanvasH = topHeadroom + plotHeight + bottomLabelsH;
   const totalPositive = data.reduce((sum, d) => sum + (d.value > 0 ? d.value : 0), 0);
+  const pctDenom = percentBase && percentBase > 0 ? percentBase : totalPositive;
   const calculatedMinWidth = fitContainer
     ? '100%'
     : Math.max(data.length * (barWidth + 28) + 46, Math.min(width - 80, 500));
+
+  const formatPctLabel = (val: number): string | null => {
+    if (pctDenom <= 0 || val === 0) return val === 0 && percentBase ? '0%' : null;
+    const raw = (val / pctDenom) * 100;
+    if (Math.abs(raw) > 0 && Math.abs(raw) < 1) return `${raw.toFixed(1)}%`;
+    return `${raw.toFixed(0)}%`;
+  };
+
+  const renderGridSvg = () => (
+    <Svg width="100%" height={totalCanvasH} style={StyleSheet.absoluteFill}>
+      {[0, 0.25, 0.5, 0.75, 1].map((ratio) => {
+        const y = topHeadroom + plotHeight * (1 - ratio);
+        return (
+          <G key={ratio}>
+            <Line
+              x1="42"
+              y1={y}
+              x2="100%"
+              y2={y}
+              stroke={ratio === 0 ? '#CBD5E1' : '#E2E8F0'}
+              strokeWidth={ratio === 0 ? '1.5' : '1'}
+              strokeDasharray={ratio === 0 ? undefined : '4 4'}
+            />
+            <SvgText
+              x="37"
+              y={y + 3}
+              fontSize="9"
+              fontWeight="600"
+              fill="#94A3B8"
+              textAnchor="end"
+            >
+              {formatCompactMoney(maxValue * ratio)}
+            </SvgText>
+          </G>
+        );
+      })}
+    </Svg>
+  );
+
+  const renderBars = (isFit: boolean) => (
+    <View
+      style={[
+        styles.barsRow,
+        {
+          height: totalCanvasH,
+          width: isFit ? '100%' : undefined,
+        },
+      ]}
+    >
+      {data.map((item, idx) => {
+        const staggerOffset = Math.min(0.35, idx * 0.06);
+        const localProgress = Math.max(
+          0,
+          Math.min(1, (animProgress - staggerOffset) / (1 - staggerOffset))
+        );
+        const targetH =
+          item.value === 0
+            ? 3
+            : Math.max((Math.abs(item.value) / maxValue) * plotHeight, 6);
+        const barH = Math.max(3, targetH * localProgress);
+        const color = item.color || '#2563EB';
+        const isSelected = selectedIdx === idx;
+        const pctLabel = formatPctLabel(item.value);
+        const gradId = `${isFit ? 'barGradFit' : 'barGrad'}_${idx}_${color.replace('#', '')}`;
+
+        return (
+          <TouchableOpacity
+            key={idx}
+            style={[
+              styles.barCol,
+              isFit
+                ? { flex: 1, minWidth: 0, paddingHorizontal: 3, height: totalCanvasH }
+                : { width: barWidth + 24, height: totalCanvasH },
+            ]}
+            onPress={() => setSelectedIdx(isSelected ? null : idx)}
+            activeOpacity={0.82}
+          >
+            {/* Plot column (top headroom + bar aligned flush to X-axis baseline) */}
+            <View
+              style={{
+                height: topHeadroom + plotHeight,
+                width: '100%',
+                justifyContent: 'flex-end',
+                alignItems: 'center',
+              }}
+            >
+              <View
+                style={[
+                  styles.barTopBadge,
+                  isSelected && {
+                    backgroundColor: `${color}15`,
+                    borderRadius: 6,
+                    paddingHorizontal: 5,
+                    paddingVertical: 1,
+                  },
+                ]}
+              >
+                <Text
+                  style={[
+                    styles.barTopValue,
+                    isSelected && { color, fontWeight: '900' },
+                  ]}
+                  numberOfLines={1}
+                >
+                  {formatCompactMoney(item.value)}
+                </Text>
+                {showPercentages && pctLabel && (
+                  <Text style={styles.barTopPct}>{pctLabel}</Text>
+                )}
+              </View>
+
+              <Svg width={barWidth + 4} height={barH + 1}>
+                <Defs>
+                  <LinearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
+                    <Stop offset="0%" stopColor={color} stopOpacity="1" />
+                    <Stop offset="100%" stopColor={color} stopOpacity="0.68" />
+                  </LinearGradient>
+                </Defs>
+                <Rect
+                  x={2}
+                  y={1}
+                  width={barWidth}
+                  height={barH}
+                  rx={8}
+                  ry={8}
+                  fill={`url(#${gradId})`}
+                  stroke={isSelected ? '#0F172A' : 'transparent'}
+                  strokeWidth={isSelected ? 2 : 0}
+                  opacity={selectedIdx !== null && !isSelected ? 0.35 : 1}
+                />
+                {barH > 12 && (
+                  <Rect
+                    x={6}
+                    y={4}
+                    width={Math.max(4, barWidth - 8)}
+                    height={3}
+                    rx={1.5}
+                    fill="#FFFFFF"
+                    opacity={0.38}
+                  />
+                )}
+              </Svg>
+            </View>
+
+            {/* X-Axis Labels strictly below baseline */}
+            <View
+              style={{
+                height: bottomLabelsH,
+                width: '100%',
+                paddingTop: 7,
+                alignItems: 'center',
+                justifyContent: 'flex-start',
+              }}
+            >
+              <Text
+                style={[
+                  styles.barLabel,
+                  { marginTop: 0 },
+                  isSelected && { color: '#0F172A', fontWeight: '800' },
+                ]}
+                numberOfLines={2}
+              >
+                {item.label}
+              </Text>
+              {item.sublabel && (
+                <Text style={styles.barSublabel} numberOfLines={1}>
+                  {item.sublabel}
+                </Text>
+              )}
+            </View>
+          </TouchableOpacity>
+        );
+      })}
+    </View>
+  );
 
   return (
     <View style={[styles.barChartContainer, plain && styles.plainContainer]}>
       {fitContainer ? (
         <View
           style={{
-            height: height + 4,
+            height: totalCanvasH,
             width: '100%',
             paddingLeft: 44,
           }}
         >
-          {/* Reference Gridlines + Y-axis labels */}
-          <Svg width="100%" height={chartHeight + 24} style={StyleSheet.absoluteFill}>
-            {[0, 0.25, 0.5, 0.75, 1].map((ratio) => {
-              const y = chartHeight * (1 - ratio) + 22;
-              return (
-                <G key={ratio}>
-                  <Line
-                    x1="42"
-                    y1={y}
-                    x2="100%"
-                    y2={y}
-                    stroke={ratio === 0 ? '#CBD5E1' : '#E2E8F0'}
-                    strokeWidth={ratio === 0 ? '1.5' : '1'}
-                    strokeDasharray={ratio === 0 ? undefined : '4 4'}
-                  />
-                  <SvgText
-                    x="37"
-                    y={y + 3}
-                    fontSize="9"
-                    fontWeight="600"
-                    fill="#94A3B8"
-                    textAnchor="end"
-                  >
-                    {formatCompactMoney(maxValue * ratio)}
-                  </SvgText>
-                </G>
-              );
-            })}
-          </Svg>
-
-          {/* Animated Gradient Bars Row (Edge-to-Edge Full Width) */}
-          <View style={[styles.barsRow, { height: chartHeight + 22, paddingTop: 12, width: '100%' }]}>
-            {data.map((item, idx) => {
-              const staggerOffset = Math.min(0.35, idx * 0.06);
-              const localProgress = Math.max(
-                0,
-                Math.min(1, (animProgress - staggerOffset) / (1 - staggerOffset))
-              );
-              const targetH = Math.max((Math.abs(item.value) / maxValue) * (chartHeight - 30), 6);
-              const barH = Math.max(3, targetH * localProgress);
-              const color = item.color || '#2563EB';
-              const isSelected = selectedIdx === idx;
-              const pct =
-                totalPositive > 0 && item.value > 0
-                  ? ((item.value / totalPositive) * 100).toFixed(0)
-                  : null;
-              const gradId = `barGradFit_${idx}_${color.replace('#', '')}`;
-
-              return (
-                <TouchableOpacity
-                  key={idx}
-                  style={[styles.barCol, { flex: 1, minWidth: 0, paddingHorizontal: 3 }]}
-                  onPress={() => setSelectedIdx(isSelected ? null : idx)}
-                  activeOpacity={0.82}
-                >
-                  <View
-                    style={[
-                      styles.barTopBadge,
-                      isSelected && {
-                        backgroundColor: `${color}15`,
-                        borderRadius: 6,
-                        paddingHorizontal: 5,
-                        paddingVertical: 1,
-                      },
-                    ]}
-                  >
-                    <Text
-                      style={[
-                        styles.barTopValue,
-                        isSelected && { color, fontWeight: '900' },
-                      ]}
-                      numberOfLines={1}
-                    >
-                      {formatCompactMoney(item.value)}
-                    </Text>
-                    {showPercentages && pct && <Text style={styles.barTopPct}>{pct}%</Text>}
-                  </View>
-
-                  <View style={[styles.barTrack, { height: chartHeight - 24 }]}>
-                    <Svg width={barWidth + 4} height={barH + 2}>
-                      <Defs>
-                        <LinearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
-                          <Stop offset="0%" stopColor={color} stopOpacity="1" />
-                          <Stop offset="100%" stopColor={color} stopOpacity="0.68" />
-                        </LinearGradient>
-                      </Defs>
-                      <Rect
-                        x={2}
-                        y={1}
-                        width={barWidth}
-                        height={barH}
-                        rx={8}
-                        ry={8}
-                        fill={`url(#${gradId})`}
-                        stroke={isSelected ? '#0F172A' : 'transparent'}
-                        strokeWidth={isSelected ? 2 : 0}
-                        opacity={selectedIdx !== null && !isSelected ? 0.35 : 1}
-                      />
-                      {barH > 12 && (
-                        <Rect
-                          x={6}
-                          y={4}
-                          width={Math.max(4, barWidth - 8)}
-                          height={3}
-                          rx={1.5}
-                          fill="#FFFFFF"
-                          opacity={0.38}
-                        />
-                      )}
-                    </Svg>
-                  </View>
-
-                  <Text
-                    style={[styles.barLabel, isSelected && { color: '#0F172A', fontWeight: '800' }]}
-                    numberOfLines={2}
-                  >
-                    {item.label}
-                  </Text>
-                  {item.sublabel && (
-                    <Text style={styles.barSublabel} numberOfLines={1}>
-                      {item.sublabel}
-                    </Text>
-                  )}
-                </TouchableOpacity>
-              );
-            })}
-          </View>
+          {renderGridSvg()}
+          {renderBars(true)}
         </View>
       ) : (
         <ScrollView
@@ -691,142 +747,13 @@ export function SvgVerticalBarChart({
         >
           <View
             style={{
-              height: height + 10,
+              height: totalCanvasH,
               minWidth: calculatedMinWidth,
               paddingLeft: 44,
             }}
           >
-            {/* Reference Gridlines + Y-axis labels */}
-            <Svg width="100%" height={chartHeight + 24} style={StyleSheet.absoluteFill}>
-              {[0, 0.25, 0.5, 0.75, 1].map((ratio) => {
-                const y = chartHeight * (1 - ratio) + 22;
-                return (
-                  <G key={ratio}>
-                    <Line
-                      x1="42"
-                      y1={y}
-                      x2="100%"
-                      y2={y}
-                      stroke={ratio === 0 ? '#CBD5E1' : '#E2E8F0'}
-                      strokeWidth={ratio === 0 ? '1.5' : '1'}
-                      strokeDasharray={ratio === 0 ? undefined : '4 4'}
-                    />
-                    <SvgText
-                      x="37"
-                      y={y + 3}
-                      fontSize="9"
-                      fontWeight="600"
-                      fill="#94A3B8"
-                      textAnchor="end"
-                    >
-                      {formatCompactMoney(maxValue * ratio)}
-                    </SvgText>
-                  </G>
-                );
-              })}
-            </Svg>
-
-            {/* Animated Gradient Bars Row */}
-            <View style={[styles.barsRow, { height: chartHeight + 22, paddingTop: 12 }]}>
-              {data.map((item, idx) => {
-                const staggerOffset = Math.min(0.35, idx * 0.06);
-                const localProgress = Math.max(
-                  0,
-                  Math.min(1, (animProgress - staggerOffset) / (1 - staggerOffset))
-                );
-                const targetH = Math.max((Math.abs(item.value) / maxValue) * (chartHeight - 30), 6);
-                const barH = Math.max(3, targetH * localProgress);
-                const color = item.color || '#2563EB';
-                const isSelected = selectedIdx === idx;
-                const pct =
-                  totalPositive > 0 && item.value > 0
-                    ? ((item.value / totalPositive) * 100).toFixed(0)
-                    : null;
-                const gradId = `barGrad_${idx}_${color.replace('#', '')}`;
-
-                return (
-                  <TouchableOpacity
-                    key={idx}
-                    style={[styles.barCol, { width: barWidth + 24 }]}
-                    onPress={() => setSelectedIdx(isSelected ? null : idx)}
-                    activeOpacity={0.82}
-                  >
-                    {/* Value Pill Above Bar */}
-                    <View
-                      style={[
-                        styles.barTopBadge,
-                        isSelected && {
-                          backgroundColor: `${color}15`,
-                          borderRadius: 6,
-                          paddingHorizontal: 5,
-                          paddingVertical: 1,
-                        },
-                      ]}
-                    >
-                      <Text
-                        style={[
-                          styles.barTopValue,
-                          isSelected && { color, fontWeight: '900' },
-                        ]}
-                        numberOfLines={1}
-                      >
-                        {formatCompactMoney(item.value)}
-                      </Text>
-                      {showPercentages && pct && <Text style={styles.barTopPct}>{pct}%</Text>}
-                    </View>
-
-                    {/* Gradient SVG Rounded Column */}
-                    <View style={[styles.barTrack, { height: chartHeight - 24 }]}>
-                      <Svg width={barWidth + 4} height={barH + 2}>
-                        <Defs>
-                          <LinearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
-                            <Stop offset="0%" stopColor={color} stopOpacity="1" />
-                            <Stop offset="100%" stopColor={color} stopOpacity="0.68" />
-                          </LinearGradient>
-                        </Defs>
-                        <Rect
-                          x={2}
-                          y={1}
-                          width={barWidth}
-                          height={barH}
-                          rx={8}
-                          ry={8}
-                          fill={`url(#${gradId})`}
-                          stroke={isSelected ? '#0F172A' : 'transparent'}
-                          strokeWidth={isSelected ? 2 : 0}
-                          opacity={selectedIdx !== null && !isSelected ? 0.35 : 1}
-                        />
-                        {/* Glossy top sheen */}
-                        {barH > 12 && (
-                          <Rect
-                            x={6}
-                            y={4}
-                            width={Math.max(4, barWidth - 8)}
-                            height={3}
-                            rx={1.5}
-                            fill="#FFFFFF"
-                            opacity={0.38}
-                          />
-                        )}
-                      </Svg>
-                    </View>
-
-                    {/* X-Axis Label Below Bar */}
-                    <Text
-                      style={[styles.barLabel, isSelected && { color: '#0F172A', fontWeight: '800' }]}
-                      numberOfLines={2}
-                    >
-                      {item.label}
-                    </Text>
-                    {item.sublabel && (
-                      <Text style={styles.barSublabel} numberOfLines={1}>
-                        {item.sublabel}
-                      </Text>
-                    )}
-                  </TouchableOpacity>
-                );
-              })}
-            </View>
+            {renderGridSvg()}
+            {renderBars(false)}
           </View>
         </ScrollView>
       )}
