@@ -86,6 +86,23 @@ export default function ManagerDashboard() {
     () => isDedicatedCashierStaff(activeStaffRecord, user, allRoles),
     [activeStaffRecord, user, allRoles]
   );
+  const isStrictAdminOrManager = useMemo(() => {
+    const effectiveRoleId = (activeStaffRecord?.customRoleId || user?.customRoleId || '')
+      .trim()
+      .toLowerCase();
+    if (effectiveRoleId) {
+      return effectiveRoleId === 'role-admin' || effectiveRoleId === 'role-manager';
+    }
+    const staffRoleName = (activeStaffRecord?.role || '').trim().toLowerCase();
+    if (staffRoleName) {
+      return (
+        staffRoleName === 'admin' ||
+        staffRoleName === 'master admin' ||
+        staffRoleName === 'manager'
+      );
+    }
+    return String(user?.role || '').trim().toLowerCase() === 'admin';
+  }, [activeStaffRecord, user]);
   const myCashierKeys = useMemo(
     () => buildCashierIdentityKeys(user, activeStaffRecord),
     [user, activeStaffRecord]
@@ -1235,15 +1252,17 @@ export default function ManagerDashboard() {
         </View>
       </View>
 
-      {/* 3.5 Most Ordered Items Search & Floor-Wise Water / Soft Drinks */}
-      <ItemSalesAndDrinksPanel
-        invoices={itemPanelData.invoices}
-        tables={tables}
-        floors={floors}
-        scopeLabel={itemPanelData.label}
-        canViewRevenue={canViewRevenue}
-        isMobile={isMobile}
-      />
+      {/* 3.5 Most Ordered Items Search & Floor-Wise Water / Soft Drinks (Strictly Admin & Manager Only) */}
+      {isStrictAdminOrManager && (
+        <ItemSalesAndDrinksPanel
+          invoices={itemPanelData.invoices}
+          tables={tables}
+          floors={floors}
+          scopeLabel={itemPanelData.label}
+          canViewRevenue={canViewRevenue}
+          isMobile={isMobile}
+        />
+      )}
 
       {/* 4. Shift Tables */}
       <View style={styles.tablesRow}>
