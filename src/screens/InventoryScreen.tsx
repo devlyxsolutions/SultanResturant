@@ -46,7 +46,7 @@ import RoyalDropdown from '../components/RoyalDropdown';
 import { usePagination } from '../hooks/usePagination';
 import { usePortalBase } from '../hooks/usePortalBase';
 import { useSyncStatus } from '../hooks/useSyncStatus';
-import { broadcastImmediately, getActiveServerHttpUrl, markApplyingRemoteUpdate } from '../services/syncService';
+import { broadcastImmediately, getActiveServerHttpUrl, markApplyingRemoteUpdate, pushSupplierAtomicToServer } from '../services/syncService';
 import { setUnsavedDraftActive } from '../utils/unsavedDraftGuard';
 import SultanLogo from '../components/SultanLogo';
 import { SULTAN_LOGO_BASE64 } from '../constants/logoBase64';
@@ -235,6 +235,7 @@ export default function InventoryScreen({ backRoute = '/manager/dashboard' }: Pr
   const deleteStorageZone = useOpsStore((s) => s.deleteStorageZone);
   const transferStockBetweenZones = useOpsStore((s) => s.transferStockBetweenZones);
   const recordStockMovement = useOpsStore((s) => s.recordStockMovement);
+  const addPurchaseOrder = useOpsStore((s) => s.addPurchaseOrder);
   const chillerHandovers = useOpsStore((s) => s.chillerHandovers || []);
   const handoverBeveragesToFloor = useOpsStore((s) => s.handoverBeveragesToFloor);
   const refillChillerProduct = useOpsStore((s) => s.refillChillerProduct);
@@ -484,6 +485,8 @@ export default function InventoryScreen({ backRoute = '/manager/dashboard' }: Pr
   const [recReceivedBy, setRecReceivedBy] = useState('');
   const [recNotes, setRecNotes] = useState('');
   const [recLines, setRecLines] = useState<ReceiveLineItem[]>([]);
+  const [recPostToKhata, setRecPostToKhata] = useState(true);
+  const [recAmountPaidNow, setRecAmountPaidNow] = useState('0');
   const [savedReceiveDraftCount, setSavedReceiveDraftCount] = useState(0);
   const [savedAddDraftCount, setSavedAddDraftCount] = useState(0);
   const [returnToReceiveTarget, setReturnToReceiveTarget] = useState<
@@ -1672,6 +1675,8 @@ export default function InventoryScreen({ backRoute = '/manager/dashboard' }: Pr
     const defaultStaff = user?.name || staffList[0]?.name || 'Storekeeper';
     setRecReceivedBy(defaultStaff);
     setRecNotes('');
+    setRecPostToKhata(true);
+    setRecAmountPaidNow('0');
     setRecLines([createReceiveLine(presetItem, 1)]);
   };
 
@@ -2214,7 +2219,73 @@ export default function InventoryScreen({ backRoute = '/manager/dashboard' }: Pr
       items: updatedGrnItems,
       movements: newGrnMoves,
     });
-    broadcastImmediately();
+
+    // Auto-post GRN bill to Supplier Khata (Ledger) with autoReceiveToInventory: false so stock is NEVER double-counted!
+    const matchedSupplier = suppliers.find(
+      (s) => s && s.name.trim().toLowerCase() === supplierName.toLowerCase()
+    );
+    if (recPostToKhata && matchedSupplier && grandTotal > 0) {
+      const paidNowNum = Math.max(0, Math.min(grandTotal, parseFloat(recAmountPaidNow) || 0));
+      const balDue = Math.max(0, grandTotal - paidNowNum);
+      addPurchaseOrder(
+        {
+          poNumber: grnNo,
+          sourceGrnNo: grnNo,
+          supplierId: matchedSupplier.id,
+          supplierName: matchedSupplier.name,
+          supplierType: matchedSupplier.supplierType || 'inventory',
+          invoiceNo: invoiceNum,
+          orderDate: now,
+          deliveryDate: now,
+          status: 'received',
+          paymentStatus: balDue <= 0 ? 'paid' : paidNowNum > 0 ? 'partial' : 'unpaid',
+          items: validEntries.map((entry) => ({
+            itemId: entry.inv.id,
+            name: entry.inv.name,
+            category: entry.inv.category || 'General',
+            unit: entry.unit,
+            qtyOrdered: entry.qty,
+            qtyReceived: entry.qty,
+            unitCost: entry.unitCost,
+            totalCost: entry.qty * entry.unitCost,
+          })),
+          subtotal: grandTotal,
+          discount: 0,
+          tax: 0,
+          freight: 0,
+          totalAmount: grandTotal,
+          amountPaid: paidNowNum,
+          balanceDue: balDue,
+          paymentMethod: paidNowNum >= grandTotal ? 'cash' : 'credit',
+          receivedBy: staffName,
+          notes: recNotes.trim()
+            ? `Auto-posted from GRN #${grnNo} • ${recNotes.trim()}`
+            : `Auto-posted from Inventory Receiving (GRN #${grnNo})`,
+        },
+        {
+          autoReceiveToInventory: false,
+          autoRecordExpense: paidNowNum > 0,
+          receivedBy: staffName,
+        }
+      );
+      const opsAfterKhata = useOpsStore.getState();
+      const updatedSup = (opsAfterKhata.suppliers || []).find((s) => s && s.id === matchedSupplier.id);
+      const createdPo = (opsAfterKhata.purchaseOrders || []).find((p) => p && p.sourceGrnNo === grnNo);
+      const createdPay = createdPo
+        ? (opsAfterKhata.supplierPayments || []).filter((p) => p && p.purchaseOrderId === createdPo.id)
+        : [];
+      const createdExp = createdPo
+        ? (opsAfterKhata.expenses || []).filter((e) => e && e.sourcePOId === createdPo.id)
+        : [];
+      pushSupplierAtomicToServer({
+        suppliers: updatedSup ? [updatedSup] : [],
+        purchaseOrders: createdPo ? [createdPo] : [],
+        supplierPayments: createdPay,
+        expenses: createdExp,
+      });
+    } else {
+      broadcastImmediately();
+    }
     clearWebDraft(receiveDraftKey);
     setSavedReceiveDraftCount(0);
 
@@ -6691,6 +6762,73 @@ Please confirm delivery schedule and send invoice copy. Shukriya!`;
                 <Ionicons name="add-circle-outline" size={18} color={BRAND.burgundy} style={{ marginRight: 6 }} />
                 <Text style={{ fontSize: 13, fontWeight: '800', color: BRAND.burgundy }}>+ Add Another Item from Same Supplier</Text>
               </TouchableOpacity>
+
+              {/* Supplier Khata (Ledger) Auto-Post Bar */}
+              {(() => {
+                const matchedSup = suppliers.find(
+                  (s) => s && s.name.trim().toLowerCase() === recSupplier.trim().toLowerCase()
+                );
+                if (!matchedSup) return null;
+                return (
+                  <View
+                    style={{
+                      backgroundColor: recPostToKhata ? '#ECFDF5' : '#F8FAFC',
+                      borderWidth: 1,
+                      borderColor: recPostToKhata ? '#6EE7B7' : '#CBD5E1',
+                      borderRadius: 10,
+                      padding: 10,
+                      marginBottom: 10,
+                    }}
+                  >
+                    <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
+                      <TouchableOpacity
+                        style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flex: 1, minWidth: 220 }}
+                        onPress={() => setRecPostToKhata(!recPostToKhata)}
+                        activeOpacity={0.8}
+                      >
+                        <Ionicons
+                          name={recPostToKhata ? 'checkbox' : 'square-outline'}
+                          size={20}
+                          color={recPostToKhata ? '#047857' : '#64748B'}
+                        />
+                        <View style={{ flex: 1 }}>
+                          <Text style={{ fontSize: 12, fontWeight: '800', color: recPostToKhata ? '#065F46' : '#334155' }}>
+                            Auto-Post Bill to Supplier Khata ({matchedSup.name})
+                          </Text>
+                          <Text style={{ fontSize: 10.5, color: '#64748B' }}>
+                            Adds this invoice directly to Supplier Ledger (no stock double-count)
+                          </Text>
+                        </View>
+                      </TouchableOpacity>
+
+                      {recPostToKhata && (
+                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                          <Text style={{ fontSize: 11, fontWeight: '700', color: '#065F46' }}>Cash Paid Now (Rs.):</Text>
+                          <TextInput
+                            style={{
+                              width: 100,
+                              backgroundColor: '#FFFFFF',
+                              borderWidth: 1,
+                              borderColor: '#6EE7B7',
+                              borderRadius: 6,
+                              paddingHorizontal: 8,
+                              paddingVertical: 4,
+                              fontSize: 12.5,
+                              fontWeight: '800',
+                              color: '#0F172A',
+                              textAlign: 'right',
+                            }}
+                            keyboardType="numeric"
+                            placeholder="0 (Credit)"
+                            value={recAmountPaidNow}
+                            onChangeText={setRecAmountPaidNow}
+                          />
+                        </View>
+                      )}
+                    </View>
+                  </View>
+                );
+              })()}
 
               {/* Grand Total Summary Banner */}
               <View style={[styles.impactBox, { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingVertical: 12, paddingHorizontal: 14 }]}>

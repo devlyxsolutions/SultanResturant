@@ -513,7 +513,8 @@ export type Supplier = {
     iban?: string;
   };
   suppliedItems: string[];
-  currentBalance: number; // pending payable amount
+  openingBalance?: number; // initial opening balance before PO/payment entries
+  currentBalance: number; // pending payable amount (negative = advance credit with vendor)
   totalPurchases: number;
   rating: number; // 1-5
   status: 'active' | 'inactive' | 'hold';
@@ -554,6 +555,8 @@ export type PurchaseOrder = {
   balanceDue: number;
   paymentMethod?: 'cash' | 'online' | 'cheque' | 'credit';
   receivedBy?: string;
+  sourceGrnNo?: string;
+  autoReceivedToInventory?: boolean;
   notes?: string;
   createdAt: number;
 };
@@ -2219,6 +2222,7 @@ export const useOpsStore = create<OpsState>()(
           suppliers: [
             {
               ...supplier,
+              openingBalance: supplier.openingBalance ?? (supplier.currentBalance || 0),
               id: uid('sup'),
               createdAt: Date.now(),
               updatedAt: Date.now(),
@@ -2259,14 +2263,24 @@ export const useOpsStore = create<OpsState>()(
         const { autoReceiveToInventory = true, autoRecordExpense = true, receivedBy } = options;
         const poId = uid('po');
         const now = Date.now();
+        const initialPaymentId = poData.amountPaid > 0 ? uid('spay') : undefined;
         const po: PurchaseOrder = {
           ...poData,
           id: poId,
+          autoReceivedToInventory: Boolean(autoReceiveToInventory),
           createdAt: now,
         };
 
         set((state) => {
-          // 1. Update supplier stats
+          // Idempotent GRN-to-Khata guard: never create duplicate PO for the same GRN
+          if (
+            po.sourceGrnNo &&
+            state.purchaseOrders.some((existingPo) => existingPo && existingPo.sourceGrnNo === po.sourceGrnNo)
+          ) {
+            return state;
+          }
+
+          // 1. Update supplier stats (supports advance credit balances cleanly without zero-clamping loss)
           const supplier = state.suppliers.find((s) => s.id === po.supplierId);
           let updatedSuppliers = state.suppliers;
           if (supplier) {
@@ -2276,7 +2290,7 @@ export const useOpsStore = create<OpsState>()(
               s.id === po.supplierId
                 ? {
                     ...s,
-                    currentBalance: Math.max(0, (s.currentBalance || 0) + addedBalance),
+                    currentBalance: (s.currentBalance || 0) + addedBalance,
                     totalPurchases: (s.totalPurchases || 0) + addedPurchases,
                     updatedAt: now,
                   }
@@ -2407,6 +2421,7 @@ export const useOpsStore = create<OpsState>()(
                 paidBy: receivedBy || po.receivedBy || 'Admin',
                 at: now,
                 sourcePOId: po.id,
+                sourcePaymentId: initialPaymentId,
                 isCapEx,
                 headType: isCapEx ? 'capex' : 'opex',
               },
@@ -2414,12 +2429,12 @@ export const useOpsStore = create<OpsState>()(
             ];
           }
 
-          // 4. Record Supplier Payment if amount paid > 0
+          // 4. Record Supplier Payment if amount paid > 0 (linked via same initialPaymentId so Accounting never double-counts!)
           let nextPayments = state.supplierPayments;
-          if (po.amountPaid > 0) {
+          if (po.amountPaid > 0 && initialPaymentId) {
             nextPayments = [
               {
-                id: uid('spay'),
+                id: initialPaymentId,
                 supplierId: po.supplierId,
                 supplierName: po.supplierName,
                 purchaseOrderId: po.id,
@@ -2451,7 +2466,8 @@ export const useOpsStore = create<OpsState>()(
       receivePurchaseOrder: (poId, receivedItems, receivedBy) => {
         set((state) => {
           const po = state.purchaseOrders.find((p) => p.id === poId);
-          if (!po) return state;
+          // Double-receive guard: never increment inventory/assets twice for an already received PO
+          if (!po || po.status === 'received') return state;
           const now = Date.now();
           const supplier = state.suppliers.find((s) => s.id === po.supplierId);
           const isAssetPurchase = po.supplierType === 'assets' || supplier?.supplierType === 'assets';
@@ -2577,24 +2593,81 @@ export const useOpsStore = create<OpsState>()(
         set((state) => {
           const po = state.purchaseOrders.find((p) => p.id === id);
           if (!po) return state;
+          const now = Date.now();
           const updatedSuppliers = state.suppliers.map((s) => {
             if (s.id === po.supplierId) {
               return {
                 ...s,
-                currentBalance: Math.max(0, (s.currentBalance || 0) - (po.balanceDue || 0)),
+                currentBalance: (s.currentBalance || 0) - (po.balanceDue || 0),
                 totalPurchases: Math.max(0, (s.totalPurchases || 0) - (po.totalAmount || 0)),
-                updatedAt: Date.now(),
+                updatedAt: now,
               };
             }
             return s;
           });
-          const removedExpIds = state.expenses.filter((e) => e.sourcePOId === id).map((e) => e.id);
-          const nextExpenses = state.expenses.filter((e) => e.sourcePOId !== id);
+          // Clean up any linked payments & expenses so no orphan records survive PO deletion
+          const linkedPaymentIds = new Set(
+            state.supplierPayments.filter((p) => p && p.purchaseOrderId === id).map((p) => p.id)
+          );
+          const nextSupplierPayments = state.supplierPayments.filter((p) => !linkedPaymentIds.has(p.id));
+          const removedExpIds = state.expenses
+            .filter((e) => e.sourcePOId === id || (e.sourcePaymentId && linkedPaymentIds.has(e.sourcePaymentId)))
+            .map((e) => e.id);
+          const nextExpenses = state.expenses.filter(
+            (e) => e.sourcePOId !== id && !(e.sourcePaymentId && linkedPaymentIds.has(e.sourcePaymentId))
+          );
+
+          // Reverse inventory stock if this PO directly auto-received stock into inventory (skip for GRN-linked POs)
+          let nextInventory = state.inventory;
+          let nextMovements = state.stockMovements;
+          const shouldReverseStock =
+            po.autoReceivedToInventory === true &&
+            !po.sourceGrnNo &&
+            po.supplierType !== 'assets' &&
+            (po.status === 'received' || po.status === 'partial');
+          if (shouldReverseStock && Array.isArray(po.items)) {
+            po.items.forEach((item) => {
+              const qtyToRev = item.qtyReceived > 0 ? item.qtyReceived : item.qtyOrdered;
+              if (!(qtyToRev > 0)) return;
+              const existing = nextInventory.find(
+                (inv) => (item.itemId && inv.id === item.itemId) || inv.name.toLowerCase() === item.name.toLowerCase()
+              );
+              if (existing) {
+                const deducted = Math.min(existing.stock, qtyToRev);
+                const newStock = Math.max(0, existing.stock - qtyToRev);
+                nextInventory = nextInventory.map((inv) =>
+                  inv.id === existing.id ? { ...inv, stock: newStock, updatedAt: now } : inv
+                );
+                if (deducted > 0) {
+                  nextMovements = [
+                    {
+                      id: uid('mv'),
+                      itemId: existing.id,
+                      itemName: existing.name,
+                      type: 'adjust' as StockMovementType,
+                      qty: deducted,
+                      delta: -deducted,
+                      note: `Reversed deleted PO #${po.poNumber} (${po.supplierName})`,
+                      by: 'Admin',
+                      at: now,
+                    },
+                    ...nextMovements,
+                  ];
+                }
+              }
+            });
+          }
+
           return {
             purchaseOrders: state.purchaseOrders.filter((p) => p.id !== id),
+            supplierPayments: nextSupplierPayments,
             suppliers: updatedSuppliers,
             expenses: nextExpenses,
-            deletedRecordIds: Array.from(new Set([...(state.deletedRecordIds || []), id, ...removedExpIds])).slice(-800),
+            inventory: nextInventory,
+            stockMovements: nextMovements.slice(0, MAX_MOVEMENTS),
+            deletedRecordIds: Array.from(
+              new Set([...(state.deletedRecordIds || []), id, ...Array.from(linkedPaymentIds), ...removedExpIds])
+            ).slice(-800),
           };
         });
         notifySync();
@@ -2610,12 +2683,12 @@ export const useOpsStore = create<OpsState>()(
         };
 
         set((state) => {
-          // 1. Deduct balance from supplier
+          // 1. Deduct balance from supplier (preserve exact negative credit if advance payment exceeds current payable)
           const updatedSuppliers = state.suppliers.map((s) =>
             s.id === payment.supplierId
               ? {
                   ...s,
-                  currentBalance: Math.max(0, (s.currentBalance || 0) - payment.amount),
+                  currentBalance: (s.currentBalance || 0) - payment.amount,
                   updatedAt: now,
                 }
               : s

@@ -419,8 +419,9 @@ export function computeAccountingSnapshot(input: AccountingSnapshotInput): Accou
     }
   }
 
-  // 5. Expenses (Split OpEx vs CapEx cleanly + deduplicate linked Supplier & Salary entries)
+  // 5. Expenses (Split OpEx vs CapEx cleanly + deduplicate linked Supplier, PO Creation & Salary entries)
   const linkedSupplierPaymentIds = new Set<string>();
+  const linkedPOExpenseIds = new Set<string>();
   const linkedSalaryIds = new Set<string>();
   const linkedStaffLedgerIds = new Set<string>();
 
@@ -438,6 +439,7 @@ export function computeAccountingSnapshot(input: AccountingSnapshotInput): Accou
   for (const exp of expenses) {
     if (!exp) continue;
     if (exp.sourcePaymentId) linkedSupplierPaymentIds.add(exp.sourcePaymentId);
+    if (exp.sourcePOId) linkedPOExpenseIds.add(exp.sourcePOId);
     if (exp.sourceSalaryId) linkedSalaryIds.add(exp.sourceSalaryId);
     if (exp.sourceStaffLedgerId) linkedStaffLedgerIds.add(exp.sourceStaffLedgerId);
 
@@ -595,6 +597,13 @@ export function computeAccountingSnapshot(input: AccountingSnapshotInput): Accou
   for (const sp of supplierPayments) {
     if (!sp || !inWindow(Number(sp.paidAt || 0))) continue;
     if (sp.id && linkedSupplierPaymentIds.has(sp.id)) continue; // Avoid double counting!
+    if (
+      sp.purchaseOrderId &&
+      linkedPOExpenseIds.has(sp.purchaseOrderId) &&
+      String(sp.reference || '').includes('PO Creation Payment')
+    ) {
+      continue; // Deduplicate legacy PO advance/delivery payment already recorded via sourcePOId expense
+    }
     const amt = Number(sp.amount || 0);
     if (amt <= 0) continue;
     if (sp.method === 'cash') {

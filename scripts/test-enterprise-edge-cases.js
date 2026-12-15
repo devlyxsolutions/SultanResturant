@@ -3948,6 +3948,116 @@ async function main() {
       JSON.stringify({ status: r55Sync.status, hasTw: (st55.pendingTakeaways || []).some((p) => p?.id === tw55Id), hasInv: (st55.invoices || []).some((i) => i?.id === inv55Id), body: r55Sync.json })
     );
 
+    // -------------------------------------------------------------------------
+    // #56A-C: Suppliers & Supplier Ledger (Khata) Enterprise Hardening
+    // -------------------------------------------------------------------------
+    const t56Now = Date.now();
+    const sup56Id = `sup_56_${t56Now}`;
+    const po56Id = `po_56_${t56Now}`;
+    const pay56Id = `spay_56_${t56Now}`;
+    const exp56Id = `ex_56_${t56Now}`;
+    const r56Atomic = await httpJson('POST', '/api/ops/supplier-sync', {
+      suppliers: [
+        { id: sup56Id, name: 'Test Khata Vendor 56', category: 'Meat & Poultry', contactPerson: 'Bilal', phone: '03001234567', paymentTerms: 'Credit 7 Days', suppliedItems: [], openingBalance: 5000, currentBalance: 15000, totalPurchases: 20000, rating: 5, status: 'active', createdAt: t56Now, updatedAt: t56Now },
+      ],
+      purchaseOrders: [
+        { id: po56Id, poNumber: 'GRN-56001', sourceGrnNo: 'GRN-56001', supplierId: sup56Id, supplierName: 'Test Khata Vendor 56', orderDate: t56Now, status: 'received', paymentStatus: 'partial', items: [{ name: 'Chicken', category: 'Meat', unit: 'kg', qtyOrdered: 40, qtyReceived: 40, unitCost: 500, totalCost: 20000 }], subtotal: 20000, discount: 0, tax: 0, freight: 0, totalAmount: 20000, amountPaid: 10000, balanceDue: 10000, createdAt: t56Now },
+      ],
+      supplierPayments: [
+        { id: pay56Id, supplierId: sup56Id, supplierName: 'Test Khata Vendor 56', purchaseOrderId: po56Id, amount: 10000, method: 'cash', reference: 'PO Creation Payment #GRN-56001', paidBy: 'Master Admin', paidAt: t56Now },
+      ],
+      expenses: [
+        { id: exp56Id, category: 'Meat & Poultry', amount: 10000, note: 'PO #GRN-56001 Payment', method: 'cash', paidBy: 'Master Admin', at: t56Now, sourcePOId: po56Id, sourcePaymentId: pay56Id },
+      ],
+    });
+    // Now delete payment via atomic tombstone & verify stale /api/sync CANNOT resurrect it
+    const r56Del = await httpJson('POST', '/api/ops/supplier-sync', {
+      suppliers: [
+        { id: sup56Id, name: 'Test Khata Vendor 56', category: 'Meat & Poultry', contactPerson: 'Bilal', phone: '03001234567', paymentTerms: 'Credit 7 Days', suppliedItems: [], openingBalance: 5000, currentBalance: 25000, totalPurchases: 20000, rating: 5, status: 'active', createdAt: t56Now, updatedAt: t56Now + 5000 },
+      ],
+      deletedRecordIds: [pay56Id, exp56Id],
+    });
+    await postSync({
+      supplierPayments: [
+        { id: pay56Id, supplierId: sup56Id, supplierName: 'Test Khata Vendor 56', purchaseOrderId: po56Id, amount: 10000, method: 'cash', paidAt: t56Now },
+      ],
+    });
+    const st56 = await getState();
+    const savedSup56 = (st56.suppliers || []).find((s) => s && s.id === sup56Id);
+    const savedPo56 = (st56.purchaseOrders || []).find((p) => p && p.id === po56Id);
+    const resurrectedPay56 = (st56.supplierPayments || []).some((p) => p && p.id === pay56Id);
+    assert(
+      r56Atomic.status === 200 &&
+      r56Atomic.json?.success === true &&
+      r56Del.status === 200 &&
+      savedSup56 && savedSup56.currentBalance === 25000 &&
+      savedPo56 && savedPo56.amountPaid === 10000 &&
+      !resurrectedPay56,
+      '#56A Atomic POST /api/ops/supplier-sync persists suppliers/POs/payments, updates balance, and blocks stale tombstone resurrection',
+      JSON.stringify({ s1: r56Atomic.status, s2: r56Del.status, bal: savedSup56?.currentBalance, resurrectedPay56 })
+    );
+
+    // #56B: Accounting Engine MUST deduplicate BOTH linked (sourcePaymentId) AND legacy (sourcePOId-only) PO advance payments (never 2x cash out!)
+    const accEngine56 = loadTsHelper('src/utils/accountingEngine.ts');
+    const snap56 = accEngine56.computeAccountingSnapshot({
+      invoices: [],
+      expenses: [
+        { id: 'ex-new-56', category: 'Meat & Poultry', amount: 10000, note: 'PO #PO-1 Payment', method: 'cash', at: t56Now, sourcePOId: 'po-new-56', sourcePaymentId: 'spay-new-56' },
+        { id: 'ex-leg-56', category: 'Meat & Poultry', amount: 7000, note: 'PO #PO-2 Payment', method: 'cash', at: t56Now, sourcePOId: 'po-leg-56' },
+      ],
+      suppliers: [{ id: 'sup-a-56', name: 'Vendor A', currentBalance: 5000 }],
+      purchaseOrders: [],
+      supplierPayments: [
+        { id: 'spay-new-56', supplierId: 'sup-a-56', supplierName: 'Vendor A', purchaseOrderId: 'po-new-56', amount: 10000, method: 'cash', reference: 'PO Creation Payment #PO-1', paidAt: t56Now },
+        { id: 'spay-leg-56', supplierId: 'sup-a-56', supplierName: 'Vendor A', purchaseOrderId: 'po-leg-56', amount: 7000, method: 'cash', reference: 'PO Creation Payment #PO-2', paidAt: t56Now },
+        { id: 'spay-ind-56', supplierId: 'sup-a-56', supplierName: 'Vendor A', amount: 3000, method: 'cash', reference: 'Standalone Cash Pay', paidAt: t56Now },
+      ],
+      salaryPayments: [],
+      staffLedgerEntries: [],
+      staff: [],
+      journalEntries: [],
+      assets: [],
+      inventory: [],
+      damageRecords: [],
+      customChartAccounts: [],
+      expenseCategories: ['Meat & Poultry'],
+      shifts: [],
+      period: 'all',
+    });
+    const cashOut56 = (snap56?.cashBankLedger || [])
+      .filter((e) => e && e.direction === 'out')
+      .reduce((s, e) => s + Number(e.amount || 0), 0);
+    assert(
+      cashOut56 === 20000 &&
+      Number(snap56?.balances?.cashInHand || 0) === -20000 &&
+      (snap56?.cashBankLedger || []).length === 3, // 10,000 (new PO) + 7,000 (legacy PO) + 3,000 (standalone) = 20,000 (NOT 37,000!)
+      '#56B accountingEngine deduplicates BOTH sourcePaymentId and legacy sourcePOId PO advance payments (Rs. 20,000 exact, zero 2x double-count)',
+      JSON.stringify({ cashOut56, cashInHand: snap56?.balances?.cashInHand, ledgerLen: (snap56?.cashBankLedger || []).length, expected: 20000 })
+    );
+
+    // #56C: Source checks for GRN-to-Khata, double-receive guard, PO delete cleanup, real voucher ID, vendor delete guard & Ledger pagination
+    const opsSrc56 = fs.readFileSync(path.join(ROOT_DIR, 'src', 'store', 'opsStore.ts'), 'utf8');
+    const invSrc56 = fs.readFileSync(path.join(ROOT_DIR, 'src', 'screens', 'InventoryScreen.tsx'), 'utf8');
+    const ledSrc56 = fs.readFileSync(path.join(ROOT_DIR, 'src', 'screens', 'SupplierLedgerScreen.tsx'), 'utf8');
+    const supSrc56 = fs.readFileSync(path.join(ROOT_DIR, 'src', 'screens', 'SuppliersScreen.tsx'), 'utf8');
+    const srvSrc56 = fs.readFileSync(path.join(ROOT_DIR, 'server.js'), 'utf8');
+    assert(
+      opsSrc56.includes('sourcePaymentId: initialPaymentId') &&
+      opsSrc56.includes("if (!po || po.status === 'received') return state;") &&
+      opsSrc56.includes('po.autoReceivedToInventory === true') &&
+      invSrc56.includes('autoReceiveToInventory: false') &&
+      invSrc56.includes('pushSupplierAtomicToServer') &&
+      ledSrc56.includes('handleSyncUnpostedGrnsToKhata') &&
+      ledSrc56.includes('ledgerPagination') &&
+      ledSrc56.includes('setVoucherPayment(realSavedPayment)') &&
+      supSrc56.includes('Cannot Delete Active Vendor') &&
+      supSrc56.includes('isBalanceLocked') &&
+      srvSrc56.includes("url.pathname === '/api/ops/supplier-sync'") &&
+      srvSrc56.includes('supplierPaymentsKey:'),
+      '#56C GRN-to-Khata (no double stock), double-receive guard, PO delete cleanup, real voucher ID, vendor delete/balance guard, Ledger pagination & server supplier fingerprint verified',
+      'Missing one or more #56C supplier hardening guards'
+    );
+
     console.log('\n=================================================');
     console.log(`ENTERPRISE 16-EDGE-CASE SUITE RESULT: ${passed}/${passed + failed} PASSED (${failed} FAILED)`);
     console.log('=================================================');

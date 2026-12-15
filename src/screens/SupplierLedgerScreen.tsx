@@ -27,9 +27,12 @@ import {
   SupplierPayment,
 } from '../store/opsStore';
 import RoyalDropdown, { DropdownOption } from '../components/RoyalDropdown';
+import PaginationControl from '../components/PaginationControl';
+import { usePagination } from '../hooks/usePagination';
 import { useSyncStatus } from '../hooks/useSyncStatus';
-import { broadcastImmediately } from '../services/syncService';
+import { broadcastImmediately, pushSupplierAtomicToServer } from '../services/syncService';
 import { formatTime, toWhatsAppNumber } from '../utils/format';
+import { useAuthStore } from '../store/authStore';
 import { useRolePermissions } from '../store/roleStore';
 
 const CATEGORY_THEMES: Record<
@@ -78,6 +81,13 @@ export default function SupplierLedgerScreen({ backRoute = '/admin/suppliers' }:
 
   // Role CRUD Permissions (Suppliers & Khata POs)
   const { canAddSuppliers, canEditSuppliers, canDeleteSuppliers } = useRolePermissions();
+  const authUser = useAuthStore((s) => s.user);
+  const actorName = authUser?.name || 'Admin';
+
+  const alertMsg = (title: string, message: string) => {
+    if (Platform.OS === 'web') window.alert(`${title}\n\n${message}`);
+    else Alert.alert(title, message);
+  };
 
   // Cloud & LAN Live Sync Status
   const { isConnected, lastSyncedAt, forceSyncNow } = useSyncStatus();
@@ -98,6 +108,7 @@ export default function SupplierLedgerScreen({ backRoute = '/admin/suppliers' }:
     suppliers,
     purchaseOrders,
     supplierPayments,
+    stockMovements,
     recordSupplierPayment,
     deleteSupplierPayment,
     addPurchaseOrder,
@@ -210,10 +221,14 @@ export default function SupplierLedgerScreen({ backRoute = '/admin/suppliers' }:
   }, [dateRange]);
 
   // ----------------------------------------------------
-  // Compute Complete Ledger (Khata)
+  // Compute Complete Ledger (Khata) — Includes Opening Balance so Running Balance === Net Due!
   // ----------------------------------------------------
   const fullLedger = useMemo<LedgerEntry[]>(() => {
     // 1. Gather all transactions matching supplier filter
+    const targetSuppliers = selectedSupplierId === 'all'
+      ? suppliers
+      : suppliers.filter((s) => s.id === selectedSupplierId);
+
     const pos = selectedSupplierId === 'all'
       ? purchaseOrders
       : purchaseOrders.filter((po) => po.supplierId === selectedSupplierId);
@@ -221,6 +236,14 @@ export default function SupplierLedgerScreen({ backRoute = '/admin/suppliers' }:
     const pays = selectedSupplierId === 'all'
       ? supplierPayments
       : supplierPayments.filter((p) => p.supplierId === selectedSupplierId);
+
+    // Derive exact Opening / Pre-Ledger Balance per supplier so Running Balance ALWAYS reconciles with Net Due
+    const totalBillsAll = pos.reduce((sum, po) => sum + (po.totalAmount || 0), 0);
+    const totalPaysAll = pays.reduce((sum, p) => sum + (p.amount || 0), 0);
+    const currentNetBal = targetSuppliers.reduce((sum, s) => sum + (s.currentBalance || 0), 0);
+    const explicitOpening = targetSuppliers.reduce((sum, s) => sum + (s.openingBalance || 0), 0);
+    const impliedOpening = Math.round((currentNetBal - (totalBillsAll - totalPaysAll)) * 100) / 100;
+    const openingBal = Math.abs(impliedOpening) > 0.01 ? impliedOpening : explicitOpening;
 
     const rawList: { date: number; type: 'bill' | 'payment'; po?: PurchaseOrder; payment?: SupplierPayment }[] = [];
 
@@ -235,8 +258,29 @@ export default function SupplierLedgerScreen({ backRoute = '/admin/suppliers' }:
     // Sort chronologically ascending to compute correct running balance
     rawList.sort((a, b) => a.date - b.date);
 
-    let currentRunBal = 0;
+    let currentRunBal = openingBal;
     const computed: LedgerEntry[] = [];
+
+    if (Math.abs(openingBal) > 0.01) {
+      const earliestTs =
+        rawList.length > 0
+          ? Math.max(0, rawList[0].date - 1000)
+          : targetSuppliers[0]?.createdAt || Date.now();
+      computed.push({
+        id: `ledger-opening-${selectedSupplierId}`,
+        date: earliestTs,
+        type: openingBal >= 0 ? 'bill' : 'payment',
+        docNumber: 'OPENING',
+        supplierId: selectedSupplierId === 'all' ? 'all' : targetSuppliers[0]?.id || '',
+        supplierName: selectedSupplierId === 'all' ? 'All Suppliers' : targetSuppliers[0]?.name || 'Vendor',
+        category: selectedSupplierId === 'all' ? undefined : targetSuppliers[0]?.category,
+        title: 'Opening Balance (ابتدائی بقایا)',
+        subtitle: openingBal >= 0 ? 'Previous carried-forward payable balance' : 'Previous carried-forward advance credit',
+        debit: openingBal > 0 ? openingBal : 0,
+        credit: openingBal < 0 ? Math.abs(openingBal) : 0,
+        runningBalance: currentRunBal,
+      });
+    }
 
     rawList.forEach((item, index) => {
       if (item.type === 'bill' && item.po) {
@@ -358,6 +402,129 @@ export default function SupplierLedgerScreen({ backRoute = '/admin/suppliers' }:
     });
   }, [supplierPayments, selectedSupplierId, searchQuery, isDateInFilter]);
 
+  // Pagination for all 3 tabs (keeps screen fast even with hundreds of bills & payments)
+  const ledgerPagination = usePagination({ data: filteredLedger, initialPageSize: 25 });
+  const poPagination = usePagination({ data: filteredPOs, initialPageSize: 25 });
+  const paymentPagination = usePagination({ data: filteredPayments, initialPageSize: 25 });
+
+  // Detect any past Inventory GRN receipts from registered suppliers that have NOT yet been posted into Khata
+  const unpostedGrnBatches = useMemo(() => {
+    const existingGrnNos = new Set(
+      purchaseOrders.map((p) => (p.sourceGrnNo || p.poNumber || '').trim()).filter(Boolean)
+    );
+    const supByName = new Map<string, Supplier>();
+    suppliers.forEach((s) => {
+      if (s && s.name) supByName.set(s.name.trim().toLowerCase(), s);
+    });
+    const groups = new Map<
+      string,
+      {
+        grnKey: string;
+        supplier: Supplier;
+        invoiceNo: string;
+        receivedBy: string;
+        at: number;
+        items: PurchaseOrderItem[];
+        totalAmount: number;
+      }
+    >();
+    (stockMovements || []).forEach((m) => {
+      if (!m || m.type !== 'receive' || !m.supplier) return;
+      const sup = supByName.get(m.supplier.trim().toLowerCase());
+      if (!sup) return;
+      if (selectedSupplierId !== 'all' && sup.id !== selectedSupplierId) return;
+      const grnKey = (m.grnNo || '').trim() || `GRN-LEGACY-${sup.id}-${(m.invoiceNo || new Date(m.at || 0).toISOString().slice(0, 10)).trim()}`;
+      if (existingGrnNos.has(grnKey)) return;
+      const qty = Number(m.qty || 0);
+      const cost = Number(m.unitCost || 0);
+      const lineTotal = qty * cost;
+      if (!(lineTotal > 0)) return;
+      let grp = groups.get(grnKey);
+      if (!grp) {
+        grp = {
+          grnKey,
+          supplier: sup,
+          invoiceNo: (m.invoiceNo || '').trim() || grnKey,
+          receivedBy: m.by || 'Storekeeper',
+          at: Number(m.at || Date.now()),
+          items: [],
+          totalAmount: 0,
+        };
+        groups.set(grnKey, grp);
+      }
+      grp.items.push({
+        itemId: m.itemId,
+        name: m.itemName || 'Raw Material',
+        category: sup.category || 'Inventory',
+        unit: m.unit || 'units',
+        qtyOrdered: qty,
+        qtyReceived: qty,
+        unitCost: cost,
+        totalCost: lineTotal,
+      });
+      grp.totalAmount += lineTotal;
+      if (Number(m.at || 0) > grp.at) grp.at = Number(m.at || 0);
+    });
+    return Array.from(groups.values()).sort((a, b) => b.at - a.at);
+  }, [stockMovements, purchaseOrders, suppliers, selectedSupplierId]);
+
+  const handleSyncUnpostedGrnsToKhata = () => {
+    if (!canAddSuppliers) {
+      alertMsg('Permission Denied', 'You do not have permission to post supplier bills.');
+      return;
+    }
+    if (unpostedGrnBatches.length === 0) return;
+    const totalAmt = unpostedGrnBatches.reduce((s, b) => s + b.totalAmount, 0);
+    confirmAction(
+      'Sync Unposted GRN Bills to Supplier Khata',
+      `Found ${unpostedGrnBatches.length} Inventory Receiving (GRN) bill(s) totaling Rs. ${Math.round(totalAmt).toLocaleString()} not yet in Supplier Khata.\n\nSync them now? (Inventory stock will NOT be touched — zero double-counting.)`,
+      () => {
+        const postedGrnKeys = new Set<string>();
+        const touchedSupIds = new Set<string>();
+        unpostedGrnBatches.forEach((b) => {
+          addPurchaseOrder(
+            {
+              poNumber: b.grnKey,
+              sourceGrnNo: b.grnKey,
+              supplierId: b.supplier.id,
+              supplierName: b.supplier.name,
+              supplierType: b.supplier.supplierType || 'inventory',
+              invoiceNo: b.invoiceNo,
+              orderDate: b.at,
+              deliveryDate: b.at,
+              status: 'received',
+              paymentStatus: 'unpaid',
+              items: b.items,
+              subtotal: b.totalAmount,
+              discount: 0,
+              tax: 0,
+              freight: 0,
+              totalAmount: b.totalAmount,
+              amountPaid: 0,
+              balanceDue: b.totalAmount,
+              paymentMethod: 'credit',
+              receivedBy: b.receivedBy,
+              notes: `Synced from Inventory Receiving (${b.grnKey})`,
+            },
+            { autoReceiveToInventory: false, autoRecordExpense: false, receivedBy: b.receivedBy }
+          );
+          postedGrnKeys.add(b.grnKey);
+          touchedSupIds.add(b.supplier.id);
+        });
+        const opsNow = useOpsStore.getState();
+        pushSupplierAtomicToServer({
+          suppliers: (opsNow.suppliers || []).filter((s) => s && touchedSupIds.has(s.id)),
+          purchaseOrders: (opsNow.purchaseOrders || []).filter((p) => p && p.sourceGrnNo && postedGrnKeys.has(p.sourceGrnNo)),
+        });
+        alertMsg(
+          'GRN Bills Synced',
+          `${postedGrnKeys.size} GRN bill(s) (Rs. ${Math.round(totalAmt).toLocaleString()}) posted to Supplier Khata cleanly.`
+        );
+      },
+      'Sync to Khata'
+    );
+  };
+
   // ----------------------------------------------------
   // Dynamic KPIs (Overall or Selected Supplier)
   // ----------------------------------------------------
@@ -422,20 +589,22 @@ export default function SupplierLedgerScreen({ backRoute = '/admin/suppliers' }:
 
   const handleConfirmPayment = () => {
     if (!canEditSuppliers) {
-      Alert.alert('Permission Denied', 'You do not have permission to record supplier payments.');
+      alertMsg('Permission Denied', 'You do not have permission to record supplier payments.');
       return;
     }
     const amountNum = parseFloat(payAmount);
     if (isNaN(amountNum) || amountNum <= 0) {
-      Alert.alert('Invalid Amount', 'Please enter a valid payment amount greater than zero.');
+      alertMsg('Invalid Amount', 'Please enter a valid payment amount greater than zero.');
       return;
     }
 
     const sup = suppliers.find((s) => s.id === payTargetSupplierId);
     if (!sup) {
-      Alert.alert('Supplier Not Found', 'Please select a valid supplier.');
+      alertMsg('Supplier Not Found', 'Please select a valid supplier.');
       return;
     }
+
+    const prevPayIds = new Set((useOpsStore.getState().supplierPayments || []).map((p) => p.id));
 
     // Call store
     recordSupplierPayment({
@@ -447,26 +616,35 @@ export default function SupplierLedgerScreen({ backRoute = '/admin/suppliers' }:
       bankName: payBankName.trim() || undefined,
       reference: payReference.trim() || undefined,
       notes: payNotes.trim() || undefined,
-      paidBy: 'Admin (Ledger Command)',
+      paidBy: actorName,
+    });
+
+    const opsAfter = useOpsStore.getState();
+    const realSavedPayment =
+      (opsAfter.supplierPayments || []).find((p) => p && !prevPayIds.has(p.id)) ||
+      (opsAfter.supplierPayments || []).find((p) => p && p.supplierId === sup.id);
+    const updatedSup = (opsAfter.suppliers || []).find((s) => s && s.id === sup.id);
+    const updatedPO = payTargetPOId
+      ? (opsAfter.purchaseOrders || []).find((p) => p && p.id === payTargetPOId)
+      : undefined;
+    const linkedExp = realSavedPayment
+      ? (opsAfter.expenses || []).filter((e) => e && e.sourcePaymentId === realSavedPayment.id)
+      : [];
+
+    pushSupplierAtomicToServer({
+      suppliers: updatedSup ? [updatedSup] : [],
+      purchaseOrders: updatedPO ? [updatedPO] : [],
+      supplierPayments: realSavedPayment ? [realSavedPayment] : [],
+      expenses: linkedExp,
     });
 
     setIsPayModalOpen(false);
 
-    // Auto open voucher preview
-    const newlyRecorded: SupplierPayment = {
-      id: `spay-${Date.now().toString(36)}`,
-      supplierId: sup.id,
-      supplierName: sup.name,
-      amount: amountNum,
-      method: payMethod,
-      bankName: payBankName.trim() || undefined,
-      reference: payReference.trim() || undefined,
-      notes: payNotes.trim() || undefined,
-      paidBy: 'Admin',
-      paidAt: Date.now(),
-    };
-    setVoucherPayment(newlyRecorded);
-    setIsVoucherModalOpen(true);
+    // Auto open voucher preview with the EXACT real saved payment ID!
+    if (realSavedPayment) {
+      setVoucherPayment(realSavedPayment);
+      setIsVoucherModalOpen(true);
+    }
   };
 
   const confirmAction = (
@@ -490,36 +668,64 @@ export default function SupplierLedgerScreen({ backRoute = '/admin/suppliers' }:
 
   const handleDeletePayment = (payment: SupplierPayment) => {
     if (!canDeleteSuppliers) {
-      Alert.alert('Permission Denied', 'You do not have permission to delete or revert supplier payments.');
+      alertMsg('Permission Denied', 'You do not have permission to delete or revert supplier payments.');
       return;
     }
     confirmAction(
       'Revert Payment (ادائیگی ریورس کریں)',
       `Are you sure you want to revert voucher VCH-${payment.id.slice(-6).toUpperCase()} of Rs. ${payment.amount.toLocaleString()} paid to ${payment.supplierName}?\n\nThis will restore the pending balance in the Khata.`,
-      () => deleteSupplierPayment(payment.id),
+      () => {
+        const prevDelLen = (useOpsStore.getState().deletedRecordIds || []).length;
+        deleteSupplierPayment(payment.id);
+        const opsAfter = useOpsStore.getState();
+        const updatedSup = (opsAfter.suppliers || []).find((s) => s && s.id === payment.supplierId);
+        const updatedPO = payment.purchaseOrderId
+          ? (opsAfter.purchaseOrders || []).find((p) => p && p.id === payment.purchaseOrderId)
+          : undefined;
+        const newDelIds = (opsAfter.deletedRecordIds || []).slice(prevDelLen);
+        pushSupplierAtomicToServer({
+          suppliers: updatedSup ? [updatedSup] : [],
+          purchaseOrders: updatedPO ? [updatedPO] : [],
+          deletedRecordIds: newDelIds.length > 0 ? newDelIds : [payment.id],
+        });
+      },
       'Yes, Revert Payment'
     );
   };
 
   const handleDeletePO = (po: PurchaseOrder) => {
     if (!canDeleteSuppliers) {
-      Alert.alert('Permission Denied', 'You do not have permission to delete purchase bills.');
+      alertMsg('Permission Denied', 'You do not have permission to delete purchase bills.');
       return;
     }
     if ((po.amountPaid || 0) > 0) {
       const msg = `This bill has Rs. ${(po.amountPaid || 0).toLocaleString()} recorded in payments.\n\nPlease delete or revert the associated payment vouchers first from the 'Payments' tab before deleting this bill.`;
-      if (Platform.OS === 'web') {
-        window.alert(`Cannot Delete Bill with Active Payments\n\n${msg}`);
-      } else {
-        Alert.alert('Cannot Delete Bill with Active Payments', msg);
-      }
+      alertMsg('Cannot Delete Bill with Active Payments', msg);
       return;
     }
 
     confirmAction(
       'Delete Purchase Order (بل حذف کریں)',
-      `Are you sure you want to remove Bill ${po.poNumber} (Rs. ${po.totalAmount.toLocaleString()})?\n\nThis will deduct the bill from the supplier's balance and purchases.`,
-      () => deletePurchaseOrder(po.id),
+      `Are you sure you want to remove Bill ${po.poNumber} (Rs. ${po.totalAmount.toLocaleString()})?\n\nThis will deduct the bill from the supplier's balance and purchases${
+        po.autoReceivedToInventory && !po.sourceGrnNo ? ' and reverse its added inventory stock.' : '.'
+      }`,
+      () => {
+        const prevDelLen = (useOpsStore.getState().deletedRecordIds || []).length;
+        const prevMoveIds = new Set((useOpsStore.getState().stockMovements || []).map((m) => m.id));
+        deletePurchaseOrder(po.id);
+        const opsAfter = useOpsStore.getState();
+        const updatedSup = (opsAfter.suppliers || []).find((s) => s && s.id === po.supplierId);
+        const newDelIds = (opsAfter.deletedRecordIds || []).slice(prevDelLen);
+        const newMoves = (opsAfter.stockMovements || []).filter((m) => m && !prevMoveIds.has(m.id));
+        const affectedInvIds = new Set(newMoves.map((m) => m.itemId));
+        const affectedInv = (opsAfter.inventory || []).filter((i) => i && affectedInvIds.has(i.id));
+        pushSupplierAtomicToServer({
+          suppliers: updatedSup ? [updatedSup] : [],
+          deletedRecordIds: newDelIds.length > 0 ? newDelIds : [po.id],
+          inventoryItems: affectedInv,
+          stockMovements: newMoves,
+        });
+      },
       'Delete Bill'
     );
   };
@@ -619,17 +825,17 @@ export default function SupplierLedgerScreen({ backRoute = '/admin/suppliers' }:
 
   const handleSavePurchaseBill = () => {
     if (!canAddSuppliers) {
-      Alert.alert('Permission Denied', 'You do not have permission to create supplier purchase bills.');
+      alertMsg('Permission Denied', 'You do not have permission to create supplier purchase bills.');
       return;
     }
     const sup = suppliers.find((s) => s.id === billSupplierId);
     if (!sup) {
-      Alert.alert('Vendor Required', 'Please select a vendor for this procurement bill.');
+      alertMsg('Vendor Required', 'Please select a vendor for this procurement bill.');
       return;
     }
 
     if (billItems.some((i) => !i.name.trim())) {
-      Alert.alert('Item Name Required', 'Please provide a name for all procured items.');
+      alertMsg('Item Name Required', 'Please provide a name for all procured items.');
       return;
     }
 
@@ -655,13 +861,30 @@ export default function SupplierLedgerScreen({ backRoute = '/admin/suppliers' }:
         amountPaid: billCalculations.paid,
         balanceDue: billCalculations.balanceDue,
         paymentMethod: billCalculations.paid >= billCalculations.totalAmount ? 'cash' : 'credit',
+        receivedBy: actorName,
         notes: billNotes.trim() || undefined,
       },
-      { autoReceiveToInventory: true }
+      { autoReceiveToInventory: true, receivedBy: actorName }
     );
 
+    const opsAfter = useOpsStore.getState();
+    const createdPO = (opsAfter.purchaseOrders || []).find((p) => p && p.poNumber === poNumber);
+    const updatedSup = (opsAfter.suppliers || []).find((s) => s && s.id === sup.id);
+    const linkedPays = createdPO
+      ? (opsAfter.supplierPayments || []).filter((p) => p && p.purchaseOrderId === createdPO.id)
+      : [];
+    const linkedExps = createdPO
+      ? (opsAfter.expenses || []).filter((e) => e && e.sourcePOId === createdPO.id)
+      : [];
+    pushSupplierAtomicToServer({
+      suppliers: updatedSup ? [updatedSup] : [],
+      purchaseOrders: createdPO ? [createdPO] : [],
+      supplierPayments: linkedPays,
+      expenses: linkedExps,
+    });
+
     setIsNewBillModalOpen(false);
-    Alert.alert('Bill Saved', `Purchase bill ${poNumber} recorded successfully and added to Khata.`);
+    alertMsg('Bill Saved', `Purchase bill ${poNumber} recorded successfully and added to Khata.`);
   };
 
   return (
@@ -951,6 +1174,56 @@ export default function SupplierLedgerScreen({ backRoute = '/admin/suppliers' }:
         );
       })()}
 
+      {/* Unposted Inventory GRN Sync Banner (1-Click Idempotent Sync to Khata, Zero Stock Double-Count) */}
+      {unpostedGrnBatches.length > 0 && canAddSuppliers && (
+        <View
+          style={{
+            marginHorizontal: isMobile ? 12 : 20,
+            marginTop: 10,
+            backgroundColor: '#FFFBEB',
+            borderWidth: 1.5,
+            borderColor: '#F59E0B',
+            borderRadius: 12,
+            paddingHorizontal: 14,
+            paddingVertical: 10,
+            flexDirection: 'row',
+            flexWrap: 'wrap',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 10,
+          }}
+        >
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, flex: 1, minWidth: 220 }}>
+            <Ionicons name="sync-circle" size={22} color="#B45309" />
+            <View style={{ flex: 1 }}>
+              <Text style={{ fontSize: 13, fontWeight: '800', color: '#78350F' }}>
+                {unpostedGrnBatches.length} Inventory Receiving (GRN) Bill{unpostedGrnBatches.length > 1 ? 's' : ''} Pending Khata Sync (Rs.{' '}
+                {Math.round(unpostedGrnBatches.reduce((s, b) => s + b.totalAmount, 0)).toLocaleString()})
+              </Text>
+              <Text style={{ fontSize: 11.5, color: '#92400E', marginTop: 1 }}>
+                Goods received in Inventory Stock are not yet posted to Supplier Khata. Sync adds them safely without doubling stock.
+              </Text>
+            </View>
+          </View>
+          <TouchableOpacity
+            style={{
+              backgroundColor: '#D97706',
+              paddingHorizontal: 14,
+              paddingVertical: 8,
+              borderRadius: 8,
+              flexDirection: 'row',
+              alignItems: 'center',
+              gap: 6,
+            }}
+            onPress={handleSyncUnpostedGrnsToKhata}
+            activeOpacity={0.82}
+          >
+            <Ionicons name="cloud-upload-outline" size={16} color="#FFFFFF" />
+            <Text style={{ color: '#FFFFFF', fontSize: 12, fontWeight: '800' }}>Sync GRNs to Khata</Text>
+          </TouchableOpacity>
+        </View>
+      )}
+
       {/* ========================================================
           5. NAVIGATION TABS (LEDGER vs INVOICES vs PAYMENTS)
           ======================================================== */}
@@ -1054,7 +1327,7 @@ export default function SupplierLedgerScreen({ backRoute = '/admin/suppliers' }:
                 </Text>
               </View>
             ) : (
-              filteredLedger.map((entry, idx) => {
+              ledgerPagination.paginatedData.map((entry, idx) => {
                 const isBill = entry.type === 'bill';
                 return (
                   <View
@@ -1203,6 +1476,18 @@ export default function SupplierLedgerScreen({ backRoute = '/admin/suppliers' }:
                 );
               })
             )}
+            {filteredLedger.length > 0 && (
+              <PaginationControl
+                currentPage={ledgerPagination.currentPage}
+                totalPages={ledgerPagination.totalPages}
+                totalItems={ledgerPagination.totalItems}
+                pageSize={ledgerPagination.pageSize}
+                pageSizeOptions={[15, 25, 50, 100]}
+                onPageChange={ledgerPagination.goToPage}
+                onPageSizeChange={ledgerPagination.setPageSize}
+                itemName="ledger entries"
+              />
+            )}
           </View>
         )}
 
@@ -1231,7 +1516,7 @@ export default function SupplierLedgerScreen({ backRoute = '/admin/suppliers' }:
                 <Text style={styles.emptySubtext}>Click "+ New Purchase Bill" above to record a new supplier bill.</Text>
               </View>
             ) : (
-              filteredPOs.map((po, idx) => {
+              poPagination.paginatedData.map((po, idx) => {
                 const isPaid = po.paymentStatus === 'paid' || (po.balanceDue || 0) <= 0;
                 return (
                   <View key={po.id} style={[styles.tableRow, idx % 2 === 1 && styles.tableRowAlt]}>
@@ -1295,6 +1580,18 @@ export default function SupplierLedgerScreen({ backRoute = '/admin/suppliers' }:
                 );
               })
             )}
+            {filteredPOs.length > 0 && (
+              <PaginationControl
+                currentPage={poPagination.currentPage}
+                totalPages={poPagination.totalPages}
+                totalItems={poPagination.totalItems}
+                pageSize={poPagination.pageSize}
+                pageSizeOptions={[15, 25, 50, 100]}
+                onPageChange={poPagination.goToPage}
+                onPageSizeChange={poPagination.setPageSize}
+                itemName="purchase bills"
+              />
+            )}
           </View>
         )}
 
@@ -1321,7 +1618,7 @@ export default function SupplierLedgerScreen({ backRoute = '/admin/suppliers' }:
                 <Text style={styles.emptySubtext}>Click "Record Payment" to disburse funds to a vendor.</Text>
               </View>
             ) : (
-              filteredPayments.map((pay, idx) => (
+              paymentPagination.paginatedData.map((pay, idx) => (
                 <View key={pay.id} style={[styles.tableRow, idx % 2 === 1 && styles.tableRowAlt]}>
                   <View style={{ width: 120, flexDirection: 'row', alignItems: 'center', gap: 4 }}>
                     <Ionicons name="receipt" size={14} color="#15803D" />
@@ -1377,6 +1674,18 @@ export default function SupplierLedgerScreen({ backRoute = '/admin/suppliers' }:
                   </View>
                 </View>
               ))
+            )}
+            {filteredPayments.length > 0 && (
+              <PaginationControl
+                currentPage={paymentPagination.currentPage}
+                totalPages={paymentPagination.totalPages}
+                totalItems={paymentPagination.totalItems}
+                pageSize={paymentPagination.pageSize}
+                pageSizeOptions={[15, 25, 50, 100]}
+                onPageChange={paymentPagination.goToPage}
+                onPageSizeChange={paymentPagination.setPageSize}
+                itemName="payment vouchers"
+              />
             )}
           </View>
         )}

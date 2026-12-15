@@ -20,7 +20,8 @@ import PaginationControl from '../components/PaginationControl';
 import RoyalDropdown from '../components/RoyalDropdown';
 import { usePagination } from '../hooks/usePagination';
 import { useSyncStatus } from '../hooks/useSyncStatus';
-import { broadcastImmediately } from '../services/syncService';
+import { broadcastImmediately, pushSupplierAtomicToServer } from '../services/syncService';
+import { useAuthStore } from '../store/authStore';
 import {
   PurchaseOrder,
   PurchaseOrderItem,
@@ -260,6 +261,8 @@ export default function SuppliersScreen({ backRoute = '/admin/dashboard' }: { ba
   const isMobile = width < 850;
   const isSmallMobile = width < 480;
   const { canAddSuppliers, canEditSuppliers, canDeleteSuppliers } = useRolePermissions();
+  const authUser = useAuthStore((s) => s.user);
+  const actorName = authUser?.name || 'Admin';
 
   // Cloud & LAN Live Sync Status
   const { isConnected, lastSyncedAt, forceSyncNow } = useSyncStatus();
@@ -750,6 +753,10 @@ export default function SuppliersScreen({ backRoute = '/admin/dashboard' }: { ba
     const balanceNum = parseFloat(formCurrentBalance) || 0;
 
     if (editingSupplier) {
+      const hasLedgerHistory =
+        purchaseOrders.some((p) => p.supplierId === editingSupplier.id) ||
+        supplierPayments.some((p) => p.supplierId === editingSupplier.id);
+      const safeBalance = hasLedgerHistory ? editingSupplier.currentBalance : balanceNum;
       updateSupplier(editingSupplier.id, {
         name: formName.trim(),
         category: formCategory,
@@ -763,7 +770,7 @@ export default function SuppliersScreen({ backRoute = '/admin/dashboard' }: { ba
         paymentTerms: formPaymentTerms.trim(),
         bankDetails,
         suppliedItems: suppliedItemsArray,
-        currentBalance: balanceNum,
+        ...(!hasLedgerHistory ? { openingBalance: balanceNum, currentBalance: balanceNum } : {}),
         notes: formNotes.trim() || undefined,
       });
 
@@ -782,7 +789,7 @@ export default function SuppliersScreen({ backRoute = '/admin/dashboard' }: { ba
           paymentTerms: formPaymentTerms.trim(),
           bankDetails,
           suppliedItems: suppliedItemsArray,
-          currentBalance: balanceNum,
+          currentBalance: safeBalance,
           notes: formNotes.trim() || undefined,
         });
       }
@@ -800,6 +807,7 @@ export default function SuppliersScreen({ backRoute = '/admin/dashboard' }: { ba
         paymentTerms: formPaymentTerms.trim(),
         bankDetails,
         suppliedItems: suppliedItemsArray,
+        openingBalance: balanceNum,
         currentBalance: balanceNum,
         totalPurchases: 0,
         rating: 5,
@@ -855,7 +863,13 @@ export default function SuppliersScreen({ backRoute = '/admin/dashboard' }: { ba
       });
     }
 
-    broadcastImmediately();
+    const opsAfterSup = useOpsStore.getState();
+    const savedSup = editingSupplier
+      ? (opsAfterSup.suppliers || []).find((s) => s && s.id === editingSupplier.id)
+      : (opsAfterSup.suppliers || [])[0];
+    pushSupplierAtomicToServer({
+      suppliers: savedSup ? [savedSup] : [],
+    });
     setIsSupplierModalOpen(false);
   };
 
@@ -866,12 +880,20 @@ export default function SuppliersScreen({ backRoute = '/admin/dashboard' }: { ba
       else Alert.alert('Permission Denied', msg);
       return;
     }
+    const linkedPOs = purchaseOrders.filter((p) => p.supplierId === sup.id).length;
+    const linkedPays = supplierPayments.filter((p) => p.supplierId === sup.id).length;
+    if (Math.abs(sup.currentBalance || 0) > 0.01 || linkedPOs > 0 || linkedPays > 0) {
+      const msg = `Cannot delete "${sup.name}" because it has active Khata records:\n• Balance: Rs. ${(sup.currentBalance || 0).toLocaleString()}\n• Purchase Bills: ${linkedPOs}\n• Payment Vouchers: ${linkedPays}\n\nClear balance & remove linked Khata entries first, or mark supplier Inactive.`;
+      if (Platform.OS === 'web') window.alert(msg);
+      else Alert.alert('Cannot Delete Active Vendor', msg);
+      return;
+    }
     const doDelete = () => {
       deleteSupplier(sup.id);
       if (dossierSupplier?.id === sup.id) {
         setDossierSupplier(null);
       }
-      broadcastImmediately();
+      pushSupplierAtomicToServer({ deletedRecordIds: [sup.id] });
     };
 
     if (Platform.OS === 'web') {
@@ -928,14 +950,26 @@ export default function SuppliersScreen({ backRoute = '/admin/dashboard' }: { ba
       method: payMethod,
       reference: payReference.trim() || undefined,
       notes: payNotes.trim() || undefined,
-      paidBy: 'Admin',
+      paidBy: actorName,
       bankName: payMethod === 'online' ? (payBankName.trim() || payTargetSupplier.bankDetails?.bankName) : undefined,
     };
 
     recordSupplierPayment(paymentData, { autoRecordExpense: true });
-    broadcastImmediately();
+    const opsAfterPay = useOpsStore.getState();
+    const savedPayment = (opsAfterPay.supplierPayments || []).find(
+      (p) => p && p.supplierId === payTargetSupplier.id
+    );
+    const updatedSup = (opsAfterPay.suppliers || []).find((s) => s && s.id === payTargetSupplier.id);
+    const linkedExp = savedPayment
+      ? (opsAfterPay.expenses || []).filter((e) => e && e.sourcePaymentId === savedPayment.id)
+      : [];
+    pushSupplierAtomicToServer({
+      suppliers: updatedSup ? [updatedSup] : [],
+      supplierPayments: savedPayment ? [savedPayment] : [],
+      expenses: linkedExp,
+    });
 
-    const createdPayment: SupplierPayment = {
+    const createdPayment: SupplierPayment = savedPayment || {
       ...paymentData,
       id: `spay-${Date.now().toString(36)}`,
       paidAt: Date.now(),
@@ -949,7 +983,7 @@ export default function SuppliersScreen({ backRoute = '/admin/dashboard' }: { ba
     if (dossierSupplier?.id === payTargetSupplier.id) {
       setDossierSupplier({
         ...dossierSupplier,
-        currentBalance: Math.max(0, (dossierSupplier.currentBalance || 0) - amountNum),
+        currentBalance: updatedSup ? updatedSup.currentBalance : (dossierSupplier.currentBalance || 0) - amountNum,
       });
     }
   };
@@ -1203,13 +1237,27 @@ export default function SuppliersScreen({ backRoute = '/admin/dashboard' }: { ba
         amountPaid: poCalculations.paid,
         balanceDue: poCalculations.balanceDue,
         paymentMethod: poCalculations.paid > 0 ? 'cash' : undefined,
-        receivedBy: 'Admin',
+        receivedBy: actorName,
         notes: poNotes.trim() || undefined,
       },
-      { autoReceiveToInventory: true, autoRecordExpense: poCalculations.paid > 0, receivedBy: 'Admin' }
+      { autoReceiveToInventory: true, autoRecordExpense: poCalculations.paid > 0, receivedBy: actorName }
     );
 
-    broadcastImmediately();
+    const opsAfterPO = useOpsStore.getState();
+    const createdPO = (opsAfterPO.purchaseOrders || []).find((p) => p && p.poNumber === poNumber);
+    const updatedSupAfterPO = (opsAfterPO.suppliers || []).find((s) => s && s.id === poTargetSupplier.id);
+    const linkedPaysAfterPO = createdPO
+      ? (opsAfterPO.supplierPayments || []).filter((p) => p && p.purchaseOrderId === createdPO.id)
+      : [];
+    const linkedExpsAfterPO = createdPO
+      ? (opsAfterPO.expenses || []).filter((e) => e && e.sourcePOId === createdPO.id)
+      : [];
+    pushSupplierAtomicToServer({
+      suppliers: updatedSupAfterPO ? [updatedSupAfterPO] : [],
+      purchaseOrders: createdPO ? [createdPO] : [],
+      supplierPayments: linkedPaysAfterPO,
+      expenses: linkedExpsAfterPO,
+    });
     setIsPOModalOpen(false);
 
     if (dossierSupplier?.id === poTargetSupplier.id) {
@@ -2936,15 +2984,33 @@ export default function SuppliersScreen({ backRoute = '/admin/dashboard' }: { ba
                 </View>
               </View>
 
-              <Text style={styles.formLabel}>Opening Balance Due (پہلے سے واجب الادا رقم - Rs.)</Text>
-              <TextInput
-                style={styles.formInput}
-                placeholder="0"
-                placeholderTextColor="#94A3B8"
-                value={formCurrentBalance}
-                onChangeText={setFormCurrentBalance}
-                keyboardType="numeric"
-              />
+              {(() => {
+                const isBalanceLocked =
+                  Boolean(editingSupplier) &&
+                  (purchaseOrders.some((p) => p.supplierId === editingSupplier!.id) ||
+                    supplierPayments.some((p) => p.supplierId === editingSupplier!.id));
+                return (
+                  <>
+                    <Text style={styles.formLabel}>
+                      Opening Balance Due (پہلے سے واجب الادا رقم - Rs.){isBalanceLocked ? ' • Auto-Managed by Khata' : ''}
+                    </Text>
+                    <TextInput
+                      style={[styles.formInput, isBalanceLocked && { backgroundColor: '#F1F5F9', color: '#64748B' }]}
+                      placeholder="0"
+                      placeholderTextColor="#94A3B8"
+                      value={formCurrentBalance}
+                      onChangeText={setFormCurrentBalance}
+                      keyboardType="numeric"
+                      editable={!isBalanceLocked}
+                    />
+                    {isBalanceLocked && (
+                      <Text style={{ fontSize: 11, color: '#64748B', marginTop: -8, marginBottom: 10 }}>
+                        Balance is locked because Khata bills/payments exist. Use Purchase Bills or Payment Vouchers to update balance accurately.
+                      </Text>
+                    )}
+                  </>
+                );
+              })()}
 
               {/* Supplied Items / Assets with Interactive Quick Chips & Qty / Price */}
               <View style={{ marginBottom: 12 }}>

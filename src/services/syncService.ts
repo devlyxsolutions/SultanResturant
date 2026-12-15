@@ -2241,3 +2241,28 @@ export async function postPosAtomicEndpoint(path: string, body: Record<string, a
   }
   return false;
 }
+
+/** Sends an atomic Supplier / PurchaseOrder / SupplierPayment (Khata) update directly to Master Server + broadcasts immediately */
+export function pushSupplierAtomicToServer(payload: {
+  suppliers?: any[];
+  purchaseOrders?: any[];
+  supplierPayments?: any[];
+  expenses?: any[];
+  deletedRecordIds?: string[];
+  inventoryItems?: any[];
+  stockMovements?: any[];
+}): void {
+  try {
+    const base = getActiveServerHttpUrl().replace(/\/+$/, '');
+    if (base) {
+      fetch(`${base}/api/ops/supplier-sync`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      }).catch(() => {});
+    }
+  } catch { }
+  try {
+    broadcastImmediately();
+  } catch { }
+}

@@ -12205,6 +12205,113 @@ async function handleRequest(req, res) {
     return;
   }
 
+  // Atomic Supplier, Purchase Order & Supplier Payment (Khata) Sync endpoint (lightweight ~2-6KB write):
+  // Guarantees supplier creation/edits, PO bills, payments, expenses & deletion tombstones persist immediately
+  // on Master Server and broadcast across all PCs/tablets without waiting on full sync or stale overwrites!
+  if (url.pathname === '/api/ops/supplier-sync' && req.method === 'POST') {
+    try {
+      const body = await readRequestBody(req);
+      const now = Date.now();
+      if (!Array.isArray(serverState.suppliers)) serverState.suppliers = [];
+      if (!Array.isArray(serverState.purchaseOrders)) serverState.purchaseOrders = [];
+      if (!Array.isArray(serverState.supplierPayments)) serverState.supplierPayments = [];
+      if (!Array.isArray(serverState.expenses)) serverState.expenses = [];
+      if (!Array.isArray(serverState.inventory)) serverState.inventory = [];
+      if (!Array.isArray(serverState.stockMovements)) serverState.stockMovements = [];
+      if (!Array.isArray(serverState.deletedRecordIds)) serverState.deletedRecordIds = [];
+      if (!Array.isArray(serverState.deletedInventoryIds)) serverState.deletedInventoryIds = [];
+
+      const incomingDeleted = Array.isArray(body?.deletedRecordIds) ? body.deletedRecordIds : [];
+      if (incomingDeleted.length > 0) {
+        serverState.deletedRecordIds = Array.from(
+          new Set([...serverState.deletedRecordIds, ...incomingDeleted.map((x) => String(x || '').trim()).filter(Boolean)])
+        ).slice(-1200);
+      }
+      const delRecSet = new Set(serverState.deletedRecordIds);
+
+      const getRecTs = (r) => Number(r?.updatedAt || r?.paidAt || r?.deliveryDate || r?.orderDate || r?.at || r?.createdAt || 0);
+      const mergeCollection = (currArr, incArr, sortDesc) => {
+        const map = new Map();
+        for (const c of currArr) {
+          if (c && c.id && !delRecSet.has(c.id)) map.set(c.id, c);
+        }
+        for (const inc of incArr) {
+          if (!inc || !inc.id || delRecSet.has(inc.id)) continue;
+          const prev = map.get(inc.id);
+          if (!prev || getRecTs(inc) >= getRecTs(prev)) {
+            map.set(inc.id, { ...(prev || {}), ...inc });
+          }
+        }
+        const merged = Array.from(map.values());
+        if (sortDesc) merged.sort((a, b) => getRecTs(b) - getRecTs(a));
+        return merged;
+      };
+
+      const incomingSuppliers = Array.isArray(body?.suppliers) ? body.suppliers : [];
+      if (incomingSuppliers.length > 0 || incomingDeleted.length > 0) {
+        serverState.suppliers = mergeCollection(serverState.suppliers, incomingSuppliers, false);
+      }
+
+      const incomingPOs = Array.isArray(body?.purchaseOrders) ? body.purchaseOrders : [];
+      if (incomingPOs.length > 0 || incomingDeleted.length > 0) {
+        serverState.purchaseOrders = mergeCollection(serverState.purchaseOrders, incomingPOs, true);
+      }
+
+      const incomingPayments = Array.isArray(body?.supplierPayments) ? body.supplierPayments : [];
+      if (incomingPayments.length > 0 || incomingDeleted.length > 0) {
+        serverState.supplierPayments = mergeCollection(serverState.supplierPayments, incomingPayments, true);
+      }
+
+      const incomingExpenses = Array.isArray(body?.expenses) ? body.expenses : [];
+      if (incomingExpenses.length > 0 || incomingDeleted.length > 0) {
+        serverState.expenses = mergeCollection(serverState.expenses, incomingExpenses, true);
+      }
+
+      const incomingItems = Array.isArray(body?.inventoryItems) ? body.inventoryItems : [];
+      if (incomingItems.length > 0) {
+        const deletedInvSet = new Set(serverState.deletedInventoryIds);
+        const mergedInv = mergeInventoryWithNameLocDedup(serverState.inventory, incomingItems, deletedInvSet, serverState.deletedInventoryIds);
+        serverState.inventory = mergedInv.inventory;
+        serverState.deletedInventoryIds = mergedInv.deletedInventoryIds;
+      }
+
+      const incomingMovements = Array.isArray(body?.stockMovements) ? body.stockMovements : [];
+      if (incomingMovements.length > 0) {
+        const mvMap = new Map();
+        for (const m of serverState.stockMovements) { if (m && m.id) mvMap.set(m.id, m); }
+        for (const m of incomingMovements) { if (m && m.id) mvMap.set(m.id, m); }
+        serverState.stockMovements = Array.from(mvMap.values())
+          .sort((a, b) => Number(b.at || b.timestamp || 0) - Number(a.at || a.timestamp || 0))
+          .slice(0, 500);
+      }
+
+      serverState.lastUpdated = now;
+      lastStateFingerprint = computeStateFingerprint(serverState);
+      persistState({ critical: true });
+      scheduleCoalescedStateBroadcast({
+        includeInvoices: false,
+        includeTickets: false,
+        includeKitchenConsumption: false,
+        senderId: 'OPS_SUPPLIER_SYNC',
+      });
+      pushStateToLanPeers();
+      pushToFirestoreCloud();
+      res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+      res.end(JSON.stringify({
+        success: true,
+        suppliersCount: serverState.suppliers.length,
+        purchaseOrdersCount: serverState.purchaseOrders.length,
+        supplierPaymentsCount: serverState.supplierPayments.length,
+        timestamp: now,
+      }));
+    } catch (err) {
+      console.error('[Sultan Hub] /api/ops/supplier-sync error:', err.message);
+      res.writeHead(500, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ success: false, error: err.message }));
+    }
+    return;
+  }
+
   // Atomic Staff Add / Edit / Delete endpoint (lightweight ~1-2KB write with permanent deletion tombstones!)
   // Guarantees staff creation, role/PIN updates, and deletions persist immediately on Master Server & broadcast to ALL PCs/Tablets!
   if (url.pathname === '/api/admin/staff-sync' && req.method === 'POST') {
@@ -14349,12 +14456,17 @@ function computeStateFingerprint(st) {
         ? `${st.chillerHandovers.length}:${st.chillerHandovers[0]?.id || ''}`
         : '0',
       purchaseOrdersKey: Array.isArray(st.purchaseOrders)
-        ? `${st.purchaseOrders.length}:${st.purchaseOrders.map(p => `${p?.id}:${p?.status}:${p?.paidAmount || 0}`).join(',')}`
+        ? `${st.purchaseOrders.length}:${st.purchaseOrders.slice(0, 60).map(p => `${p?.id}:${p?.status}:${p?.paymentStatus || ''}:${p?.amountPaid || 0}:${p?.balanceDue || 0}`).join(',')}`
+        : '0',
+      supplierPaymentsKey: Array.isArray(st.supplierPayments)
+        ? `${st.supplierPayments.length}:${st.supplierPayments.slice(0, 40).map(p => `${p?.id}:${p?.amount || 0}`).join(',')}`
         : '0',
       inventoryCategoriesKey: Array.isArray(st.inventoryCategories) ? st.inventoryCategories.join('|') : '',
       assetCategoriesKey: Array.isArray(st.assetCategories) ? st.assetCategories.join('|') : '',
       expenseCategoriesKey: Array.isArray(st.expenseCategories) ? st.expenseCategories.join('|') : '',
-      suppliersLen: Array.isArray(st.suppliers) ? st.suppliers.length : 0,
+      suppliersKey: Array.isArray(st.suppliers)
+        ? `${st.suppliers.length}:${st.suppliers.map(s => `${s?.id}:${s?.currentBalance || 0}:${s?.totalPurchases || 0}:${s?.updatedAt || 0}`).sort().join('|')}`
+        : '0',
       recipesLen: Array.isArray(st.recipes) ? st.recipes.length : 0,
       kitchenSessionsKey: Array.isArray(st.kitchenSessions)
         ? st.kitchenSessions.slice(0, 40).map((ks) =>
