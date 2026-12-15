@@ -916,7 +916,12 @@ async function pollLocalLanFallback(forcePull = false) {
     const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
     const timer = controller ? setTimeout(() => controller.abort(), 8000) : null;
     try {
-      const res = await fetch(`${httpUrl}/api/sync`, {
+      const syncQuery = isKdsBrowserRoute()
+        ? '?scope=tickets'
+        : isPosOperationalRoute()
+          ? '?scope=pos'
+          : '';
+      const res = await fetch(`${httpUrl}/api/sync${syncQuery}`, {
         cache: 'no-store',
         ...(controller ? { signal: controller.signal } : {}),
       });
@@ -1022,6 +1027,18 @@ function isKdsBrowserRoute(): boolean {
   if (Platform.OS !== 'web' || typeof window === 'undefined' || !window.location?.pathname) return false;
   const p = window.location.pathname;
   return p.startsWith('/kitchen/kds') || p.startsWith('/juicebar/kds');
+}
+
+function isPosOperationalRoute(): boolean {
+  if (isNativeWaiterSession()) return true;
+  if (Platform.OS !== 'web' || typeof window === 'undefined' || !window.location?.pathname) return false;
+  const p = window.location.pathname;
+  return (
+    p.startsWith('/pos') ||
+    p.startsWith('/waiter') ||
+    p.startsWith('/playland') ||
+    p.startsWith('/manager/pos')
+  );
 }
 
 function openVerifiedWebSocket(wsUrl: string) {
@@ -1876,7 +1893,12 @@ export async function forceSyncNow(): Promise<boolean> {
     try {
       const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
       const timer = controller ? setTimeout(() => controller.abort(), IS_MASTER_ADMIN_APP ? 800 : 1500) : null;
-      const res = await fetch(`${httpUrl}/api/sync`, {
+      const syncQuery = isKdsBrowserRoute()
+        ? '?scope=tickets'
+        : isPosOperationalRoute()
+          ? '?scope=pos'
+          : '';
+      const res = await fetch(`${httpUrl}/api/sync${syncQuery}`, {
         ...(controller ? { signal: controller.signal } : {}),
       });
       if (timer) clearTimeout(timer);
@@ -1997,7 +2019,15 @@ function writePosSettleOutbox(jobs: PosSettleOutboxJob[]) {
   memoryPosSettleOutbox = clean;
   try {
     if (typeof window !== 'undefined' && window.localStorage) {
-      window.localStorage.setItem(POS_SETTLE_OUTBOX_KEY, JSON.stringify(clean));
+      try {
+        window.localStorage.setItem(POS_SETTLE_OUTBOX_KEY, JSON.stringify(clean));
+      } catch {
+        // QuotaExceededError self-heal: free recoverable heavy cache so critical paid-bill outbox NEVER drops!
+        try {
+          window.localStorage.removeItem('kitchen-storage');
+          window.localStorage.setItem(POS_SETTLE_OUTBOX_KEY, JSON.stringify(clean));
+        } catch { }
+      }
     }
   } catch { }
 }

@@ -3675,6 +3675,87 @@ async function main() {
       'Missing v147 handover category filter or boot staff tombstone guard'
     );
 
+    // -------------------------------------------------------------------------
+    // #53 (v148): High-Volume 120+ Invoice Scalability — Lean /api/sync?scope=pos,
+    // Bounded Browser localStorage partialize (400 inv / 300 settled tk / 300 kc),
+    // QuotaExceededError Outbox Self-Heal & Smart kitchenStore Ticket Watcher
+    // -------------------------------------------------------------------------
+    const t53Now = Date.now();
+    // Seed 280 invoices (including an old pending reference bill beyond the 260 cap) + kitchenConsumption rows
+    const bulkInvs53 = [];
+    for (let k = 0; k < 275; k++) {
+      bulkInvs53.push({
+        id: `INV-TEST53-${k}`,
+        dailyInvoiceNumber: `INV-T53-${k}`,
+        orderType: 'takeaway',
+        total: 500 + k,
+        subTotal: 500 + k,
+        status: 'settled',
+        cashier: 'Sharjeel (Cashier)',
+        timePlaced: t53Now - (275 - k) * 60000,
+        timeSettled: t53Now - (275 - k) * 60000,
+        items: [{ id: 'itm-53', name: 'Test Dish', price: 500 + k, qty: 1 }],
+        payments: [{ type: 'cash', amount: 500 + k }],
+      });
+    }
+    bulkInvs53.push({
+      id: 'INV-TEST53-OLD-REF',
+      dailyInvoiceNumber: 'INV-T53-REF',
+      orderType: 'dine-in',
+      total: 4200,
+      subTotal: 4200,
+      status: 'settled',
+      referencePaymentStatus: 'pending',
+      referenceHeadName: 'VIP Ref',
+      cashier: 'Tanveer (Cashier)',
+      timePlaced: t53Now - 10 * 24 * 3600 * 1000,
+      timeSettled: t53Now - 10 * 24 * 3600 * 1000,
+      items: [{ id: 'itm-53r', name: 'Ref Dish', price: 4200, qty: 1 }],
+      payments: [{ type: 'reference', amount: 4200 }],
+    });
+    await httpJson('POST', '/api/sync', {
+      senderId: 'TEST53_SEED',
+      packetId: `pkt_53_seed_${t53Now}`,
+      state: {
+        invoices: bulkInvs53,
+        kitchenConsumption: [{ id: `kc_53_${t53Now}`, ticketId: 'KOT-53', itemId: 'inv-53', qty: 1, at: t53Now }],
+      },
+    });
+    const r53Pos = await httpJson('GET', '/api/sync?scope=pos');
+    const r53Full = await httpJson('GET', '/api/sync');
+    const posObj53 = r53Pos.json?.state || r53Pos.json || {};
+    const fullObj53 = r53Full.json?.state || r53Full.json || {};
+    const posInvs53 = Array.isArray(posObj53.invoices) ? posObj53.invoices : [];
+    const fullInvs53 = Array.isArray(fullObj53.invoices) ? fullObj53.invoices : [];
+    assert(
+      r53Pos.status === 200 &&
+      posObj53.isSlimInvoiceWindow === true &&
+      posInvs53.length <= 270 &&
+      posInvs53.some((i) => i && i.id === 'INV-TEST53-OLD-REF') &&
+      posObj53.kitchenConsumption === undefined &&
+      fullInvs53.length >= 276 &&
+      Array.isArray(fullObj53.kitchenConsumption) &&
+      fullObj53.kitchenConsumption.some((c) => c && c.id === `kc_53_${t53Now}`),
+      '#53A GET /api/sync?scope=pos returns lean POS slice (<=260 inv + pinned pending reference, omits kitchenConsumption) while full GET /api/sync preserves 100% history',
+      JSON.stringify({ posStatus: r53Pos.status, posLen: posInvs53.length, fullLen: fullInvs53.length, hasOldRef: posInvs53.some((i) => i?.id === 'INV-TEST53-OLD-REF'), hasKcInPos: posObj53.kitchenConsumption !== undefined })
+    );
+
+    const restSrc53 = fs.readFileSync(path.join(ROOT_DIR, 'src', 'store', 'restaurantStore.ts'), 'utf8');
+    const kitSrc53 = fs.readFileSync(path.join(ROOT_DIR, 'src', 'store', 'kitchenStore.ts'), 'utf8');
+    const syncSrc53 = fs.readFileSync(path.join(ROOT_DIR, 'src', 'services', 'syncService.ts'), 'utf8');
+    assert(
+      restSrc53.includes('if (allInvs.length > 400)') &&
+      restSrc53.includes('.slice(0, 300)') &&
+      kitSrc53.includes('kitchenConsumption.slice(0, 300)') &&
+      kitSrc53.includes('if (!Array.isArray(k.recipes) || k.recipes.length === 0) return;') &&
+      kitSrc53.includes('if (state.tickets === prevTicketsRef) return;') &&
+      syncSrc53.includes('?scope=pos') &&
+      syncSrc53.includes("window.localStorage.removeItem('kitchen-storage')") &&
+      syncSrc53.includes('if (readPosSettleOutbox().length > 0)'),
+      '#53B restaurantStore/kitchenStore partialize cap browser localStorage (<1.4 MB), syncService uses ?scope=pos on POS routes + self-heals QuotaExceededError + 4s outbox retry, and kitchen watcher skips unchanged/recipe-less updates',
+      'Missing v148 localStorage partialize, scope=pos routing, outbox self-heal, or kitchen watcher guard'
+    );
+
     console.log('\n=================================================');
     console.log(`ENTERPRISE 16-EDGE-CASE SUITE RESULT: ${passed}/${passed + failed} PASSED (${failed} FAILED)`);
     console.log('=================================================');

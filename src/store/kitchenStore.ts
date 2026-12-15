@@ -690,6 +690,7 @@ export const useKitchenStore = create<KitchenState>()(
       processNewTickets: () => {
         if (useSettingsStore.getState().settings.autoDeductRecipeStock === false) return;
         const k = get();
+        if (!Array.isArray(k.recipes) || k.recipes.length === 0) return;
         // Oldest handover first: its stock is consumed before a newer handover's stock (FIFO).
         const activeSessions = k.kitchenSessions
           .filter((s) => s.status === 'issued' && !!s.issuedAt)
@@ -845,6 +846,11 @@ export const useKitchenStore = create<KitchenState>()(
     {
       name: 'kitchen-storage',
       storage: appStorage,
+      // Keep kitchenConsumption bounded in browser localStorage (full 3,000-row history lives on Master Server)
+      partialize: (state) => ({
+        ...state,
+        kitchenConsumption: Array.isArray(state.kitchenConsumption) ? state.kitchenConsumption.slice(0, 300) : [],
+      }),
       merge: (persisted, current) => {
         const p = (persisted || {}) as Partial<KitchenState>;
         const alreadyPurged = (p.dummyPurgeVersion || 0) >= 1;
@@ -889,7 +895,11 @@ export const getActiveSessions = (sessions: KitchenSession[]) =>
 // Auto-deduct raw materials whenever new KOT tickets appear (idempotent per ticket item).
 // Defer subscription if restaurantStore is still finishing module evaluation so circular imports cannot trigger TDZ.
 const attachRestaurantTicketWatcher = () => {
-  useRestaurantStore.subscribe(() => {
+  let prevTicketsRef = useRestaurantStore.getState().tickets;
+  useRestaurantStore.subscribe((state) => {
+    if (state.tickets === prevTicketsRef) return;
+    prevTicketsRef = state.tickets;
+    if ((useKitchenStore.getState().recipes || []).length === 0) return;
     useKitchenStore.getState().processNewTickets();
   });
 };

@@ -5950,7 +5950,7 @@ function readRequestBody(req) {
 // =========================================================================
 // READ-ONLY SERVER HEALTH TELEMETRY (Zero state mutation, ~0.1ms snapshot)
 // =========================================================================
-const SERVER_WEB_VERSION = 147;
+const SERVER_WEB_VERSION = 148;
 
 /**
  * Resolves the authoritative Shift ID for a Playland ticket based on its payment/issue timestamp.
@@ -10530,6 +10530,24 @@ async function handleRequest(req, res) {
       }
       return;
     }
+    if (scope === 'pos') {
+      const rawPosJson = getCachedPosSyncJson();
+      if (/\bgzip\b/i.test(acceptEnc)) {
+        const gzBuf = getGzippedPosSyncPayload(rawPosJson);
+        res.writeHead(200, {
+          'Content-Type': 'application/json',
+          'Content-Encoding': 'gzip',
+          'Content-Length': gzBuf.length,
+          'Vary': 'Accept-Encoding',
+          'Cache-Control': 'no-store',
+        });
+        res.end(gzBuf);
+      } else {
+        res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+        res.end(rawPosJson);
+      }
+      return;
+    }
     const rawSyncJson = getCachedFullSyncJson();
     if (/\bgzip\b/i.test(acceptEnc)) {
       const gzBuf = getGzippedSyncPayload(rawSyncJson);
@@ -14044,6 +14062,33 @@ function getGzippedTicketsSyncPayload(rawJson) {
   }
   const gz = zlib.gzipSync(Buffer.from(rawJson, 'utf8'), { level: 1 });
   ticketsSyncGzipCache = { raw: rawJson, gzipped: gz };
+  return gz;
+}
+
+let posSyncRawCache = { key: '', raw: '' };
+function getCachedPosSyncJson() {
+  const cacheKey = `${Number(serverState.lastUpdated || 0)}:${lastStateFingerprint}:${(serverState.invoices || []).length}:${(serverState.tickets || []).length}`;
+  if (posSyncRawCache.key === cacheKey && posSyncRawCache.raw) {
+    return posSyncRawCache.raw;
+  }
+  const leanState = buildLeanBroadcastState(serverState, {
+    includeInvoices: true,
+    includeTickets: true,
+    includeKitchenConsumption: false,
+  });
+  leanState.lastUpdated = Number(serverState.lastUpdated || 0);
+  const raw = JSON.stringify(leanState);
+  posSyncRawCache = { key: cacheKey, raw };
+  return raw;
+}
+
+let posSyncGzipCache = { raw: '', gzipped: null };
+function getGzippedPosSyncPayload(rawJson) {
+  if (posSyncGzipCache.raw === rawJson && posSyncGzipCache.gzipped) {
+    return posSyncGzipCache.gzipped;
+  }
+  const gz = zlib.gzipSync(Buffer.from(rawJson, 'utf8'), { level: 1 });
+  posSyncGzipCache = { raw: rawJson, gzipped: gz };
   return gz;
 }
 

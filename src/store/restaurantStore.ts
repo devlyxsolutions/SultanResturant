@@ -7053,6 +7053,40 @@ export const useRestaurantStore = create<RestaurantState>()(
     {
       name: 'restaurant-storage',
       storage: appStorage,
+      // Keep browser localStorage well below Chromium's 5 MB quota (prevents QuotaExceededError & UI stringify freezes at 120+ bills!)
+      // Full 100% historical archive stays authoritative on Master Server & loads on-demand for Admin Reports/Invoices.
+      partialize: (state) => {
+        const allInvs = Array.isArray(state.invoices) ? state.invoices : [];
+        let slimInvs = allInvs;
+        if (allInvs.length > 400) {
+          const recent = allInvs.slice(0, 400);
+          const recentIds = new Set(recent.map((i) => i && i.id).filter(Boolean));
+          const extraPinned = allInvs.filter(
+            (i) =>
+              i &&
+              i.id &&
+              !recentIds.has(i.id) &&
+              (i.isUnpaidBill === true ||
+                i.status === 'unpaid' ||
+                (i.status !== 'voided' && i.status !== 'refunded' && (i as any).referencePaymentStatus === 'pending'))
+          );
+          slimInvs = extraPinned.length > 0 ? [...recent, ...extraPinned] : recent;
+        }
+        const allTix = Array.isArray(state.tickets) ? state.tickets : [];
+        const activeTix = allTix.filter(
+          (t) => t && !t.isSettled && t.tableId !== 'SETTLED-HISTORY' && t.tableId !== 'SETTLED-ORDER'
+        );
+        const settledTix = allTix
+          .filter((t) => t && (t.isSettled || t.tableId === 'SETTLED-HISTORY' || t.tableId === 'SETTLED-ORDER'))
+          .slice(0, 300);
+        return {
+          ...state,
+          invoices: slimInvs,
+          tickets: [...activeTix, ...settledTix],
+          tableMoveLogs: Array.isArray(state.tableMoveLogs) ? state.tableMoveLogs.slice(0, 150) : [],
+          cancelledOrderLogs: Array.isArray(state.cancelledOrderLogs) ? state.cancelledOrderLogs.slice(0, 150) : [],
+        };
+      },
       onRehydrateStorage: () => (state) => {
         if (state) {
           if (!Array.isArray(state.tableMoveLogs)) {
