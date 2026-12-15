@@ -743,29 +743,21 @@ export default function InventoryScreen({ backRoute = '/manager/dashboard' }: Pr
     fromLoc?: string;
     toStation?: string;
   }) => {
-    const defaultItem =
-      opts?.presetItem ||
-      inventory.find((i) => Number(i.stock || 0) > 0) ||
-      inventory[0];
-    const fromLoc = opts?.fromLoc || defaultItem?.location || 'Main Central Store';
+    const presetItem = opts?.presetItem;
+    const fromLoc = opts?.fromLoc || presetItem?.location || 'Main Central Store';
     const toStation = opts?.toStation || 'Cooking Line / Kitchen';
     setKitchenTransferMode(opts?.mode || 'issue');
     setKitchenFromLoc(fromLoc);
     setKitchenToStation(toStation);
-    setKitchenLines([createKitchenHandoverLine(defaultItem, 1, fromLoc)]);
+    setKitchenLines([createKitchenHandoverLine(presetItem, 1, fromLoc)]);
     setKitchenNotes('');
     setShowKitchenHandoverModal(true);
   };
 
   const handleAddKitchenHandoverLine = () => {
-    const usedIds = new Set(kitchenLines.map((l) => l.itemId).filter(Boolean));
-    const nextItem =
-      inventory.find((i) => !usedIds.has(i.id) && Number(i.stock || 0) > 0) ||
-      inventory.find((i) => !usedIds.has(i.id)) ||
-      inventory[0];
     setKitchenLines((prev) => [
       ...prev,
-      createKitchenHandoverLine(nextItem, prev.length + 1, kitchenFromLoc || 'Main Central Store'),
+      createKitchenHandoverLine(undefined, prev.length + 1, kitchenFromLoc || 'Main Central Store'),
     ]);
   };
 
@@ -1670,7 +1662,6 @@ export default function InventoryScreen({ backRoute = '/manager/dashboard' }: Pr
   };
 
   const resetReceiveFormFresh = (presetItem?: InventoryItem) => {
-    const item = presetItem || inventory[0];
     const matchedRegistered = presetItem?.supplier
       ? suppliers.find((s) => s.name.trim().toLowerCase() === presetItem.supplier!.trim().toLowerCase())
       : undefined;
@@ -1681,7 +1672,7 @@ export default function InventoryScreen({ backRoute = '/manager/dashboard' }: Pr
     const defaultStaff = user?.name || staffList[0]?.name || 'Storekeeper';
     setRecReceivedBy(defaultStaff);
     setRecNotes('');
-    setRecLines([createReceiveLine(item, 1)]);
+    setRecLines([createReceiveLine(presetItem, 1)]);
   };
 
   const handleDiscardReceiveDraft = () => {
@@ -1730,9 +1721,7 @@ export default function InventoryScreen({ backRoute = '/manager/dashboard' }: Pr
   };
 
   const handleAddReceiveLine = () => {
-    const usedIds = new Set(recLines.map((l) => l.itemId).filter(Boolean));
-    const nextItem = inventory.find((i) => !usedIds.has(i.id));
-    setRecLines((prev) => [...prev, createReceiveLine(nextItem, prev.length + 1)]);
+    setRecLines((prev) => [...prev, createReceiveLine(undefined, prev.length + 1)]);
   };
 
   const handleOpenAddFromReceive = (rowId?: string) => {
@@ -1810,7 +1799,7 @@ export default function InventoryScreen({ backRoute = '/manager/dashboard' }: Pr
           const inv = inventory.find((i) => i.id === patch.itemId);
           if (inv) {
             updated.unit = inv.unit || updated.unit;
-            updated.unitCost = inv.costPerUnit ? inv.costPerUnit.toString() : updated.unitCost;
+            updated.unitCost = inv.costPerUnit ? inv.costPerUnit.toString() : '';
             updated.location = inv.location || updated.location;
           }
         }
@@ -3783,7 +3772,6 @@ Please confirm delivery schedule and send invoice copy. Shukriya!`;
                       style={{ flex: 1, backgroundColor: '#ECFDF5', borderColor: '#A7F3D0', borderWidth: 1, borderRadius: 6, paddingVertical: 5, alignItems: 'center', flexDirection: 'row', justifyContent: 'center', gap: 4 }}
                       onPress={() =>
                         handleOpenKitchenHandoverModal({
-                          presetItem: stats.items[0] || inventory[0],
                           fromLoc: zone.name,
                           toStation: zone.type === 'kitchen' ? 'Main Central Store' : 'Cooking Line / Kitchen',
                           mode: 'move',
