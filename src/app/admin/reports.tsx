@@ -29,6 +29,7 @@ import {
   SvgRevenueTrendChart,
   SvgVerticalBarChart,
 } from '../../components/reports/FinancialCharts';
+import { OrderTakerItemAnalyticsSection } from '../../components/reports/OrderTakerItemAnalyticsSection';
 import { useAuthStore } from '../../store/authStore';
 import { useKitchenStore } from '../../store/kitchenStore';
 import { useOpsStore } from '../../store/opsStore';
@@ -88,7 +89,7 @@ const LIGHT = {
   purpleBorder: '#DDD6FE',
 };
 
-type ReportTab = 'visuals' | 'shifts' | 'pnl' | 'channels' | 'kitchen' | 'cashflow' | 'tax' | 'menu' | 'shrinkage' | 'audit';
+type ReportTab = 'visuals' | 'shifts' | 'pnl' | 'channels' | 'kitchen' | 'cashflow' | 'tax' | 'menu' | 'ordertakers' | 'shrinkage' | 'audit';
 type TimeFilter = 'active_shift' | 'today' | 'yesterday' | 'week' | 'month' | 'custom' | 'all' | 'shift';
 
 function toLocalYmd(ts: number): string {
@@ -252,10 +253,12 @@ export default function ReportsScreen() {
   const { width } = useWindowDimensions();
   const isMobile = width < 768;
 
-  const { can } = useRolePermissions();
+  const { can, canViewRevenue } = useRolePermissions();
 
   // Stores
   const invoices = useRestaurantStore((s) => s.invoices || []);
+  const tables = useRestaurantStore((s) => s.tables || []);
+  const floors = useRestaurantStore((s) => s.floors || []);
   const operationalDayStartAt = useRestaurantStore((s) => s.operationalDayStartAt) || 0;
   const staff = useRestaurantStore((s) => s.staff || []);
   const salaryPayments = useRestaurantStore((s) => s.salaryPayments || []);
@@ -312,6 +315,7 @@ export default function ReportsScreen() {
       'cashflow',
       'tax',
       'menu',
+      'ordertakers',
       'shrinkage',
       'audit',
     ];
@@ -1958,6 +1962,7 @@ export default function ReportsScreen() {
             { key: 'cashflow', label: 'Cash Register', icon: 'cash-outline' },
             { key: 'tax', label: 'GST & Discounts', icon: 'receipt-outline' },
             { key: 'menu', label: 'Menu Engineering', icon: 'restaurant-outline' },
+            { key: 'ordertakers', label: 'Order Taker & Items', icon: 'people-outline' },
             {
               key: 'shrinkage',
               label: 'Breakage & Losses',
@@ -3731,6 +3736,21 @@ export default function ReportsScreen() {
                   )}
                 </View>
               </View>
+            </View>
+          </AnimatedReveal>
+        )}
+
+        {/* ----------------- TAB 6B: ORDER TAKER, ITEM, FLOOR & TABLE ANALYTICS ----------------- */}
+        {activeTab === 'ordertakers' && (
+          <AnimatedReveal animKey={animTabKey} delay={40}>
+            <View style={styles.section}>
+              <OrderTakerItemAnalyticsSection
+                invoices={financialData.validInvoices}
+                tables={tables}
+                floors={floors}
+                scopeLabel={timeWindow.shortRange || timeWindow.label}
+                canViewRevenue={canViewRevenue}
+              />
             </View>
           </AnimatedReveal>
         )}
