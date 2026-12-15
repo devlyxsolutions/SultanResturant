@@ -16,6 +16,7 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import PermissionDeniedScreen from '../../components/PermissionDeniedScreen';
+import RoyalDropdown, { DropdownOption } from '../../components/RoyalDropdown';
 import {
   AnimatedCounter,
   AnimatedReveal,
@@ -88,7 +89,29 @@ const LIGHT = {
 };
 
 type ReportTab = 'visuals' | 'shifts' | 'pnl' | 'channels' | 'kitchen' | 'cashflow' | 'tax' | 'menu' | 'shrinkage' | 'audit';
-type TimeFilter = 'active_shift' | 'today' | 'yesterday' | 'week' | 'month' | 'all' | 'shift';
+type TimeFilter = 'active_shift' | 'today' | 'yesterday' | 'week' | 'month' | 'custom' | 'all' | 'shift';
+
+function toLocalYmd(ts: number): string {
+  const d = new Date(ts);
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+function parseLocalDateTimeMs(dateStr: string, timeStr: string, isEnd: boolean): number | null {
+  const dm = String(dateStr || '').trim().match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!dm) return null;
+  const y = Number(dm[1]);
+  const mo = Number(dm[2]) - 1;
+  const da = Number(dm[3]);
+  const tm = String(timeStr || '').trim().match(/^(\d{1,2}):(\d{2})$/);
+  const hh = tm ? Math.min(23, Math.max(0, Number(tm[1]))) : isEnd ? 23 : 0;
+  const mm = tm ? Math.min(59, Math.max(0, Number(tm[2]))) : isEnd ? 59 : 0;
+  const dt = new Date(y, mo, da, hh, mm, isEnd ? 59 : 0, isEnd ? 999 : 0);
+  const ms = dt.getTime();
+  return Number.isFinite(ms) ? ms : null;
+}
 
 interface PdfPreset {
   id: string;
@@ -262,6 +285,10 @@ export default function ReportsScreen() {
   const [activeTab, setActiveTab] = useState<ReportTab>('visuals');
   const [timeFilter, setTimeFilter] = useState<TimeFilter>('today');
   const [selectedShiftId, setSelectedShiftId] = useState<string>('');
+  const [customStartDate, setCustomStartDate] = useState<string>(() => toLocalYmd(Date.now()));
+  const [customStartTime, setCustomStartTime] = useState<string>('00:00');
+  const [customEndDate, setCustomEndDate] = useState<string>(() => toLocalYmd(Date.now()));
+  const [customEndTime, setCustomEndTime] = useState<string>('23:59');
   const [nowTs, setNowTs] = useState<number>(() => Date.now());
 
   // Live Midnight-Safe Clock Tick: prevents frozen nowTs from clipping post-12:00 AM bills or live shift sales!
@@ -427,6 +454,25 @@ export default function ReportsScreen() {
           label: 'Past 30 Days Audit',
           shortRange: `${shortDayLabel(todayStart - 29 * dayMs)} – ${shortDayLabel(now)}`,
         };
+      case 'custom': {
+        const parsedStart = parseLocalDateTimeMs(customStartDate, customStartTime, false) ?? effectiveBusinessTodayStart;
+        const parsedEnd = parseLocalDateTimeMs(customEndDate, customEndTime, true) ?? now;
+        const cStart = Math.min(parsedStart, parsedEnd);
+        const cEnd = Math.max(parsedStart, parsedEnd);
+        const span = Math.max(60000, cEnd - cStart);
+        const fmtDt = (ms: number) =>
+          `${shortDayLabel(ms)} ${new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`;
+        return {
+          start: cStart,
+          end: cEnd,
+          prevStart: cStart - span,
+          prevEnd: cStart,
+          prevLabel: 'vs prior window',
+          daysCount: Math.max(1, Math.ceil(span / dayMs)),
+          label: `Custom Range (${fmtDt(cStart)} – ${fmtDt(cEnd)})`,
+          shortRange: `${fmtDt(cStart)} – ${fmtDt(cEnd)}`,
+        };
+      }
       case 'all':
       default:
         return {
@@ -440,7 +486,48 @@ export default function ReportsScreen() {
           shortRange: `Up to ${shortDayLabel(now)}`,
         };
     }
-  }, [timeFilter, nowTs, shifts, selectedShiftId, activeShift, operationalDayStartAt]);
+  }, [
+    timeFilter,
+    nowTs,
+    shifts,
+    selectedShiftId,
+    activeShift,
+    operationalDayStartAt,
+    customStartDate,
+    customStartTime,
+    customEndDate,
+    customEndTime,
+  ]);
+
+  const shiftDropdownOptions = useMemo<DropdownOption<string>[]>(() => {
+    const opts: DropdownOption<string>[] = [
+      {
+        label: 'All Shifts (Follow Time / Date Filter)',
+        value: '',
+        icon: 'layers-outline',
+        badge: `${shifts.length} Shifts`,
+        sublabel: 'Use Today / Yesterday / Custom Date & Time filter',
+      },
+    ];
+    shifts.forEach((sh) => {
+      if (!sh) return;
+      const isLive = sh.id === activeShiftId && sh.status === 'open';
+      const openDateStr = sh.openedAt
+        ? `${shortDayLabel(sh.openedAt)} ${new Date(sh.openedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`
+        : '';
+      const closeStr = sh.closedAt
+        ? new Date(sh.closedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+        : 'LIVE';
+      opts.push({
+        label: `${sh.id} • ${sh.cashierName}`,
+        value: sh.id,
+        icon: isLive ? 'radio-button-on' : 'time-outline',
+        badge: isLive ? 'LIVE' : sh.shiftType || 'Closed',
+        sublabel: `${openDateStr} → ${closeStr}`,
+      });
+    });
+    return opts;
+  }, [shifts, activeShiftId]);
 
   // Shift-Wise Financial Breakdown for all shifts overlapping the selected time window
   const shiftBreakdownRows = useMemo(() => {
@@ -1596,7 +1683,7 @@ export default function ReportsScreen() {
         </View>
       )}
 
-      {/* ----------------- TIME HORIZON & SHIFT FILTER STRIP ----------------- */}
+      {/* ----------------- TIME HORIZON, SHIFT DROPDOWN & CUSTOM DATE/TIME FILTER BAR ----------------- */}
       <View style={styles.timeFilterBar}>
         <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.timeScroll}>
           {[
@@ -1607,6 +1694,7 @@ export default function ReportsScreen() {
             { key: 'yesterday', label: 'Yesterday', icon: 'return-down-back-outline' },
             { key: 'week', label: 'Past 7 Days', icon: 'calendar-outline' },
             { key: 'month', label: 'Past 30 Days', icon: 'calendar-number-outline' },
+            { key: 'custom', label: 'Date & Time', icon: 'options-outline' },
             { key: 'all', label: 'All-Time Ledger', icon: 'albums-outline' },
           ].map((tf) => {
             const active = timeFilter === tf.key;
@@ -1632,6 +1720,38 @@ export default function ReportsScreen() {
           })}
         </ScrollView>
 
+        {/* Compact Searchable Shifts Dropdown */}
+        {shifts.length > 0 && (
+          <View style={{ minWidth: isMobile ? '100%' : 265, maxWidth: isMobile ? '100%' : 320 }}>
+            <RoyalDropdown
+              placeholder="Filter by Shift..."
+              options={shiftDropdownOptions}
+              value={timeFilter === 'shift' ? selectedShiftId : ''}
+              onSelect={(val) => {
+                setNowTs(Date.now());
+                if (!val) {
+                  setSelectedShiftId('');
+                  setTimeFilter('today');
+                } else {
+                  setSelectedShiftId(val);
+                  setTimeFilter('shift');
+                }
+              }}
+              icon="time-outline"
+              searchable
+              searchPlaceholder="Search shift ID, cashier, date..."
+              triggerStyle={{
+                minHeight: 36,
+                paddingVertical: 5,
+                paddingHorizontal: 10,
+                borderRadius: 10,
+                backgroundColor: timeFilter === 'shift' && selectedShiftId ? '#FEF3C7' : '#FFFDF7',
+                borderColor: timeFilter === 'shift' && selectedShiftId ? LIGHT.gold : '#D8CFC0',
+              }}
+            />
+          </View>
+        )}
+
         {!isMobile && (
           <View style={styles.rangePill}>
             <Ionicons name="time-outline" size={13} color={LIGHT.gold} />
@@ -1642,66 +1762,175 @@ export default function ReportsScreen() {
         )}
       </View>
 
-      {/* SHIFT-WISE QUICK PICKER BAR */}
-      {shifts.length > 0 && (
+      {/* CUSTOM DATE & TIME RANGE PICKER BAR (Shown when Date & Time filter is active) */}
+      {timeFilter === 'custom' && (
         <View
           style={{
             backgroundColor: '#FFFDF7',
             borderBottomWidth: 1,
             borderBottomColor: '#E7E0D3',
-            paddingHorizontal: 14,
-            paddingVertical: 7,
+            paddingHorizontal: 16,
+            paddingVertical: 10,
             flexDirection: 'row',
+            flexWrap: 'wrap',
             alignItems: 'center',
-            gap: 8,
+            gap: 10,
           }}
         >
           <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>
-            <Ionicons name="time" size={14} color={LIGHT.burgundy} />
-            <Text style={{ fontSize: 11.5, fontWeight: '900', color: LIGHT.burgundy }}>Shifts:</Text>
+            <Ionicons name="calendar" size={15} color={LIGHT.burgundy} />
+            <Text style={{ fontSize: 12, fontWeight: '900', color: LIGHT.burgundy }}>Custom Date & Time:</Text>
           </View>
-          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6 }}>
-            {shifts.slice(0, 14).map((sh) => {
-              const active = timeFilter === 'shift' && selectedShiftId === sh.id;
-              const isLive = sh.id === activeShiftId && sh.status === 'open';
-              return (
-                <TouchableOpacity
-                  key={sh.id}
-                  onPress={() => {
-                    setNowTs(Date.now());
-                    if (active) {
-                      setSelectedShiftId('');
-                      setTimeFilter('today');
-                    } else {
-                      setSelectedShiftId(sh.id);
-                      setTimeFilter('shift');
-                    }
-                  }}
+
+          {/* From Date & Time */}
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+            <Text style={{ fontSize: 11.5, fontWeight: '800', color: '#475569' }}>From:</Text>
+            {Platform.OS === 'web' ? (
+              <>
+                <input
+                  type="date"
+                  value={customStartDate}
+                  onChange={(e: any) => setCustomStartDate(e.target.value)}
                   style={{
-                    flexDirection: 'row',
-                    alignItems: 'center',
-                    gap: 5,
-                    paddingHorizontal: 10,
-                    paddingVertical: 5,
+                    height: 32,
+                    padding: '0 8px',
                     borderRadius: 8,
-                    backgroundColor: active ? LIGHT.burgundy : isLive ? '#ECFDF5' : '#FFFFFF',
-                    borderWidth: 1,
-                    borderColor: active ? LIGHT.goldLight : isLive ? '#10B981' : '#CBD5E1',
+                    border: '1px solid #CBD5E1',
+                    backgroundColor: '#FFFFFF',
+                    color: '#0F172A',
+                    fontSize: 12,
+                    fontWeight: 700,
+                    outline: 'none',
                   }}
-                >
-                  <Text
-                    style={{
-                      fontSize: 11,
-                      fontWeight: '800',
-                      color: active ? '#FDE68A' : isLive ? '#047857' : '#334155',
-                    }}
-                  >
-                    {sh.id} • {sh.cashierName} ({isLive ? 'LIVE' : sh.shiftType})
-                  </Text>
-                </TouchableOpacity>
-              );
-            })}
-          </ScrollView>
+                />
+                <input
+                  type="time"
+                  value={customStartTime}
+                  onChange={(e: any) => setCustomStartTime(e.target.value)}
+                  style={{
+                    height: 32,
+                    padding: '0 8px',
+                    borderRadius: 8,
+                    border: '1px solid #CBD5E1',
+                    backgroundColor: '#FFFFFF',
+                    color: '#0F172A',
+                    fontSize: 12,
+                    fontWeight: 700,
+                    outline: 'none',
+                  }}
+                />
+              </>
+            ) : (
+              <>
+                <TextInput
+                  value={customStartDate}
+                  onChangeText={setCustomStartDate}
+                  placeholder="YYYY-MM-DD"
+                  style={{ height: 32, minWidth: 105, paddingHorizontal: 8, borderRadius: 8, borderWidth: 1, borderColor: '#CBD5E1', backgroundColor: '#FFF', fontSize: 12, fontWeight: '700' }}
+                />
+                <TextInput
+                  value={customStartTime}
+                  onChangeText={setCustomStartTime}
+                  placeholder="00:00"
+                  style={{ height: 32, minWidth: 68, paddingHorizontal: 8, borderRadius: 8, borderWidth: 1, borderColor: '#CBD5E1', backgroundColor: '#FFF', fontSize: 12, fontWeight: '700' }}
+                />
+              </>
+            )}
+          </View>
+
+          {/* To Date & Time */}
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+            <Text style={{ fontSize: 11.5, fontWeight: '800', color: '#475569' }}>To:</Text>
+            {Platform.OS === 'web' ? (
+              <>
+                <input
+                  type="date"
+                  value={customEndDate}
+                  onChange={(e: any) => setCustomEndDate(e.target.value)}
+                  style={{
+                    height: 32,
+                    padding: '0 8px',
+                    borderRadius: 8,
+                    border: '1px solid #CBD5E1',
+                    backgroundColor: '#FFFFFF',
+                    color: '#0F172A',
+                    fontSize: 12,
+                    fontWeight: 700,
+                    outline: 'none',
+                  }}
+                />
+                <input
+                  type="time"
+                  value={customEndTime}
+                  onChange={(e: any) => setCustomEndTime(e.target.value)}
+                  style={{
+                    height: 32,
+                    padding: '0 8px',
+                    borderRadius: 8,
+                    border: '1px solid #CBD5E1',
+                    backgroundColor: '#FFFFFF',
+                    color: '#0F172A',
+                    fontSize: 12,
+                    fontWeight: 700,
+                    outline: 'none',
+                  }}
+                />
+              </>
+            ) : (
+              <>
+                <TextInput
+                  value={customEndDate}
+                  onChangeText={setCustomEndDate}
+                  placeholder="YYYY-MM-DD"
+                  style={{ height: 32, minWidth: 105, paddingHorizontal: 8, borderRadius: 8, borderWidth: 1, borderColor: '#CBD5E1', backgroundColor: '#FFF', fontSize: 12, fontWeight: '700' }}
+                />
+                <TextInput
+                  value={customEndTime}
+                  onChangeText={setCustomEndTime}
+                  placeholder="23:59"
+                  style={{ height: 32, minWidth: 68, paddingHorizontal: 8, borderRadius: 8, borderWidth: 1, borderColor: '#CBD5E1', backgroundColor: '#FFF', fontSize: 12, fontWeight: '700' }}
+                />
+              </>
+            )}
+          </View>
+
+          {/* Quick Time Window Presets */}
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+            <TouchableOpacity
+              onPress={() => {
+                const today = toLocalYmd(Date.now());
+                setCustomStartDate(today);
+                setCustomStartTime('00:00');
+                setCustomEndDate(today);
+                setCustomEndTime('23:59');
+              }}
+              style={{ paddingHorizontal: 9, paddingVertical: 5, borderRadius: 7, backgroundColor: '#FFFFFF', borderWidth: 1, borderColor: '#CBD5E1' }}
+            >
+              <Text style={{ fontSize: 11, fontWeight: '800', color: '#334155' }}>Full Today</Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              onPress={() => {
+                const yest = toLocalYmd(Date.now() - 86400000);
+                const today = toLocalYmd(Date.now());
+                setCustomStartDate(yest);
+                setCustomStartTime('18:00');
+                setCustomEndDate(today);
+                setCustomEndTime('04:00');
+              }}
+              style={{ paddingHorizontal: 9, paddingVertical: 5, borderRadius: 7, backgroundColor: '#FEF3C7', borderWidth: 1, borderColor: '#F59E0B' }}
+            >
+              <Text style={{ fontSize: 11, fontWeight: '800', color: '#92400E' }}>Overnight (6PM–4AM)</Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              onPress={() => {
+                setTimeFilter('today');
+                setSelectedShiftId('');
+              }}
+              style={{ paddingHorizontal: 9, paddingVertical: 5, borderRadius: 7, backgroundColor: '#FEE2E2', borderWidth: 1, borderColor: '#FECACA' }}
+            >
+              <Text style={{ fontSize: 11, fontWeight: '800', color: '#B91C1C' }}>Clear</Text>
+            </TouchableOpacity>
+          </View>
         </View>
       )}
 
@@ -2019,56 +2248,131 @@ export default function ReportsScreen() {
                 </View>
 
                 <View style={[styles.chartCol, { flex: 1 }]}>
-                  <View style={styles.chartPanel}>
-                    <View style={styles.chartPanelHeader}>
-                      <Text style={styles.chartPanelTitle}>Financial Structure Overview</Text>
-                      <Text style={styles.chartPanelSub}>
-                        Tap any column to inspect exact PKR contribution
-                      </Text>
+                  <View style={[styles.chartPanel, { flex: 1, justifyContent: 'space-between' }]}>
+                    <View>
+                      <View style={styles.chartPanelHeader}>
+                        <Text style={styles.chartPanelTitle}>Financial Structure Overview</Text>
+                        <Text style={styles.chartPanelSub}>
+                          Tap any column to inspect exact PKR contribution
+                        </Text>
+                      </View>
+                      <SvgVerticalBarChart
+                        plain
+                        fitContainer
+                        data={[
+                          {
+                            label: 'Gross Sales',
+                            value: financialData.totalGrossRevenue,
+                            color: '#059669',
+                            sublabel: 'Total Inflows',
+                          },
+                          {
+                            label: 'Food Sales',
+                            value: financialData.netRestaurantRevenue,
+                            color: '#10B981',
+                            sublabel: 'Restaurant',
+                          },
+                          {
+                            label: 'Playland',
+                            value: financialData.playlandRevenue,
+                            color: '#0EA5E9',
+                            sublabel: 'Tickets',
+                          },
+                          {
+                            label: 'COGS',
+                            value: financialData.estimatedCOGS,
+                            color: '#D97706',
+                            sublabel: financialData.isEstimatedCOGS ? 'Est. 35%' : 'Actual POs',
+                          },
+                          {
+                            label: 'OPEX',
+                            value: financialData.totalOpex,
+                            color: '#E11D48',
+                            sublabel: 'Overhead',
+                          },
+                          {
+                            label: 'Net Profit',
+                            value: financialData.netOperatingProfit,
+                            color: financialData.netOperatingProfit >= 0 ? '#059669' : '#BE123C',
+                            sublabel: `${financialData.netProfitMargin.toFixed(0)}% Margin`,
+                          },
+                        ]}
+                        height={285}
+                        barWidth={40}
+                      />
                     </View>
-                    <SvgVerticalBarChart
-                      plain
-                      data={[
+
+                    {/* Balanced Margin & Ratio Footer (eliminates empty space below chart) */}
+                    <View
+                      style={{
+                        flexDirection: 'row',
+                        flexWrap: 'wrap',
+                        gap: 8,
+                        marginTop: 12,
+                        paddingTop: 12,
+                        borderTopWidth: 1,
+                        borderTopColor: '#F1F5F9',
+                      }}
+                    >
+                      {[
                         {
-                          label: 'Gross Sales',
-                          value: financialData.totalGrossRevenue,
+                          label: 'GROSS MARGIN',
+                          val: `${financialData.grossMarginPercent.toFixed(1)}%`,
+                          sub: money(financialData.grossOperatingProfit),
                           color: '#059669',
-                          sublabel: 'Total Inflows',
+                          bg: '#ECFDF5',
                         },
                         {
-                          label: 'Food Sales',
-                          value: financialData.netRestaurantRevenue,
-                          color: '#10B981',
-                          sublabel: 'Restaurant',
-                        },
-                        {
-                          label: 'Playland',
-                          value: financialData.playlandRevenue,
-                          color: '#0EA5E9',
-                          sublabel: 'Tickets',
-                        },
-                        {
-                          label: 'COGS',
-                          value: financialData.estimatedCOGS,
+                          label: 'COGS RATIO',
+                          val:
+                            financialData.totalGrossRevenue > 0
+                              ? `${((financialData.estimatedCOGS / financialData.totalGrossRevenue) * 100).toFixed(1)}%`
+                              : '0.0%',
+                          sub: money(financialData.estimatedCOGS),
                           color: '#D97706',
-                          sublabel: financialData.isEstimatedCOGS ? 'Est. 35%' : 'Actual POs',
+                          bg: '#FFFBEB',
                         },
                         {
-                          label: 'OPEX',
-                          value: financialData.totalOpex,
+                          label: 'OPEX RATIO',
+                          val:
+                            financialData.totalGrossRevenue > 0
+                              ? `${((financialData.totalOpex / financialData.totalGrossRevenue) * 100).toFixed(1)}%`
+                              : '0.0%',
+                          sub: money(financialData.totalOpex),
                           color: '#E11D48',
-                          sublabel: 'Overhead',
+                          bg: '#FFF1F2',
                         },
                         {
-                          label: 'Net Profit',
-                          value: financialData.netOperatingProfit,
-                          color: financialData.netOperatingProfit >= 0 ? '#059669' : '#BE123C',
-                          sublabel: `${financialData.netProfitMargin.toFixed(0)}% Margin`,
+                          label: 'NET EBITDA',
+                          val: `${financialData.netProfitMargin.toFixed(1)}%`,
+                          sub: money(financialData.netOperatingProfit),
+                          color: financialData.netOperatingProfit >= 0 ? '#047857' : '#BE123C',
+                          bg: financialData.netOperatingProfit >= 0 ? '#ECFDF5' : '#FFF1F2',
                         },
-                      ]}
-                      height={220}
-                      barWidth={36}
-                    />
+                      ].map((stat) => (
+                        <View
+                          key={stat.label}
+                          style={{
+                            flex: 1,
+                            minWidth: 110,
+                            backgroundColor: stat.bg,
+                            borderRadius: 10,
+                            paddingVertical: 8,
+                            paddingHorizontal: 10,
+                          }}
+                        >
+                          <Text style={{ fontSize: 9.5, fontWeight: '800', color: '#64748B', letterSpacing: 0.3 }}>
+                            {stat.label}
+                          </Text>
+                          <Text style={{ fontSize: 15, fontWeight: '900', color: stat.color, marginTop: 2 }}>
+                            {stat.val}
+                          </Text>
+                          <Text style={{ fontSize: 10.5, fontWeight: '700', color: '#475569', marginTop: 1 }} numberOfLines={1}>
+                            {stat.sub}
+                          </Text>
+                        </View>
+                      ))}
+                    </View>
                   </View>
                 </View>
               </View>
@@ -2084,7 +2388,7 @@ export default function ReportsScreen() {
 
               <View style={[styles.chartsGrid, { flexDirection: isMobile ? 'column' : 'row' }]}>
                 <View style={[styles.chartCol, { flex: 1 }]}>
-                  <View style={styles.chartPanel}>
+                  <View style={[styles.chartPanel, { flex: 1, justifyContent: 'space-between' }]}>
                     <View style={styles.chartPanelHeader}>
                       <Text style={styles.chartPanelTitle}>Payment Tender Distribution</Text>
                       <Text style={styles.chartPanelSub}>Cash vs POS Card vs Online / IBFT</Text>
@@ -2103,10 +2407,10 @@ export default function ReportsScreen() {
                   </View>
                 </View>
 
-                <View style={[styles.chartCol, { flex: 1.3 }]}>
+                <View style={[styles.chartCol, { flex: 1.35 }]}>
                   <SvgHourlyVelocityChart
                     hourlyData={financialData.hourlySales}
-                    height={205}
+                    height={235}
                     accentColor={LIGHT.burgundy}
                   />
                 </View>
@@ -4770,6 +5074,7 @@ const styles = StyleSheet.create({
   // Time Filter Bar
   timeFilterBar: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     alignItems: 'center',
     justifyContent: 'space-between',
     backgroundColor: '#FFFFFF',
@@ -4777,7 +5082,7 @@ const styles = StyleSheet.create({
     borderBottomColor: '#E2E8F0',
     paddingVertical: 8,
     paddingHorizontal: 18,
-    gap: 12,
+    gap: 10,
   },
   timeScroll: {
     flexDirection: 'row',
