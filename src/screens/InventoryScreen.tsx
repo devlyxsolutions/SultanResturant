@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo, useEffect, useRef } from 'react';
 import {
   View,
   Text,
@@ -486,6 +486,29 @@ export default function InventoryScreen({ backRoute = '/manager/dashboard' }: Pr
   const [recLines, setRecLines] = useState<ReceiveLineItem[]>([]);
   const [savedReceiveDraftCount, setSavedReceiveDraftCount] = useState(0);
   const [savedAddDraftCount, setSavedAddDraftCount] = useState(0);
+  const [returnToReceiveTarget, setReturnToReceiveTarget] = useState<
+    { mode: 'replace'; rowId: string } | { mode: 'smart' } | null
+  >(null);
+  const addFormBaselineRef = useRef<string>('');
+
+  const buildAddFormSignature = (
+    mode: 'batch' | 'single',
+    items: BatchInventoryItem[],
+    singleName: string,
+    singleStock: string,
+    singleCost: string
+  ) =>
+    JSON.stringify({
+      mode,
+      items: (items || []).map((it) => [
+        (it.name || '').trim(),
+        (it.stock || '').trim(),
+        (it.cost || '').trim(),
+      ]),
+      singleName: (singleName || '').trim(),
+      singleStock: (singleStock || '').trim(),
+      singleCost: (singleCost || '').trim(),
+    });
 
   type ReceiveDraftSnapshot = {
     updatedAt: number;
@@ -519,10 +542,19 @@ export default function InventoryScreen({ backRoute = '/manager/dashboard' }: Pr
     formInvoiceNo: string;
   };
 
-  const hasMeaningfulReceiveDraft = (lines: ReceiveLineItem[], notes: string) =>
-    lines.length > 1 ||
-    lines.some((l) => Boolean(l.qty?.trim() || l.unitCost?.trim())) ||
-    Boolean(notes.trim());
+  const hasMeaningfulReceiveDraft = (lines: ReceiveLineItem[], notes: string) => {
+    if (lines.length > 1) return true;
+    if (notes.trim().length > 0) return true;
+    const invList = inventory.length > 0 ? inventory : useOpsStore.getState().inventory || [];
+    return lines.some((l) => {
+      if (l.qty?.trim()) return true;
+      const trimmedCost = (l.unitCost || '').trim();
+      if (!trimmedCost) return false;
+      const inv = invList.find((i) => i.id === l.itemId);
+      const defaultCost = inv?.costPerUnit ? inv.costPerUnit.toString() : '';
+      return trimmedCost !== defaultCost;
+    });
+  };
 
   const hasMeaningfulAddDraft = (mode: 'batch' | 'single', items: BatchInventoryItem[], singleName: string) =>
     mode === 'single'
@@ -535,6 +567,7 @@ export default function InventoryScreen({ backRoute = '/manager/dashboard' }: Pr
     if (recDraft && Array.isArray(recDraft.recLines) && recDraft.recLines.length > 0 && hasMeaningfulReceiveDraft(recDraft.recLines, recDraft.recNotes || '')) {
       setSavedReceiveDraftCount(recDraft.recLines.length);
     } else {
+      if (recDraft) clearWebDraft(receiveDraftKey);
       setSavedReceiveDraftCount(0);
     }
     const addDraft = readWebDraft<AddDraftSnapshot>(addDraftKey);
@@ -542,6 +575,7 @@ export default function InventoryScreen({ backRoute = '/manager/dashboard' }: Pr
       const cnt = addDraft.addModalMode === 'single' ? 1 : (addDraft.batchItems || []).filter((i) => i.name?.trim()).length;
       setSavedAddDraftCount(Math.max(1, cnt));
     } else {
+      if (addDraft) clearWebDraft(addDraftKey);
       setSavedAddDraftCount(0);
     }
   }, [receiveDraftKey, addDraftKey]);
@@ -559,13 +593,20 @@ export default function InventoryScreen({ backRoute = '/manager/dashboard' }: Pr
         recLines,
       });
       setSavedReceiveDraftCount(recLines.length);
+    } else {
+      clearWebDraft(receiveDraftKey);
+      setSavedReceiveDraftCount(0);
     }
   }, [showReceiveModal, receiveDraftKey, recSupplier, recCustomSupplier, recInvoiceNo, recReceivedBy, recNotes, recLines]);
 
-  // Auto-save Add Item / Batch modal draft continuously
+  // Auto-save Add Item / Batch modal draft continuously (skipped during quick-add from Receive Goods GRN)
   useEffect(() => {
-    if (!showAddModal) return;
-    if (hasMeaningfulAddDraft(addModalMode, batchItems, formName)) {
+    if (!showAddModal || returnToReceiveTarget !== null) return;
+    const currentSig = buildAddFormSignature(addModalMode, batchItems, formName, formStock, formCost);
+    if (
+      currentSig !== addFormBaselineRef.current &&
+      hasMeaningfulAddDraft(addModalMode, batchItems, formName)
+    ) {
       writeWebDraft(addDraftKey, {
         addModalMode,
         batchCategory,
@@ -588,9 +629,13 @@ export default function InventoryScreen({ backRoute = '/manager/dashboard' }: Pr
       });
       const cnt = addModalMode === 'single' ? 1 : batchItems.filter((i) => i.name?.trim()).length;
       setSavedAddDraftCount(Math.max(1, cnt));
+    } else if (currentSig === addFormBaselineRef.current) {
+      clearWebDraft(addDraftKey);
+      setSavedAddDraftCount(0);
     }
   }, [
     showAddModal,
+    returnToReceiveTarget,
     addDraftKey,
     addModalMode,
     batchCategory,
@@ -1371,31 +1416,30 @@ export default function InventoryScreen({ backRoute = '/manager/dashboard' }: Pr
     const catalog = getCatalogForCategory(defaultCat).filter(
       (c) => !existingNames.has(c.name.trim().toLowerCase())
     );
-    if (catalog.length > 0) {
-      setBatchItems(
-        catalog.map((c, i) => ({
-          id: `batch-${Date.now()}-${i + 1}`,
-          name: c.name,
-          category: defaultCat,
-          unit: c.unit || 'kg',
-          stock: '10',
-          cost: String(c.defaultCost),
-          threshold: '5',
-        }))
-      );
-    } else {
-      setBatchItems([
-        {
-          id: `batch-${Date.now()}-1`,
-          name: '',
-          category: defaultCat,
-          unit: 'kg',
-          stock: '',
-          cost: '',
-          threshold: '5',
-        },
-      ]);
-    }
+    const freshBatchItems: BatchInventoryItem[] =
+      catalog.length > 0
+        ? catalog.map((c, i) => ({
+            id: `batch-${Date.now()}-${i + 1}`,
+            name: c.name,
+            category: defaultCat,
+            unit: c.unit || 'kg',
+            stock: '10',
+            cost: String(c.defaultCost),
+            threshold: '5',
+          }))
+        : [
+            {
+              id: `batch-${Date.now()}-1`,
+              name: '',
+              category: defaultCat,
+              unit: 'kg',
+              stock: '',
+              cost: '',
+              threshold: '5',
+            },
+          ];
+    setBatchItems(freshBatchItems);
+    addFormBaselineRef.current = buildAddFormSignature('batch', freshBatchItems, '', '', '');
     setShowInlineCatCreator(false);
     setInlineNewCatInput('');
     setShowInlineZoneCreator(false);
@@ -1434,8 +1478,10 @@ export default function InventoryScreen({ backRoute = '/manager/dashboard' }: Pr
       alertMsg('Permission Denied', 'You do not have permission to add inventory items.');
       return;
     }
+    setReturnToReceiveTarget(null);
     const saved = readWebDraft<AddDraftSnapshot>(addDraftKey);
     if (saved && hasMeaningfulAddDraft(saved.addModalMode || 'batch', saved.batchItems || [], saved.formName || '')) {
+      addFormBaselineRef.current = '';
       setAddModalMode(saved.addModalMode || 'batch');
       setBatchCategory(saved.batchCategory || allCategories[0] || INVENTORY_CATEGORIES[0]);
       setBatchItems(Array.isArray(saved.batchItems) && saved.batchItems.length > 0 ? saved.batchItems : []);
@@ -1599,6 +1645,68 @@ export default function InventoryScreen({ backRoute = '/manager/dashboard' }: Pr
     setRecLines((prev) => [...prev, createReceiveLine(nextItem, prev.length + 1)]);
   };
 
+  const handleOpenAddFromReceive = (rowId?: string) => {
+    if (!canAddInventory) {
+      alertMsg('Permission Denied', 'You do not have permission to add inventory items.');
+      return;
+    }
+    setReturnToReceiveTarget(rowId ? { mode: 'replace', rowId } : { mode: 'smart' });
+    resetAddFormFresh();
+    setAddModalMode('single');
+    setFormStock('0');
+    setFormSupplier(recSupplier.trim());
+    setFormInvoiceNo(recInvoiceNo.trim());
+    setShowReceiveModal(false);
+    setShowAddModal(true);
+  };
+
+  const handleCloseAddModal = () => {
+    setShowAddModal(false);
+    if (returnToReceiveTarget) {
+      setReturnToReceiveTarget(null);
+      setShowReceiveModal(true);
+    }
+  };
+
+  const applyCreatedSkusToReceiveLines = (
+    createdItems: InventoryItem[],
+    target: { mode: 'replace'; rowId: string } | { mode: 'smart' }
+  ) => {
+    if (createdItems.length === 0) return;
+    setRecLines((prev) => {
+      const next = prev.slice();
+      const first = createdItems[0];
+      const applyItemToRow = (line: ReceiveLineItem, inv: InventoryItem): ReceiveLineItem => ({
+        ...line,
+        itemId: inv.id,
+        unit: inv.unit || line.unit || 'kg',
+        unitCost: inv.costPerUnit ? inv.costPerUnit.toString() : '',
+        location: inv.location || line.location || STORAGE_LOCATIONS[0],
+      });
+
+      if (target.mode === 'replace') {
+        const idx = next.findIndex((l) => l.rowId === target.rowId);
+        if (idx >= 0) {
+          next[idx] = applyItemToRow(next[idx], first);
+        } else {
+          next.push(createReceiveLine(first, next.length + 1));
+        }
+      } else {
+        const lastIdx = next.length - 1;
+        if (lastIdx >= 0 && !next[lastIdx].qty?.trim()) {
+          next[lastIdx] = applyItemToRow(next[lastIdx], first);
+        } else {
+          next.push(createReceiveLine(first, next.length + 1));
+        }
+      }
+
+      for (let i = 1; i < createdItems.length; i++) {
+        next.push(createReceiveLine(createdItems[i], next.length + 1));
+      }
+      return next;
+    });
+  };
+
   const handleRemoveReceiveLine = (rowId: string) => {
     setRecLines((prev) => (prev.length > 1 ? prev.filter((l) => l.rowId !== rowId) : prev));
   };
@@ -1649,6 +1757,7 @@ export default function InventoryScreen({ backRoute = '/manager/dashboard' }: Pr
         alertMsg('No Items', 'Please enter at least one inventory item with a valid name.');
         return;
       }
+      const prevInvIds = new Set((useOpsStore.getState().inventory || []).map((i) => i.id));
       let totalStockAdded = 0;
       let totalValueAdded = 0;
       const expiryDaysNum = parseInt(formExpiryDays, 10);
@@ -1713,6 +1822,17 @@ export default function InventoryScreen({ backRoute = '/manager/dashboard' }: Pr
         categories: latestOpsAfterBulk.inventoryCategories,
       });
       broadcastImmediately();
+      if (returnToReceiveTarget) {
+        const newlyCreatedBulk = (latestOpsAfterBulk.inventory || []).filter((i) => i && !prevInvIds.has(i.id));
+        applyCreatedSkusToReceiveLines(
+          newlyCreatedBulk.length > 0 ? newlyCreatedBulk : bulkSyncedItems,
+          returnToReceiveTarget
+        );
+        setReturnToReceiveTarget(null);
+        setShowAddModal(false);
+        setShowReceiveModal(true);
+        return;
+      }
       clearWebDraft(addDraftKey);
       setSavedAddDraftCount(0);
       setShowAddModal(false);
@@ -1728,6 +1848,7 @@ export default function InventoryScreen({ backRoute = '/manager/dashboard' }: Pr
       alertMsg('Missing Name', 'Please enter the item name.');
       return;
     }
+    const prevSingleInvIds = new Set((useOpsStore.getState().inventory || []).map((i) => i.id));
     const stockNum = parseFloat(formStock) || 0;
     const defaultThresh = systemSettings.lowStockAlertThreshold || 10;
     const parsedThresh = parseFloat(formThreshold);
@@ -1780,6 +1901,25 @@ export default function InventoryScreen({ backRoute = '/manager/dashboard' }: Pr
       categories: latestOpsAfterSingle.inventoryCategories,
     });
     broadcastImmediately();
+    if (returnToReceiveTarget) {
+      const latestInv = latestOpsAfterSingle.inventory || [];
+      const createdSingle =
+        latestInv.find((i) => i && !prevSingleInvIds.has(i.id)) ||
+        latestInv.find(
+          (i) =>
+            i &&
+            i.name.trim().toLowerCase() === formName.trim().toLowerCase() &&
+            (i.location || '').trim().toLowerCase() === singleLoc.trim().toLowerCase()
+        ) ||
+        singleMatched[0];
+      if (createdSingle) {
+        applyCreatedSkusToReceiveLines([createdSingle], returnToReceiveTarget);
+      }
+      setReturnToReceiveTarget(null);
+      setShowAddModal(false);
+      setShowReceiveModal(true);
+      return;
+    }
     clearWebDraft(addDraftKey);
     setSavedAddDraftCount(0);
 
@@ -2306,42 +2446,82 @@ Please confirm delivery schedule and send invoice copy. Shukriya!`;
               </Text>
             </View>
           </View>
-          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
             {savedReceiveDraftCount > 0 && (
-              <TouchableOpacity
-                style={{
-                  backgroundColor: '#D97706',
-                  paddingHorizontal: 12,
-                  paddingVertical: 7,
-                  borderRadius: 8,
-                  flexDirection: 'row',
-                  alignItems: 'center',
-                  gap: 5,
-                }}
-                onPress={() => handleOpenReceiveModal()}
-                activeOpacity={0.82}
-              >
-                <Ionicons name="play-circle-outline" size={15} color="#FFFFFF" />
-                <Text style={{ color: '#FFFFFF', fontSize: 12, fontWeight: '800' }}>Resume GRN Draft</Text>
-              </TouchableOpacity>
+              <>
+                <TouchableOpacity
+                  style={{
+                    backgroundColor: '#D97706',
+                    paddingHorizontal: 12,
+                    paddingVertical: 7,
+                    borderRadius: 8,
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    gap: 5,
+                  }}
+                  onPress={() => handleOpenReceiveModal()}
+                  activeOpacity={0.82}
+                >
+                  <Ionicons name="play-circle-outline" size={15} color="#FFFFFF" />
+                  <Text style={{ color: '#FFFFFF', fontSize: 12, fontWeight: '800' }}>Resume GRN Draft</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={{
+                    backgroundColor: '#FEF2F2',
+                    borderWidth: 1,
+                    borderColor: '#FECACA',
+                    paddingHorizontal: 10,
+                    paddingVertical: 7,
+                    borderRadius: 8,
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    gap: 4,
+                  }}
+                  onPress={handleDiscardReceiveDraft}
+                  activeOpacity={0.82}
+                >
+                  <Ionicons name="trash-outline" size={14} color="#DC2626" />
+                  <Text style={{ color: '#DC2626', fontSize: 12, fontWeight: '800' }}>Discard</Text>
+                </TouchableOpacity>
+              </>
             )}
             {savedAddDraftCount > 0 && (
-              <TouchableOpacity
-                style={{
-                  backgroundColor: BRAND.burgundy,
-                  paddingHorizontal: 12,
-                  paddingVertical: 7,
-                  borderRadius: 8,
-                  flexDirection: 'row',
-                  alignItems: 'center',
-                  gap: 5,
-                }}
-                onPress={handleOpenAdd}
-                activeOpacity={0.82}
-              >
-                <Ionicons name="play-circle-outline" size={15} color="#FFFFFF" />
-                <Text style={{ color: '#FFFFFF', fontSize: 12, fontWeight: '800' }}>Resume Add Draft</Text>
-              </TouchableOpacity>
+              <>
+                <TouchableOpacity
+                  style={{
+                    backgroundColor: BRAND.burgundy,
+                    paddingHorizontal: 12,
+                    paddingVertical: 7,
+                    borderRadius: 8,
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    gap: 5,
+                  }}
+                  onPress={handleOpenAdd}
+                  activeOpacity={0.82}
+                >
+                  <Ionicons name="play-circle-outline" size={15} color="#FFFFFF" />
+                  <Text style={{ color: '#FFFFFF', fontSize: 12, fontWeight: '800' }}>Resume Add Draft</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={{
+                    backgroundColor: '#FEF2F2',
+                    borderWidth: 1,
+                    borderColor: '#FECACA',
+                    paddingHorizontal: 10,
+                    paddingVertical: 7,
+                    borderRadius: 8,
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    gap: 4,
+                  }}
+                  onPress={handleDiscardAddDraft}
+                  activeOpacity={0.82}
+                >
+                  <Ionicons name="trash-outline" size={14} color="#DC2626" />
+                  <Text style={{ color: '#DC2626', fontSize: 12, fontWeight: '800' }}>Discard</Text>
+                </TouchableOpacity>
+              </>
             )}
           </View>
         </View>
@@ -5323,10 +5503,32 @@ Please confirm delivery schedule and send invoice copy. Shukriya!`;
                     : 'Create new tracked ingredient with SKU and storage zone'}
                 </Text>
               </View>
-              <TouchableOpacity onPress={() => setShowAddModal(false)}>
+              <TouchableOpacity onPress={handleCloseAddModal}>
                 <Ionicons name="close" size={24} color={BRAND.ink} />
               </TouchableOpacity>
             </View>
+
+            {returnToReceiveTarget && (
+              <View
+                style={{
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  gap: 8,
+                  backgroundColor: '#ECFDF5',
+                  borderWidth: 1,
+                  borderColor: '#6EE7B7',
+                  borderRadius: 10,
+                  paddingHorizontal: 12,
+                  paddingVertical: 8,
+                  marginBottom: 10,
+                }}
+              >
+                <Ionicons name="return-down-back-outline" size={16} color="#047857" />
+                <Text style={{ flex: 1, fontSize: 11.5, fontWeight: '700', color: '#065F46' }}>
+                  Adding New SKU for Receive Goods (GRN): Save will automatically select this item in your GRN. Keep Initial Stock 0 so received quantity is not counted twice.
+                </Text>
+              </View>
+            )}
 
             {/* Mode Switcher Toggle */}
             <View style={{ flexDirection: 'row', gap: 6, marginBottom: 12, backgroundColor: '#F1F5F9', padding: 4, borderRadius: 8 }}>
@@ -6054,10 +6256,16 @@ Please confirm delivery schedule and send invoice copy. Shukriya!`;
 
             <View style={styles.modalFooter}>
               <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-                <TouchableOpacity style={styles.modalCancelBtn} onPress={() => setShowAddModal(false)}>
-                  <Text style={styles.modalCancelBtnText}>Close (Keep Draft)</Text>
+                <TouchableOpacity style={styles.modalCancelBtn} onPress={handleCloseAddModal}>
+                  <Text style={styles.modalCancelBtnText}>
+                    {returnToReceiveTarget
+                      ? '← Back to Receive (GRN)'
+                      : savedAddDraftCount > 0
+                      ? 'Close (Keep Draft)'
+                      : 'Close'}
+                  </Text>
                 </TouchableOpacity>
-                {savedAddDraftCount > 0 && (
+                {!returnToReceiveTarget && savedAddDraftCount > 0 && (
                   <TouchableOpacity
                     style={[styles.modalCancelBtn, { backgroundColor: '#FEF2F2', borderWidth: 1, borderColor: '#FECACA' }]}
                     onPress={handleDiscardAddDraft}
@@ -6069,7 +6277,11 @@ Please confirm delivery schedule and send invoice copy. Shukriya!`;
               <TouchableOpacity style={styles.modalSaveBtn} onPress={handleSaveAdd}>
                 <Ionicons name="checkmark-circle" size={18} color="#FFF" style={{ marginRight: 6 }} />
                 <Text style={styles.modalSaveBtnText}>
-                  {addModalMode === 'batch'
+                  {returnToReceiveTarget
+                    ? addModalMode === 'batch'
+                      ? `Save ${batchItems.filter((i) => i.name.trim()).length} & Return to GRN`
+                      : 'Save SKU & Select in GRN'
+                    : addModalMode === 'batch'
                     ? `Save ${batchItems.filter((i) => i.name.trim()).length} Inventory Items`
                     : 'Save SKU Item'}
                 </Text>
@@ -6194,8 +6406,8 @@ Please confirm delivery schedule and send invoice copy. Shukriya!`;
               </View>
 
               {/* SECTION 2: MULTIPLE ITEMS LIST */}
-              <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 10 }}>
-                <View>
+              <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8, marginBottom: 10 }}>
+                <View style={{ flex: 1, minWidth: 200 }}>
                   <Text style={{ fontSize: 13, fontWeight: '800', color: BRAND.burgundy, textTransform: 'uppercase', letterSpacing: 0.4 }}>
                     2. Received Items ({recLines.length} Item{recLines.length > 1 ? 's' : ''})
                   </Text>
@@ -6203,23 +6415,44 @@ Please confirm delivery schedule and send invoice copy. Shukriya!`;
                     Add all items delivered on this invoice with individual qty, unit, cost & expiry
                   </Text>
                 </View>
-                <TouchableOpacity
-                  style={{
-                    flexDirection: 'row',
-                    alignItems: 'center',
-                    backgroundColor: '#FEF3C7',
-                    borderWidth: 1,
-                    borderColor: '#D5A943',
-                    paddingHorizontal: 12,
-                    paddingVertical: 8,
-                    borderRadius: 8,
-                  }}
-                  onPress={handleAddReceiveLine}
-                  activeOpacity={0.8}
-                >
-                  <Ionicons name="add-circle" size={16} color={BRAND.burgundy} style={{ marginRight: 5 }} />
-                  <Text style={{ fontSize: 12.5, fontWeight: '800', color: BRAND.burgundy }}>+ Add Another Item</Text>
-                </TouchableOpacity>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                  {canAddInventory && (
+                    <TouchableOpacity
+                      style={{
+                        flexDirection: 'row',
+                        alignItems: 'center',
+                        backgroundColor: BRAND.burgundy,
+                        borderWidth: 1,
+                        borderColor: BRAND.burgundy,
+                        paddingHorizontal: 12,
+                        paddingVertical: 8,
+                        borderRadius: 8,
+                      }}
+                      onPress={() => handleOpenAddFromReceive()}
+                      activeOpacity={0.82}
+                    >
+                      <Ionicons name="add-circle-outline" size={16} color="#FFFFFF" style={{ marginRight: 5 }} />
+                      <Text style={{ fontSize: 12.5, fontWeight: '800', color: '#FFFFFF' }}>+ Add SKU</Text>
+                    </TouchableOpacity>
+                  )}
+                  <TouchableOpacity
+                    style={{
+                      flexDirection: 'row',
+                      alignItems: 'center',
+                      backgroundColor: '#FEF3C7',
+                      borderWidth: 1,
+                      borderColor: '#D5A943',
+                      paddingHorizontal: 12,
+                      paddingVertical: 8,
+                      borderRadius: 8,
+                    }}
+                    onPress={handleAddReceiveLine}
+                    activeOpacity={0.8}
+                  >
+                    <Ionicons name="add-circle" size={16} color={BRAND.burgundy} style={{ marginRight: 5 }} />
+                    <Text style={{ fontSize: 12.5, fontWeight: '800', color: BRAND.burgundy }}>+ Add Another Item</Text>
+                  </TouchableOpacity>
+                </View>
               </View>
 
               <View style={{ gap: 10, marginBottom: 12 }}>
@@ -6247,15 +6480,37 @@ Please confirm delivery schedule and send invoice copy. Shukriya!`;
                             </View>
                           )}
                         </View>
-                        {recLines.length > 1 && (
-                          <TouchableOpacity
-                            style={{ flexDirection: 'row', alignItems: 'center', gap: 4, backgroundColor: '#FEE2E2', paddingHorizontal: 8, paddingVertical: 4, borderRadius: 6 }}
-                            onPress={() => handleRemoveReceiveLine(line.rowId)}
-                          >
-                            <Ionicons name="trash-outline" size={13} color="#DC2626" />
-                            <Text style={{ fontSize: 11, fontWeight: '700', color: '#DC2626' }}>Remove</Text>
-                          </TouchableOpacity>
-                        )}
+                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                          {canAddInventory && (
+                            <TouchableOpacity
+                              style={{
+                                flexDirection: 'row',
+                                alignItems: 'center',
+                                gap: 4,
+                                backgroundColor: '#FDF2F8',
+                                borderWidth: 1,
+                                borderColor: '#FBCFE8',
+                                paddingHorizontal: 8,
+                                paddingVertical: 4,
+                                borderRadius: 6,
+                              }}
+                              onPress={() => handleOpenAddFromReceive(line.rowId)}
+                              activeOpacity={0.8}
+                            >
+                              <Ionicons name="cube-outline" size={13} color={BRAND.burgundy} />
+                              <Text style={{ fontSize: 11, fontWeight: '800', color: BRAND.burgundy }}>+ New SKU</Text>
+                            </TouchableOpacity>
+                          )}
+                          {recLines.length > 1 && (
+                            <TouchableOpacity
+                              style={{ flexDirection: 'row', alignItems: 'center', gap: 4, backgroundColor: '#FEE2E2', paddingHorizontal: 8, paddingVertical: 4, borderRadius: 6 }}
+                              onPress={() => handleRemoveReceiveLine(line.rowId)}
+                            >
+                              <Ionicons name="trash-outline" size={13} color="#DC2626" />
+                              <Text style={{ fontSize: 11, fontWeight: '700', color: '#DC2626' }}>Remove</Text>
+                            </TouchableOpacity>
+                          )}
+                        </View>
                       </View>
 
                       {/* Item Picker */}
@@ -6380,7 +6635,9 @@ Please confirm delivery schedule and send invoice copy. Shukriya!`;
             <View style={styles.modalFooter}>
               <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
                 <TouchableOpacity style={styles.modalCancelBtn} onPress={() => setShowReceiveModal(false)}>
-                  <Text style={styles.modalCancelBtnText}>Close (Keep Draft)</Text>
+                  <Text style={styles.modalCancelBtnText}>
+                    {savedReceiveDraftCount > 0 ? 'Close (Keep Draft)' : 'Close'}
+                  </Text>
                 </TouchableOpacity>
                 {savedReceiveDraftCount > 0 && (
                   <TouchableOpacity
