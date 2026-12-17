@@ -2368,10 +2368,10 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
 
         {/* Compact Executive Search & Filter Control Bar */}
         <View style={styles.filterSection}>
-          {/* Top Priority Bar: Search + Shift Dropdown + Cashier Dropdown + Date/Time Toggle + Sort */}
-          <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'flex-end', gap: 10 }}>
-            <View style={{ flex: 2, minWidth: isSmallMobile ? '100%' : 240 }}>
-              <View style={[styles.searchBox, { minWidth: '100%', height: 42 }]}>
+          {/* Row 1: Clean Aligned Search Bar + Date & Time Toggle + Sort */}
+          <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 10 }}>
+            <View style={{ flex: 1, minWidth: isSmallMobile ? '100%' : 280 }}>
+              <View style={[styles.searchBox, { minWidth: '100%', height: 42, marginBottom: 0 }]}>
                 <Ionicons name="search" size={18} color="#8E8E93" style={{ marginRight: 8 }} />
                 <TextInput
                   style={styles.searchInput}
@@ -2388,39 +2388,6 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
               </View>
             </View>
 
-            {/* Shift Filter Dropdown (Admin / Master View — moved to top cleanly) */}
-            {isActualAdmin && shiftSummaries.length > 0 && (
-              <View style={{ flex: 1.25, minWidth: isSmallMobile ? '100%' : 210 }}>
-                <RoyalDropdown
-                  label="Shift"
-                  options={shiftDropdownOptions}
-                  value={selectedShiftId}
-                  onSelect={(val) => setSelectedShiftId(String(val || ''))}
-                  searchable
-                  searchPlaceholder="Search shift ID or date..."
-                  icon="time-outline"
-                />
-              </View>
-            )}
-
-            {/* Cashiers-Only Dropdown (hidden for dedicated Cashiers scoped strictly to their own bills) */}
-            {!isDedicatedCashier && cashierFilterOptions.length > 0 && (
-              <View style={{ flex: 1.1, minWidth: isSmallMobile ? '100%' : 175 }}>
-                <RoyalDropdown
-                  label="Cashier"
-                  options={cashierDropdownOptions}
-                  value={selectedCashiers[0] || ''}
-                  onSelect={(val) => {
-                    const picked = String(val || '');
-                    setSelectedCashiers(picked ? [picked] : []);
-                  }}
-                  searchable
-                  searchPlaceholder="Search cashier..."
-                  icon="person-outline"
-                />
-              </View>
-            )}
-
             {/* Date & Time Window Toggle Button */}
             <TouchableOpacity
               onPress={() => setShowDateTimeWindow((v) => !v)}
@@ -2429,7 +2396,7 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
                 flexDirection: 'row',
                 alignItems: 'center',
                 gap: 6,
-                paddingHorizontal: 12,
+                paddingHorizontal: 13,
                 borderRadius: 10,
                 borderWidth: 1,
                 borderColor:
@@ -2488,9 +2455,40 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
             </View>
           </View>
 
-          {/* Compact Secondary Filter Dropdowns Grid */}
+          {/* Row 2: Perfectly Aligned Uniform Filter Dropdowns */}
           <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 10, marginTop: 10 }}>
-            <View style={{ flex: 1, minWidth: 140 }}>
+            {isActualAdmin && shiftSummaries.length > 0 && (
+              <View style={{ flex: 1.2, minWidth: 165 }}>
+                <RoyalDropdown
+                  label="Shift"
+                  options={shiftDropdownOptions}
+                  value={selectedShiftId}
+                  onSelect={(val) => setSelectedShiftId(String(val || ''))}
+                  searchable
+                  searchPlaceholder="Search shift ID or date..."
+                  icon="time-outline"
+                />
+              </View>
+            )}
+
+            {!isDedicatedCashier && cashierFilterOptions.length > 0 && (
+              <View style={{ flex: 1.05, minWidth: 145 }}>
+                <RoyalDropdown
+                  label="Cashier"
+                  options={cashierDropdownOptions}
+                  value={selectedCashiers[0] || ''}
+                  onSelect={(val) => {
+                    const picked = String(val || '');
+                    setSelectedCashiers(picked ? [picked] : []);
+                  }}
+                  searchable
+                  searchPlaceholder="Search cashier..."
+                  icon="person-outline"
+                />
+              </View>
+            )}
+
+            <View style={{ flex: 1, minWidth: 130 }}>
               <RoyalDropdown
                 label="Period"
                 options={[
@@ -2511,7 +2509,7 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
               />
             </View>
 
-            <View style={{ flex: 1, minWidth: 140 }}>
+            <View style={{ flex: 1, minWidth: 130 }}>
               <RoyalDropdown
                 label="Floor / Zone"
                 options={[
@@ -2526,7 +2524,7 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
               />
             </View>
 
-            <View style={{ flex: 1, minWidth: 140 }}>
+            <View style={{ flex: 1, minWidth: 125 }}>
               <RoyalDropdown
                 label="Order Type"
                 options={[
@@ -2541,9 +2539,9 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
               />
             </View>
 
-            <View style={{ flex: 1, minWidth: 140 }}>
+            <View style={{ flex: 1, minWidth: 130 }}>
               <RoyalDropdown
-                label="Payment Method"
+                label="Payment"
                 options={[
                   { label: 'All Payments', value: 'all' },
                   { label: 'Cash', value: 'cash' },
@@ -2557,9 +2555,9 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
               />
             </View>
 
-            <View style={{ flex: 1, minWidth: 140 }}>
+            <View style={{ flex: 1, minWidth: 130 }}>
               <RoyalDropdown
-                label="Invoice Status"
+                label="Status"
                 options={[
                   { label: 'All Statuses', value: 'all' },
                   { label: `Pending Bills (${allPendingBills.length})`, value: 'pending' },
