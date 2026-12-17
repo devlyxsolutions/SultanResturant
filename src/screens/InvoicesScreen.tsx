@@ -135,6 +135,7 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
   const [customFromTime, setCustomFromTime] = useState('');
   const [customToDate, setCustomToDate] = useState('');
   const [customToTime, setCustomToTime] = useState('');
+  const [showDateTimeWindow, setShowDateTimeWindow] = useState(false);
   const [selectedShiftId, setSelectedShiftId] = useState<string>('');
   const [floorFilter, setFloorFilter] = useState<string>('all');
   const [orderTypeFilter, setOrderTypeFilter] = useState<'all' | 'dine-in' | 'takeaway' | 'delivery'>('all');
@@ -707,35 +708,32 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
     dateRanges,
   ]);
 
-  // Multi-select Cashier / User filter chips (always includes Cashiers/Admins/Managers + anyone who billed an invoice)
+  // Strictly Cashiers-Only filter options (excludes Managers, Floor Managers, Order Takers, Admin, Store Keeper)
   const cashierFilterOptions = useMemo(() => {
     const map = new Map<string, { key: string; label: string; roleTag?: string; count: number; total: number }>();
 
-    // 1. Seed billing-capable staff so Cashiers (Sharjeel, Tanveer, cashier 2, Master Admin, etc.) are always 1 tap away
+    // 1. Seed ONLY actual Cashiers from staff directory
     (staff || []).forEach((s) => {
       if (!s || !s.name || s.hasSystemAccess === false) return;
-      const roleStr = String(s.role || '').toLowerCase();
-      const customStr = String(s.customRoleId || '').toLowerCase();
-      const isBillingRole =
-        roleStr.includes('cashier') ||
-        roleStr.includes('admin') ||
-        roleStr.includes('manager') ||
-        customStr.includes('cashier') ||
-        customStr.includes('admin') ||
-        customStr.includes('manager');
-      if (!isBillingRole) return;
+      const roleStr = String(s.role || '').trim().toLowerCase();
+      const customStr = String(s.customRoleId || '').trim().toLowerCase();
+      const isCashierStaff = roleStr === 'cashier' || customStr === 'role-cashier';
+      if (!isCashierStaff) return;
       const cleanName = normalizeCashierName(s.name);
       const key = cleanName.toLowerCase();
       if (!key || map.has(key)) return;
-      map.set(key, { key, label: cleanName, roleTag: s.role, count: 0, total: 0 });
+      map.set(key, { key, label: cleanName, roleTag: 'Cashier', count: 0, total: 0 });
     });
 
-    // 2. Count bills & sales from baseFilteredInvoices (respecting Period/Type/Payment/Status)
+    // 2. Count bills & sales from baseFilteredInvoices for Cashiers (and include historical explicit "(Cashier)" billers with >0 bills)
     baseFilteredInvoices.forEach((inv) => {
-      const cleanName = normalizeCashierName(inv.cashier || inv.server || '');
+      const rawCashier = String(inv.cashier || '').trim();
+      const cleanName = normalizeCashierName(rawCashier || inv.server || '');
       const key = cleanName.toLowerCase();
       if (!key) return;
-      const prev = map.get(key) || { key, label: cleanName, count: 0, total: 0 };
+      const isKnownCashier = map.has(key) || /\(cashier\)/i.test(rawCashier);
+      if (!isKnownCashier) return;
+      const prev = map.get(key) || { key, label: cleanName, roleTag: 'Cashier', count: 0, total: 0 };
       prev.count += 1;
       if (inv.status !== 'voided') prev.total += Number(inv.total || 0);
       map.set(key, prev);
@@ -746,6 +744,55 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
       return a.label.localeCompare(b.label);
     });
   }, [staff, baseFilteredInvoices]);
+
+  const shiftDropdownOptions = useMemo(() => {
+    const opts: { label: string; value: string; icon: 'layers-outline' | 'radio-button-on' | 'time-outline'; badge?: string; sublabel?: string }[] = [
+      {
+        label: 'All Shifts',
+        value: '',
+        icon: 'layers-outline',
+        badge: `${invoices.length} bills`,
+        sublabel: 'Follow Period / Date & Time filter',
+      },
+    ];
+    shiftSummaries.forEach((item) => {
+      const dateStr = new Date(item.shift.openedAt).toLocaleDateString('en-PK', {
+        day: '2-digit',
+        month: 'short',
+      });
+      const cashierLbl = isDedicatedCashier ? myCashierKeys.displayName : item.shift.cashierName;
+      opts.push({
+        label: `${item.shift.id} • ${dateStr}`,
+        value: item.shift.id,
+        icon: item.isLive ? 'radio-button-on' : 'time-outline',
+        badge: item.isLive ? 'LIVE' : `${item.paidCount} bills`,
+        sublabel: `${cashierLbl} • ${canViewRevenue ? `Rs. ${Math.round(item.totalSales).toLocaleString()}` : '••••••'}${item.voidedCount > 0 ? ` (${item.voidedCount} void)` : ''}`,
+      });
+    });
+    return opts;
+  }, [shiftSummaries, invoices.length, isDedicatedCashier, myCashierKeys.displayName, canViewRevenue]);
+
+  const cashierDropdownOptions = useMemo(() => {
+    const opts: { label: string; value: string; icon: 'people-outline' | 'person-outline'; badge?: string; sublabel?: string }[] = [
+      {
+        label: 'All Cashiers',
+        value: '',
+        icon: 'people-outline',
+        badge: `${baseFilteredInvoices.length}`,
+        sublabel: 'Show invoices from every cashier',
+      },
+    ];
+    cashierFilterOptions.forEach((opt) => {
+      opts.push({
+        label: opt.label,
+        value: opt.key,
+        icon: 'person-outline',
+        badge: `${opt.count} bills`,
+        sublabel: canViewRevenue ? `Rs. ${Math.round(opt.total).toLocaleString()}` : '••••••',
+      });
+    });
+    return opts;
+  }, [cashierFilterOptions, baseFilteredInvoices.length, canViewRevenue]);
 
   // Filtered & Sorted Invoices
   const filteredInvoices = useMemo(() => {
@@ -2319,155 +2366,108 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
           </View>
         )}
 
-        {/* ADMIN / MASTER SHIFT-WISE DATA PANEL */}
-        {isActualAdmin && shiftSummaries.length > 0 && (
-          <View
-            style={{
-              marginHorizontal: 16,
-              marginBottom: 12,
-              backgroundColor: '#FFFFFF',
-              borderRadius: 14,
-              borderWidth: 1,
-              borderColor: '#E2E8F0',
-              padding: 13,
-              gap: 9,
-            }}
-          >
-            <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 6 }}>
-              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 7 }}>
-                <Ionicons name="time" size={17} color="#52141C" />
-                <Text style={{ fontSize: 13.5, fontWeight: '900', color: '#0F172A' }}>
-                  Shift-Wise Invoices & Sales (Admin / Master View) • شفٹ وائز ڈیٹا
-                </Text>
+        {/* Compact Executive Search & Filter Control Bar */}
+        <View style={styles.filterSection}>
+          {/* Top Priority Bar: Search + Shift Dropdown + Cashier Dropdown + Date/Time Toggle + Sort */}
+          <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'flex-end', gap: 10 }}>
+            <View style={{ flex: 2, minWidth: isSmallMobile ? '100%' : 240 }}>
+              <View style={[styles.searchBox, { minWidth: '100%', height: 42 }]}>
+                <Ionicons name="search" size={18} color="#8E8E93" style={{ marginRight: 8 }} />
+                <TextInput
+                  style={styles.searchInput}
+                  placeholder={isSmallMobile ? 'Search invoices...' : 'Search by Invoice ID, Table, Server, Customer, or Item...'}
+                  placeholderTextColor="#8E8E93"
+                  value={searchQuery}
+                  onChangeText={setSearchQuery}
+                />
+                {searchQuery.length > 0 && (
+                  <TouchableOpacity onPress={() => setSearchQuery('')} hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}>
+                    <Ionicons name="close-circle" size={18} color="#C7C7CC" />
+                  </TouchableOpacity>
+                )}
               </View>
-              {selectedShiftId ? (
-                <TouchableOpacity
-                  onPress={() => setSelectedShiftId('')}
-                  style={{
-                    flexDirection: 'row',
-                    alignItems: 'center',
-                    gap: 4,
-                    backgroundColor: '#FEF2F2',
-                    borderWidth: 1,
-                    borderColor: '#FECACA',
-                    paddingHorizontal: 9,
-                    paddingVertical: 4,
-                    borderRadius: 7,
-                  }}
-                >
-                  <Ionicons name="close-circle" size={13} color="#DC2626" />
-                  <Text style={{ fontSize: 11, fontWeight: '800', color: '#DC2626' }}>
-                    Clear Shift ({selectedShiftId})
-                  </Text>
-                </TouchableOpacity>
-              ) : (
-                <Text style={{ fontSize: 11, color: '#64748B', fontWeight: '700' }}>
-                  Tap any shift to inspect its exact bills
-                </Text>
-              )}
             </View>
 
-            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 9 }}>
-              <TouchableOpacity
-                onPress={() => setSelectedShiftId('')}
+            {/* Shift Filter Dropdown (Admin / Master View — moved to top cleanly) */}
+            {isActualAdmin && shiftSummaries.length > 0 && (
+              <View style={{ flex: 1.25, minWidth: isSmallMobile ? '100%' : 210 }}>
+                <RoyalDropdown
+                  label="Shift"
+                  options={shiftDropdownOptions}
+                  value={selectedShiftId}
+                  onSelect={(val) => setSelectedShiftId(String(val || ''))}
+                  searchable
+                  searchPlaceholder="Search shift ID or date..."
+                  icon="time-outline"
+                />
+              </View>
+            )}
+
+            {/* Cashiers-Only Dropdown (hidden for dedicated Cashiers scoped strictly to their own bills) */}
+            {!isDedicatedCashier && cashierFilterOptions.length > 0 && (
+              <View style={{ flex: 1.1, minWidth: isSmallMobile ? '100%' : 175 }}>
+                <RoyalDropdown
+                  label="Cashier"
+                  options={cashierDropdownOptions}
+                  value={selectedCashiers[0] || ''}
+                  onSelect={(val) => {
+                    const picked = String(val || '');
+                    setSelectedCashiers(picked ? [picked] : []);
+                  }}
+                  searchable
+                  searchPlaceholder="Search cashier..."
+                  icon="person-outline"
+                />
+              </View>
+            )}
+
+            {/* Date & Time Window Toggle Button */}
+            <TouchableOpacity
+              onPress={() => setShowDateTimeWindow((v) => !v)}
+              style={{
+                height: 42,
+                flexDirection: 'row',
+                alignItems: 'center',
+                gap: 6,
+                paddingHorizontal: 12,
+                borderRadius: 10,
+                borderWidth: 1,
+                borderColor:
+                  showDateTimeWindow || customFromDate || customToDate || customFromTime || customToTime
+                    ? '#52141C'
+                    : '#CBD5E1',
+                backgroundColor:
+                  showDateTimeWindow || customFromDate || customToDate || customFromTime || customToTime
+                    ? '#52141C'
+                    : '#F8FAFC',
+              }}
+              activeOpacity={0.8}
+            >
+              <Ionicons
+                name="calendar-outline"
+                size={15}
+                color={
+                  showDateTimeWindow || customFromDate || customToDate || customFromTime || customToTime
+                    ? '#F3D179'
+                    : '#52141C'
+                }
+              />
+              <Text
                 style={{
-                  minWidth: 125,
-                  borderRadius: 11,
-                  borderWidth: 1.5,
-                  borderColor: !selectedShiftId ? '#52141C' : '#E2E8F0',
-                  backgroundColor: !selectedShiftId ? '#52141C' : '#F8FAFC',
-                  padding: 10,
-                  justifyContent: 'center',
+                  fontSize: 12,
+                  fontWeight: '800',
+                  color:
+                    showDateTimeWindow || customFromDate || customToDate || customFromTime || customToTime
+                      ? '#FFFFFF'
+                      : '#334155',
                 }}
               >
-                <Text style={{ fontSize: 12, fontWeight: '900', color: !selectedShiftId ? '#F3D179' : '#0F172A' }}>
-                  All Shifts
-                </Text>
-                <Text style={{ fontSize: 11, color: !selectedShiftId ? '#E2E8F0' : '#64748B', marginTop: 2 }}>
-                  {invoices.length} total bills
-                </Text>
-              </TouchableOpacity>
-
-              {shiftSummaries.map((item) => {
-                const isSelected = selectedShiftId === item.shift.id;
-                return (
-                  <TouchableOpacity
-                    key={item.shift.id}
-                    onPress={() => setSelectedShiftId(isSelected ? '' : item.shift.id)}
-                    style={{
-                      minWidth: 215,
-                      borderRadius: 11,
-                      borderWidth: 1.5,
-                      borderColor: isSelected ? '#D4AF37' : item.isLive ? '#10B981' : '#E2E8F0',
-                      backgroundColor: isSelected ? '#52141C' : item.isLive ? '#ECFDF5' : '#F8FAFC',
-                      padding: 10,
-                      gap: 3,
-                    }}
-                    activeOpacity={0.85}
-                  >
-                    <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
-                      <Text style={{ fontSize: 12, fontWeight: '900', color: isSelected ? '#F3D179' : '#0F172A' }}>
-                        {item.shift.id}
-                      </Text>
-                      <View
-                        style={{
-                          paddingHorizontal: 6,
-                          paddingVertical: 1.5,
-                          borderRadius: 5,
-                          backgroundColor: item.isLive ? '#059669' : isSelected ? 'rgba(255,255,255,0.18)' : '#E2E8F0',
-                        }}
-                      >
-                        <Text
-                          style={{
-                            fontSize: 9.5,
-                            fontWeight: '900',
-                            color: item.isLive || isSelected ? '#FFFFFF' : '#475569',
-                          }}
-                        >
-                          {item.isLive ? '● LIVE' : item.shift.shiftType.toUpperCase()}
-                        </Text>
-                      </View>
-                    </View>
-                    <Text style={{ fontSize: 11, color: isSelected ? '#E2E8F0' : '#475569' }} numberOfLines={1}>
-                      {isDedicatedCashier ? myCashierKeys.displayName : item.shift.cashierName} • {new Date(item.shift.openedAt).toLocaleDateString('en-PK', { day: '2-digit', month: 'short' })}
-                    </Text>
-                    <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: 2 }}>
-                      <Text style={{ fontSize: 13.5, fontWeight: '900', color: isSelected ? '#FFFFFF' : '#047857' }}>
-                        {canViewRevenue ? `Rs. ${Math.round(item.totalSales).toLocaleString()}` : '••••••'}
-                      </Text>
-                      <Text style={{ fontSize: 10.5, fontWeight: '800', color: isSelected ? '#F3D179' : '#64748B' }}>
-                        {item.paidCount} bills{item.voidedCount > 0 ? ` (${item.voidedCount} void)` : ''}
-                      </Text>
-                    </View>
-                  </TouchableOpacity>
-                );
-              })}
-            </ScrollView>
-          </View>
-        )}
-
-        {/* Search & Filter Control Bar */}
-        <View style={styles.filterSection}>
-          {/* Search Box */}
-          <View style={[styles.searchRow, isSmallMobile && { flexDirection: 'column', alignItems: 'stretch' }]}>
-            <View style={[styles.searchBox, isSmallMobile && { minWidth: '100%' }]}>
-              <Ionicons name="search" size={19} color="#8E8E93" style={{ marginRight: 8 }} />
-              <TextInput
-                style={styles.searchInput}
-                placeholder={isSmallMobile ? "Search invoices..." : "Search by Invoice ID, Table, Server, Customer, or Item..."}
-                placeholderTextColor="#8E8E93"
-                value={searchQuery}
-                onChangeText={setSearchQuery}
-              />
-              {searchQuery.length > 0 && (
-                <TouchableOpacity onPress={() => setSearchQuery('')} hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}>
-                  <Ionicons name="close-circle" size={18} color="#C7C7CC" />
-                </TouchableOpacity>
-              )}
-            </View>
+                Date & Time
+              </Text>
+            </TouchableOpacity>
 
             {/* Sort Selector */}
-            <View style={[styles.sortContainer, isSmallMobile && { alignSelf: 'flex-start' }]}>
+            <View style={[styles.sortContainer, { height: 42 }]}>
               <Ionicons name="swap-vertical" size={16} color="#4a121a" style={{ marginRight: 4 }} />
               <TouchableOpacity
                 onPress={() => {
@@ -2488,7 +2488,7 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
             </View>
           </View>
 
-          {/* Filter Dropdowns Grid */}
+          {/* Compact Secondary Filter Dropdowns Grid */}
           <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 10, marginTop: 10 }}>
             <View style={{ flex: 1, minWidth: 140 }}>
               <RoyalDropdown
@@ -2505,6 +2505,7 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
                 onSelect={(val) => {
                   setSelectedShiftId('');
                   setDateFilter(val as any);
+                  if (val === 'custom') setShowDateTimeWindow(true);
                 }}
                 icon="calendar-outline"
               />
@@ -2574,7 +2575,8 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
             </View>
           </View>
 
-          {/* Direct Date & Time Range Filter Bar */}
+          {/* Collapsible Date & Time Range Filter Bar (keeps UI clean unless opened or active) */}
+          {(showDateTimeWindow || dateFilter === 'custom' || Boolean(customFromDate || customToDate || customFromTime || customToTime)) && (
           <View
             style={{
               flexDirection: 'row',
@@ -2823,126 +2825,6 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
               )}
             </View>
           </View>
-
-          {/* Multi-Select Cashier / User Filter Bar (hidden for dedicated Cashiers scoped strictly to their own bills) */}
-          {!isDedicatedCashier && cashierFilterOptions.length > 0 && (
-            <View style={{ marginTop: 12, paddingTop: 10, borderTopWidth: 1, borderTopColor: '#F1F5F9', gap: 8 }}>
-              <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 6 }}>
-                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                  <Ionicons name="people-outline" size={15} color="#52141C" />
-                  <Text style={{ fontSize: 12, fontWeight: '800', color: '#334155' }}>
-                    Filter by Cashier / User (Select 1 or Multiple)
-                  </Text>
-                </View>
-                {selectedCashiers.length > 0 && (
-                  <TouchableOpacity
-                    onPress={() => setSelectedCashiers([])}
-                    style={{
-                      flexDirection: 'row',
-                      alignItems: 'center',
-                      gap: 4,
-                      backgroundColor: '#FEF2F2',
-                      borderWidth: 1,
-                      borderColor: '#FECACA',
-                      paddingHorizontal: 8,
-                      paddingVertical: 3,
-                      borderRadius: 6,
-                    }}
-                  >
-                    <Ionicons name="close-circle" size={13} color="#DC2626" />
-                    <Text style={{ fontSize: 11, fontWeight: '800', color: '#DC2626' }}>
-                      Clear Users ({selectedCashiers.length})
-                    </Text>
-                  </TouchableOpacity>
-                )}
-              </View>
-
-              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
-                <TouchableOpacity
-                  onPress={() => setSelectedCashiers([])}
-                  style={{
-                    flexDirection: 'row',
-                    alignItems: 'center',
-                    gap: 5,
-                    paddingHorizontal: 11,
-                    paddingVertical: 6,
-                    borderRadius: 999,
-                    backgroundColor: selectedCashiers.length === 0 ? '#52141C' : '#F8FAFC',
-                    borderWidth: 1,
-                    borderColor: selectedCashiers.length === 0 ? '#52141C' : '#CBD5E1',
-                  }}
-                >
-                  <Ionicons
-                    name={selectedCashiers.length === 0 ? 'checkmark-circle' : 'ellipse-outline'}
-                    size={14}
-                    color={selectedCashiers.length === 0 ? '#F3D179' : '#64748B'}
-                  />
-                  <Text
-                    style={{
-                      fontSize: 12,
-                      fontWeight: '800',
-                      color: selectedCashiers.length === 0 ? '#F3D179' : '#334155',
-                    }}
-                  >
-                    All Users ({baseFilteredInvoices.length})
-                  </Text>
-                </TouchableOpacity>
-
-                {cashierFilterOptions.map((opt) => {
-                  const isSelected = selectedCashiers.includes(opt.key);
-                  return (
-                    <TouchableOpacity
-                      key={opt.key}
-                      onPress={() => toggleCashierFilter(opt.key)}
-                      style={{
-                        flexDirection: 'row',
-                        alignItems: 'center',
-                        gap: 6,
-                        paddingHorizontal: 11,
-                        paddingVertical: 6,
-                        borderRadius: 999,
-                        backgroundColor: isSelected ? '#52141C' : '#FFFFFF',
-                        borderWidth: 1.5,
-                        borderColor: isSelected ? '#D4AF37' : '#CBD5E1',
-                      }}
-                    >
-                      <Ionicons
-                        name={isSelected ? 'checkbox' : 'square-outline'}
-                        size={14}
-                        color={isSelected ? '#F3D179' : '#64748B'}
-                      />
-                      <Text
-                        style={{
-                          fontSize: 12,
-                          fontWeight: '800',
-                          color: isSelected ? '#FFFFFF' : '#1E293B',
-                        }}
-                      >
-                        {opt.label}
-                      </Text>
-                      <View
-                        style={{
-                          backgroundColor: isSelected ? 'rgba(243, 209, 121, 0.22)' : '#F1F5F9',
-                          paddingHorizontal: 6,
-                          paddingVertical: 1,
-                          borderRadius: 999,
-                        }}
-                      >
-                        <Text
-                          style={{
-                            fontSize: 11,
-                            fontWeight: '900',
-                            color: isSelected ? '#F3D179' : '#475569',
-                          }}
-                        >
-                          {opt.count}
-                        </Text>
-                      </View>
-                    </TouchableOpacity>
-                  );
-                })}
-              </View>
-            </View>
           )}
         </View>
 
