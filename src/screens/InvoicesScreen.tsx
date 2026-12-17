@@ -2370,35 +2370,61 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
         <View style={styles.filterSection}>
           {/* Row 1: Clean Aligned Search Bar + Date & Time Toggle + Sort */}
           <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 10 }}>
-            <View style={{ flex: 1, minWidth: isSmallMobile ? '100%' : 280 }}>
-              <View style={[styles.searchBox, { minWidth: '100%', height: 42, marginBottom: 0 }]}>
-                <Ionicons name="search" size={18} color="#8E8E93" style={{ marginRight: 8 }} />
-                <TextInput
-                  style={styles.searchInput}
-                  placeholder={isSmallMobile ? 'Search invoices...' : 'Search by Invoice ID, Table, Server, Customer, or Item...'}
-                  placeholderTextColor="#8E8E93"
-                  value={searchQuery}
-                  onChangeText={setSearchQuery}
-                />
-                {searchQuery.length > 0 && (
-                  <TouchableOpacity onPress={() => setSearchQuery('')} hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}>
-                    <Ionicons name="close-circle" size={18} color="#C7C7CC" />
-                  </TouchableOpacity>
-                )}
-              </View>
+            <View
+              style={[
+                styles.searchBox,
+                {
+                  flex: 1,
+                  minWidth: isSmallMobile ? '100%' : 280,
+                  height: 44,
+                  backgroundColor: '#F8FAFC',
+                  borderColor: searchQuery.trim() ? '#52141C' : '#CBD5E1',
+                  borderWidth: 1.2,
+                  borderRadius: 10,
+                  paddingHorizontal: 14,
+                },
+              ]}
+            >
+              <Ionicons
+                name="search"
+                size={18}
+                color={searchQuery.trim() ? '#52141C' : '#64748B'}
+                style={{ marginRight: 9 }}
+              />
+              <TextInput
+                style={[
+                  styles.searchInput,
+                  {
+                    height: '100%',
+                    fontSize: 13.5,
+                    fontWeight: '600',
+                    color: '#0F172A',
+                    ...(Platform.OS === 'web' ? ({ outlineStyle: 'none' } as any) : {}),
+                  },
+                ]}
+                placeholder={isSmallMobile ? 'Search invoices...' : 'Search by Invoice ID, Table, Server, Customer, or Item...'}
+                placeholderTextColor="#94A3B8"
+                value={searchQuery}
+                onChangeText={setSearchQuery}
+              />
+              {searchQuery.length > 0 && (
+                <TouchableOpacity onPress={() => setSearchQuery('')} hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}>
+                  <Ionicons name="close-circle" size={18} color="#94A3B8" />
+                </TouchableOpacity>
+              )}
             </View>
 
             {/* Date & Time Window Toggle Button */}
             <TouchableOpacity
               onPress={() => setShowDateTimeWindow((v) => !v)}
               style={{
-                height: 42,
+                height: 44,
                 flexDirection: 'row',
                 alignItems: 'center',
                 gap: 6,
-                paddingHorizontal: 13,
+                paddingHorizontal: 14,
                 borderRadius: 10,
-                borderWidth: 1,
+                borderWidth: 1.2,
                 borderColor:
                   showDateTimeWindow || customFromDate || customToDate || customFromTime || customToTime
                     ? '#52141C'
@@ -2412,7 +2438,7 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
             >
               <Ionicons
                 name="calendar-outline"
-                size={15}
+                size={16}
                 color={
                   showDateTimeWindow || customFromDate || customToDate || customFromTime || customToTime
                     ? '#F3D179'
@@ -2421,7 +2447,7 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
               />
               <Text
                 style={{
-                  fontSize: 12,
+                  fontSize: 12.5,
                   fontWeight: '800',
                   color:
                     showDateTimeWindow || customFromDate || customToDate || customFromTime || customToTime
@@ -2434,25 +2460,24 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
             </TouchableOpacity>
 
             {/* Sort Selector */}
-            <View style={[styles.sortContainer, { height: 42 }]}>
-              <Ionicons name="swap-vertical" size={16} color="#4a121a" style={{ marginRight: 4 }} />
-              <TouchableOpacity
-                onPress={() => {
-                  if (sortBy === 'newest') setSortBy('oldest');
-                  else if (sortBy === 'oldest') setSortBy('amount_high');
-                  else if (sortBy === 'amount_high') setSortBy('amount_low');
-                  else setSortBy('newest');
-                }}
-                style={styles.sortBtn}
-              >
-                <Text style={styles.sortBtnText}>
-                  {sortBy === 'newest' && 'Newest First'}
-                  {sortBy === 'oldest' && 'Oldest First'}
-                  {sortBy === 'amount_high' && 'Highest Bill'}
-                  {sortBy === 'amount_low' && 'Lowest Bill'}
-                </Text>
-              </TouchableOpacity>
-            </View>
+            <TouchableOpacity
+              onPress={() => {
+                if (sortBy === 'newest') setSortBy('oldest');
+                else if (sortBy === 'oldest') setSortBy('amount_high');
+                else if (sortBy === 'amount_high') setSortBy('amount_low');
+                else setSortBy('newest');
+              }}
+              style={[styles.sortContainer, { height: 44, borderRadius: 10, paddingHorizontal: 14 }]}
+              activeOpacity={0.8}
+            >
+              <Ionicons name="swap-vertical" size={16} color="#4a121a" style={{ marginRight: 5 }} />
+              <Text style={styles.sortBtnText}>
+                {sortBy === 'newest' && 'Newest First'}
+                {sortBy === 'oldest' && 'Oldest First'}
+                {sortBy === 'amount_high' && 'Highest Bill'}
+                {sortBy === 'amount_low' && 'Lowest Bill'}
+              </Text>
+            </TouchableOpacity>
           </View>
 
           {/* Row 2: Perfectly Aligned Uniform Filter Dropdowns */}
