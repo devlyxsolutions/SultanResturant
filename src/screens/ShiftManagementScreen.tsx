@@ -1356,7 +1356,13 @@ export default function ShiftManagementScreen() {
         </TouchableOpacity>
       </View>
 
-      <ScrollView style={styles.contentScroll} contentContainerStyle={styles.contentContainer}>
+      <ScrollView
+        style={styles.contentScroll}
+        contentContainerStyle={[
+          styles.contentContainer,
+          activeTab === 'history' && { maxWidth: 1460 },
+        ]}
+      >
         {/* ======================================================== */}
         {/* TAB 1: ACTIVE SHIFT OR EASY START FORM                   */}
         {/* ======================================================== */}
@@ -3100,7 +3106,7 @@ export default function ShiftManagementScreen() {
                   showsHorizontalScrollIndicator={false}
                   contentContainerStyle={{ flexGrow: 1, minWidth: '100%' }}
                 >
-                  <View style={{ flex: 1, minWidth: 960 }}>
+                  <View style={{ flex: 1, minWidth: 1020 }}>
                     {/* Table Header */}
                     <View
                       style={{
