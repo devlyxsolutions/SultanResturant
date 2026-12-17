@@ -1,4 +1,3 @@
-import { Platform } from 'react-native';
 import type { Floor, Invoice, OrderItem, Table } from '../store/restaurantStore';
 
 export type ColdDrinkSlot = 'waterSmall' | 'waterLarge' | 'softDrinkTin' | 'softDrink15L';
@@ -856,7 +855,7 @@ export async function openPrintableHtmlReport(title: string, bodyHtml: string): 
 </body>
 </html>`;
 
-  if (Platform.OS === 'web' && typeof window !== 'undefined') {
+  if (typeof window !== 'undefined') {
     const win = window.open('', '_blank', 'width=980,height=780');
     if (win) {
       win.document.open();

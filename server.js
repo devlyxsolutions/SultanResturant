@@ -4846,12 +4846,49 @@ function sanitizeServerPendingByTableMap(rawPending, dayStartAt) {
   const clean = {};
   if (!rawPending || typeof rawPending !== 'object') return clean;
   const nowSan = Date.now();
+  const safeDayStart = Number(dayStartAt || 0) || getEffectiveOperationalDayStartAt();
+
+  const openShSan = Array.isArray(serverState.shifts)
+    ? (serverState.shifts.find((s) => s && s.id === serverState.activeShiftId && s.status === 'open') ||
+       serverState.shifts.find((s) => s && s.status === 'open'))
+    : null;
+  const activeShiftIdSan =
+    (openShSan && openShSan.id ? String(openShSan.id) : '') ||
+    (serverState.activeShiftId ? String(serverState.activeShiftId) : '') ||
+    (serverState.kotSequenceState?.shiftId && String(serverState.kotSequenceState.shiftId).startsWith('SH-')
+      ? String(serverState.kotSequenceState.shiftId)
+      : '');
+  const shiftStartFloor = Math.max(
+    safeDayStart,
+    Number(openShSan?.openedAt || openShSan?.startedAt || 0)
+  );
+
+  const isTicketInCurrentShift = (tk) => {
+    if (!tk) return false;
+    if (activeShiftIdSan && tk.kotShiftId && String(tk.kotShiftId) !== activeShiftIdSan) return false;
+    if (activeShiftIdSan && tk.kotShiftId === activeShiftIdSan) return true;
+    const placedAt = Number(tk.timePlaced || tk.createdAt || 0);
+    return placedAt > 0 && placedAt >= shiftStartFloor - 600000;
+  };
+
+  const isPendingTakeawayInCurrentShift = (tw, key) => {
+    if (!tw || tw.status === 'settled' || tw.status === 'cancelled') return false;
+    if (activeShiftIdSan && tw.shiftId && String(tw.shiftId) !== activeShiftIdSan) return false;
+    if (activeShiftIdSan && tw.shiftId === activeShiftIdSan) return true;
+    let twTs = Number(tw.timePlaced || tw.createdAt || 0);
+    if (!twTs && typeof key === 'string') {
+      const m = /^TW-(\d{13})-/.exec(key);
+      if (m) twTs = Number(m[1]);
+    }
+    return twTs > 0 && twTs >= shiftStartFloor - 600000;
+  };
 
   const settledPaidSeqs = new Set();
   for (const inv of (Array.isArray(serverState.invoices) ? serverState.invoices : [])) {
     if (!inv || inv.isUnpaidBill || inv.status === 'unpaid') continue;
+    if (activeShiftIdSan && inv.shiftId && String(inv.shiftId) !== activeShiftIdSan) continue;
     const ts = Number(inv.timeSettled || inv.timePlaced || 0);
-    if (ts >= dayStartAt) {
+    if (ts >= safeDayStart) {
       const s = Number(inv.invoiceSeq || 0);
       if (s > 0 && s < 10000) settledPaidSeqs.add(s);
     }
@@ -4864,7 +4901,7 @@ function sanitizeServerPendingByTableMap(rawPending, dayStartAt) {
   );
   const activeTicketTables = new Set(
     (Array.isArray(serverState.tickets) ? serverState.tickets : [])
-      .filter((tk) => tk && !tk.isSettled && tk.tableId)
+      .filter((tk) => tk && !tk.isSettled && tk.tableId && isTicketInCurrentShift(tk))
       .map((tk) => tk.tableId)
   );
   const twMap = new Map(
@@ -4876,6 +4913,7 @@ function sanitizeServerPendingByTableMap(rawPending, dayStartAt) {
   const activeSeqOwnerBySeq = new Map();
   for (const tk of (Array.isArray(serverState.tickets) ? serverState.tickets : [])) {
     if (!tk || tk.isSettled || isCancelOrMinusTicket(tk) || !tk.tableId) continue;
+    if (!isTicketInCurrentShift(tk)) continue; // NEVER resurrect old closed-shift ticket seqs into today's counter!
     const uSeq = Number(tk.unifiedOrderSeq || 0);
     if (uSeq > 0 && uSeq < 10000 && !settledPaidSeqs.has(uSeq)) {
       if (!activeSeqOwnerBySeq.has(uSeq)) {
@@ -4913,14 +4951,15 @@ function sanitizeServerPendingByTableMap(rawPending, dayStartAt) {
       }
     } else if (key.startsWith('TW-')) {
       const tw = twMap.get(key);
-      if ((tw && tw.status !== 'settled' && tw.status !== 'cancelled') || activeTicketTables.has(key)) {
+      // Strictly require current-shift takeaway or current-shift active ticket (prevents multi-day old TW-#256 from jumping sequence!)
+      if (isPendingTakeawayInCurrentShift(tw, key) || activeTicketTables.has(key)) {
         clean[key] = n;
       }
     } else if (key.startsWith('ORD-')) {
       clean[key] = n;
     }
   }
-  // Ensure any active unsettled ticket owner always retains its authoritative seq in pendingByTableId
+  // Ensure any active unsettled ticket owner from THIS shift always retains its authoritative seq in pendingByTableId
   for (const [uSeq, ownerTblId] of activeSeqOwnerBySeq.entries()) {
     if (ownerTblId && !clean[ownerTblId] && !Object.values(clean).includes(uSeq)) {
       clean[ownerTblId] = uSeq;
@@ -11550,12 +11589,15 @@ async function handleRequest(req, res) {
         serverState.invoiceSequenceState = { dayStartAt: dayStart, lastSeq: 0, lastPendingSeq: 0, pendingByTableId: {} };
       }
       if (body.invoiceId && Number(body.seq || 0) > 0) {
-        if (!serverState.invoiceSequenceState.pendingByTableId) serverState.invoiceSequenceState.pendingByTableId = {};
-        serverState.invoiceSequenceState.pendingByTableId[tableId] = Number(body.seq);
-        serverState.invoiceSequenceState.lastPendingSeq = Math.max(
-          Number(serverState.invoiceSequenceState.lastPendingSeq || 0),
-          Number(body.seq)
-        );
+        const reqSeqBill = Number(body.seq);
+        if (reqSeqBill < 10000) {
+          if (!serverState.invoiceSequenceState.pendingByTableId) serverState.invoiceSequenceState.pendingByTableId = {};
+          serverState.invoiceSequenceState.pendingByTableId[tableId] = reqSeqBill;
+          serverState.invoiceSequenceState.lastPendingSeq = Math.max(
+            Number(serverState.invoiceSequenceState.lastPendingSeq || 0),
+            reqSeqBill
+          );
+        }
       }
       serverState.lastUpdated = now;
       lastStateFingerprint = computeStateFingerprint(serverState);
@@ -11918,12 +11960,16 @@ async function handleRequest(req, res) {
           if (!serverState.invoiceSequenceState || Math.abs(Number(serverState.invoiceSequenceState.dayStartAt || 0) - dayStart) > 600000) {
             serverState.invoiceSequenceState = { dayStartAt: dayStart, lastSeq: 0, lastPendingSeq: 0, pendingByTableId: {} };
           }
-          if (!serverState.invoiceSequenceState.pendingByTableId) serverState.invoiceSequenceState.pendingByTableId = {};
-          serverState.invoiceSequenceState.pendingByTableId[targetId] = Number(entry.pendingSeq);
-          serverState.invoiceSequenceState.lastPendingSeq = Math.max(
-            Number(serverState.invoiceSequenceState.lastPendingSeq || 0),
-            Number(entry.pendingSeq)
-          );
+          const reqSeqTw = Number(entry.pendingSeq);
+          const twCreatedAt = Number(entry.timePlaced || entry.createdAt || now);
+          if (twCreatedAt >= dayStart - 600000 && reqSeqTw < 10000) {
+            if (!serverState.invoiceSequenceState.pendingByTableId) serverState.invoiceSequenceState.pendingByTableId = {};
+            serverState.invoiceSequenceState.pendingByTableId[targetId] = reqSeqTw;
+            serverState.invoiceSequenceState.lastPendingSeq = Math.max(
+              Number(serverState.invoiceSequenceState.lastPendingSeq || 0),
+              reqSeqTw
+            );
+          }
         }
       }
 
@@ -12858,9 +12904,13 @@ function normalizeServerInvoicePaymentsToTotal(payments, invoiceTotal) {
           serverState.invoiceSequenceState = { dayStartAt: dayStart, lastSeq: 0, lastPendingSeq: 0, pendingByTableId: {} };
         }
         const invSeq = Number(invoice.invoiceSeq || 0);
-        const idNumMatch = /^INV-(\d+)$/i.exec(String(invoice.id || ''));
+        const idNumMatch = /^INV-(?:\d{8}-)?(\d+)/i.exec(String(invoice.id || ''));
         const resolvedSeq = invSeq > 0 ? invSeq : (idNumMatch ? Number(idNumMatch[1]) : 0);
-        if (resolvedSeq > 0 && resolvedSeq < 10000) {
+        const invBelongsToCurrentShift =
+          !serverState.activeShiftId ||
+          !invoice.shiftId ||
+          String(invoice.shiftId) === String(serverState.activeShiftId);
+        if (invBelongsToCurrentShift && resolvedSeq > 0 && resolvedSeq < 10000) {
           serverState.invoiceSequenceState.lastSeq = Math.max(Number(serverState.invoiceSequenceState.lastSeq || 0), resolvedSeq);
         }
         if (tableId && serverState.invoiceSequenceState.pendingByTableId) {
@@ -14814,8 +14864,8 @@ function applyStateUpdate(partialState, senderId, originWs = null, options = {})
       ...normalizePendingMap(curSeq.pendingByTableId),
     }, effectiveDay);
     const activeShiftAnchored = Boolean(
-      serverState.kotSequenceState?.shiftId &&
-      String(serverState.kotSequenceState.shiftId).startsWith('SH-') &&
+      (serverState.activeShiftId ||
+        (serverState.kotSequenceState?.shiftId && String(serverState.kotSequenceState.shiftId).startsWith('SH-'))) &&
       curDay > 0
     );
     if (incDay > curDay + 600000 && !activeShiftAnchored && incDay <= Date.now() + 600000) {
