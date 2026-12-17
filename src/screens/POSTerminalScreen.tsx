@@ -73,7 +73,7 @@ import { calculateOrderDiscount } from '../utils/discountCalculator';
 import { resolveMenuImageUri } from '../utils/menuImage';
 import { findActiveStaffMember } from '../utils/orderTakerScope';
 import { findTableReservation, getReservationTableCount, isGroupReservation } from '../utils/reservationHelpers';
-import { filterCashierStaffList, getStaffAssignedFloors, hasCashierOpenedDrawerInShift, isDedicatedCashierStaff } from '../utils/shiftReportHelpers';
+import { filterCashierStaffList, getCashierDrawerInShift, getStaffAssignedFloors, getTotalShiftOpeningFloat, hasCashierOpenedDrawerInShift, isDedicatedCashierStaff } from '../utils/shiftReportHelpers';
 import {
   findMatchingParkedTakeawayForCheckout,
   findSettledInvoiceForPendingTakeaway,
@@ -451,6 +451,19 @@ export default function POSTerminalScreen({
       activeStaffRecord?.username || user.username
     );
   }, [activeShift, user, activeStaffRecord]);
+  const topBarShiftFloat = useMemo(() => {
+    if (!activeShift) return 0;
+    if (isDedicatedCashierRole && user) {
+      const myDrawer = getCashierDrawerInShift(
+        activeShift,
+        activeStaffRecord?.id || user.staffId || user.id,
+        activeStaffRecord?.name || user.name,
+        activeStaffRecord?.username || user.username
+      );
+      if (myDrawer) return Number(myDrawer.openingFloat || 0);
+    }
+    return getTotalShiftOpeningFloat(activeShift);
+  }, [activeShift, isDedicatedCashierRole, activeStaffRecord, user]);
   const soldOutIds = useOpsStore((state) => state.unavailableItemIds);
 
   // Catalog Filters
@@ -4998,8 +5011,8 @@ export default function POSTerminalScreen({
                   : isMobile || isTightDesktop
                     ? 'Shift Open'
                     : isCompactDesktop
-                      ? `Shift: Rs. ${(activeShift.openingFloat || 0).toLocaleString()}`
-                      : `Shift Open (Rs. ${(activeShift.openingFloat || 0).toLocaleString()})`
+                      ? `Shift: Rs. ${topBarShiftFloat.toLocaleString()}`
+                      : `Shift Open (Rs. ${topBarShiftFloat.toLocaleString()})`
                 : 'Open Shift'}
             </Text>
           </TouchableOpacity>
