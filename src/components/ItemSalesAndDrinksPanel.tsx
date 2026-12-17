@@ -191,8 +191,12 @@ export const ItemDrilldownModal: React.FC<ItemDrilldownModalProps> = ({
               {filteredOrderTakers.length === 0 ? (
                 <Text style={styles.emptySub}>No Order Taker records for this filter.</Text>
               ) : (
-                <ScrollView horizontal showsHorizontalScrollIndicator={false}>
-                  <View style={[styles.tableWrap, { minWidth: 660 }]}>
+                <ScrollView
+                  horizontal
+                  showsHorizontalScrollIndicator={false}
+                  contentContainerStyle={{ flexGrow: 1, minWidth: '100%' }}
+                >
+                  <View style={[styles.tableWrap, { minWidth: 660, flex: 1 }]}>
                     <View style={styles.tHead}>
                       <Text style={[styles.th, { width: 38 }]}>#</Text>
                       <Text style={[styles.th, { flex: 1.5, textAlign: 'left' }]}>ORDER TAKER</Text>
@@ -808,9 +812,13 @@ export const ItemSalesAndDrinksPanel: React.FC<ItemSalesAndDrinksPanelProps> = (
         </View>
 
         {/* Breakdown Table: Floor-Wise OR Order Taker-Wise */}
-        <ScrollView horizontal showsHorizontalScrollIndicator={false}>
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          contentContainerStyle={{ flexGrow: 1, minWidth: '100%' }}
+        >
           {drinksGroupBy === 'floor' ? (
-            <View style={[styles.tableWrap, { minWidth: compact ? 520 : 640 }]}>
+            <View style={[styles.tableWrap, { minWidth: compact ? 520 : 640, flex: 1 }]}>
               <View style={styles.tHead}>
                 <Text style={[styles.th, { flex: 1.7, textAlign: 'left' }]}>FLOOR / CHANNEL</Text>
                 <Text style={[styles.th, { flex: 0.9 }]}>WATER (S)</Text>
@@ -869,7 +877,7 @@ export const ItemSalesAndDrinksPanel: React.FC<ItemSalesAndDrinksPanelProps> = (
               </View>
             </View>
           ) : (
-            <View style={[styles.tableWrap, { minWidth: compact ? 580 : 720 }]}>
+            <View style={[styles.tableWrap, { minWidth: compact ? 580 : 720, flex: 1 }]}>
               <View style={styles.tHead}>
                 <Text style={[styles.th, { flex: 1.7, textAlign: 'left' }]}>ORDER TAKER</Text>
                 <Text style={[styles.th, { flex: 0.8 }]}>BILLS</Text>

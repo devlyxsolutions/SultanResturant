@@ -352,8 +352,12 @@ export const OrderTakerItemAnalyticsSection: React.FC<OrderTakerItemAnalyticsSec
             <Text style={styles.subHeading}>
               Order Taker-Wise Punch Breakdown — {activeSingleItem.name}
             </Text>
-            <ScrollView horizontal showsHorizontalScrollIndicator={false}>
-              <View style={[styles.tableWrap, { minWidth: 700 }]}>
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              contentContainerStyle={{ flexGrow: 1, minWidth: '100%' }}
+            >
+              <View style={[styles.tableWrap, { minWidth: 700, flex: 1 }]}>
                 <View style={styles.tHead}>
                   <Text style={[styles.th, { width: 40 }]}>#</Text>
                   <Text style={[styles.th, { flex: 1.4, textAlign: 'left' }]}>ORDER TAKER</Text>
@@ -500,8 +504,12 @@ export const OrderTakerItemAnalyticsSection: React.FC<OrderTakerItemAnalyticsSec
           </View>
         </View>
 
-        <ScrollView horizontal showsHorizontalScrollIndicator={false}>
-          <View style={[styles.tableWrap, { minWidth: 740 }]}>
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          contentContainerStyle={{ flexGrow: 1, minWidth: '100%' }}
+        >
+          <View style={[styles.tableWrap, { minWidth: 740, flex: 1 }]}>
             <View style={styles.tHead}>
               <Text style={[styles.th, { width: 38 }]}>#</Text>
               <Text style={[styles.th, { flex: 1.4, textAlign: 'left' }]}>ORDER TAKER</Text>
@@ -610,57 +618,60 @@ export const OrderTakerItemAnalyticsSection: React.FC<OrderTakerItemAnalyticsSec
           </View>
         </View>
 
-        {/* Order Taker Filter Pills */}
-        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6 }}>
-          <TouchableOpacity
-            style={[styles.filterChip, !selectedOtKey && styles.filterChipActive]}
-            onPress={() => setSelectedOtKey('')}
-          >
-            <Text style={[styles.filterChipText, !selectedOtKey && styles.filterChipTextActive]}>
-              All Order Takers ({matrix.orderTakers.length})
-            </Text>
-          </TouchableOpacity>
-          {matrix.orderTakers.map((ot) => {
-            const active = selectedOtKey === ot.key;
-            return (
-              <TouchableOpacity
-                key={ot.key}
-                style={[styles.filterChip, active && styles.filterChipActive]}
-                onPress={() => setSelectedOtKey(active ? '' : ot.key)}
-              >
-                <Text style={[styles.filterChipText, active && styles.filterChipTextActive]}>
-                  {ot.name} ({ot.totalUnitsSold}×)
-                </Text>
-              </TouchableOpacity>
-            );
-          })}
-        </ScrollView>
+        {/* Combined Clean Filter Strip: Order Takers + Floors side-by-side */}
+        <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 10 }}>
+          <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 6, flex: 1, minWidth: 240 }}>
+            <Text style={{ fontSize: 11, fontWeight: '800', color: C.muted, marginRight: 2 }}>ORDER TAKER:</Text>
+            <TouchableOpacity
+              style={[styles.filterChip, !selectedOtKey && styles.filterChipActive]}
+              onPress={() => setSelectedOtKey('')}
+            >
+              <Text style={[styles.filterChipText, !selectedOtKey && styles.filterChipTextActive]}>
+                All ({matrix.orderTakers.length})
+              </Text>
+            </TouchableOpacity>
+            {matrix.orderTakers.map((ot) => {
+              const active = selectedOtKey === ot.key;
+              return (
+                <TouchableOpacity
+                  key={ot.key}
+                  style={[styles.filterChip, active && styles.filterChipActive]}
+                  onPress={() => setSelectedOtKey(active ? '' : ot.key)}
+                >
+                  <Text style={[styles.filterChipText, active && styles.filterChipTextActive]}>
+                    {ot.name} ({ot.totalUnitsSold}×)
+                  </Text>
+                </TouchableOpacity>
+              );
+            })}
+          </View>
 
-        {/* Floor Filter Pills */}
-        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6 }}>
-          <TouchableOpacity
-            style={[styles.filterChip, !selectedFloor && styles.filterChipBlueActive]}
-            onPress={() => setSelectedFloor('')}
-          >
-            <Text style={[styles.filterChipText, !selectedFloor && styles.filterChipTextActive]}>
-              All Floors
-            </Text>
-          </TouchableOpacity>
-          {matrix.distinctFloors.map((fl) => {
-            const active = selectedFloor === fl;
-            return (
-              <TouchableOpacity
-                key={fl}
-                style={[styles.filterChip, active && styles.filterChipBlueActive]}
-                onPress={() => setSelectedFloor(active ? '' : fl)}
-              >
-                <Text style={[styles.filterChipText, active && styles.filterChipTextActive]}>
-                  {fl}
-                </Text>
-              </TouchableOpacity>
-            );
-          })}
-        </ScrollView>
+          <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 6 }}>
+            <Text style={{ fontSize: 11, fontWeight: '800', color: C.muted, marginRight: 2 }}>FLOOR:</Text>
+            <TouchableOpacity
+              style={[styles.filterChip, !selectedFloor && styles.filterChipBlueActive]}
+              onPress={() => setSelectedFloor('')}
+            >
+              <Text style={[styles.filterChipText, !selectedFloor && styles.filterChipTextActive]}>
+                All Floors
+              </Text>
+            </TouchableOpacity>
+            {matrix.distinctFloors.map((fl) => {
+              const active = selectedFloor === fl;
+              return (
+                <TouchableOpacity
+                  key={fl}
+                  style={[styles.filterChip, active && styles.filterChipBlueActive]}
+                  onPress={() => setSelectedFloor(active ? '' : fl)}
+                >
+                  <Text style={[styles.filterChipText, active && styles.filterChipTextActive]}>
+                    {fl}
+                  </Text>
+                </TouchableOpacity>
+              );
+            })}
+          </View>
+        </View>
 
         {/* Dual Search Bars: Item Search + Table Filter */}
         <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 10 }}>
@@ -710,8 +721,12 @@ export const OrderTakerItemAnalyticsSection: React.FC<OrderTakerItemAnalyticsSec
         </View>
 
         {/* Matrix Table */}
-        <ScrollView horizontal showsHorizontalScrollIndicator={false}>
-          <View style={[styles.tableWrap, { minWidth: 780 }]}>
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          contentContainerStyle={{ flexGrow: 1, minWidth: '100%' }}
+        >
+          <View style={[styles.tableWrap, { minWidth: 780, flex: 1 }]}>
             <View style={styles.tHead}>
               <Text style={[styles.th, { width: 38 }]}>#</Text>
               <Text style={[styles.th, { flex: 1.2, textAlign: 'left' }]}>ORDER TAKER</Text>
@@ -869,9 +884,13 @@ export const OrderTakerItemAnalyticsSection: React.FC<OrderTakerItemAnalyticsSec
           </View>
         </View>
 
-        <ScrollView horizontal showsHorizontalScrollIndicator={false}>
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          contentContainerStyle={{ flexGrow: 1, minWidth: '100%' }}
+        >
           {drinksTab === 'ordertaker' ? (
-            <View style={[styles.tableWrap, { minWidth: 720 }]}>
+            <View style={[styles.tableWrap, { minWidth: 720, flex: 1 }]}>
               <View style={styles.tHead}>
                 <Text style={[styles.th, { flex: 1.6, textAlign: 'left' }]}>ORDER TAKER</Text>
                 <Text style={[styles.th, { flex: 0.8 }]}>BILLS</Text>
@@ -928,7 +947,7 @@ export const OrderTakerItemAnalyticsSection: React.FC<OrderTakerItemAnalyticsSec
               </View>
             </View>
           ) : (
-            <View style={[styles.tableWrap, { minWidth: 660 }]}>
+            <View style={[styles.tableWrap, { minWidth: 660, flex: 1 }]}>
               <View style={styles.tHead}>
                 <Text style={[styles.th, { flex: 1.7, textAlign: 'left' }]}>FLOOR / CHANNEL</Text>
                 <Text style={[styles.th, { flex: 0.9 }]}>WATER (S)</Text>
