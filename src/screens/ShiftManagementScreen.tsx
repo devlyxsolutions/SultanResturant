@@ -316,6 +316,13 @@ export default function ShiftManagementScreen() {
   const [denominations, setDenominations] = useState<CashDenominations>(INITIAL_DENOMINATIONS);
   const [cashierNotes, setCashierNotes] = useState('');
   const [historySearch, setHistorySearch] = useState('');
+  const [historyDatePreset, setHistoryDatePreset] = useState<'all' | 'today' | 'yesterday' | 'week' | 'month' | 'custom'>('all');
+  const [historyFromDate, setHistoryFromDate] = useState('');
+  const [historyToDate, setHistoryToDate] = useState('');
+  const [historyStatusFilter, setHistoryStatusFilter] = useState<'all' | 'open' | 'balanced' | 'short'>('all');
+  const [historyPage, setHistoryPage] = useState(1);
+  const [historyPageSize, setHistoryPageSize] = useState<number>(10);
+  const [expandedHistoryShiftId, setExpandedHistoryShiftId] = useState<string | null>(null);
 
   // Active shift object
   const activeShift = useMemo(() => {
@@ -1164,18 +1171,94 @@ export default function ShiftManagementScreen() {
     }
   };
 
-  // Filtered past shifts
+  // Filtered & Date-Scoped Past Shifts
   const filteredShifts = useMemo(() => {
-    if (!historySearch.trim()) return shifts;
-    const q = historySearch.toLowerCase();
-    return shifts.filter(
-      (s) =>
-        s.id.toLowerCase().includes(q) ||
-        s.cashierName.toLowerCase().includes(q) ||
-        s.registerId.toLowerCase().includes(q) ||
-        s.shiftType.toLowerCase().includes(q)
-    );
-  }, [shifts, historySearch]);
+    const now = new Date();
+    const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0).getTime();
+    const startOfYesterday = startOfToday - 86400000;
+
+    let rangeStart = 0;
+    let rangeEnd = Number.MAX_SAFE_INTEGER;
+    if (historyDatePreset === 'today') {
+      rangeStart = startOfToday;
+    } else if (historyDatePreset === 'yesterday') {
+      rangeStart = startOfYesterday;
+      rangeEnd = startOfToday - 1;
+    } else if (historyDatePreset === 'week') {
+      rangeStart = startOfToday - 6 * 86400000;
+    } else if (historyDatePreset === 'month') {
+      rangeStart = startOfToday - 29 * 86400000;
+    } else if (historyDatePreset === 'custom') {
+      if (historyFromDate.trim()) {
+        const parsedFrom = new Date(`${historyFromDate.trim()}T00:00:00`).getTime();
+        if (!Number.isNaN(parsedFrom)) rangeStart = parsedFrom;
+      }
+      if (historyToDate.trim()) {
+        const parsedTo = new Date(`${historyToDate.trim()}T23:59:59.999`).getTime();
+        if (!Number.isNaN(parsedTo)) rangeEnd = parsedTo;
+      }
+    }
+
+    const q = historySearch.trim().toLowerCase();
+
+    return shifts.filter((s) => {
+      if (!s) return false;
+      const openedAt = Number(s.openedAt || 0);
+      if (openedAt < rangeStart || openedAt > rangeEnd) return false;
+
+      if (historyStatusFilter === 'open' && s.status !== 'open') return false;
+      if (historyStatusFilter === 'balanced') {
+        const isClosed = s.status === 'closed' || s.status === 'audited';
+        if (!isClosed || (s.cashVariance ?? 0) !== 0) return false;
+      }
+      if (historyStatusFilter === 'short') {
+        const isClosed = s.status === 'closed' || s.status === 'audited';
+        if (!isClosed || (s.cashVariance ?? 0) >= 0) return false;
+      }
+
+      if (q) {
+        const drawerNames = (s.cashierDrawers || []).map((d) => String(d?.cashierName || '')).join(' ').toLowerCase();
+        const match =
+          String(s.id || '').toLowerCase().includes(q) ||
+          String(s.cashierName || '').toLowerCase().includes(q) ||
+          String(s.registerId || '').toLowerCase().includes(q) ||
+          String(s.shiftType || '').toLowerCase().includes(q) ||
+          drawerNames.includes(q);
+        if (!match) return false;
+      }
+      return true;
+    });
+  }, [shifts, historySearch, historyDatePreset, historyFromDate, historyToDate, historyStatusFilter]);
+
+  const historyTotalPages = useMemo(() => {
+    if (historyPageSize <= 0) return 1;
+    return Math.max(1, Math.ceil(filteredShifts.length / historyPageSize));
+  }, [filteredShifts.length, historyPageSize]);
+
+  const safeHistoryPage = Math.min(historyPage, historyTotalPages);
+
+  const paginatedShifts = useMemo(() => {
+    if (historyPageSize <= 0) return filteredShifts;
+    const startIdx = (safeHistoryPage - 1) * historyPageSize;
+    return filteredShifts.slice(startIdx, startIdx + historyPageSize);
+  }, [filteredShifts, safeHistoryPage, historyPageSize]);
+
+  const historySummary = useMemo(() => {
+    let totalCash = 0;
+    let totalSales = 0;
+    let totalFloat = 0;
+    let netVariance = 0;
+    for (const s of filteredShifts) {
+      const rep = computeCashierWiseShiftReport(s, invoices, staff, playlandTickets);
+      totalFloat += getTotalShiftOpeningFloat(s);
+      totalCash += rep.totalCashSales || s.systemCashSales || 0;
+      totalSales += rep.totalSales || s.systemCashSales || 0;
+      if (s.status === 'closed' || s.status === 'audited') {
+        netVariance += Number(s.cashVariance || 0);
+      }
+    }
+    return { totalCash, totalSales, totalFloat, netVariance };
+  }, [filteredShifts, invoices, staff, playlandTickets]);
 
   return (
     <View style={styles.container}>
@@ -2711,275 +2794,754 @@ export default function ShiftManagementScreen() {
         )}
 
         {/* ======================================================== */}
-        {/* TAB 2: SHIFT AUDIT HISTORY                               */}
+        {/* TAB 2: SHIFT AUDIT HISTORY (DATE FILTER + PAGINATED TABLE) */}
         {/* ======================================================== */}
         {activeTab === 'history' && (
           <View style={{ gap: 12 }}>
-            {/* Search Input */}
-            <View style={styles.historySearchWrap}>
-              <Ionicons name="search" size={17} color="#64748B" />
-              <TextInput
-                style={styles.historySearchInput}
-                value={historySearch}
-                onChangeText={setHistorySearch}
-                placeholder="Search shifts by ID, Cashier or Counter..."
-                placeholderTextColor="#94A3B8"
-              />
-              {historySearch.length > 0 && (
-                <TouchableOpacity onPress={() => setHistorySearch('')}>
-                  <Ionicons name="close-circle" size={16} color="#94A3B8" />
-                </TouchableOpacity>
-              )}
+            {/* Top Search & Date-Wise Filter Bar */}
+            <View
+              style={{
+                backgroundColor: '#FFFFFF',
+                borderRadius: 14,
+                borderWidth: 1,
+                borderColor: '#E2E8F0',
+                padding: 14,
+                gap: 10,
+              }}
+            >
+              {/* Row 1: Search + Status Filter + Reset */}
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 10 }}>
+                <View style={[styles.historySearchWrap, { flex: 1.5, minWidth: 230, height: 42, paddingVertical: 0 }]}>
+                  <Ionicons name="search" size={17} color="#64748B" />
+                  <TextInput
+                    style={[
+                      styles.historySearchInput,
+                      Platform.OS === 'web' ? ({ outlineStyle: 'none' } as any) : undefined,
+                    ]}
+                    value={historySearch}
+                    onChangeText={(txt) => {
+                      setHistorySearch(txt);
+                      setHistoryPage(1);
+                    }}
+                    placeholder="Search shifts by ID, Cashier, Counter, or Shift Type..."
+                    placeholderTextColor="#94A3B8"
+                  />
+                  {historySearch.length > 0 && (
+                    <TouchableOpacity
+                      onPress={() => {
+                        setHistorySearch('');
+                        setHistoryPage(1);
+                      }}
+                    >
+                      <Ionicons name="close-circle" size={16} color="#94A3B8" />
+                    </TouchableOpacity>
+                  )}
+                </View>
+
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+                  {(
+                    [
+                      { key: 'all', label: 'All Shifts' },
+                      { key: 'open', label: 'Live' },
+                      { key: 'balanced', label: 'Balanced' },
+                      { key: 'short', label: 'Shortage' },
+                    ] as const
+                  ).map((st) => {
+                    const active = historyStatusFilter === st.key;
+                    return (
+                      <TouchableOpacity
+                        key={st.key}
+                        onPress={() => {
+                          setHistoryStatusFilter(st.key);
+                          setHistoryPage(1);
+                        }}
+                        style={{
+                          height: 36,
+                          paddingHorizontal: 11,
+                          borderRadius: 9,
+                          justifyContent: 'center',
+                          borderWidth: 1,
+                          borderColor: active ? '#52171B' : '#CBD5E1',
+                          backgroundColor: active ? '#52171B' : '#F8FAFC',
+                        }}
+                      >
+                        <Text
+                          style={{
+                            fontSize: 11.5,
+                            fontWeight: '800',
+                            color: active ? '#F3D179' : '#334155',
+                          }}
+                        >
+                          {st.label}
+                        </Text>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </View>
+              </View>
+
+              {/* Row 2: Date-Wise Presets + From Date -> To Date */}
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 6 }}>
+                  <Text style={{ fontSize: 11, fontWeight: '900', color: '#52171B', marginRight: 2 }}>
+                    DATE FILTER:
+                  </Text>
+                  {(
+                    [
+                      { key: 'all', label: 'All Dates' },
+                      { key: 'today', label: 'Today' },
+                      { key: 'yesterday', label: 'Yesterday' },
+                      { key: 'week', label: 'Past 7 Days' },
+                      { key: 'month', label: 'Past 30 Days' },
+                    ] as const
+                  ).map((dp) => {
+                    const active = historyDatePreset === dp.key;
+                    return (
+                      <TouchableOpacity
+                        key={dp.key}
+                        onPress={() => {
+                          setHistoryDatePreset(dp.key);
+                          setHistoryPage(1);
+                        }}
+                        style={{
+                          paddingHorizontal: 10,
+                          paddingVertical: 6,
+                          borderRadius: 8,
+                          borderWidth: 1,
+                          borderColor: active ? '#1D4ED8' : '#E2E8F0',
+                          backgroundColor: active ? '#1D4ED8' : '#F8FAFC',
+                        }}
+                      >
+                        <Text
+                          style={{
+                            fontSize: 11.5,
+                            fontWeight: '800',
+                            color: active ? '#FFFFFF' : '#475569',
+                          }}
+                        >
+                          {dp.label}
+                        </Text>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </View>
+
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 6 }}>
+                  <Text style={{ fontSize: 11, fontWeight: '800', color: '#64748B' }}>From</Text>
+                  {Platform.OS === 'web' ? (
+                    <input
+                      type="date"
+                      value={historyFromDate}
+                      onChange={(e: any) => {
+                        setHistoryFromDate(e?.target?.value || '');
+                        setHistoryDatePreset('custom');
+                        setHistoryPage(1);
+                      }}
+                      style={{
+                        border: '1px solid #CBD5E1',
+                        borderRadius: 8,
+                        padding: '5px 8px',
+                        fontSize: 12,
+                        fontWeight: 700,
+                        color: '#0F172A',
+                        backgroundColor: '#F8FAFC',
+                      }}
+                    />
+                  ) : (
+                    <TextInput
+                      style={{
+                        borderWidth: 1,
+                        borderColor: '#CBD5E1',
+                        borderRadius: 8,
+                        paddingHorizontal: 8,
+                        paddingVertical: 4,
+                        fontSize: 12,
+                        minWidth: 100,
+                        backgroundColor: '#F8FAFC',
+                      }}
+                      value={historyFromDate}
+                      onChangeText={(v) => {
+                        setHistoryFromDate(v);
+                        setHistoryDatePreset('custom');
+                        setHistoryPage(1);
+                      }}
+                      placeholder="YYYY-MM-DD"
+                    />
+                  )}
+                  <Text style={{ fontSize: 11, fontWeight: '800', color: '#64748B' }}>To</Text>
+                  {Platform.OS === 'web' ? (
+                    <input
+                      type="date"
+                      value={historyToDate}
+                      onChange={(e: any) => {
+                        setHistoryToDate(e?.target?.value || '');
+                        setHistoryDatePreset('custom');
+                        setHistoryPage(1);
+                      }}
+                      style={{
+                        border: '1px solid #CBD5E1',
+                        borderRadius: 8,
+                        padding: '5px 8px',
+                        fontSize: 12,
+                        fontWeight: 700,
+                        color: '#0F172A',
+                        backgroundColor: '#F8FAFC',
+                      }}
+                    />
+                  ) : (
+                    <TextInput
+                      style={{
+                        borderWidth: 1,
+                        borderColor: '#CBD5E1',
+                        borderRadius: 8,
+                        paddingHorizontal: 8,
+                        paddingVertical: 4,
+                        fontSize: 12,
+                        minWidth: 100,
+                        backgroundColor: '#F8FAFC',
+                      }}
+                      value={historyToDate}
+                      onChangeText={(v) => {
+                        setHistoryToDate(v);
+                        setHistoryDatePreset('custom');
+                        setHistoryPage(1);
+                      }}
+                      placeholder="YYYY-MM-DD"
+                    />
+                  )}
+
+                  {(historySearch || historyDatePreset !== 'all' || historyStatusFilter !== 'all' || historyFromDate || historyToDate) && (
+                    <TouchableOpacity
+                      onPress={() => {
+                        setHistorySearch('');
+                        setHistoryDatePreset('all');
+                        setHistoryFromDate('');
+                        setHistoryToDate('');
+                        setHistoryStatusFilter('all');
+                        setHistoryPage(1);
+                      }}
+                      style={{
+                        paddingHorizontal: 9,
+                        paddingVertical: 6,
+                        borderRadius: 8,
+                        backgroundColor: '#FEF2F2',
+                        borderWidth: 1,
+                        borderColor: '#FECACA',
+                      }}
+                    >
+                      <Text style={{ fontSize: 11, fontWeight: '800', color: '#DC2626' }}>Reset</Text>
+                    </TouchableOpacity>
+                  )}
+                </View>
+              </View>
             </View>
 
+            {/* Compact Executive KPI Strip */}
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 10 }}>
+              <View style={{ flex: 1, minWidth: 140, backgroundColor: '#FFFFFF', borderRadius: 12, borderWidth: 1, borderColor: '#E2E8F0', padding: 11 }}>
+                <Text style={{ fontSize: 10, fontWeight: '800', color: '#64748B' }}>FILTERED SHIFTS</Text>
+                <Text style={{ fontSize: 18, fontWeight: '900', color: '#0F172A', marginTop: 2 }}>{filteredShifts.length}</Text>
+              </View>
+              <View style={{ flex: 1, minWidth: 140, backgroundColor: '#ECFDF5', borderRadius: 12, borderWidth: 1, borderColor: '#A7F3D0', padding: 11 }}>
+                <Text style={{ fontSize: 10, fontWeight: '800', color: '#065F46' }}>TOTAL SALES</Text>
+                <Text style={{ fontSize: 18, fontWeight: '900', color: '#064E3B', marginTop: 2 }}>
+                  {isCashierPrivacy ? '••••••' : `Rs. ${Math.round(historySummary.totalSales).toLocaleString()}`}
+                </Text>
+              </View>
+              <View style={{ flex: 1, minWidth: 140, backgroundColor: '#EFF6FF', borderRadius: 12, borderWidth: 1, borderColor: '#BFDBFE', padding: 11 }}>
+                <Text style={{ fontSize: 10, fontWeight: '800', color: '#1E40AF' }}>CASH SALES</Text>
+                <Text style={{ fontSize: 18, fontWeight: '900', color: '#1E3A8A', marginTop: 2 }}>
+                  {isCashierPrivacy ? '••••••' : `Rs. ${Math.round(historySummary.totalCash).toLocaleString()}`}
+                </Text>
+              </View>
+              <View style={{ flex: 1, minWidth: 140, backgroundColor: '#FEF9EC', borderRadius: 12, borderWidth: 1, borderColor: '#F3DFAA', padding: 11 }}>
+                <Text style={{ fontSize: 10, fontWeight: '800', color: '#52171B' }}>NET VARIANCE</Text>
+                <Text
+                  style={{
+                    fontSize: 18,
+                    fontWeight: '900',
+                    marginTop: 2,
+                    color: isCashierPrivacy
+                      ? '#52171B'
+                      : historySummary.netVariance === 0
+                        ? '#059669'
+                        : historySummary.netVariance < 0
+                          ? '#DC2626'
+                          : '#1D4ED8',
+                  }}
+                >
+                  {isCashierPrivacy
+                    ? '••••••'
+                    : historySummary.netVariance === 0
+                      ? 'Rs. 0 (OK)'
+                      : `${historySummary.netVariance > 0 ? '+' : '-'}Rs. ${Math.abs(Math.round(historySummary.netVariance)).toLocaleString()}`}
+                </Text>
+              </View>
+            </View>
+
+            {/* Professional Paginated Shift History Table */}
             {filteredShifts.length === 0 ? (
               <View style={styles.emptyCard}>
                 <Ionicons name="receipt-outline" size={40} color="#CBD5E1" />
-                <Text style={styles.emptyCardText}>No past shift records found.</Text>
+                <Text style={styles.emptyCardText}>No shift records found for this date/filter.</Text>
               </View>
             ) : (
-              filteredShifts.map((s) => {
-                const isClosed = s.status === 'closed' || s.status === 'audited';
-                const variance = s.cashVariance ?? 0;
-                const isBalanced = variance === 0 && isClosed;
-                const isShortage = variance < 0;
-                const myHistRow = isDedicatedCashier
-                  ? computeCashierWiseShiftReport(s, invoices, staff, playlandTickets).rows.find((r) =>
-                      doesCashierRowMatchIdentity(r, myCashierKeys)
-                    ) || null
-                  : null;
-
-                return (
-                  <View key={s.id} style={styles.historyItemCard}>
-                    <View style={styles.historyItemTop}>
-                      <View style={{ flex: 1 }}>
-                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                          <Text style={styles.historyShiftId}>{s.id}</Text>
-                          <View
-                            style={[
-                              styles.historyStatusPill,
-                              s.status === 'open'
-                                ? styles.statusOpen
-                                : isCashierPrivacy
-                                  ? styles.statusBalanced
-                                  : isBalanced
-                                    ? styles.statusBalanced
-                                    : isShortage
-                                      ? styles.statusShort
-                                      : styles.statusOver,
-                            ]}
-                          >
-                            <Text
-                              style={[
-                                styles.historyStatusText,
-                                s.status === 'open'
-                                  ? { color: '#059669' }
-                                  : isCashierPrivacy
-                                    ? { color: '#475569' }
-                                    : isBalanced
-                                      ? { color: '#059669' }
-                                      : isShortage
-                                        ? { color: '#DC2626' }
-                                        : { color: '#2563EB' },
-                              ]}
-                            >
-                              {s.status === 'open'
-                                ? '● LIVE ACTIVE'
-                                : isCashierPrivacy
-                                  ? 'CLOSED'
-                                  : isBalanced
-                                    ? 'BALANCED (0)'
-                                    : isShortage
-                                      ? `SHORT (-Rs. ${Math.abs(variance).toLocaleString()})`
-                                      : `OVER (+Rs. ${variance.toLocaleString()})`}
-                            </Text>
-                          </View>
-                        </View>
-                        <Text style={styles.historyMeta}>
-                          {s.registerId} • Cashier: {isDedicatedCashier ? myCashierKeys.displayName : s.cashierName} • {new Date(s.openedAt).toLocaleDateString()}
-                        </Text>
-                      </View>
-
-                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-                        {isAdminUser && (
-                          <TouchableOpacity
-                            style={[styles.viewSlipBtn, { backgroundColor: '#FFFBEB', borderColor: '#F59E0B' }]}
-                            onPress={() => handleOpenEditFloatModal(s)}
-                            activeOpacity={0.8}
-                          >
-                            <Ionicons name="create-outline" size={14} color="#B45309" />
-                            <Text style={[styles.viewSlipBtnText, { color: '#B45309' }]}>Edit Float</Text>
-                          </TouchableOpacity>
-                        )}
-                        {!isCashierPrivacy && (
-                          <TouchableOpacity
-                            style={[styles.viewSlipBtn, { backgroundColor: '#52171B', borderColor: '#52171B' }]}
-                            onPress={() => openFullShiftReport(s)}
-                            activeOpacity={0.85}
-                          >
-                            <Ionicons name="stats-chart" size={14} color="#F3D179" />
-                            <Text style={[styles.viewSlipBtnText, { color: '#F3D179' }]}>Full Report</Text>
-                          </TouchableOpacity>
-                        )}
-                        {!isCashierPrivacy && (
-                          <TouchableOpacity
-                            style={styles.viewSlipBtn}
-                            onPress={() => openReport('Z-Report', s)}
-                            activeOpacity={0.8}
-                          >
-                            <Ionicons name="document-text" size={14} color="#52171B" />
-                            <Text style={styles.viewSlipBtnText}>Z-Report</Text>
-                          </TouchableOpacity>
-                        )}
-                      </View>
+              <View
+                style={{
+                  backgroundColor: '#FFFFFF',
+                  borderRadius: 14,
+                  borderWidth: 1,
+                  borderColor: '#E2E8F0',
+                  overflow: 'hidden',
+                }}
+              >
+                <ScrollView
+                  horizontal
+                  showsHorizontalScrollIndicator={false}
+                  contentContainerStyle={{ flexGrow: 1, minWidth: '100%' }}
+                >
+                  <View style={{ flex: 1, minWidth: 960 }}>
+                    {/* Table Header */}
+                    <View
+                      style={{
+                        flexDirection: 'row',
+                        alignItems: 'center',
+                        backgroundColor: '#3A0E12',
+                        paddingVertical: 11,
+                        paddingHorizontal: 14,
+                      }}
+                    >
+                      <Text style={{ flex: 1.35, fontSize: 10.5, fontWeight: '900', color: '#F3D179' }}>SHIFT ID & STATUS</Text>
+                      <Text style={{ flex: 1.35, fontSize: 10.5, fontWeight: '900', color: '#F3D179' }}>DATE & TIME</Text>
+                      <Text style={{ flex: 1.3, fontSize: 10.5, fontWeight: '900', color: '#F3D179' }}>CASHIER(S)</Text>
+                      <Text style={{ flex: 0.9, fontSize: 10.5, fontWeight: '900', color: '#F3D179', textAlign: 'right' }}>FLOAT</Text>
+                      <Text style={{ flex: 0.95, fontSize: 10.5, fontWeight: '900', color: '#F3D179', textAlign: 'right' }}>CASH SALE</Text>
+                      <Text style={{ flex: 0.95, fontSize: 10.5, fontWeight: '900', color: '#F3D179', textAlign: 'right' }}>TOTAL SALE</Text>
+                      <Text style={{ flex: 1.1, fontSize: 10.5, fontWeight: '900', color: '#F3D179', textAlign: 'center' }}>VARIANCE</Text>
+                      <Text style={{ flex: 2.1, fontSize: 10.5, fontWeight: '900', color: '#F3D179', textAlign: 'right' }}>ACTIONS</Text>
                     </View>
 
-                    {/* Financial Row */}
-                    {isDedicatedCashier ? (
-                      <View style={[styles.historyFinRow, { flexWrap: 'wrap', gap: 10 }]}>
-                        <View style={styles.historyFinItem}>
-                          <Text style={styles.finSmallLabel}>My Float</Text>
-                          <Text style={styles.finSmallVal}>Rs. {Math.round(myHistRow?.openingFloat ?? 0).toLocaleString()}</Text>
-                        </View>
-                        <View style={styles.historyFinItem}>
-                          <Text style={styles.finSmallLabel}>Cash Sales</Text>
-                          <Text style={[styles.finSmallVal, { color: '#059669' }]}>
-                            Rs. {Math.round(myHistRow?.cashSales ?? 0).toLocaleString()}
-                          </Text>
-                        </View>
-                        <View style={styles.historyFinItem}>
-                          <Text style={styles.finSmallLabel}>Card Sales</Text>
-                          <Text style={[styles.finSmallVal, { color: '#1D4ED8' }]}>
-                            Rs. {Math.round(myHistRow?.cardSales ?? 0).toLocaleString()}
-                          </Text>
-                        </View>
-                        <View style={styles.historyFinItem}>
-                          <Text style={styles.finSmallLabel}>Online Sales</Text>
-                          <Text style={[styles.finSmallVal, { color: '#7C3AED' }]}>
-                            Rs. {Math.round(myHistRow?.onlineSales ?? 0).toLocaleString()}
-                          </Text>
-                        </View>
-                        <View style={styles.historyFinItem}>
-                          <Text style={styles.finSmallLabel}>My Total ({myHistRow?.ordersCount ?? 0} bills)</Text>
-                          <Text style={[styles.finSmallVal, { fontWeight: '900', color: '#0F172A' }]}>
-                            Rs. {Math.round(myHistRow?.totalSales ?? 0).toLocaleString()}
-                          </Text>
-                        </View>
-                      </View>
-                    ) : (
-                      <View style={styles.historyFinRow}>
-                        <View style={styles.historyFinItem}>
-                          <Text style={styles.finSmallLabel}>Opening Float</Text>
-                          <Text style={styles.finSmallVal}>
-                            {isCashierPrivacy ? '••••••' : `Rs. ${getTotalShiftOpeningFloat(s).toLocaleString()}`}
-                          </Text>
-                        </View>
-                        <View style={styles.historyFinItem}>
-                          <Text style={styles.finSmallLabel}>Cash Sales</Text>
-                          <Text style={[styles.finSmallVal, { color: '#059669' }]}>
-                            {isCashierPrivacy ? '••••••' : `+Rs. ${(s.systemCashSales || 0).toLocaleString()}`}
-                          </Text>
-                        </View>
-                        <View style={styles.historyFinItem}>
-                          <Text style={styles.finSmallLabel}>Drawer Cash</Text>
-                          <Text style={[styles.finSmallVal, { fontWeight: '800' }]}>
-                            {isCashierPrivacy ? '••••••' : `Rs. ${(s.actualCountedCash ?? s.expectedCashInDrawer ?? 0).toLocaleString()}`}
-                          </Text>
-                        </View>
-                      </View>
-                    )}
-
-                    {/* Master/Admin: Cashier-Wise Breakdown right inside History Card */}
-                    {!isCashierPrivacy && (() => {
+                    {/* Table Rows */}
+                    {paginatedShifts.map((s, rowIdx) => {
+                      const isClosed = s.status === 'closed' || s.status === 'audited';
+                      const variance = s.cashVariance ?? 0;
+                      const isBalanced = variance === 0 && isClosed;
+                      const isShortage = variance < 0;
+                      const isExpanded = expandedHistoryShiftId === s.id;
                       const histCashiers = computeCashierWiseShiftReport(s, invoices, staff, playlandTickets);
-                      if (histCashiers.rows.length === 0) return null;
+                      const myHistRow = isDedicatedCashier
+                        ? histCashiers.rows.find((r) => doesCashierRowMatchIdentity(r, myCashierKeys)) || null
+                        : null;
+                      const openDateStr = new Date(s.openedAt).toLocaleDateString('en-PK', {
+                        day: '2-digit',
+                        month: 'short',
+                        year: 'numeric',
+                      });
+                      const openTimeStr = new Date(s.openedAt).toLocaleTimeString([], {
+                        hour: '2-digit',
+                        minute: '2-digit',
+                      });
+                      const closeTimeStr = s.closedAt
+                        ? new Date(s.closedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+                        : 'LIVE';
+                      const rowCashSales = isDedicatedCashier
+                        ? (myHistRow?.cashSales ?? 0)
+                        : (histCashiers.totalCashSales || s.systemCashSales || 0);
+                      const rowTotalSales = isDedicatedCashier
+                        ? (myHistRow?.totalSales ?? 0)
+                        : (histCashiers.totalSales || s.systemCashSales || 0);
+                      const rowFloat = isDedicatedCashier
+                        ? (myHistRow?.openingFloat ?? 0)
+                        : getTotalShiftOpeningFloat(s);
+                      const cashierLabel = isDedicatedCashier
+                        ? myCashierKeys.displayName
+                        : histCashiers.rows.length > 0
+                          ? histCashiers.rows.map((r) => r.cashierName).join(', ')
+                          : s.cashierName;
+
                       return (
                         <View
+                          key={s.id}
                           style={{
-                            marginTop: 8,
-                            paddingTop: 8,
-                            borderTopWidth: 1,
-                            borderTopColor: '#E2E8F0',
-                            gap: 6,
+                            borderBottomWidth: 1,
+                            borderBottomColor: '#E2E8F0',
+                            backgroundColor: rowIdx % 2 === 0 ? '#FFFFFF' : '#FAFBFD',
                           }}
                         >
-                          <Text style={{ fontSize: 11, fontWeight: '900', color: '#52171B', textTransform: 'uppercase' }}>
-                            Cashier-Wise Accounts ({histCashiers.rows.length})
-                          </Text>
-                          {histCashiers.rows.map((cr) => (
-                            <View
-                              key={cr.cashierKey}
-                              style={{
-                                flexDirection: 'row',
-                                alignItems: 'center',
-                                justifyContent: 'space-between',
-                                flexWrap: 'wrap',
-                                gap: 6,
-                                backgroundColor: '#F8FAFC',
-                                borderWidth: 1,
-                                borderColor: '#E2E8F0',
-                                borderRadius: 8,
-                                paddingHorizontal: 10,
-                                paddingVertical: 6,
-                              }}
-                            >
-                              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-                                <Text style={{ fontSize: 12.5, fontWeight: '900', color: '#0F172A' }}>{cr.cashierName}</Text>
-                                <Text style={{ fontSize: 10.5, fontWeight: '700', color: '#92400E', backgroundColor: '#FEF3C7', paddingHorizontal: 6, paddingVertical: 1, borderRadius: 4 }}>
-                                  {cr.assignedFloors.length > 0 ? cr.assignedFloors.join(', ') : 'All Floors'}
-                                </Text>
-                                <Text style={{ fontSize: 11, color: '#64748B', fontWeight: '700' }}>
-                                  {cr.ordersCount} bills
-                                </Text>
-                              </View>
-                              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-                                <Text style={{ fontSize: 11, color: '#334155' }}>
-                                  Open: <Text style={{ fontWeight: '800' }}>Rs. {cr.openingFloat.toLocaleString()}</Text>
-                                </Text>
-                                <Text style={{ fontSize: 11, color: '#047857' }}>
-                                  Cash: <Text style={{ fontWeight: '800' }}>Rs. {cr.cashSales.toLocaleString()}</Text>
-                                </Text>
-                                <Text style={{ fontSize: 11, color: '#1D4ED8' }}>
-                                  Card/Onl: <Text style={{ fontWeight: '800' }}>Rs. {(cr.cardSales + cr.onlineSales).toLocaleString()}</Text>
-                                </Text>
-                                <Text style={{ fontSize: 11, color: '#52171B' }}>
-                                  Exp: <Text style={{ fontWeight: '900' }}>Rs. {cr.expectedCash.toLocaleString()}</Text>
-                                </Text>
-                                {typeof cr.actualCountedCash === 'number' && (
+                          <View
+                            style={{
+                              flexDirection: 'row',
+                              alignItems: 'center',
+                              paddingVertical: 11,
+                              paddingHorizontal: 14,
+                              gap: 6,
+                            }}
+                          >
+                            {/* 1. Shift ID & Status */}
+                            <View style={{ flex: 1.35, gap: 3 }}>
+                              <Text style={{ fontSize: 12.5, fontWeight: '900', color: '#0F172A' }}>
+                                {s.id}
+                              </Text>
+                              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>
+                                <View
+                                  style={{
+                                    paddingHorizontal: 6,
+                                    paddingVertical: 1.5,
+                                    borderRadius: 5,
+                                    backgroundColor: s.status === 'open' ? '#DCFCE7' : '#F1F5F9',
+                                  }}
+                                >
                                   <Text
                                     style={{
-                                      fontSize: 11,
+                                      fontSize: 9.5,
                                       fontWeight: '900',
-                                      color:
-                                        (cr.cashVariance || 0) === 0
-                                          ? '#047857'
-                                          : (cr.cashVariance || 0) < 0
-                                            ? '#DC2626'
-                                            : '#1D4ED8',
+                                      color: s.status === 'open' ? '#047857' : '#475569',
                                     }}
                                   >
-                                    Counted: Rs. {cr.actualCountedCash.toLocaleString()} ({(cr.cashVariance || 0) === 0 ? 'OK' : `${(cr.cashVariance || 0) > 0 ? '+' : ''}${(cr.cashVariance || 0).toLocaleString()}`})
+                                    {s.status === 'open' ? '● LIVE' : String(s.shiftType || 'CLOSED').toUpperCase()}
                                   </Text>
-                                )}
-                              </View>
-                              {hasAnyDenominationCount(cr.denominations) && (
-                                <View style={{ marginTop: 6 }}>
-                                  <DenominationBreakdownPills
-                                    denominations={cr.denominations}
-                                    theme="light"
-                                    compact
-                                    title="Currency Notes"
-                                  />
                                 </View>
+                                <Text style={{ fontSize: 10.5, color: '#64748B', fontWeight: '600' }}>
+                                  {histCashiers.totalOrders} bills
+                                </Text>
+                              </View>
+                            </View>
+
+                            {/* 2. Date & Time */}
+                            <View style={{ flex: 1.35, gap: 2 }}>
+                              <Text style={{ fontSize: 12, fontWeight: '700', color: '#1E293B' }}>
+                                {openDateStr}
+                              </Text>
+                              <Text style={{ fontSize: 11, color: '#64748B', fontWeight: '600' }}>
+                                {openTimeStr} → {closeTimeStr}
+                              </Text>
+                            </View>
+
+                            {/* 3. Cashiers */}
+                            <View style={{ flex: 1.3, gap: 2 }}>
+                              <Text style={{ fontSize: 12, fontWeight: '700', color: '#0F172A' }} numberOfLines={2}>
+                                {cashierLabel}
+                              </Text>
+                              {!isDedicatedCashier && histCashiers.rows.length > 1 && (
+                                <Text style={{ fontSize: 10, color: '#64748B', fontWeight: '700' }}>
+                                  {histCashiers.rows.length} cashiers
+                                </Text>
                               )}
                             </View>
-                          ))}
+
+                            {/* 4. Float */}
+                            <Text style={{ flex: 0.9, fontSize: 12, fontWeight: '700', color: '#334155', textAlign: 'right' }}>
+                              {isCashierPrivacy && !isDedicatedCashier
+                                ? '••••••'
+                                : `Rs. ${Math.round(rowFloat).toLocaleString()}`}
+                            </Text>
+
+                            {/* 5. Cash Sale */}
+                            <Text style={{ flex: 0.95, fontSize: 12, fontWeight: '800', color: '#059669', textAlign: 'right' }}>
+                              {isCashierPrivacy && !isDedicatedCashier
+                                ? '••••••'
+                                : `Rs. ${Math.round(rowCashSales).toLocaleString()}`}
+                            </Text>
+
+                            {/* 6. Total Sale */}
+                            <Text style={{ flex: 0.95, fontSize: 12.5, fontWeight: '900', color: '#0F172A', textAlign: 'right' }}>
+                              {isCashierPrivacy && !isDedicatedCashier
+                                ? '••••••'
+                                : `Rs. ${Math.round(rowTotalSales).toLocaleString()}`}
+                            </Text>
+
+                            {/* 7. Variance Badge */}
+                            <View style={{ flex: 1.1, alignItems: 'center' }}>
+                              <View
+                                style={[
+                                  styles.historyStatusPill,
+                                  s.status === 'open'
+                                    ? styles.statusOpen
+                                    : isCashierPrivacy
+                                      ? styles.statusBalanced
+                                      : isBalanced
+                                        ? styles.statusBalanced
+                                        : isShortage
+                                          ? styles.statusShort
+                                          : styles.statusOver,
+                                ]}
+                              >
+                                <Text
+                                  style={[
+                                    styles.historyStatusText,
+                                    s.status === 'open'
+                                      ? { color: '#059669' }
+                                      : isCashierPrivacy
+                                        ? { color: '#475569' }
+                                        : isBalanced
+                                          ? { color: '#059669' }
+                                          : isShortage
+                                            ? { color: '#DC2626' }
+                                            : { color: '#2563EB' },
+                                  ]}
+                                >
+                                  {s.status === 'open'
+                                    ? 'LIVE'
+                                    : isCashierPrivacy
+                                      ? 'CLOSED'
+                                      : isBalanced
+                                        ? 'BALANCED'
+                                        : isShortage
+                                          ? `SHORT -${Math.abs(variance).toLocaleString()}`
+                                          : `OVER +${variance.toLocaleString()}`}
+                                </Text>
+                              </View>
+                            </View>
+
+                            {/* 8. Actions */}
+                            <View style={{ flex: 2.1, flexDirection: 'row', justifyContent: 'flex-end', alignItems: 'center', gap: 5, flexWrap: 'wrap' }}>
+                              {!isCashierPrivacy && histCashiers.rows.length > 0 && (
+                                <TouchableOpacity
+                                  style={[
+                                    styles.viewSlipBtn,
+                                    isExpanded && { backgroundColor: '#EFF6FF', borderColor: '#3B82F6' },
+                                  ]}
+                                  onPress={() =>
+                                    setExpandedHistoryShiftId(isExpanded ? null : s.id)
+                                  }
+                                  activeOpacity={0.8}
+                                >
+                                  <Ionicons
+                                    name={isExpanded ? 'chevron-up' : 'people-outline'}
+                                    size={13}
+                                    color="#1D4ED8"
+                                  />
+                                  <Text style={[styles.viewSlipBtnText, { color: '#1D4ED8' }]}>
+                                    Cashiers ({histCashiers.rows.length})
+                                  </Text>
+                                </TouchableOpacity>
+                              )}
+                              {isAdminUser && (
+                                <TouchableOpacity
+                                  style={[styles.viewSlipBtn, { backgroundColor: '#FFFBEB', borderColor: '#F59E0B' }]}
+                                  onPress={() => handleOpenEditFloatModal(s)}
+                                  activeOpacity={0.8}
+                                >
+                                  <Ionicons name="create-outline" size={13} color="#B45309" />
+                                  <Text style={[styles.viewSlipBtnText, { color: '#B45309' }]}>Float</Text>
+                                </TouchableOpacity>
+                              )}
+                              {!isCashierPrivacy && (
+                                <TouchableOpacity
+                                  style={[styles.viewSlipBtn, { backgroundColor: '#52171B', borderColor: '#52171B' }]}
+                                  onPress={() => openFullShiftReport(s)}
+                                  activeOpacity={0.85}
+                                >
+                                  <Ionicons name="stats-chart" size={13} color="#F3D179" />
+                                  <Text style={[styles.viewSlipBtnText, { color: '#F3D179' }]}>Full Report</Text>
+                                </TouchableOpacity>
+                              )}
+                              {!isCashierPrivacy && (
+                                <TouchableOpacity
+                                  style={styles.viewSlipBtn}
+                                  onPress={() => openReport('Z-Report', s)}
+                                  activeOpacity={0.8}
+                                >
+                                  <Ionicons name="document-text" size={13} color="#52171B" />
+                                  <Text style={styles.viewSlipBtnText}>Z-Report</Text>
+                                </TouchableOpacity>
+                              )}
+                            </View>
+                          </View>
+
+                          {/* Expandable Cashier-Wise Drawer Breakdown */}
+                          {isExpanded && !isCashierPrivacy && histCashiers.rows.length > 0 && (
+                            <View
+                              style={{
+                                backgroundColor: '#F8FAFC',
+                                borderTopWidth: 1,
+                                borderTopColor: '#E2E8F0',
+                                paddingHorizontal: 16,
+                                paddingVertical: 10,
+                                gap: 6,
+                              }}
+                            >
+                              <Text style={{ fontSize: 10.5, fontWeight: '900', color: '#52171B', textTransform: 'uppercase' }}>
+                                Cashier-Wise Accounts & Currency Notes — {s.id}
+                              </Text>
+                              {histCashiers.rows.map((cr) => (
+                                <View
+                                  key={cr.cashierKey}
+                                  style={{
+                                    flexDirection: 'row',
+                                    alignItems: 'center',
+                                    justifyContent: 'space-between',
+                                    flexWrap: 'wrap',
+                                    gap: 8,
+                                    backgroundColor: '#FFFFFF',
+                                    borderWidth: 1,
+                                    borderColor: '#E2E8F0',
+                                    borderRadius: 8,
+                                    paddingHorizontal: 10,
+                                    paddingVertical: 7,
+                                  }}
+                                >
+                                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                                    <Text style={{ fontSize: 12, fontWeight: '900', color: '#0F172A' }}>{cr.cashierName}</Text>
+                                    <Text style={{ fontSize: 10, fontWeight: '700', color: '#92400E', backgroundColor: '#FEF3C7', paddingHorizontal: 6, paddingVertical: 1, borderRadius: 4 }}>
+                                      {cr.assignedFloors.length > 0 ? cr.assignedFloors.join(', ') : 'All Floors'}
+                                    </Text>
+                                    <Text style={{ fontSize: 11, color: '#64748B', fontWeight: '700' }}>
+                                      {cr.ordersCount} bills
+                                    </Text>
+                                  </View>
+                                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+                                    <Text style={{ fontSize: 11, color: '#334155' }}>
+                                      Open: <Text style={{ fontWeight: '800' }}>Rs. {cr.openingFloat.toLocaleString()}</Text>
+                                    </Text>
+                                    <Text style={{ fontSize: 11, color: '#047857' }}>
+                                      Cash: <Text style={{ fontWeight: '800' }}>Rs. {cr.cashSales.toLocaleString()}</Text>
+                                    </Text>
+                                    <Text style={{ fontSize: 11, color: '#1D4ED8' }}>
+                                      Card/Onl: <Text style={{ fontWeight: '800' }}>Rs. {(cr.cardSales + cr.onlineSales).toLocaleString()}</Text>
+                                    </Text>
+                                    <Text style={{ fontSize: 11, color: '#52171B' }}>
+                                      Exp: <Text style={{ fontWeight: '900' }}>Rs. {cr.expectedCash.toLocaleString()}</Text>
+                                    </Text>
+                                    {typeof cr.actualCountedCash === 'number' && (
+                                      <Text
+                                        style={{
+                                          fontSize: 11,
+                                          fontWeight: '900',
+                                          color:
+                                            (cr.cashVariance || 0) === 0
+                                              ? '#047857'
+                                              : (cr.cashVariance || 0) < 0
+                                                ? '#DC2626'
+                                                : '#1D4ED8',
+                                        }}
+                                      >
+                                        Counted: Rs. {cr.actualCountedCash.toLocaleString()} ({(cr.cashVariance || 0) === 0 ? 'OK' : `${(cr.cashVariance || 0) > 0 ? '+' : ''}${(cr.cashVariance || 0).toLocaleString()}`})
+                                      </Text>
+                                    )}
+                                  </View>
+                                  {hasAnyDenominationCount(cr.denominations) && (
+                                    <View style={{ width: '100%', marginTop: 4 }}>
+                                      <DenominationBreakdownPills
+                                        denominations={cr.denominations}
+                                        theme="light"
+                                        compact
+                                        title="Currency Notes"
+                                      />
+                                    </View>
+                                  )}
+                                </View>
+                              ))}
+                            </View>
+                          )}
                         </View>
                       );
-                    })()}
+                    })}
                   </View>
-                );
-              })
+                </ScrollView>
+
+                {/* Pagination Footer */}
+                <View
+                  style={{
+                    flexDirection: 'row',
+                    flexWrap: 'wrap',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: 10,
+                    paddingHorizontal: 14,
+                    paddingVertical: 11,
+                    backgroundColor: '#F8FAFC',
+                    borderTopWidth: 1,
+                    borderTopColor: '#E2E8F0',
+                  }}
+                >
+                  <Text style={{ fontSize: 12, fontWeight: '700', color: '#475569' }}>
+                    Showing{' '}
+                    <Text style={{ fontWeight: '900', color: '#0F172A' }}>
+                      {historyPageSize <= 0 ? 1 : (safeHistoryPage - 1) * historyPageSize + 1}
+                    </Text>
+                    –
+                    <Text style={{ fontWeight: '900', color: '#0F172A' }}>
+                      {historyPageSize <= 0
+                        ? filteredShifts.length
+                        : Math.min(safeHistoryPage * historyPageSize, filteredShifts.length)}
+                    </Text>{' '}
+                    of <Text style={{ fontWeight: '900', color: '#0F172A' }}>{filteredShifts.length}</Text> shifts
+                  </Text>
+
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+                    {/* Page Size Selector */}
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+                      <Text style={{ fontSize: 11, fontWeight: '800', color: '#64748B' }}>Rows:</Text>
+                      {[10, 20, 50, 0].map((sz) => {
+                        const active = historyPageSize === sz;
+                        return (
+                          <TouchableOpacity
+                            key={sz}
+                            onPress={() => {
+                              setHistoryPageSize(sz);
+                              setHistoryPage(1);
+                            }}
+                            style={{
+                              paddingHorizontal: 8,
+                              paddingVertical: 4,
+                              borderRadius: 6,
+                              borderWidth: 1,
+                              borderColor: active ? '#52171B' : '#CBD5E1',
+                              backgroundColor: active ? '#52171B' : '#FFFFFF',
+                            }}
+                          >
+                            <Text style={{ fontSize: 11, fontWeight: '800', color: active ? '#F3D179' : '#334155' }}>
+                              {sz === 0 ? 'All' : sz}
+                            </Text>
+                          </TouchableOpacity>
+                        );
+                      })}
+                    </View>
+
+                    {/* Prev / Page / Next */}
+                    {historyPageSize > 0 && historyTotalPages > 1 && (
+                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+                        <TouchableOpacity
+                          disabled={safeHistoryPage <= 1}
+                          onPress={() => setHistoryPage((p) => Math.max(1, p - 1))}
+                          style={{
+                            paddingHorizontal: 10,
+                            paddingVertical: 5,
+                            borderRadius: 7,
+                            borderWidth: 1,
+                            borderColor: '#CBD5E1',
+                            backgroundColor: safeHistoryPage <= 1 ? '#F1F5F9' : '#FFFFFF',
+                            opacity: safeHistoryPage <= 1 ? 0.5 : 1,
+                          }}
+                        >
+                          <Text style={{ fontSize: 11.5, fontWeight: '800', color: '#334155' }}>Prev</Text>
+                        </TouchableOpacity>
+
+                        <Text style={{ fontSize: 12, fontWeight: '800', color: '#0F172A', paddingHorizontal: 6 }}>
+                          Page {safeHistoryPage} / {historyTotalPages}
+                        </Text>
+
+                        <TouchableOpacity
+                          disabled={safeHistoryPage >= historyTotalPages}
+                          onPress={() => setHistoryPage((p) => Math.min(historyTotalPages, p + 1))}
+                          style={{
+                            paddingHorizontal: 10,
+                            paddingVertical: 5,
+                            borderRadius: 7,
+                            borderWidth: 1,
+                            borderColor: '#CBD5E1',
+                            backgroundColor: safeHistoryPage >= historyTotalPages ? '#F1F5F9' : '#FFFFFF',
+                            opacity: safeHistoryPage >= historyTotalPages ? 0.5 : 1,
+                          }}
+                        >
+                          <Text style={{ fontSize: 11.5, fontWeight: '800', color: '#334155' }}>Next</Text>
+                        </TouchableOpacity>
+                      </View>
+                    )}
+                  </View>
+                </View>
+              </View>
             )}
           </View>
         )}
