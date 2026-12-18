@@ -171,8 +171,12 @@ export default function StaffManagementScreen({
 
   const [searchQuery, setSearchQuery] = useState('');
   const [activeRoleFilter, setActiveRoleFilter] = useState<string>('All');
+  const [roleFilterDropdownOpen, setRoleFilterDropdownOpen] = useState(false);
+  const [roleFilterSearch, setRoleFilterSearch] = useState('');
   const [activeAccessFilter, setActiveAccessFilter] = useState<'all' | 'has_access' | 'no_access'>('all');
   const [revealedPins, setRevealedPins] = useState<Record<string, boolean>>({});
+  const [formRoleDropdownOpen, setFormRoleDropdownOpen] = useState(false);
+  const [formRoleSearch, setFormRoleSearch] = useState('');
 
   // Staff Modal State
   const [modalVisible, setModalVisible] = useState(false);
@@ -721,31 +725,75 @@ export default function StaffManagementScreen({
 
             {/* Search & Filters */}
             <View style={styles.filterSection}>
-              <View style={styles.searchBar}>
-                <View style={styles.searchIconOrb}>
-                  <Ionicons name="search" size={15} color={BRAND.burgundy} />
-                </View>
-                <TextInput
-                  style={styles.searchInput}
-                  placeholder="Search employee name, role, floor, phone..."
-                  placeholderTextColor="#8A7A70"
-                  value={searchQuery}
-                  onChangeText={setSearchQuery}
-                />
-                {Boolean(searchQuery.length > 0) ? (
-                  <TouchableOpacity onPress={() => setSearchQuery('')} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }} style={styles.searchClearBtn}>
-                    <Ionicons name="close-circle" size={18} color={BRAND.gold} />
-                  </TouchableOpacity>
-                ) : (
-                  <View style={styles.searchShortcutBadge}>
-                    <Ionicons name="sparkles" size={10} color="#B45309" style={{ marginRight: 3 }} />
-                    <Text style={styles.searchShortcutText}>STAFF</Text>
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 10, alignItems: 'center' }}>
+                <View style={[styles.searchBar, { flex: 1, minWidth: 240, marginBottom: 0 }]}>
+                  <View style={styles.searchIconOrb}>
+                    <Ionicons name="search" size={15} color={BRAND.burgundy} />
                   </View>
-                )}
+                  <TextInput
+                    style={styles.searchInput}
+                    placeholder="Search employee name, role, floor, phone..."
+                    placeholderTextColor="#8A7A70"
+                    value={searchQuery}
+                    onChangeText={setSearchQuery}
+                  />
+                  {Boolean(searchQuery.length > 0) ? (
+                    <TouchableOpacity onPress={() => setSearchQuery('')} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }} style={styles.searchClearBtn}>
+                      <Ionicons name="close-circle" size={18} color={BRAND.gold} />
+                    </TouchableOpacity>
+                  ) : (
+                    <View style={styles.searchShortcutBadge}>
+                      <Ionicons name="sparkles" size={10} color="#B45309" style={{ marginRight: 3 }} />
+                      <Text style={styles.searchShortcutText}>STAFF</Text>
+                    </View>
+                  )}
+                </View>
+
+                {/* Role Selection Dropdown */}
+                <TouchableOpacity
+                  onPress={() => {
+                    setRoleFilterSearch('');
+                    setRoleFilterDropdownOpen(true);
+                  }}
+                  style={{
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: 10,
+                    minWidth: isMobile ? '100%' : 230,
+                    height: 44,
+                    paddingHorizontal: 13,
+                    borderRadius: 12,
+                    borderWidth: 1.5,
+                    borderColor: activeRoleFilter !== 'All' ? BRAND.burgundy : '#E2D6C8',
+                    backgroundColor: activeRoleFilter !== 'All' ? '#FDF8F3' : '#FFFFFF',
+                  }}
+                >
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 7, flex: 1 }}>
+                    <Ionicons name="people-outline" size={15} color={BRAND.burgundy} />
+                    <Text style={{ fontSize: 12.5, fontWeight: '800', color: '#1E293B' }} numberOfLines={1}>
+                      Role: {formatRoleName(activeRoleFilter)} ({getStaffCountByRole(activeRoleFilter)})
+                    </Text>
+                  </View>
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                    {activeRoleFilter !== 'All' && (
+                      <TouchableOpacity
+                        onPress={(e) => {
+                          e.stopPropagation();
+                          setActiveRoleFilter('All');
+                        }}
+                        hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                      >
+                        <Ionicons name="close-circle" size={16} color="#94A3B8" />
+                      </TouchableOpacity>
+                    )}
+                    <Ionicons name="chevron-down" size={15} color="#64748B" />
+                  </View>
+                </TouchableOpacity>
               </View>
 
               {/* System Access Filter Bar */}
-              <View style={styles.accessFilterRow}>
+              <View style={[styles.accessFilterRow, { marginTop: 10 }]}>
                 <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
                   <Ionicons name="shield-checkmark-outline" size={15} color={BRAND.burgundy} />
                   <Text style={styles.accessFilterLabel}>SYSTEM ACCESS:</Text>
@@ -822,36 +870,129 @@ export default function StaffManagementScreen({
                   </TouchableOpacity>
                 </View>
 
-                {activeAccessFilter !== 'all' && (
+                {(activeAccessFilter !== 'all' || activeRoleFilter !== 'All' || searchQuery.trim().length > 0) && (
                   <TouchableOpacity
                     style={styles.clearFilterBtn}
-                    onPress={() => setActiveAccessFilter('all')}
+                    onPress={() => {
+                      setActiveAccessFilter('all');
+                      setActiveRoleFilter('All');
+                      setSearchQuery('');
+                    }}
                   >
                     <Ionicons name="close-circle" size={14} color="#DC2626" />
-                    <Text style={styles.clearFilterText}>Reset Access</Text>
+                    <Text style={styles.clearFilterText}>Reset Filters</Text>
                   </TouchableOpacity>
                 )}
               </View>
-
-              <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.roleTabs}>
-                {allRoleNames.filter(Boolean).map((rName) => (
-                  <TouchableOpacity
-                    key={rName}
-                    style={[styles.roleTab, activeRoleFilter === rName && styles.roleTabActive]}
-                    onPress={() => setActiveRoleFilter(rName)}
-                  >
-                    <Text
-                      style={[
-                        styles.roleTabText,
-                        activeRoleFilter === rName && styles.roleTabTextActive,
-                      ]}
-                    >
-                      {formatRoleName(rName)} ({getStaffCountByRole(rName)})
-                    </Text>
-                  </TouchableOpacity>
-                ))}
-              </ScrollView>
             </View>
+
+            {/* Role Filter Dropdown Modal */}
+            <Modal
+              visible={roleFilterDropdownOpen}
+              transparent
+              animationType="fade"
+              onRequestClose={() => setRoleFilterDropdownOpen(false)}
+            >
+              <TouchableOpacity
+                activeOpacity={1}
+                onPress={() => setRoleFilterDropdownOpen(false)}
+                style={{
+                  flex: 1,
+                  backgroundColor: 'rgba(15, 23, 42, 0.45)',
+                  justifyContent: 'center',
+                  alignItems: 'center',
+                  padding: 16,
+                }}
+              >
+                <TouchableOpacity
+                  activeOpacity={1}
+                  onPress={() => {}}
+                  style={{
+                    width: '100%',
+                    maxWidth: 400,
+                    maxHeight: '75%',
+                    backgroundColor: '#FFFFFF',
+                    borderRadius: 16,
+                    borderWidth: 1.5,
+                    borderColor: BRAND.gold,
+                    padding: 14,
+                    gap: 10,
+                  }}
+                >
+                  <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
+                    <Text style={{ fontSize: 15, fontWeight: '900', color: BRAND.burgundy }}>
+                      Filter by Role
+                    </Text>
+                    <TouchableOpacity onPress={() => setRoleFilterDropdownOpen(false)}>
+                      <Ionicons name="close" size={20} color="#64748B" />
+                    </TouchableOpacity>
+                  </View>
+                  <TextInput
+                    style={{
+                      borderWidth: 1,
+                      borderColor: '#CBD5E1',
+                      borderRadius: 9,
+                      paddingHorizontal: 10,
+                      paddingVertical: 8,
+                      fontSize: 13,
+                      color: '#0F172A',
+                      backgroundColor: '#F8FAFC',
+                    }}
+                    placeholder="Search role..."
+                    placeholderTextColor="#94A3B8"
+                    value={roleFilterSearch}
+                    onChangeText={setRoleFilterSearch}
+                  />
+                  <ScrollView style={{ maxHeight: 340 }}>
+                    {allRoleNames
+                      .filter(Boolean)
+                      .filter((rName) =>
+                        !roleFilterSearch.trim()
+                          ? true
+                          : formatRoleName(rName).toLowerCase().includes(roleFilterSearch.trim().toLowerCase())
+                      )
+                      .map((rName) => {
+                        const isSel = activeRoleFilter === rName;
+                        return (
+                          <TouchableOpacity
+                            key={rName}
+                            onPress={() => {
+                              setActiveRoleFilter(rName);
+                              setRoleFilterDropdownOpen(false);
+                            }}
+                            style={{
+                              flexDirection: 'row',
+                              alignItems: 'center',
+                              justifyContent: 'space-between',
+                              paddingHorizontal: 12,
+                              paddingVertical: 10,
+                              borderRadius: 9,
+                              backgroundColor: isSel ? BRAND.burgundy : 'transparent',
+                              marginBottom: 3,
+                            }}
+                          >
+                            <Text style={{ fontSize: 13, fontWeight: isSel ? '900' : '700', color: isSel ? '#F3D179' : '#0F172A' }}>
+                              {formatRoleName(rName)}
+                            </Text>
+                            <View
+                              style={{
+                                paddingHorizontal: 8,
+                                paddingVertical: 2,
+                                borderRadius: 999,
+                                backgroundColor: isSel ? 'rgba(243,209,121,0.2)' : '#F1F5F9',
+                              }}
+                            >
+                              <Text style={{ fontSize: 11.5, fontWeight: '800', color: isSel ? '#F3D179' : '#475569' }}>
+                                {getStaffCountByRole(rName)}
+                              </Text>
+                            </View>
+                          </TouchableOpacity>
+                        );
+                      })}
+                  </ScrollView>
+                </TouchableOpacity>
+              </TouchableOpacity>
+            </Modal>
 
             {/* Staff Presentation: Mobile Cards vs Desktop Table */}
             {isMobile ? (
@@ -1565,37 +1706,142 @@ export default function StaffManagementScreen({
                   </View>
                 )}
 
-                <View style={styles.pillsRow}>
-                  {roles.map((r) => {
-                    const isSelected =
-                      formCustomRoleId === r.id ||
-                      (!formCustomRoleId && formRole.toLowerCase() === r.name.toLowerCase());
-                    return (
+                {(() => {
+                  const selectedRoleObj =
+                    roles.find(
+                      (r) =>
+                        formCustomRoleId === r.id ||
+                        (!formCustomRoleId && formRole.toLowerCase() === r.name.toLowerCase())
+                    ) || null;
+                  const filteredModalRoles = roles.filter((r) =>
+                    !formRoleSearch.trim()
+                      ? true
+                      : formatRoleName(r.name).toLowerCase().includes(formRoleSearch.trim().toLowerCase())
+                  );
+                  return (
+                    <View style={{ gap: 8 }}>
                       <TouchableOpacity
-                        key={r.id}
-                        style={[
-                          styles.formPill,
-                          isSelected && {
-                            backgroundColor: r.badgeColor || BRAND.burgundy,
-                            borderColor: r.badgeColor || BRAND.burgundy,
-                          },
-                        ]}
                         onPress={() => {
-                          setFormRole(r.name);
-                          setFormCustomRoleId(r.id);
-                          if (!editingStaff) {
-                            setFormAllowPlayland(Boolean(r.permissions?.canAccessPlayland));
-                          }
+                          setFormRoleSearch('');
+                          setFormRoleDropdownOpen((v) => !v);
+                        }}
+                        style={{
+                          flexDirection: 'row',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          paddingHorizontal: 12,
+                          paddingVertical: 11,
+                          borderRadius: 10,
+                          borderWidth: 1.5,
+                          borderColor: formRoleDropdownOpen ? BRAND.burgundy : '#CBD5E1',
+                          backgroundColor: '#FFFFFF',
                         }}
                       >
-                        <Text style={[styles.formPillText, isSelected && styles.formPillTextActive]}>
-                          {formatRoleName(r.name)}
-                          {!r.permissions?.canViewRevenue ? ' (Restricted)' : ''}
-                        </Text>
+                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 9, flex: 1 }}>
+                          <View
+                            style={{
+                              width: 10,
+                              height: 10,
+                              borderRadius: 5,
+                              backgroundColor: selectedRoleObj?.badgeColor || BRAND.burgundy,
+                            }}
+                          />
+                          <Text style={{ fontSize: 13.5, fontWeight: '800', color: '#0F172A' }}>
+                            {formatRoleName(selectedRoleObj?.name || formRole)}
+                            {selectedRoleObj && !selectedRoleObj.permissions?.canViewRevenue ? ' (Restricted)' : ''}
+                          </Text>
+                        </View>
+                        <Ionicons
+                          name={formRoleDropdownOpen ? 'chevron-up' : 'chevron-down'}
+                          size={16}
+                          color="#64748B"
+                        />
                       </TouchableOpacity>
-                    );
-                  })}
-                </View>
+
+                      {formRoleDropdownOpen && (
+                        <View
+                          style={{
+                            borderWidth: 1.5,
+                            borderColor: BRAND.gold,
+                            borderRadius: 10,
+                            backgroundColor: '#FFFFFF',
+                            padding: 8,
+                            gap: 6,
+                          }}
+                        >
+                          <TextInput
+                            style={{
+                              borderWidth: 1,
+                              borderColor: '#CBD5E1',
+                              borderRadius: 8,
+                              paddingHorizontal: 10,
+                              paddingVertical: 7,
+                              fontSize: 12.5,
+                              color: '#0F172A',
+                              backgroundColor: '#F8FAFC',
+                            }}
+                            placeholder="Search role..."
+                            placeholderTextColor="#94A3B8"
+                            value={formRoleSearch}
+                            onChangeText={setFormRoleSearch}
+                          />
+                          <ScrollView style={{ maxHeight: 200 }} nestedScrollEnabled>
+                            {filteredModalRoles.map((r) => {
+                              const isSelected =
+                                formCustomRoleId === r.id ||
+                                (!formCustomRoleId && formRole.toLowerCase() === r.name.toLowerCase());
+                              return (
+                                <TouchableOpacity
+                                  key={r.id}
+                                  style={{
+                                    flexDirection: 'row',
+                                    alignItems: 'center',
+                                    justifyContent: 'space-between',
+                                    paddingHorizontal: 10,
+                                    paddingVertical: 9,
+                                    borderRadius: 8,
+                                    backgroundColor: isSelected ? BRAND.burgundy : 'transparent',
+                                    marginBottom: 2,
+                                  }}
+                                  onPress={() => {
+                                    setFormRole(r.name);
+                                    setFormCustomRoleId(r.id);
+                                    if (!editingStaff) {
+                                      setFormAllowPlayland(Boolean(r.permissions?.canAccessPlayland));
+                                    }
+                                    setFormRoleDropdownOpen(false);
+                                  }}
+                                >
+                                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                                    <View
+                                      style={{
+                                        width: 9,
+                                        height: 9,
+                                        borderRadius: 5,
+                                        backgroundColor: isSelected ? '#F3D179' : r.badgeColor || BRAND.burgundy,
+                                      }}
+                                    />
+                                    <Text
+                                      style={{
+                                        fontSize: 12.5,
+                                        fontWeight: isSelected ? '900' : '700',
+                                        color: isSelected ? '#F3D179' : '#0F172A',
+                                      }}
+                                    >
+                                      {formatRoleName(r.name)}
+                                      {!r.permissions?.canViewRevenue ? ' (Restricted)' : ''}
+                                    </Text>
+                                  </View>
+                                  {isSelected && <Ionicons name="checkmark-circle" size={16} color="#F3D179" />}
+                                </TouchableOpacity>
+                              );
+                            })}
+                          </ScrollView>
+                        </View>
+                      )}
+                    </View>
+                  );
+                })()}
               </View>
 
               {/* Concurrent Device Limit (Shown ONLY when System Access = Yes) */}
