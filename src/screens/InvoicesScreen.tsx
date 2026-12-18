@@ -80,12 +80,12 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
       return { width: '100%', minWidth: '100%' };
     }
     if (width < 768) {
-      return { width: '47%', minWidth: 140 };
+      return { width: '48%', minWidth: 140 };
     }
-    if (width < 1024) {
-      return { width: '48%', minWidth: 180 };
+    if (width < 1180) {
+      return { width: '31.5%', minWidth: 170 };
     }
-    return { flex: 1, minWidth: 200 };
+    return { flex: 1, minWidth: 155 };
   }, [width]);
 
   const metaColResponsiveStyle = useMemo<ViewStyle>(() => {
@@ -926,8 +926,14 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
     let cashTotal = 0;
     let digitalTotal = 0;
     let referenceTotal = 0;
+    let playlandSales = 0;
+    let playlandCount = 0;
 
     validInvoices.forEach((inv) => {
+      if (isPlaylandInv(inv)) {
+        playlandCount += 1;
+        playlandSales += inv.total || 0;
+      }
       if (inv.payments && inv.payments.length > 0) {
         inv.payments.forEach((p) => {
           if (p.type === 'cash') cashTotal += p.amount || 0;
@@ -951,6 +957,8 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
       cashTotal,
       digitalTotal,
       referenceTotal,
+      playlandSales,
+      playlandCount,
     };
   }, [filteredInvoices]);
 
@@ -1622,72 +1630,83 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
 
       <ScrollView style={styles.contentScroll} showsVerticalScrollIndicator={false}>
         {/* KPI Financial Overview */}
-        {/* KPI Financial Overview (Liquid Glass Info Boxes) */}
         <View style={styles.kpiContainer}>
-          <View
-            style={[styles.kpiCard, styles.kpiCardEmerald, kpiCardResponsiveStyle]}
-            {...(Platform.OS === 'web' ? { className: 'interactive-card' } : {})}
-          >
-            <View style={[styles.kpiIconWrap, { backgroundColor: 'rgba(16, 185, 129, 0.18)' }]}>
-              <Ionicons name="cash" size={20} color="#059669" />
-            </View>
-            <View>
-              <Text style={[styles.kpiLabel, { color: '#065F46' }, isSmallMobile && { fontSize: 10 }]}>
-                {isDedicatedCashier ? 'My Sales Revenue' : 'Total Revenue'}
+          <View style={[styles.kpiCard, styles.kpiCardEmerald, kpiCardResponsiveStyle]}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 6 }}>
+              <View style={[styles.kpiIconWrap, { backgroundColor: 'rgba(16, 185, 129, 0.16)', marginBottom: 0 }]}>
+                <Ionicons name="cash" size={17} color="#059669" />
+              </View>
+              <Text style={[styles.kpiLabel, { color: '#065F46', flex: 1 }, isSmallMobile && { fontSize: 10 }]} numberOfLines={1}>
+                {isDedicatedCashier ? 'My Revenue' : 'Total Revenue'}
               </Text>
-              <Text style={[styles.kpiValue, { color: '#047857' }, isSmallMobile && { fontSize: 16 }]}>
-                {canViewRevenue ? `Rs. ${metrics.totalSales.toLocaleString()}` : '••••••••'}
-              </Text>
-              <Text style={[styles.kpiSub, { color: '#065F46' }, isSmallMobile && { fontSize: 10 }]}>From {metrics.count} settled bills</Text>
             </View>
+            <Text style={[styles.kpiValue, { color: '#047857' }, isSmallMobile && { fontSize: 16 }]}>
+              {canViewRevenue ? `Rs. ${metrics.totalSales.toLocaleString()}` : '••••••••'}
+            </Text>
+            <Text style={[styles.kpiSub, { color: '#065F46' }, isSmallMobile && { fontSize: 10 }]}>From {metrics.count} settled bills</Text>
           </View>
 
-          <View
-            style={[styles.kpiCard, styles.kpiCardSapphire, kpiCardResponsiveStyle]}
-            {...(Platform.OS === 'web' ? { className: 'interactive-card' } : {})}
-          >
-            <View style={[styles.kpiIconWrap, { backgroundColor: 'rgba(2, 132, 199, 0.18)' }]}>
-              <Ionicons name="receipt" size={20} color="#0284C7" />
+          <View style={[styles.kpiCard, styles.kpiCardSapphire, kpiCardResponsiveStyle]}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 6 }}>
+              <View style={[styles.kpiIconWrap, { backgroundColor: 'rgba(2, 132, 199, 0.16)', marginBottom: 0 }]}>
+                <Ionicons name="receipt" size={17} color="#0284C7" />
+              </View>
+              <Text style={[styles.kpiLabel, { color: '#075985', flex: 1 }, isSmallMobile && { fontSize: 10 }]} numberOfLines={1}>Settled Bills</Text>
             </View>
-            <View>
-              <Text style={[styles.kpiLabel, { color: '#075985' }, isSmallMobile && { fontSize: 10 }]}>Settled Invoices</Text>
-              <Text style={[styles.kpiValue, { color: '#0369A1' }, isSmallMobile && { fontSize: 16 }]}>{metrics.count} Bills</Text>
-              <Text style={[styles.kpiSub, { color: '#075985' }, isSmallMobile && { fontSize: 10 }]}>
-                Avg: {canViewRevenue ? `Rs. ${metrics.aov.toLocaleString()}` : '••••'} / bill
-              </Text>
-            </View>
+            <Text style={[styles.kpiValue, { color: '#0369A1' }, isSmallMobile && { fontSize: 16 }]}>{metrics.count} Bills</Text>
+            <Text style={[styles.kpiSub, { color: '#075985' }, isSmallMobile && { fontSize: 10 }]}>
+              Avg: {canViewRevenue ? `Rs. ${metrics.aov.toLocaleString()}` : '••••'} / bill
+            </Text>
           </View>
 
-          <View
-            style={[styles.kpiCard, styles.kpiCardAmber, kpiCardResponsiveStyle]}
-            {...(Platform.OS === 'web' ? { className: 'interactive-card' } : {})}
-          >
-            <View style={[styles.kpiIconWrap, { backgroundColor: 'rgba(245, 158, 11, 0.18)' }]}>
-              <Ionicons name="wallet" size={20} color="#D97706" />
+          <View style={[styles.kpiCard, styles.kpiCardAmber, kpiCardResponsiveStyle]}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 6 }}>
+              <View style={[styles.kpiIconWrap, { backgroundColor: 'rgba(245, 158, 11, 0.16)', marginBottom: 0 }]}>
+                <Ionicons name="wallet" size={17} color="#D97706" />
+              </View>
+              <Text style={[styles.kpiLabel, { color: '#92400E', flex: 1 }, isSmallMobile && { fontSize: 10 }]} numberOfLines={1}>Cash vs Digital</Text>
             </View>
-            <View>
-              <Text style={[styles.kpiLabel, { color: '#92400E' }, isSmallMobile && { fontSize: 10 }]}>Cash vs Digital</Text>
-              <Text style={[styles.kpiValue, { color: '#B45309' }, isSmallMobile && { fontSize: 16 }]}>
-                {canViewRevenue ? `Rs. ${metrics.cashTotal.toLocaleString()}` : '••••••••'}
-              </Text>
-              <Text style={[styles.kpiSub, { color: '#92400E' }, isSmallMobile && { fontSize: 10 }]}>
-                Card/Online: {canViewRevenue ? `Rs. ${metrics.digitalTotal.toLocaleString()}` : '••••••••'}
-              </Text>
-            </View>
+            <Text style={[styles.kpiValue, { color: '#B45309' }, isSmallMobile && { fontSize: 16 }]}>
+              {canViewRevenue ? `Rs. ${metrics.cashTotal.toLocaleString()}` : '••••••••'}
+            </Text>
+            <Text style={[styles.kpiSub, { color: '#92400E' }, isSmallMobile && { fontSize: 10 }]}>
+              Card/Online: {canViewRevenue ? `Rs. ${metrics.digitalTotal.toLocaleString()}` : '••••••••'}
+            </Text>
           </View>
 
-          <View
-            style={[styles.kpiCard, styles.kpiCardRuby, kpiCardResponsiveStyle]}
-            {...(Platform.OS === 'web' ? { className: 'interactive-card' } : {})}
+          <TouchableOpacity
+            activeOpacity={0.85}
+            onPress={() => setFloorFilter((prev) => (prev === 'Playland' ? 'all' : 'Playland'))}
+            style={[
+              styles.kpiCard,
+              styles.kpiCardViolet,
+              kpiCardResponsiveStyle,
+              floorFilter === 'Playland' && { borderColor: '#7C3AED', borderWidth: 2 },
+            ]}
           >
-            <View style={[styles.kpiIconWrap, { backgroundColor: 'rgba(239, 68, 68, 0.18)' }]}>
-              <Ionicons name="close-circle" size={20} color="#DC2626" />
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 6 }}>
+              <View style={[styles.kpiIconWrap, { backgroundColor: 'rgba(124, 58, 237, 0.15)', marginBottom: 0 }]}>
+                <Ionicons name="game-controller" size={17} color="#7C3AED" />
+              </View>
+              <Text style={[styles.kpiLabel, { color: '#5B21B6', flex: 1 }, isSmallMobile && { fontSize: 10 }]} numberOfLines={1}>Playland Sales</Text>
             </View>
-            <View>
-              <Text style={[styles.kpiLabel, { color: '#991B1B' }, isSmallMobile && { fontSize: 10 }]}>Voided / Cancelled</Text>
-              <Text style={[styles.kpiValue, { color: '#DC2626' }, isSmallMobile && { fontSize: 16 }]}>{metrics.voidedCount}</Text>
-              <Text style={[styles.kpiSub, { color: '#991B1B' }, isSmallMobile && { fontSize: 10 }]}>Tax: Rs. {metrics.totalTax.toLocaleString()}</Text>
+            <Text style={[styles.kpiValue, { color: '#6D28D9' }, isSmallMobile && { fontSize: 16 }]}>
+              {canViewRevenue ? `Rs. ${metrics.playlandSales.toLocaleString()}` : '••••••••'}
+            </Text>
+            <Text style={[styles.kpiSub, { color: '#5B21B6' }, isSmallMobile && { fontSize: 10 }]}>
+              {metrics.playlandCount} {metrics.playlandCount === 1 ? 'ticket' : 'tickets'} • Tap to filter
+            </Text>
+          </TouchableOpacity>
+
+          <View style={[styles.kpiCard, styles.kpiCardRuby, kpiCardResponsiveStyle]}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 6 }}>
+              <View style={[styles.kpiIconWrap, { backgroundColor: 'rgba(239, 68, 68, 0.16)', marginBottom: 0 }]}>
+                <Ionicons name="close-circle" size={17} color="#DC2626" />
+              </View>
+              <Text style={[styles.kpiLabel, { color: '#991B1B', flex: 1 }, isSmallMobile && { fontSize: 10 }]} numberOfLines={1}>Voided / Tax</Text>
             </View>
+            <Text style={[styles.kpiValue, { color: '#DC2626' }, isSmallMobile && { fontSize: 16 }]}>{metrics.voidedCount} Voided</Text>
+            <Text style={[styles.kpiSub, { color: '#991B1B' }, isSmallMobile && { fontSize: 10 }]}>Tax: Rs. {metrics.totalTax.toLocaleString()}</Text>
           </View>
 
           <TouchableOpacity
@@ -1707,56 +1726,53 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
                     : allPendingBills.length > 0
                       ? '#FDBA74'
                       : '#BBF7D0',
+                borderLeftColor: allPendingBills.length > 0 ? '#EA580C' : '#10B981',
                 borderWidth: statusFilter === 'pending' ? 2 : 1.5,
               },
             ]}
-            {...(Platform.OS === 'web' ? { className: 'interactive-card' } : {})}
           >
-            <View
-              style={[
-                styles.kpiIconWrap,
-                { backgroundColor: allPendingBills.length > 0 ? 'rgba(234, 88, 12, 0.16)' : 'rgba(16, 185, 129, 0.16)' },
-              ]}
-            >
-              <Ionicons
-                name={allPendingBills.length > 0 ? 'hourglass' : 'checkmark-done-circle'}
-                size={20}
-                color={allPendingBills.length > 0 ? '#EA580C' : '#059669'}
-              />
-            </View>
-            <View style={{ flex: 1 }}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 6 }}>
+              <View
+                style={[
+                  styles.kpiIconWrap,
+                  { backgroundColor: allPendingBills.length > 0 ? 'rgba(234, 88, 12, 0.16)' : 'rgba(16, 185, 129, 0.16)', marginBottom: 0 },
+                ]}
+              >
+                <Ionicons
+                  name={allPendingBills.length > 0 ? 'hourglass' : 'checkmark-done-circle'}
+                  size={17}
+                  color={allPendingBills.length > 0 ? '#EA580C' : '#059669'}
+                />
+              </View>
               <Text
                 style={[
                   styles.kpiLabel,
-                  { color: allPendingBills.length > 0 ? '#9A3412' : '#065F46' },
+                  { color: allPendingBills.length > 0 ? '#9A3412' : '#065F46', flex: 1 },
                   isSmallMobile && { fontSize: 10 },
                 ]}
+                numberOfLines={1}
               >
-                Pending Bills (Live)
-              </Text>
-              <Text
-                style={[
-                  styles.kpiValue,
-                  { color: allPendingBills.length > 0 ? '#C2410C' : '#047857' },
-                  isSmallMobile && { fontSize: 16 },
-                ]}
-              >
-                {allPendingBills.length > 0
-                  ? `${allPendingBills.length} Open`
-                  : '0 Pending'}
-              </Text>
-              <Text
-                style={[
-                  styles.kpiSub,
-                  { color: allPendingBills.length > 0 ? '#9A3412' : '#065F46' },
-                  isSmallMobile && { fontSize: 10 },
-                ]}
-              >
-                {allPendingBills.length > 0
-                  ? `Rs. ${pendingBillsTotal.toLocaleString()} • Tap to view`
-                  : 'All bills settled'}
+                Pending Bills
               </Text>
             </View>
+            <Text
+              style={[
+                styles.kpiValue,
+                { color: allPendingBills.length > 0 ? '#C2410C' : '#047857' },
+                isSmallMobile && { fontSize: 16 },
+              ]}
+            >
+              {allPendingBills.length > 0 ? `${allPendingBills.length} Open` : '0 Pending'}
+            </Text>
+            <Text
+              style={[
+                styles.kpiSub,
+                { color: allPendingBills.length > 0 ? '#9A3412' : '#065F46' },
+                isSmallMobile && { fontSize: 10 },
+              ]}
+            >
+              {allPendingBills.length > 0 ? `Rs. ${pendingBillsTotal.toLocaleString()} • Tap` : 'All settled'}
+            </Text>
           </TouchableOpacity>
         </View>
 
@@ -1766,8 +1782,8 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
             flexDirection: 'row',
             alignItems: 'center',
             gap: 8,
-            paddingHorizontal: 16,
-            marginBottom: 10,
+            paddingHorizontal: 0,
+            marginBottom: 12,
             flexWrap: 'wrap',
           }}
         >
@@ -5029,54 +5045,58 @@ const styles = StyleSheet.create({
   kpiContainer: {
     flexDirection: 'row',
     flexWrap: 'wrap',
-    gap: 12,
-    marginBottom: 16,
+    alignItems: 'stretch',
+    gap: 10,
+    marginBottom: 14,
   },
   kpiCard: {
     flex: 1,
-    minWidth: 160,
-    backgroundColor: 'rgba(255, 255, 255, 0.9)',
-    borderRadius: 14,
-    padding: 15,
-    borderLeftWidth: 4.5,
+    minWidth: 155,
+    backgroundColor: '#FFFFFF',
+    borderRadius: 13,
+    padding: 13,
+    borderLeftWidth: 4,
     borderWidth: 1.5,
     borderColor: '#E5E5EA',
+    justifyContent: 'space-between',
     ...Platform.select({
       web: {
-        backdropFilter: 'blur(16px)',
-        WebkitBackdropFilter: 'blur(16px)',
-        boxShadow: '0 8px 24px rgba(0, 0, 0, 0.05)',
+        boxShadow: '0 4px 14px rgba(0, 0, 0, 0.04)',
       } as any,
     }),
-    elevation: 3,
+    elevation: 2,
   },
   kpiCardEmerald: {
-    backgroundColor: 'rgba(236, 253, 245, 0.9)',
+    backgroundColor: '#ECFDF5',
     borderColor: 'rgba(16, 185, 129, 0.35)',
     borderLeftColor: '#10B981',
   },
   kpiCardSapphire: {
-    backgroundColor: 'rgba(240, 249, 255, 0.9)',
+    backgroundColor: '#F0F9FF',
     borderColor: 'rgba(2, 132, 199, 0.35)',
     borderLeftColor: '#0284C7',
   },
   kpiCardAmber: {
-    backgroundColor: 'rgba(254, 243, 199, 0.9)',
+    backgroundColor: '#FEF3C7',
     borderColor: 'rgba(245, 158, 11, 0.35)',
     borderLeftColor: '#F59E0B',
   },
+  kpiCardViolet: {
+    backgroundColor: '#F5F3FF',
+    borderColor: 'rgba(124, 58, 237, 0.35)',
+    borderLeftColor: '#7C3AED',
+  },
   kpiCardRuby: {
-    backgroundColor: 'rgba(254, 226, 226, 0.9)',
+    backgroundColor: '#FEE2E2',
     borderColor: 'rgba(239, 68, 68, 0.35)',
     borderLeftColor: '#EF4444',
   },
   kpiIconWrap: {
-    width: 34,
-    height: 34,
-    borderRadius: 17,
+    width: 30,
+    height: 30,
+    borderRadius: 9,
     alignItems: 'center',
     justifyContent: 'center',
-    marginBottom: 8,
   },
   kpiLabel: {
     fontSize: 11,
