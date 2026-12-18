@@ -80,6 +80,10 @@ function getCalendarCells(year: number, monthIndex: number): Array<{ dateKey: st
 export default function OwnerReportsScreen() {
   const { summary, refreshNow } = useOwnerLiveSync();
   const [selectedDateKey, setSelectedDateKey] = useState<string | null>(null);
+  const [dateMode, setDateMode] = useState<'single' | 'range'>('single');
+  const [fromDateKey, setFromDateKey] = useState<string | null>(null);
+  const [toDateKey, setToDateKey] = useState<string | null>(null);
+  const [calendarTarget, setCalendarTarget] = useState<'single' | 'from' | 'to'>('single');
   const [selectedShiftIdForDate, setSelectedShiftIdForDate] = useState<string | null>(null);
   const [calendarVisible, setCalendarVisible] = useState(false);
   const [calMonth, setCalMonth] = useState<{ year: number; month: number } | null>(null);
@@ -127,17 +131,31 @@ export default function OwnerReportsScreen() {
   }, [summary, shiftsByDate, todayKey]);
 
   const activeDateKey = selectedDateKey || latestShiftDateKey || todayKey;
+  const effectiveFromKey = fromDateKey || (activeDateKey ? addDaysToDateKey(activeDateKey, -6) : '');
+  const effectiveToKey = toDateKey || activeDateKey || todayKey;
   const maxSelectableDateKey = todayKey && latestShiftDateKey
     ? (todayKey > latestShiftDateKey ? todayKey : latestShiftDateKey)
     : (todayKey || latestShiftDateKey);
 
-  const dateShifts = useMemo(
-    () => (activeDateKey ? shiftsByDate.get(activeDateKey) || [] : []),
-    [shiftsByDate, activeDateKey]
-  );
+  const dateShifts = useMemo(() => {
+    if (dateMode === 'range') {
+      const raw = Array.isArray(summary?.allShiftsSummary) ? summary.allShiftsSummary : [];
+      const lo = effectiveFromKey <= effectiveToKey ? effectiveFromKey : effectiveToKey;
+      const hi = effectiveFromKey <= effectiveToKey ? effectiveToKey : effectiveFromKey;
+      return raw
+        .filter((sh) => {
+          if (!sh || !sh.id) return false;
+          const dk = getShiftDateKey(sh);
+          return Boolean(dk && (!lo || dk >= lo) && (!hi || dk <= hi));
+        })
+        .sort((a, b) => Number(b.openedAt || 0) - Number(a.openedAt || 0));
+    }
+    return activeDateKey ? shiftsByDate.get(activeDateKey) || [] : [];
+  }, [dateMode, summary, effectiveFromKey, effectiveToKey, shiftsByDate, activeDateKey]);
 
-  // Selected shift inside the selected date (null when viewing "All" combined on multi-shift dates)
+  // Selected shift inside the selected date (null when viewing "All" combined on multi-shift dates or date range)
   const effectiveShiftMode = useMemo<'all' | string>(() => {
+    if (dateMode === 'range') return 'all';
     if (dateShifts.length === 0) return 'all';
     if (dateShifts.length === 1) return dateShifts[0].id;
     if (selectedShiftIdForDate === 'all') return 'all';
@@ -145,7 +163,7 @@ export default function OwnerReportsScreen() {
       return selectedShiftIdForDate;
     }
     return dateShifts[0].id;
-  }, [dateShifts, selectedShiftIdForDate]);
+  }, [dateMode, dateShifts, selectedShiftIdForDate]);
 
   const selectedShift = useMemo(
     () => (effectiveShiftMode === 'all' ? null : dateShifts.find((s) => s.id === effectiveShiftMode) || null),
@@ -210,6 +228,23 @@ export default function OwnerReportsScreen() {
     );
   }, [selectedShift, dateShifts]);
 
+  const floorBreakdownRows = useMemo(() => {
+    const rows = selectedShift ? [selectedShift] : dateShifts;
+    const agg = new Map<string, { floor: string; orders: number; revenue: number }>();
+    for (const sh of rows) {
+      if (Array.isArray(sh.floorBreakdown) && sh.floorBreakdown.length > 0) {
+        for (const fb of sh.floorBreakdown) {
+          if (!fb || !fb.floor) continue;
+          const cur = agg.get(fb.floor) || { floor: fb.floor, orders: 0, revenue: 0 };
+          cur.orders += Number(fb.orders || 0);
+          cur.revenue += Number(fb.revenue || 0);
+          agg.set(fb.floor, cur);
+        }
+      }
+    }
+    return Array.from(agg.values()).sort((a, b) => b.revenue - a.revenue);
+  }, [selectedShift, dateShifts]);
+
   const filteredAlerts = useMemo(() => {
     const alerts = Array.isArray(summary?.recentAlerts) ? summary.recentAlerts : [];
     const targetRows = selectedShift ? [selectedShift] : dateShifts;
@@ -246,14 +281,24 @@ export default function OwnerReportsScreen() {
   }
 
   const handleSelectDate = (dk: string) => {
-    setSelectedDateKey(dk);
-    setSelectedShiftIdForDate(null);
+    if (calendarTarget === 'from') {
+      setFromDateKey(dk);
+      if (toDateKey && dk > toDateKey) setToDateKey(dk);
+    } else if (calendarTarget === 'to') {
+      setToDateKey(dk);
+      if (fromDateKey && dk < fromDateKey) setFromDateKey(dk);
+    } else {
+      setSelectedDateKey(dk);
+      setSelectedShiftIdForDate(null);
+    }
     setCalendarVisible(false);
   };
 
-  const handleOpenCalendar = () => {
-    if (activeDateKey) {
-      const [y, m] = activeDateKey.split('-').map((n) => parseInt(n, 10));
+  const handleOpenCalendar = (target: 'single' | 'from' | 'to' = 'single') => {
+    setCalendarTarget(target);
+    const seed = target === 'from' ? effectiveFromKey : target === 'to' ? effectiveToKey : activeDateKey;
+    if (seed) {
+      const [y, m] = seed.split('-').map((n) => parseInt(n, 10));
       if (y && m) setCalMonth({ year: y, month: m - 1 });
     }
     setCalendarVisible(true);
@@ -268,7 +313,17 @@ export default function OwnerReportsScreen() {
   };
 
   const canGoNextDate = Boolean(activeDateKey && maxSelectableDateKey && activeDateKey < maxSelectableDateKey);
-  const dateDisplay = fmtDateDisplay(activeDateKey, todayKey);
+  const dateDisplay =
+    dateMode === 'range'
+      ? {
+          title: `${fmtDateDisplay(effectiveFromKey, todayKey).title} → ${fmtDateDisplay(effectiveToKey, todayKey).title}`,
+          tag: 'Range',
+        }
+      : fmtDateDisplay(activeDateKey, todayKey);
+  const totalFloorSales = Math.max(
+    1,
+    floorBreakdownRows.reduce((s, r) => s + r.revenue, 0)
+  );
   const totalChannels = Math.max(
     1,
     shiftStats.dineInSales + shiftStats.takeawaySales + shiftStats.deliverySales
@@ -284,43 +339,111 @@ export default function OwnerReportsScreen() {
       contentContainerStyle={styles.container}
       refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor="#52141C" />}
     >
-      {/* Single Clean Date Selector Bar */}
-      <View style={styles.dateBarCard}>
-        <TouchableOpacity
-          onPress={() => activeDateKey && handleSelectDate(addDaysToDateKey(activeDateKey, -1))}
-          style={styles.dateNavBtn}
-          accessibilityLabel="Previous date"
-        >
-          <Ionicons name="chevron-back" size={20} color="#52141C" />
-        </TouchableOpacity>
-
-        <TouchableOpacity
-          onPress={handleOpenCalendar}
-          activeOpacity={0.8}
-          style={styles.dateCenterBtn}
-        >
-          <Ionicons name="calendar-outline" size={18} color="#52141C" />
-          <Text style={styles.dateTitle}>{dateDisplay.title}</Text>
-          {dateDisplay.tag ? (
-            <View style={styles.dateTagPill}>
-              <Text style={styles.dateTagText}>{dateDisplay.tag}</Text>
-            </View>
-          ) : null}
-          <Ionicons name="caret-down" size={13} color="#6B7280" />
-        </TouchableOpacity>
-
-        <TouchableOpacity
-          onPress={() => canGoNextDate && activeDateKey && handleSelectDate(addDaysToDateKey(activeDateKey, 1))}
-          disabled={!canGoNextDate}
-          style={[styles.dateNavBtn, !canGoNextDate && { opacity: 0.35 }]}
-          accessibilityLabel="Next date"
-        >
-          <Ionicons name="chevron-forward" size={20} color="#52141C" />
-        </TouchableOpacity>
+      {/* Single Date vs From-To Range Selector */}
+      <View style={{ flexDirection: 'row', gap: 8, alignItems: 'center' }}>
+        {(
+          [
+            { k: 'single' as const, l: 'Single Date' },
+            { k: 'range' as const, l: 'From – To Date' },
+          ]
+        ).map((m) => {
+          const act = dateMode === m.k;
+          return (
+            <TouchableOpacity
+              key={m.k}
+              onPress={() => {
+                setDateMode(m.k);
+                setSelectedShiftIdForDate(null);
+              }}
+              style={[styles.chip, act && styles.chipActive, { flex: 1, alignItems: 'center' }]}
+            >
+              <Text style={[styles.chipText, act && styles.chipTextActive]}>{m.l}</Text>
+            </TouchableOpacity>
+          );
+        })}
       </View>
 
-      {/* Only shown if a date has 2+ shifts (so single-shift dates show data directly with zero extra filters) */}
-      {dateShifts.length > 1 && (
+      {dateMode === 'single' ? (
+        <View style={styles.dateBarCard}>
+          <TouchableOpacity
+            onPress={() => activeDateKey && handleSelectDate(addDaysToDateKey(activeDateKey, -1))}
+            style={styles.dateNavBtn}
+            accessibilityLabel="Previous date"
+          >
+            <Ionicons name="chevron-back" size={20} color="#52141C" />
+          </TouchableOpacity>
+
+          <TouchableOpacity
+            onPress={() => handleOpenCalendar('single')}
+            activeOpacity={0.8}
+            style={styles.dateCenterBtn}
+          >
+            <Ionicons name="calendar-outline" size={18} color="#52141C" />
+            <Text style={styles.dateTitle}>{dateDisplay.title}</Text>
+            {dateDisplay.tag ? (
+              <View style={styles.dateTagPill}>
+                <Text style={styles.dateTagText}>{dateDisplay.tag}</Text>
+              </View>
+            ) : null}
+            <Ionicons name="caret-down" size={13} color="#6B7280" />
+          </TouchableOpacity>
+
+          <TouchableOpacity
+            onPress={() => canGoNextDate && activeDateKey && handleSelectDate(addDaysToDateKey(activeDateKey, 1))}
+            disabled={!canGoNextDate}
+            style={[styles.dateNavBtn, !canGoNextDate && { opacity: 0.35 }]}
+            accessibilityLabel="Next date"
+          >
+            <Ionicons name="chevron-forward" size={20} color="#52141C" />
+          </TouchableOpacity>
+        </View>
+      ) : (
+        <View style={[styles.dateBarCard, { flexDirection: 'column', alignItems: 'stretch', gap: 8, padding: 10 }]}>
+          <View style={{ flexDirection: 'row', gap: 8 }}>
+            <TouchableOpacity
+              onPress={() => handleOpenCalendar('from')}
+              style={{ flex: 1, backgroundColor: '#F9FAFB', borderWidth: 1, borderColor: '#D1D5DB', borderRadius: 10, paddingHorizontal: 10, paddingVertical: 8 }}
+            >
+              <Text style={{ fontSize: 10, fontWeight: '800', color: '#6B7280' }}>FROM DATE</Text>
+              <Text style={{ fontSize: 13.5, fontWeight: '900', color: '#52141C', marginTop: 2 }}>
+                {fmtDateDisplay(effectiveFromKey, todayKey).title}
+              </Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              onPress={() => handleOpenCalendar('to')}
+              style={{ flex: 1, backgroundColor: '#F9FAFB', borderWidth: 1, borderColor: '#D1D5DB', borderRadius: 10, paddingHorizontal: 10, paddingVertical: 8 }}
+            >
+              <Text style={{ fontSize: 10, fontWeight: '800', color: '#6B7280' }}>TO DATE</Text>
+              <Text style={{ fontSize: 13.5, fontWeight: '900', color: '#52141C', marginTop: 2 }}>
+                {fmtDateDisplay(effectiveToKey, todayKey).title}
+              </Text>
+            </TouchableOpacity>
+          </View>
+          <View style={{ flexDirection: 'row', gap: 6 }}>
+            {[
+              { label: 'Last 7 Days', days: 6 },
+              { label: 'Last 15 Days', days: 14 },
+              { label: 'Last 30 Days', days: 29 },
+            ].map((pr) => (
+              <TouchableOpacity
+                key={pr.label}
+                onPress={() => {
+                  const baseEnd = maxSelectableDateKey || todayKey;
+                  if (!baseEnd) return;
+                  setFromDateKey(addDaysToDateKey(baseEnd, -pr.days));
+                  setToDateKey(baseEnd);
+                }}
+                style={{ flex: 1, backgroundColor: '#FDF8F3', borderWidth: 1, borderColor: '#E2D6C8', borderRadius: 8, paddingVertical: 6, alignItems: 'center' }}
+              >
+                <Text style={{ fontSize: 11, fontWeight: '800', color: '#52141C' }}>{pr.label}</Text>
+              </TouchableOpacity>
+            ))}
+          </View>
+        </View>
+      )}
+
+      {/* Only shown if a single date has 2+ shifts (so single-shift dates show data directly with zero extra filters) */}
+      {dateMode === 'single' && dateShifts.length > 1 && (
         <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.multiShiftRow}>
           {dateShifts.map((sh) => {
             const active = effectiveShiftMode === sh.id;
@@ -356,7 +479,7 @@ export default function OwnerReportsScreen() {
             {dateDisplay.title} par koi shift record nahi hai. Calendar se koi aur date select karein.
           </Text>
           <View style={styles.emptyDateActions}>
-            <TouchableOpacity onPress={handleOpenCalendar} style={styles.emptyBtnPrimary}>
+            <TouchableOpacity onPress={() => handleOpenCalendar(dateMode === 'range' ? 'from' : 'single')} style={styles.emptyBtnPrimary}>
               <Ionicons name="calendar-outline" size={15} color="#F3D179" />
               <Text style={styles.emptyBtnPrimaryText}>Select Date</Text>
             </TouchableOpacity>
@@ -564,6 +687,46 @@ export default function OwnerReportsScreen() {
               );
             })}
           </View>
+          {/* Floor-Wise Sales Breakdown */}
+          {floorBreakdownRows.length > 0 && (
+            <View style={styles.card}>
+              <View style={styles.cardHeader}>
+                <Ionicons name="business-outline" size={18} color="#52141C" />
+                <Text style={styles.cardTitle}>Floor-Wise &amp; Channel Sales</Text>
+              </View>
+              {floorBreakdownRows.map((fl) => {
+                const pct = Math.round((fl.revenue / totalFloorSales) * 100);
+                const barColor =
+                  fl.floor === 'Playland'
+                    ? '#7C3AED'
+                    : fl.floor === 'Takeaway'
+                      ? '#D97706'
+                      : fl.floor === 'Delivery'
+                        ? '#2563EB'
+                        : '#0F766E';
+                return (
+                  <View key={fl.floor} style={styles.barWrap}>
+                    <View style={styles.barTop}>
+                      <Text style={styles.barLabel}>
+                        {fl.floor} ({fl.orders} bills)
+                      </Text>
+                      <Text style={styles.barVal}>
+                        {fmtRs(fl.revenue)} ({pct}%)
+                      </Text>
+                    </View>
+                    <View style={styles.barTrack}>
+                      <View
+                        style={[
+                          styles.barFill,
+                          { width: `${Math.min(100, Math.max(0, pct))}%`, backgroundColor: barColor },
+                        ]}
+                      />
+                    </View>
+                  </View>
+                );
+              })}
+            </View>
+          )}
         </>
       )}
 

@@ -61,6 +61,7 @@ export interface OwnerShiftRow {
   takeawayOrders?: number;
   deliverySales?: number;
   deliveryOrders?: number;
+  floorBreakdown?: Array<{ floor: string; orders: number; revenue: number }>;
   playlandRevenue?: number;
   playlandCount?: number;
   cashExpenses: number;

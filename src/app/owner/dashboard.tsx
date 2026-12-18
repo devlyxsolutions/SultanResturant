@@ -2,10 +2,12 @@ import { Ionicons } from '@expo/vector-icons';
 import React, { useState } from 'react';
 import {
   ActivityIndicator,
+  Modal,
   RefreshControl,
   ScrollView,
   StyleSheet,
   Text,
+  TextInput,
   TouchableOpacity,
   View,
 } from 'react-native';
@@ -19,6 +21,8 @@ export default function OwnerDashboardScreen() {
   const { summary, status, refreshNow } = useOwnerLiveSync();
   const [refreshing, setRefreshing] = useState(false);
   const [showAllRunning, setShowAllRunning] = useState(false);
+  const [topDishesModalOpen, setTopDishesModalOpen] = useState(false);
+  const [topDishesSearch, setTopDishesSearch] = useState('');
 
   const onRefresh = async () => {
     setRefreshing(true);
@@ -195,7 +199,28 @@ export default function OwnerDashboardScreen() {
               <Ionicons name="flame-outline" size={18} color="#52141C" />
               <Text style={styles.sectionTitle}>Top Selling Today</Text>
             </View>
-            <Text style={styles.sectionSub}>Top {summary.topItemsToday.length}</Text>
+            <TouchableOpacity
+              onPress={() => {
+                setTopDishesSearch('');
+                setTopDishesModalOpen(true);
+              }}
+              style={{
+                flexDirection: 'row',
+                alignItems: 'center',
+                gap: 4,
+                backgroundColor: '#FDF8F3',
+                borderWidth: 1,
+                borderColor: '#E2D6C8',
+                paddingHorizontal: 10,
+                paddingVertical: 4,
+                borderRadius: 999,
+              }}
+            >
+              <Text style={{ fontSize: 11.5, fontWeight: '800', color: '#52141C' }}>
+                View All ({summary.topItemsToday.length})
+              </Text>
+              <Ionicons name="chevron-forward" size={13} color="#52141C" />
+            </TouchableOpacity>
           </View>
           {summary.topItemsToday.slice(0, 8).map((item, idx) => (
             <View key={`${item.name}_${idx}`} style={styles.rowItem}>
@@ -208,8 +233,105 @@ export default function OwnerDashboardScreen() {
               <Text style={[styles.rowAmount, { color: '#0F766E' }]}>{fmtRs(item.revenue)}</Text>
             </View>
           ))}
+          {summary.topItemsToday.length > 8 && (
+            <TouchableOpacity
+              onPress={() => {
+                setTopDishesSearch('');
+                setTopDishesModalOpen(true);
+              }}
+              style={styles.moreBtn}
+            >
+              <Text style={styles.moreBtnText}>
+                View All {summary.topItemsToday.length} Dishes (Sequence Wise) →
+              </Text>
+            </TouchableOpacity>
+          )}
         </View>
       ) : null}
+
+      {/* Modal: All Top Selling Dishes Sequence Wise */}
+      <Modal
+        visible={topDishesModalOpen}
+        transparent
+        animationType="slide"
+        onRequestClose={() => setTopDishesModalOpen(false)}
+      >
+        <View style={{ flex: 1, backgroundColor: 'rgba(15, 23, 42, 0.55)', justifyContent: 'flex-end' }}>
+          <View
+            style={{
+              backgroundColor: '#FFFFFF',
+              borderTopLeftRadius: 22,
+              borderTopRightRadius: 22,
+              maxHeight: '88%',
+              paddingBottom: 18,
+            }}
+          >
+            <View
+              style={{
+                flexDirection: 'row',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                paddingHorizontal: 18,
+                paddingVertical: 14,
+                borderBottomWidth: 1,
+                borderBottomColor: '#E5E7EB',
+              }}
+            >
+              <View style={{ flex: 1 }}>
+                <Text style={{ fontSize: 16, fontWeight: '900', color: '#52141C' }}>
+                  Top Dishes Today ({summary.topItemsToday.length})
+                </Text>
+                <Text style={{ fontSize: 11.5, color: '#6B7280', marginTop: 2 }}>
+                  Complete sequence-wise item ranking (#1 to #{summary.topItemsToday.length})
+                </Text>
+              </View>
+              <TouchableOpacity onPress={() => setTopDishesModalOpen(false)} style={{ padding: 6 }}>
+                <Ionicons name="close" size={22} color="#6B7280" />
+              </TouchableOpacity>
+            </View>
+
+            <View style={{ paddingHorizontal: 16, paddingVertical: 10 }}>
+              <TextInput
+                style={{
+                  borderWidth: 1,
+                  borderColor: '#D1D5DB',
+                  borderRadius: 10,
+                  paddingHorizontal: 12,
+                  paddingVertical: 8,
+                  fontSize: 13.5,
+                  color: '#111827',
+                  backgroundColor: '#F9FAFB',
+                }}
+                value={topDishesSearch}
+                onChangeText={setTopDishesSearch}
+                placeholder="Search dish name..."
+                placeholderTextColor="#9CA3AF"
+              />
+            </View>
+
+            <ScrollView style={{ paddingHorizontal: 16 }}>
+              {summary.topItemsToday
+                .map((item, idx) => ({ item, rank: idx + 1 }))
+                .filter(({ item }) =>
+                  !topDishesSearch.trim()
+                    ? true
+                    : item.name.toLowerCase().includes(topDishesSearch.trim().toLowerCase())
+                )
+                .map(({ item, rank }) => (
+                  <View key={`${item.name}_${rank}`} style={styles.rowItem}>
+                    <View style={styles.rowLeft}>
+                      <Text style={styles.rowTitle}>
+                        #{rank} {item.name}
+                      </Text>
+                      <Text style={styles.rowSub}>{item.qty} sold today</Text>
+                    </View>
+                    <Text style={[styles.rowAmount, { color: '#0F766E' }]}>{fmtRs(item.revenue)}</Text>
+                  </View>
+                ))}
+            </ScrollView>
+          </View>
+        </View>
+      </Modal>
 
       {/* Latest Settled Bills Live Ticker */}
       <View style={styles.sectionCard}>

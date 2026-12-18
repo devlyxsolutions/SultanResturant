@@ -11501,8 +11501,6 @@ async function handleRequest(req, res) {
         senderId: 'POS_SEND_KOT',
       });
       pushStateToLanPeers();
-      pushToFirestoreCloud();
-
       res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
       res.end(JSON.stringify({
         success: true,
@@ -17524,8 +17522,8 @@ function buildOwnerLiveSummary(nowTs = Date.now()) {
     }
   }
   const topItemsToday = Array.from(itemAgg.values())
-    .sort((a, b) => b.revenue - a.revenue)
-    .slice(0, 10)
+    .sort((a, b) => b.qty - a.qty || b.revenue - a.revenue)
+    .slice(0, 200)
     .map((x) => ({ ...x, revenue: Math.round(x.revenue) }));
 
   const recentBills = validInvs.slice(0, 20).map((i) => {
@@ -17548,6 +17546,16 @@ function buildOwnerLiveSummary(nowTs = Date.now()) {
     };
   });
 
+  const ownerTableFloorById = new Map();
+  const ownerTableFloorByName = new Map();
+  for (const tbl of (Array.isArray(serverState.tables) ? serverState.tables : [])) {
+    if (!tbl) continue;
+    const fl = String(tbl.floor || tbl.zone || '').trim();
+    if (fl) {
+      if (tbl.id) ownerTableFloorById.set(tbl.id, fl);
+      if (tbl.name) ownerTableFloorByName.set(String(tbl.name).trim().toLowerCase(), fl);
+    }
+  }
   const allShiftsSummary = shifts.slice(0, 45).map((sh) => {
     const sStart = Number(sh.openedAt || 0);
     const sEnd = sh.status === 'open' ? nowTs : Number(sh.closedAt || nowTs);
@@ -17555,8 +17563,32 @@ function buildOwnerLiveSummary(nowTs = Date.now()) {
     const st = summarizeInvoicePayments(sInvs);
     const sExp = sumExpWindow(sStart, sEnd);
     const sPlay = summarizePlayList(playlandTickets.filter((pt) => doesPlayBelongToShift(pt, sh)));
+    const sTipsCash = (Array.isArray(sh.cashierTips) ? sh.cashierTips : []).reduce(
+      (sum, tp) => sum + (tp && tp.method === 'cash' ? Math.round(Number(tp.amount || 0)) : 0),
+      0
+    );
     const sFloat = computeOwnerFloatSum(sh);
-    const expCash = sFloat + st.cashSales + sPlay.cash - sExp.cash;
+    const expCash = sFloat + st.cashSales + sPlay.cash - sExp.cash - sTipsCash;
+    const floorAgg = new Map();
+    for (const inv of sInvs) {
+      let fl = '';
+      if (inv.orderType === 'takeaway') fl = 'Takeaway';
+      else if (inv.orderType === 'delivery') fl = 'Delivery';
+      else {
+        fl =
+          (inv.tableId ? ownerTableFloorById.get(inv.tableId) : '') ||
+          (inv.tableName ? ownerTableFloorByName.get(String(inv.tableName).trim().toLowerCase()) : '') ||
+          'Dine-In';
+      }
+      const prevF = floorAgg.get(fl) || { floor: fl, orders: 0, revenue: 0 };
+      prevF.orders += 1;
+      prevF.revenue += Math.round(Number(inv.total || 0));
+      floorAgg.set(fl, prevF);
+    }
+    if (sPlay.cnt > 0 || sPlay.rev > 0) {
+      floorAgg.set('Playland', { floor: 'Playland', orders: sPlay.cnt, revenue: Math.round(sPlay.rev) });
+    }
+    const floorBreakdown = Array.from(floorAgg.values()).sort((a, b) => b.revenue - a.revenue);
     const pktDateKey = sStart > 0 ? new Date(sStart + 5 * 3600 * 1000).toISOString().slice(0, 10) : '';
     return {
       id: sh.id,
@@ -17580,6 +17612,7 @@ function buildOwnerLiveSummary(nowTs = Date.now()) {
       takeawayOrders: st.takeawayOrders,
       deliverySales: st.deliverySales,
       deliveryOrders: st.deliveryOrders,
+      floorBreakdown,
       playlandRevenue: Math.round(sPlay.rev),
       playlandCount: sPlay.cnt,
       cashExpenses: Math.round(sExp.cash),
