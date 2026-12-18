@@ -68,7 +68,7 @@ import {
 import { useOpsStore } from '../store/opsStore';
 import { useRolePermissions, useRoleStore, type RolePermissions } from '../store/roleStore';
 import { useSettingsStore } from '../store/settingsStore';
-import { useShiftStore } from '../store/shiftStore';
+import { getShiftCashTipsTotal, useShiftStore } from '../store/shiftStore';
 import { calculateOrderDiscount } from '../utils/discountCalculator';
 import { resolveMenuImageUri } from '../utils/menuImage';
 import { findActiveStaffMember } from '../utils/orderTakerScope';
@@ -424,6 +424,8 @@ export default function POSTerminalScreen({
   const activeShiftId = useShiftStore((state) => state.activeShiftId);
   const openShift = useShiftStore((state) => state.openShift);
   const upsertCashierDrawer = useShiftStore((state) => state.upsertCashierDrawer);
+  const addShiftTip = useShiftStore((state) => state.addShiftTip);
+  const deleteShiftTip = useShiftStore((state) => state.deleteShiftTip);
   const activeShift = shifts.find((s) => s.id === activeShiftId && s.status === 'open');
   const allRoles = useRoleStore((s) => s.roles) || [];
   const activeStaffRecord = useMemo(() => findActiveStaffMember(user, staff), [user, staff]);
@@ -773,6 +775,11 @@ export default function POSTerminalScreen({
   const [tableDecisionModal, setTableDecisionModal] = useState<{ tableId: string; tableName: string; invoice: any } | null>(null);
   const [loadedTicketId, setLoadedTicketId] = useState<string | null>(null);
   const [shortcutsModalVisible, setShortcutsModalVisible] = useState(false);
+  const [tipModalVisible, setTipModalVisible] = useState(false);
+  const [tipAmountInput, setTipAmountInput] = useState('');
+  const [tipInvoiceRef, setTipInvoiceRef] = useState('');
+  const [tipNote, setTipNote] = useState('');
+  const [tipError, setTipError] = useState('');
   const [recentInvoicesModalVisible, setRecentInvoicesModalVisible] = useState(false);
   const [shiftStartModalVisible, setShiftStartModalVisible] = useState(false);
   const [shiftOpeningFloat, setShiftOpeningFloat] = useState('5000');
@@ -5017,6 +5024,35 @@ export default function POSTerminalScreen({
             </Text>
           </TouchableOpacity>
 
+          {activeShift && !isOrderTakerRole && !hidePrices && (() => {
+            const myTipsTotal = getShiftCashTipsTotal(
+              activeShift,
+              isDedicatedCashierRole ? (activeStaffRecord?.id || user?.staffId || user?.id) : undefined,
+              isDedicatedCashierRole ? (activeStaffRecord?.name || user?.name) : undefined
+            );
+            return (
+              <TouchableOpacity
+                style={[
+                  styles.topActionBtn,
+                  isCompactDesktop && styles.topActionBtnCompact,
+                  { backgroundColor: 'rgba(16, 185, 129, 0.2)', borderColor: 'rgba(110, 231, 183, 0.5)' },
+                ]}
+                onPress={() => {
+                  setTipAmountInput('');
+                  setTipInvoiceRef('');
+                  setTipNote('');
+                  setTipError('');
+                  setTipModalVisible(true);
+                }}
+              >
+                <Ionicons name="cash-outline" size={14} color="#6EE7B7" />
+                <Text style={{ fontSize: 11.5, fontWeight: '800', color: '#6EE7B7', marginLeft: 4 }}>
+                  {myTipsTotal > 0 ? `Tip: Rs. ${myTipsTotal.toLocaleString()}` : 'Tip Cash'}
+                </Text>
+              </TouchableOpacity>
+            );
+          })()}
+
           {!isMobile && !isTightDesktop && (
             <TouchableOpacity
               style={[styles.topActionBtn, isCompactDesktop && styles.topActionBtnCompact]}
@@ -8512,6 +8548,133 @@ export default function POSTerminalScreen({
               >
                 <Text style={styles.modalPrimaryBtnText}>Release Table</Text>
               </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      </Modal>
+
+      {/* ========================================================
+          MODAL: CASHIER TIP (CASH ONLY — DEDUCTS FROM DRAWER)
+          ======================================================== */}
+      <Modal visible={tipModalVisible} transparent animationType="fade" onRequestClose={() => setTipModalVisible(false)}>
+        <View style={styles.modalBackdrop}>
+          <View style={[styles.modalCard, { maxWidth: 480, width: '94%' }]}>
+            <View style={styles.modalHeader}>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.modalTitle}>Cashier Tip Payout (Cash Only)</Text>
+                <Text style={{ fontSize: 11.5, color: '#64748B', marginTop: 2 }}>
+                  Online extra tip amount jo cashier cash drawer se nikal kar de raha hai
+                </Text>
+              </View>
+              <TouchableOpacity style={styles.modalCloseBtn} onPress={() => setTipModalVisible(false)}>
+                <Ionicons name="close" size={20} color="#475569" />
+              </TouchableOpacity>
+            </View>
+
+            <View style={{ padding: 16, gap: 10 }}>
+              <View style={{ backgroundColor: '#ECFDF5', borderWidth: 1, borderColor: '#A7F3D0', borderRadius: 9, padding: 9, flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                <Ionicons name="cash" size={16} color="#047857" />
+                <Text style={{ fontSize: 12, fontWeight: '800', color: '#065F46', flex: 1 }}>
+                  Payment Mode: CASH ONLY — Yeh amount aap ke Cash Drawer mein se minus ho jayegi.
+                </Text>
+              </View>
+
+              {tipError ? <Text style={{ color: '#DC2626', fontSize: 12, fontWeight: '800' }}>{tipError}</Text> : null}
+
+              <View>
+                <Text style={{ fontSize: 11, fontWeight: '800', color: '#334155', marginBottom: 4 }}>TIP AMOUNT (RS.) *</Text>
+                <TextInput
+                  style={{ borderWidth: 1, borderColor: '#CBD5E1', borderRadius: 9, paddingHorizontal: 12, paddingVertical: 9, fontSize: 15, fontWeight: '900', color: '#0F172A', backgroundColor: '#F8FAFC' }}
+                  keyboardType="numeric"
+                  value={tipAmountInput}
+                  onChangeText={(t) => setTipAmountInput(t.replace(/[^0-9]/g, ''))}
+                  placeholder="e.g. 500"
+                  placeholderTextColor="#94A3B8"
+                />
+              </View>
+
+              <View style={{ flexDirection: 'row', gap: 8 }}>
+                <View style={{ flex: 1 }}>
+                  <Text style={{ fontSize: 11, fontWeight: '800', color: '#334155', marginBottom: 4 }}>INVOICE # (OPTIONAL)</Text>
+                  <TextInput
+                    style={{ borderWidth: 1, borderColor: '#CBD5E1', borderRadius: 9, paddingHorizontal: 10, paddingVertical: 8, fontSize: 13, color: '#0F172A', backgroundColor: '#F8FAFC' }}
+                    value={tipInvoiceRef}
+                    onChangeText={setTipInvoiceRef}
+                    placeholder="e.g. INV-42"
+                    placeholderTextColor="#94A3B8"
+                  />
+                </View>
+                <View style={{ flex: 1.5 }}>
+                  <Text style={{ fontSize: 11, fontWeight: '800', color: '#334155', marginBottom: 4 }}>NOTE / WAITER NAME</Text>
+                  <TextInput
+                    style={{ borderWidth: 1, borderColor: '#CBD5E1', borderRadius: 9, paddingHorizontal: 10, paddingVertical: 8, fontSize: 13, color: '#0F172A', backgroundColor: '#F8FAFC' }}
+                    value={tipNote}
+                    onChangeText={setTipNote}
+                    placeholder="e.g. Extra online tip"
+                    placeholderTextColor="#94A3B8"
+                  />
+                </View>
+              </View>
+
+              <TouchableOpacity
+                style={{ backgroundColor: '#52141C', borderRadius: 10, paddingVertical: 11, alignItems: 'center' }}
+                onPress={() => {
+                  if (!activeShift) return;
+                  const amt = Math.round(Number(tipAmountInput || 0));
+                  if (!amt || amt <= 0) {
+                    setTipError('Valid tip amount (Rs. > 0) darj karein.');
+                    return;
+                  }
+                  setTipError('');
+                  addShiftTip(activeShift.id, {
+                    cashierId: activeStaffRecord?.id || user?.staffId || user?.id || 'cashier',
+                    cashierName: activeStaffRecord?.name || user?.name || 'Cashier',
+                    amount: amt,
+                    invoiceRef: tipInvoiceRef,
+                    note: tipNote,
+                  });
+                  broadcastImmediately();
+                  setTipAmountInput('');
+                  setTipInvoiceRef('');
+                  setTipNote('');
+                }}
+              >
+                <Text style={{ color: '#F3D179', fontWeight: '900', fontSize: 13 }}>Save Cash Tip (-Rs. from Drawer)</Text>
+              </TouchableOpacity>
+
+              {activeShift && Array.isArray(activeShift.cashierTips) && activeShift.cashierTips.length > 0 && (
+                <View style={{ marginTop: 4, borderTopWidth: 1, borderTopColor: '#E2E8F0', paddingTop: 10 }}>
+                  <Text style={{ fontSize: 11.5, fontWeight: '900', color: '#0F172A', marginBottom: 6 }}>
+                    Recorded Shift Tips ({activeShift.cashierTips.length}) • Total: Rs. {getShiftCashTipsTotal(activeShift).toLocaleString()}
+                  </Text>
+                  <ScrollView style={{ maxHeight: 170 }}>
+                    {activeShift.cashierTips.map((tp) => (
+                      <View
+                        key={tp.id}
+                        style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingVertical: 7, borderBottomWidth: 1, borderBottomColor: '#F1F5F9' }}
+                      >
+                        <View style={{ flex: 1 }}>
+                          <Text style={{ fontSize: 12.5, fontWeight: '800', color: '#0F172A' }}>
+                            -Rs. {tp.amount.toLocaleString()} (CASH) {tp.invoiceRef ? `• ${tp.invoiceRef}` : ''}
+                          </Text>
+                          <Text style={{ fontSize: 11, color: '#64748B' }}>
+                            By {tp.cashierName}{tp.note ? ` • ${tp.note}` : ''}
+                          </Text>
+                        </View>
+                        <TouchableOpacity
+                          onPress={() => {
+                            deleteShiftTip(activeShift.id, tp.id);
+                            broadcastImmediately();
+                          }}
+                          style={{ padding: 5 }}
+                        >
+                          <Ionicons name="trash-outline" size={15} color="#EF4444" />
+                        </TouchableOpacity>
+                      </View>
+                    ))}
+                  </ScrollView>
+                </View>
+              )}
             </View>
           </View>
         </View>

@@ -15,6 +15,7 @@ import { Ionicons } from '@expo/vector-icons';
 import {
   getEffectiveBillStatus,
   getStationActiveTickets,
+  getStationQueuedTickets,
   getTicketBillingMode,
   PlaylandBillingMode,
   PlaylandCustomer,
@@ -126,6 +127,7 @@ export default function PlaylandCounterView({
   const clearCart = usePlaylandStore((s) => s.clearCart);
   const issueTicket = usePlaylandStore((s) => s.issueTicket);
   const completeTicketSession = usePlaylandStore((s) => s.completeTicketSession);
+  const startQueuedTicketSession = usePlaylandStore((s) => s.startQueuedTicketSession);
   const extendTicketSession = usePlaylandStore((s) => s.extendTicketSession);
   const syncFromServer = usePlaylandStore((s) => s.syncFromServer);
 
@@ -216,6 +218,14 @@ export default function PlaylandCounterView({
     const map: Record<string, PlaylandTicket[]> = {};
     for (const ch of chairServices) {
       map[ch.id] = getStationActiveTickets(tickets, ch.id, nowTick);
+    }
+    return map;
+  }, [tickets, chairServices, nowTick]);
+
+  const chairQueueMap = useMemo(() => {
+    const map: Record<string, PlaylandTicket[]> = {};
+    for (const ch of chairServices) {
+      map[ch.id] = getStationQueuedTickets(tickets, ch.id, nowTick);
     }
     return map;
   }, [tickets, chairServices, nowTick]);
@@ -424,6 +434,7 @@ export default function PlaylandCounterView({
 
   const renderServiceCard = (service: PlaylandRide, isChair: boolean) => {
     const activeList = isChair ? chairOccupancyMap[service.id] || [] : playAreaActiveTickets;
+    const queuedList = isChair ? chairQueueMap[service.id] || [] : [];
     const isOccupiedChair = isChair && activeList.length > 0;
     const primaryActive = activeList[0];
     const variants: PlaylandRideVariant[] =
@@ -573,6 +584,66 @@ export default function PlaylandCounterView({
                 <Text style={styles.freeChairBtnText}>Free Chair</Text>
               </TouchableOpacity>
             </View>
+          </View>
+        )}
+
+        {/* Waiting Queue List for Occupied Massage Chair */}
+        {isChair && queuedList.length > 0 && (
+          <View
+            style={{
+              backgroundColor: '#FFFBEB',
+              borderWidth: 1,
+              borderColor: '#FDE68A',
+              borderRadius: 9,
+              padding: 8,
+              marginBottom: 8,
+              gap: 5,
+            }}
+          >
+            <Text style={{ fontSize: 10.5, fontWeight: '900', color: '#92400E', textTransform: 'uppercase' }}>
+              ⏳ Waiting Queue ({queuedList.length})
+            </Text>
+            {queuedList.map((qt, qIdx) => (
+              <View
+                key={qt.id}
+                style={{
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: 6,
+                  backgroundColor: '#FFFFFF',
+                  borderRadius: 7,
+                  paddingHorizontal: 8,
+                  paddingVertical: 5,
+                  borderWidth: 1,
+                  borderColor: '#FDE68A',
+                }}
+              >
+                <View style={{ flex: 1 }}>
+                  <Text style={{ fontSize: 11.5, fontWeight: '800', color: '#0F172A' }} numberOfLines={1}>
+                    #{qIdx + 1} • {qt.childName || 'Guest'} • {qt.ticketCode}
+                  </Text>
+                  <Text style={{ fontSize: 10, color: '#64748B' }}>
+                    {qt.sessionDurationMins || 60} Mins • {getEffectiveBillStatus(qt) === 'pending' ? 'Pending' : 'Paid'}
+                  </Text>
+                </View>
+                <TouchableOpacity
+                  onPress={() => startQueuedTicketSession(qt.id)}
+                  style={{
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    gap: 3,
+                    paddingHorizontal: 9,
+                    paddingVertical: 5,
+                    borderRadius: 6,
+                    backgroundColor: isOccupiedChair ? '#D97706' : '#059669',
+                  }}
+                >
+                  <Ionicons name="play" size={11} color="#FFFFFF" />
+                  <Text style={{ fontSize: 10.5, fontWeight: '900', color: '#FFFFFF' }}>Start Turn</Text>
+                </TouchableOpacity>
+              </View>
+            ))}
           </View>
         )}
 

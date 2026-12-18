@@ -44,6 +44,39 @@ export interface CashierDrawerEntry {
   varianceType?: 'balanced' | 'shortage' | 'overage';
 }
 
+export interface CashierTipEntry {
+  id: string;
+  shiftId: string;
+  cashierId: string;
+  cashierName: string;
+  amount: number;
+  method: 'cash';
+  invoiceRef?: string;
+  note?: string;
+  createdAt: number;
+}
+
+export function getShiftCashTipsTotal(
+  shift?: ShiftRecord | null,
+  cashierId?: string,
+  cashierName?: string
+): number {
+  const tips = Array.isArray(shift?.cashierTips) ? shift!.cashierTips : [];
+  const norm = (v?: string) => String(v || '').trim().toLowerCase();
+  const cId = norm(cashierId);
+  const cName = norm(cashierName);
+  return tips.reduce((sum, t) => {
+    if (!t || t.method !== 'cash') return sum;
+    if (cId || cName) {
+      const tId = norm(t.cashierId);
+      const tName = norm(t.cashierName);
+      const match = (cId && tId && cId === tId) || (cName && tName && cName === tName);
+      if (!match) return sum;
+    }
+    return sum + Math.max(0, Math.round(Number(t.amount || 0)));
+  }, 0);
+}
+
 export interface ShiftRecord {
   id: string;
   shiftType: ShiftType;
@@ -58,6 +91,7 @@ export interface ShiftRecord {
   openingFloatEditedAt?: number;
   openingFloatEditReason?: string;
   cashierDrawers?: CashierDrawerEntry[];
+  cashierTips?: CashierTipEntry[];
   updatedAt?: number;
   status: ShiftStatus;
 
@@ -222,6 +256,19 @@ interface ShiftState {
   ) => ShiftRecord | null;
 
   reopenShift: (shiftId: string, reopenedBy: string) => void;
+  addShiftTip: (
+    shiftId: string,
+    params: {
+      cashierId: string;
+      cashierName: string;
+      amount: number;
+      invoiceRef?: string;
+      note?: string;
+    }
+  ) => CashierTipEntry | null;
+
+  deleteShiftTip: (shiftId: string, tipId: string) => void;
+
   setActiveShiftId: (shiftId: string | null) => void;
   getActiveShift: () => ShiftRecord | null;
   syncFromServer: (remote: { shifts?: ShiftRecord[]; activeShiftId?: string | null }) => void;
@@ -671,6 +718,51 @@ export const useShiftStore = create<ShiftState>()(
         }));
       },
 
+      addShiftTip: (shiftId, params) => {
+        const amt = Math.round(Number(params.amount || 0));
+        if (!shiftId || amt <= 0) return null;
+        const now = Date.now();
+        const newTip: CashierTipEntry = {
+          id: `tip_${now}_${Math.random().toString(36).slice(2, 6)}`,
+          shiftId,
+          cashierId: params.cashierId || 'cashier',
+          cashierName: params.cashierName || 'Cashier',
+          amount: amt,
+          method: 'cash',
+          invoiceRef: params.invoiceRef?.trim() || undefined,
+          note: params.note?.trim() || undefined,
+          createdAt: now,
+        };
+        set((state) => ({
+          shifts: state.shifts.map((s) =>
+            s.id === shiftId
+              ? {
+                  ...s,
+                  cashierTips: [newTip, ...(Array.isArray(s.cashierTips) ? s.cashierTips : [])],
+                  updatedAt: Math.max(now, Number(s.updatedAt || 0) + 1),
+                }
+              : s
+          ),
+        }));
+        return newTip;
+      },
+
+      deleteShiftTip: (shiftId, tipId) => {
+        if (!shiftId || !tipId) return;
+        const now = Date.now();
+        set((state) => ({
+          shifts: state.shifts.map((s) =>
+            s.id === shiftId
+              ? {
+                  ...s,
+                  cashierTips: (Array.isArray(s.cashierTips) ? s.cashierTips : []).filter((t) => t && t.id !== tipId),
+                  updatedAt: Math.max(now, Number(s.updatedAt || 0) + 1),
+                }
+              : s
+          ),
+        }));
+      },
+
       setActiveShiftId: (shiftId) => set({ activeShiftId: shiftId }),
 
       getActiveShift: () => {
@@ -711,9 +803,15 @@ export const useShiftStore = create<ShiftState>()(
                   : getShiftVerTs(rem) >= getShiftVerTs(prev)
                     ? rem
                     : prev;
+                const mergedTipsMap = new Map<string, CashierTipEntry>();
+                for (const t of [...(prev.cashierTips || []), ...(rem.cashierTips || [])]) {
+                  if (t && t.id) mergedTipsMap.set(t.id, t);
+                }
+                const mergedTips = Array.from(mergedTipsMap.values()).sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
                 sMap.set(rem.id, {
                   ...chosen,
                   ...(mergedDrawers ? { cashierDrawers: mergedDrawers } : {}),
+                  ...(mergedTips.length > 0 ? { cashierTips: mergedTips } : {}),
                 });
               }
             }

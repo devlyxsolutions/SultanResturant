@@ -84,9 +84,11 @@ export interface PlaylandTicket {
   referencePaidMethod?: 'cash' | 'card' | 'online' | 'adjustment';
   referencePaidNote?: string;
   /** Live session / timer tracking for Play Area & Massage Chairs */
+  sessionState?: 'running' | 'queued';
   sessionDurationMins?: number;
   sessionEndsAt?: number;
   sessionCompletedAt?: number;
+  dailySeq?: number;
   /** Linked active Restaurant Shift ID when collected/paid so cashier & shift closing include Playland cash/card */
   shiftId?: string;
   issuedAt: number;
@@ -185,10 +187,21 @@ export function getTicketBillingMode(ticket: PlaylandTicket | null | undefined):
 export function getStationActiveTickets(tickets: PlaylandTicket[], rideId: string, nowTs: number = Date.now()): PlaylandTicket[] {
   const cutoff = nowTs - 12 * 60 * 60 * 1000; // Active sessions within last 12 hours
   return (tickets || []).filter((t) => {
-    if (!t || t.status !== 'active' || getEffectiveBillStatus(t) === 'refunded') return false;
+    if (!t || t.status !== 'active' || t.sessionState === 'queued' || getEffectiveBillStatus(t) === 'refunded') return false;
     if ((t.issuedAt || 0) < cutoff) return false;
     return Array.isArray(t.items) && t.items.some((it) => it && it.rideId === rideId);
   });
+}
+
+export function getStationQueuedTickets(tickets: PlaylandTicket[], rideId: string, nowTs: number = Date.now()): PlaylandTicket[] {
+  const cutoff = nowTs - 12 * 60 * 60 * 1000;
+  return (tickets || [])
+    .filter((t) => {
+      if (!t || t.status !== 'active' || t.sessionState !== 'queued' || getEffectiveBillStatus(t) === 'refunded') return false;
+      if ((t.issuedAt || 0) < cutoff) return false;
+      return Array.isArray(t.items) && t.items.some((it) => it && it.rideId === rideId);
+    })
+    .sort((a, b) => Number(a.issuedAt || 0) - Number(b.issuedAt || 0));
 }
 
 function normalizePlaylandRides(
@@ -340,6 +353,7 @@ interface PlaylandState {
   ) => PlaylandTicket | null;
 
   completeTicketSession: (ticketId: string) => PlaylandTicket | null;
+  startQueuedTicketSession: (ticketId: string) => PlaylandTicket | null;
   extendTicketSession: (ticketId: string, extraMinutes: number, extraPrice?: number) => PlaylandTicket | null;
   refundTicket: (ticketId: string) => void;
   redeemTicket: (ticketIdOrCode: string) => { success: boolean; message: string };
@@ -527,9 +541,36 @@ export const usePlaylandStore = create<PlaylandState>()(
         const subTotal = state.cart.reduce((sum, item) => sum + item.price * item.qty, 0);
         const safeRoundOff = Number.isFinite(Number(roundOff)) ? Math.round(Number(roundOff)) : 0;
         const total = Math.max(0, subTotal + safeRoundOff);
-        const ticketNum = Math.floor(100000 + Math.random() * 900000);
+
+        // Daily sequential Playland Invoice Series (SLT-PL-1, SLT-PL-2, ... starting at 1 each day)
+        const midnightTs = new Date(now).setHours(0, 0, 0, 0);
+        const activeOpenShiftId = getActiveOpenShiftIdSafe();
+        let dayStart = midnightTs;
+        try {
+          // eslint-disable-next-line @typescript-eslint/no-require-imports
+          const { useShiftStore } = require('./shiftStore');
+          const shState = useShiftStore.getState();
+          const openSh = (shState.shifts || []).find((s: any) => s && s.status === 'open');
+          if (openSh?.openedAt && Number(openSh.openedAt) < dayStart && now - Number(openSh.openedAt) < 20 * 60 * 60 * 1000) {
+            dayStart = Number(openSh.openedAt);
+          }
+        } catch { }
+        let maxDailySeq = 0;
+        for (const t of state.tickets || []) {
+          if (!t || Number(t.issuedAt || 0) < dayStart) continue;
+          if (typeof t.dailySeq === 'number' && t.dailySeq > 0 && t.dailySeq < 10000) {
+            if (t.dailySeq > maxDailySeq) maxDailySeq = t.dailySeq;
+          } else {
+            const m = String(t.ticketCode || '').match(/^SLT-PL-(\d+)$/i);
+            if (m) {
+              const n = parseInt(m[1], 10);
+              if (n > 0 && n < 10000 && n > maxDailySeq) maxDailySeq = n;
+            }
+          }
+        }
+        const nextDailySeq = maxDailySeq + 1;
         const ticketId = buildUniquePlaylandId('PL');
-        const ticketCode = `SLT-PL-${ticketNum}`;
+        const ticketCode = `SLT-PL-${nextDailySeq}`;
 
         const effectiveMode: PlaylandBillingMode =
           billingMode === 'dine_in' || Boolean(linkedTableName?.trim() || linkedTableId?.trim())
@@ -549,10 +590,14 @@ export const usePlaylandStore = create<PlaylandState>()(
           childName?.trim() ||
           (effectiveMode === 'dine_in' && cleanTableName ? `${cleanTableName} Guest` : 'Playland Guest');
 
-        const activeOpenShiftId = getActiveOpenShiftIdSafe();
+        const isChairBusy = state.cart.some((item) => {
+          if (item.category !== 'massage' && !String(item.rideId).startsWith('PL-CHAIR-')) return false;
+          return getStationActiveTickets(state.tickets, item.rideId, now).length > 0;
+        });
         const newTicket: PlaylandTicket = {
           id: ticketId,
           ticketCode,
+          dailySeq: nextDailySeq,
           childName: defaultGuestName,
           parentName: parentName?.trim() || '',
           parentPhone: parentPhone?.trim() || 'N/A',
@@ -588,8 +633,9 @@ export const usePlaylandStore = create<PlaylandState>()(
                 referenceNote: referenceNote?.trim() || undefined,
               }
             : {}),
+          sessionState: isChairBusy ? 'queued' : 'running',
           sessionDurationMins: maxDurationMins,
-          sessionEndsAt: now + maxDurationMins * 60 * 1000,
+          sessionEndsAt: isChairBusy ? undefined : now + maxDurationMins * 60 * 1000,
           issuedAt: now,
           updatedAt: now,
           issuedBy: issuedBy || 'Playland Counter',
@@ -743,6 +789,32 @@ export const usePlaylandStore = create<PlaylandState>()(
               subTotal: nextSub,
               totalAmount: nextTotal,
               notes: t.notes ? `${t.notes} • ${extNote}` : extNote,
+              updatedAt: now,
+            };
+            updated = nextTicket;
+            return nextTicket;
+          });
+          return { tickets: next };
+        });
+        if (updated) {
+          get().pushToServer().catch(() => { });
+        }
+        return updated;
+      },
+
+      startQueuedTicketSession: (ticketId) => {
+        let updated: PlaylandTicket | null = null;
+        set((state) => {
+          const next = state.tickets.map((t) => {
+            if (t.id !== ticketId) return t;
+            const prevTs = Number(t.updatedAt || t.issuedAt || 0);
+            const now = Math.max(Date.now(), prevTs + 1);
+            const mins = Number(t.sessionDurationMins || 60);
+            const nextTicket: PlaylandTicket = {
+              ...t,
+              status: 'active',
+              sessionState: 'running',
+              sessionEndsAt: now + mins * 60 * 1000,
               updatedAt: now,
             };
             updated = nextTicket;

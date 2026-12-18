@@ -34,6 +34,7 @@ import {
   ShiftRecord,
   ShiftType,
   calculateDenominationTotal,
+  getShiftCashTipsTotal,
   useShiftStore,
 } from '../store/shiftStore';
 import { findActiveStaffMember } from '../utils/orderTakerScope';
@@ -358,6 +359,7 @@ export default function ShiftManagementScreen() {
         totalSales: 0,
         ordersCount: 0,
         cashPayouts: 0,
+        cashTipsTotal: 0,
         expectedCash: 0,
       };
     }
@@ -430,7 +432,8 @@ export default function ShiftManagementScreen() {
     const shiftExpenses = (expenses || []).filter((e) => {
       return e.method === 'cash' && e.at >= startT && e.at <= endT;
     });
-    const cashPayouts = shiftExpenses.reduce((sum, e) => sum + e.amount, 0);
+    const cashTipsTotal = getShiftCashTipsTotal(activeShift);
+    const cashPayouts = shiftExpenses.reduce((sum, e) => sum + e.amount, 0) + cashTipsTotal;
     const totalOpeningFloat = getTotalShiftOpeningFloat(activeShift);
     const expectedCash = totalOpeningFloat + cashSales - cashPayouts;
 
@@ -445,6 +448,7 @@ export default function ShiftManagementScreen() {
       totalSales: totalNetSales,
       ordersCount: shiftInvoices.length + shiftPlayland.length,
       cashPayouts,
+      cashTipsTotal,
       totalOpeningFloat,
       expectedCash,
     };
@@ -662,7 +666,7 @@ export default function ShiftManagementScreen() {
       systemCardSales: closingCashierTarget.cardSales,
       systemOnlineSales: closingCashierTarget.onlineSales,
       settledOrdersCount: closingCashierTarget.ordersCount,
-      cashPayouts: 0,
+      cashPayouts: getShiftCashTipsTotal(activeShift, closingCashierTarget.cashierId, closingCashierTarget.cashierName),
     });
 
     if (updated) {

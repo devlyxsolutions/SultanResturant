@@ -331,6 +331,14 @@ export function PlaylandReceiptModal({
                 </View>
               )}
 
+              {ticket.sessionState === 'queued' && (
+                <View style={{ backgroundColor: '#FEF3C7', borderWidth: 1, borderColor: '#F59E0B', borderRadius: 6, padding: 6, marginVertical: 4, alignItems: 'center' }}>
+                  <Text style={{ fontSize: 11, fontWeight: '900', color: '#92400E' }}>
+                    ⏳ IN WAITING QUEUE (Timer starts when turn begins)
+                  </Text>
+                </View>
+              )}
+
               {billStatus === 'refunded' && (
                 <View style={styles.thermalStatusRefund}>
                   <Text style={{ fontSize: 11.5, fontWeight: '900', color: '#991B1B' }}>
@@ -347,7 +355,13 @@ export function PlaylandReceiptModal({
           </ScrollView>
 
           <View style={styles.modalFooter}>
-            <TouchableOpacity style={styles.btnGold} onPress={() => printPlaylandTicketSlip(ticket)}>
+            <TouchableOpacity
+              style={styles.btnGold}
+              onPress={() => {
+                printPlaylandTicketSlip(ticket);
+                onClose();
+              }}
+            >
               <Ionicons name="print" size={16} color="#24050A" />
               <Text style={styles.btnGoldText}>Print Thermal Slip</Text>
             </TouchableOpacity>

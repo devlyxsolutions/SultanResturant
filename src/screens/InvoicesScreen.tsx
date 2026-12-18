@@ -1254,6 +1254,107 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
     }
   };
 
+  const handleSaveShortSummaryPdf = async () => {
+    if (filteredInvoices.length === 0) {
+      const msg = 'No invoices found matching current filter criteria.';
+      if (Platform.OS === 'web') window.alert(msg);
+      else Alert.alert('Export Notice', msg);
+      return;
+    }
+    if (isSavingPdf) return;
+    setIsSavingPdf(true);
+    try {
+      const valid = filteredInvoices.filter((inv) => inv.status !== 'voided' && inv.status !== 'refunded');
+      const byZone = new Map<string, { count: number; total: number }>();
+      const byCashier = new Map<string, { count: number; cash: number; digital: number; total: number }>();
+      for (const inv of valid) {
+        const z = getInvoiceFloor(inv);
+        const zCur = byZone.get(z) || { count: 0, total: 0 };
+        zCur.count += 1;
+        zCur.total += Number(inv.total || 0);
+        byZone.set(z, zCur);
+
+        const cName = String(inv.cashier || inv.server || 'Cashier').replace(/\s*\([^)]*\)\s*/g, '').trim() || 'Cashier';
+        const cCur = byCashier.get(cName) || { count: 0, cash: 0, digital: 0, total: 0 };
+        cCur.count += 1;
+        cCur.total += Number(inv.total || 0);
+        if (Array.isArray(inv.payments) && inv.payments.length > 0) {
+          for (const p of inv.payments) {
+            if (p.type === 'cash') cCur.cash += Number(p.amount || 0);
+            else if (p.type !== 'reference' && p.type !== 'staff_khata') cCur.digital += Number(p.amount || 0);
+          }
+        } else {
+          cCur.cash += Number(inv.total || 0);
+        }
+        byCashier.set(cName, cCur);
+      }
+
+      const fmt = (n: number) => `Rs. ${Math.round(n || 0).toLocaleString()}`;
+      const zoneRows = Array.from(byZone.entries())
+        .sort((a, b) => b[1].total - a[1].total)
+        .map(([z, v]) => `<tr><td><b>${z}</b></td><td class="num">${v.count}</td><td class="num"><b>${fmt(v.total)}</b></td></tr>`)
+        .join('');
+      const cashierRows = Array.from(byCashier.entries())
+        .sort((a, b) => b[1].total - a[1].total)
+        .map(([c, v]) => `<tr><td><b>${c}</b></td><td class="num">${v.count}</td><td class="num">${fmt(v.cash)}</td><td class="num">${fmt(v.digital)}</td><td class="num"><b>${fmt(v.total)}</b></td></tr>`)
+        .join('');
+
+      const title = activeSelectedShift
+        ? `SULTAN INVOICES SHORT SUMMARY — ${activeSelectedShift.id}`
+        : 'SULTAN RESTAURANT — INVOICES SHORT SUMMARY';
+      const subtitle = buildActiveFilterSubtitle();
+
+      const html = `<!DOCTYPE html><html><head><meta charset="utf-8"><title>${title}</title><style>
+        body{font-family:Arial,sans-serif;padding:24px;color:#0F172A;font-size:12px;}
+        .hdr{border-bottom:3px solid #52141C;padding-bottom:10px;margin-bottom:14px;display:flex;justify-content:space-between;align-items:flex-end;}
+        h1{color:#52141C;margin:0;font-size:18px;}
+        .sub{color:#475569;font-size:11px;margin-top:3px;}
+        .grid{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin-bottom:16px;}
+        .card{border:1px solid #CBD5E1;border-top:3px solid #52141C;border-radius:8px;padding:10px;background:#F8FAFC;}
+        .lbl{font-size:10px;color:#64748B;font-weight:800;text-transform:uppercase;}
+        .val{font-size:16px;font-weight:900;margin-top:3px;color:#0F172A;}
+        .note{font-size:10.5px;color:#475569;margin-top:2px;}
+        h2{font-size:13px;color:#52141C;margin:14px 0 6px;border-bottom:1px solid #E2E8F0;padding-bottom:4px;}
+        table{width:100%;border-collapse:collapse;margin-bottom:12px;}
+        th{background:#52141C;color:#F3D179;padding:7px 8px;text-align:left;font-size:11px;}
+        td{border-bottom:1px solid #E2E8F0;padding:7px 8px;}
+        .num{text-align:right;}
+        .ftr{margin-top:16px;font-size:10px;color:#64748B;text-align:center;border-top:1px dashed #CBD5E1;padding-top:8px;}
+      </style></head><body>
+        <div class="hdr">
+          <div><h1>${title}</h1><div class="sub">${subtitle}</div></div>
+          <div class="sub">Generated: ${new Date().toLocaleString('en-PK')}</div>
+        </div>
+        <div class="grid">
+          <div class="card" style="border-top-color:#10B981;"><div class="lbl">Total Revenue</div><div class="val" style="color:#047857;">${fmt(metrics.totalSales)}</div><div class="note">${metrics.count} settled bills • Avg ${fmt(metrics.aov)}</div></div>
+          <div class="card" style="border-top-color:#F59E0B;"><div class="lbl">Cash Sales</div><div class="val" style="color:#B45309;">${fmt(metrics.cashTotal)}</div><div class="note">Cash collected</div></div>
+          <div class="card" style="border-top-color:#0284C7;"><div class="lbl">Card / Online Digital</div><div class="val" style="color:#0369A1;">${fmt(metrics.digitalTotal)}</div><div class="note">Bank / Card / Online</div></div>
+          <div class="card" style="border-top-color:#7C3AED;"><div class="lbl">Playland Sales</div><div class="val" style="color:#6D28D9;">${fmt(metrics.playlandSales)}</div><div class="note">${metrics.playlandCount} tickets included</div></div>
+          <div class="card" style="border-top-color:#B45309;"><div class="lbl">Staff Khata / Ref</div><div class="val">${fmt(metrics.referenceTotal)}</div><div class="note">Discounts: ${fmt(metrics.totalDiscount)}</div></div>
+          <div class="card" style="border-top-color:#EF4444;"><div class="lbl">Voided &amp; Tax</div><div class="val" style="color:#DC2626;">${metrics.voidedCount} Voided</div><div class="note">Tax Collected: ${fmt(metrics.totalTax)}</div></div>
+        </div>
+        <h2>Zone / Floor Summary</h2>
+        <table><thead><tr><th>Floor / Channel</th><th class="num">Bills</th><th class="num">Total Sale</th></tr></thead><tbody>${zoneRows}</tbody></table>
+        <h2>Cashier-Wise Summary</h2>
+        <table><thead><tr><th>Cashier</th><th class="num">Bills</th><th class="num">Cash</th><th class="num">Card / Online</th><th class="num">Total Sale</th></tr></thead><tbody>${cashierRows}</tbody></table>
+        <div class="ftr">Sultan Restaurant POS — Short Executive Summary (No Individual Invoice Details)</div>
+      </body></html>`;
+
+      const slug = activeSelectedShift
+        ? activeSelectedShift.id
+        : dateFilter === 'custom'
+          ? `${customFromDate || 'start'}_to_${customToDate || 'end'}`
+          : dateFilter;
+      const res = await downloadHtmlAsPdf(
+        html,
+        `Sultan_Short_Summary_${slug}_${new Date().toISOString().slice(0, 10)}`
+      );
+      showToast(res.message);
+    } finally {
+      setIsSavingPdf(false);
+    }
+  };
+
   const handlePrintInvoicesA4 = () => {
     if (filteredInvoices.length === 0) {
       const msg = 'No invoices found matching current filter criteria.';
@@ -1582,6 +1683,21 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
                 <Ionicons name="document-text-outline" size={15} color="#FFFFFF" style={{ marginRight: 4 }} />
                 <Text style={[styles.exportBtnText, { color: '#FFFFFF' }]}>
                   {isSavingPdf ? 'Saving...' : 'Save PDF'}
+                </Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={[
+                  styles.exportBtn,
+                  { backgroundColor: '#0284C7', borderColor: '#0369A1', opacity: isSavingPdf ? 0.65 : 1 },
+                  isSmallMobile && { paddingHorizontal: 9, paddingVertical: 6 },
+                ]}
+                onPress={() => void handleSaveShortSummaryPdf()}
+                disabled={isSavingPdf}
+                activeOpacity={0.85}
+              >
+                <Ionicons name="stats-chart-outline" size={15} color="#FFFFFF" style={{ marginRight: 4 }} />
+                <Text style={[styles.exportBtnText, { color: '#FFFFFF' }]}>
+                  {isSavingPdf ? 'Saving...' : 'Short PDF'}
                 </Text>
               </TouchableOpacity>
               {!isSmallMobile && (
