@@ -261,13 +261,15 @@ export default function AccountsScreen({ backRoute = '/admin/dashboard' }: { bac
 
   // Staff Khata Ledger Search & Modal State
   const [staffKhataSearch, setStaffKhataSearch] = useState('');
-  const [showAllStaffKhata, setShowAllStaffKhata] = useState(false);
+  const [staffKhataFilter, setStaffKhataFilter] = useState<'activity' | 'due' | 'all'>('activity');
   const [selectedKhataStaffId, setSelectedKhataStaffId] = useState<string | null>(null);
   const [khataEntryType, setKhataEntryType] = useState<'advance_repayment' | 'advance' | 'staff_purchase' | 'fine_deduction'>('advance_repayment');
   const [khataAmountInput, setKhataAmountInput] = useState('');
   const [khataMethod, setKhataMethod] = useState<'cash' | 'online'>('cash');
   const [khataNoteInput, setKhataNoteInput] = useState('');
   const [khataFormError, setKhataFormError] = useState('');
+  const [khataModalFilter, setKhataModalFilter] = useState<'all' | 'purchases' | 'payments' | 'advances'>('all');
+  const [khataModalSearch, setKhataModalSearch] = useState('');
 
   const [clockTick, setClockTick] = useState(() => Date.now());
   useEffect(() => {
@@ -319,10 +321,12 @@ export default function AccountsScreen({ backRoute = '/admin/dashboard' }: { bac
             String(x.staff.designation || x.staff.role || '').toLowerCase().includes(q);
           if (!hit) return false;
         }
-        return showAllStaffKhata || x.khata.outstandingAdvanceBalance > 0 || x.khata.entriesNewestFirst.length > 0;
+        if (staffKhataFilter === 'due') return x.khata.outstandingAdvanceBalance > 0;
+        if (staffKhataFilter === 'all') return true;
+        return x.khata.outstandingAdvanceBalance > 0 || x.khata.entriesNewestFirst.length > 0;
       })
       .sort((a, b) => b.khata.outstandingAdvanceBalance - a.khata.outstandingAdvanceBalance || a.staff.name.localeCompare(b.staff.name));
-  }, [mergedData.staff, mergedData.staffLedgerEntries, mergedData.invoices, staffKhataSearch, showAllStaffKhata]);
+  }, [mergedData.staff, mergedData.staffLedgerEntries, mergedData.invoices, staffKhataSearch, staffKhataFilter]);
 
   const staffKhataTotals = useMemo(() => {
     const allRows = mergedData.staff
@@ -1095,18 +1099,27 @@ export default function AccountsScreen({ backRoute = '/admin/dashboard' }: { bac
               <View style={{ flex: 1 }}>
                 <Text style={styles.cardTitle}>Hotel Staff Khata &amp; Purchase Ledger • اسٹاف کھاتہ</Text>
                 <Text style={{ fontSize: 11.5, color: '#64748B', marginTop: 2 }}>
-                  POS Purchases: Rs. {staffKhataTotals.purchases.toLocaleString()} • Advances: Rs. {staffKhataTotals.advances.toLocaleString()} • Recovered: Rs. {staffKhataTotals.recovered.toLocaleString()} • Balance Due: Rs. {staffKhataTotals.due.toLocaleString()}
+                  Employee POS khata bills, cash advances, recoveries &amp; net balances
                 </Text>
               </View>
               <View style={{ flexDirection: 'row', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
-                <TouchableOpacity
-                  onPress={() => setShowAllStaffKhata((v) => !v)}
-                  style={[styles.filterChip, showAllStaffKhata && styles.filterChipActive]}
-                >
-                  <Text style={[styles.filterChipText, showAllStaffKhata && styles.filterChipTextActive]}>
-                    {showAllStaffKhata ? 'Showing All Staff' : 'Show All Staff'}
-                  </Text>
-                </TouchableOpacity>
+                {(
+                  [
+                    { k: 'activity', l: 'With Activity' },
+                    { k: 'due', l: 'Due Only' },
+                    { k: 'all', l: 'All Staff' },
+                  ] as const
+                ).map((f) => (
+                  <TouchableOpacity
+                    key={f.k}
+                    onPress={() => setStaffKhataFilter(f.k)}
+                    style={[styles.filterChip, staffKhataFilter === f.k && styles.filterChipActive]}
+                  >
+                    <Text style={[styles.filterChipText, staffKhataFilter === f.k && styles.filterChipTextActive]}>
+                      {f.l}
+                    </Text>
+                  </TouchableOpacity>
+                ))}
                 <TouchableOpacity
                   onPress={handlePrintAllStaffKhata}
                   style={{ flexDirection: 'row', alignItems: 'center', gap: 5, backgroundColor: '#52141C', paddingHorizontal: 11, paddingVertical: 6, borderRadius: 8 }}
@@ -1117,7 +1130,27 @@ export default function AccountsScreen({ backRoute = '/admin/dashboard' }: { bac
               </View>
             </View>
 
-            <View style={{ paddingHorizontal: 14, paddingTop: 10, paddingBottom: 6 }}>
+            {/* 4 Clean Summary KPI Boxes */}
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 10, paddingHorizontal: 14, paddingTop: 12 }}>
+              <View style={{ flex: 1, minWidth: 150, backgroundColor: '#FFF7ED', borderWidth: 1, borderColor: '#FED7AA', borderRadius: 10, padding: 10 }}>
+                <Text style={{ fontSize: 10, fontWeight: '800', color: '#9A3412', textTransform: 'uppercase' }}>POS Khata Bills</Text>
+                <Text style={{ fontSize: 16, fontWeight: '900', color: '#9A3412', marginTop: 2 }}>Rs. {staffKhataTotals.purchases.toLocaleString()}</Text>
+              </View>
+              <View style={{ flex: 1, minWidth: 150, backgroundColor: '#FFFBEB', borderWidth: 1, borderColor: '#FDE68A', borderRadius: 10, padding: 10 }}>
+                <Text style={{ fontSize: 10, fontWeight: '800', color: '#B45309', textTransform: 'uppercase' }}>Cash Advances</Text>
+                <Text style={{ fontSize: 16, fontWeight: '900', color: '#B45309', marginTop: 2 }}>Rs. {staffKhataTotals.advances.toLocaleString()}</Text>
+              </View>
+              <View style={{ flex: 1, minWidth: 150, backgroundColor: '#ECFDF5', borderWidth: 1, borderColor: '#A7F3D0', borderRadius: 10, padding: 10 }}>
+                <Text style={{ fontSize: 10, fontWeight: '800', color: '#047857', textTransform: 'uppercase' }}>Paid / Recovered</Text>
+                <Text style={{ fontSize: 16, fontWeight: '900', color: '#047857', marginTop: 2 }}>Rs. {staffKhataTotals.recovered.toLocaleString()}</Text>
+              </View>
+              <View style={{ flex: 1, minWidth: 150, backgroundColor: '#FEF2F2', borderWidth: 1, borderColor: '#FECACA', borderRadius: 10, padding: 10 }}>
+                <Text style={{ fontSize: 10, fontWeight: '800', color: '#52141C', textTransform: 'uppercase' }}>Net Balance Due</Text>
+                <Text style={{ fontSize: 16, fontWeight: '900', color: '#52141C', marginTop: 2 }}>Rs. {staffKhataTotals.due.toLocaleString()}</Text>
+              </View>
+            </View>
+
+            <View style={{ paddingHorizontal: 14, paddingTop: 10, paddingBottom: 8 }}>
               <TextInput
                 style={styles.input}
                 value={staffKhataSearch}
@@ -1127,40 +1160,98 @@ export default function AccountsScreen({ backRoute = '/admin/dashboard' }: { bac
               />
             </View>
 
+            {/* Desktop/Tablet Table Header */}
+            {!isMobile && staffAdvanceRows.length > 0 && (
+              <View style={{ flexDirection: 'row', alignItems: 'center', paddingHorizontal: 14, paddingVertical: 8, backgroundColor: '#F8FAFC', borderTopWidth: 1, borderBottomWidth: 1, borderColor: '#E2E8F0' }}>
+                <Text style={{ flex: 2.2, fontSize: 10.5, fontWeight: '900', color: '#64748B', textTransform: 'uppercase' }}>Employee &amp; Role</Text>
+                <Text style={{ flex: 1, fontSize: 10.5, fontWeight: '900', color: '#64748B', textAlign: 'right', textTransform: 'uppercase' }}>POS Bills</Text>
+                <Text style={{ flex: 1, fontSize: 10.5, fontWeight: '900', color: '#64748B', textAlign: 'right', textTransform: 'uppercase' }}>Advances</Text>
+                <Text style={{ flex: 1, fontSize: 10.5, fontWeight: '900', color: '#64748B', textAlign: 'right', textTransform: 'uppercase' }}>Paid / Jama</Text>
+                <Text style={{ flex: 1.1, fontSize: 10.5, fontWeight: '900', color: '#64748B', textAlign: 'right', textTransform: 'uppercase' }}>Balance Due</Text>
+                <Text style={{ width: 110, fontSize: 10.5, fontWeight: '900', color: '#64748B', textAlign: 'right', textTransform: 'uppercase' }}>Statement</Text>
+              </View>
+            )}
+
             {staffAdvanceRows.length === 0 ? (
-              <Text style={{ padding: 14, color: '#64748B', fontSize: 12.5 }}>
-                Abhi koi Staff Khata activity nahi hai. POS par &quot;STAFF KHATA&quot; se bill lagayen ya &quot;Show All Staff&quot; dabain.
+              <Text style={{ padding: 18, textAlign: 'center', color: '#64748B', fontSize: 12.5 }}>
+                Koi matching Staff Khata record nahi mila. Filter &quot;All Staff&quot; ya search clear karein.
               </Text>
             ) : (
-              staffAdvanceRows.map((item) => (
-                <TouchableOpacity
-                  key={item.staff.id}
-                  style={styles.ledgerRow}
-                  onPress={() => {
-                    setSelectedKhataStaffId(item.staff.id);
-                    setKhataEntryType('advance_repayment');
-                    setKhataAmountInput('');
-                    setKhataNoteInput('');
-                    setKhataFormError('');
-                  }}
-                  activeOpacity={0.75}
-                >
-                  <View style={{ flex: 1 }}>
-                    <Text style={{ fontSize: 13.5, fontWeight: '900', color: '#0F172A' }}>
-                      {item.staff.name} <Text style={{ fontSize: 11, fontWeight: '700', color: '#64748B' }}>({item.staff.designation || item.staff.role})</Text>
+              staffAdvanceRows.map((item) => {
+                const openStaffModal = () => {
+                  setSelectedKhataStaffId(item.staff.id);
+                  setKhataEntryType('advance_repayment');
+                  setKhataAmountInput('');
+                  setKhataNoteInput('');
+                  setKhataFormError('');
+                  setKhataModalFilter('all');
+                  setKhataModalSearch('');
+                };
+                const dueAmt = item.khata.outstandingAdvanceBalance;
+                if (isMobile) {
+                  return (
+                    <TouchableOpacity key={item.staff.id} style={styles.ledgerRow} onPress={openStaffModal} activeOpacity={0.75}>
+                      <View style={{ flex: 1 }}>
+                        <Text style={{ fontSize: 13.5, fontWeight: '900', color: '#0F172A' }}>
+                          {item.staff.name} <Text style={{ fontSize: 11, fontWeight: '700', color: '#64748B' }}>({item.staff.designation || item.staff.role})</Text>
+                        </Text>
+                        <Text style={{ fontSize: 11, color: '#64748B', marginTop: 2 }}>
+                          Bills: Rs. {item.khata.totalPurchasesAllTime.toLocaleString()} • Paid: Rs. {item.khata.totalRecoveredAllTime.toLocaleString()} • {item.khata.entriesNewestFirst.length} entries
+                        </Text>
+                      </View>
+                      <View style={{ alignItems: 'flex-end', gap: 3 }}>
+                        <Text style={{ fontSize: 13.5, fontWeight: '900', color: dueAmt > 0 ? '#B45309' : '#047857' }}>
+                          {dueAmt > 0 ? `Due: Rs. ${dueAmt.toLocaleString()}` : 'Settled ✓'}
+                        </Text>
+                        <Text style={{ fontSize: 10.5, fontWeight: '800', color: '#52141C' }}>Open Khata →</Text>
+                      </View>
+                    </TouchableOpacity>
+                  );
+                }
+                return (
+                  <TouchableOpacity
+                    key={item.staff.id}
+                    onPress={openStaffModal}
+                    activeOpacity={0.75}
+                    style={{ flexDirection: 'row', alignItems: 'center', paddingHorizontal: 14, paddingVertical: 11, borderBottomWidth: 1, borderBottomColor: '#F1F5F9' }}
+                  >
+                    <View style={{ flex: 2.2, flexDirection: 'row', alignItems: 'center', gap: 10, paddingRight: 8 }}>
+                      <View style={{ width: 32, height: 32, borderRadius: 9, backgroundColor: '#FEF2F2', borderWidth: 1, borderColor: '#FECACA', alignItems: 'center', justifyContent: 'center' }}>
+                        <Text style={{ fontSize: 12, fontWeight: '900', color: '#52141C' }}>
+                          {String(item.staff.name || '?').trim().slice(0, 2).toUpperCase()}
+                        </Text>
+                      </View>
+                      <View style={{ flex: 1 }}>
+                        <Text style={{ fontSize: 13.5, fontWeight: '900', color: '#0F172A' }}>{item.staff.name}</Text>
+                        <Text style={{ fontSize: 11, color: '#64748B', marginTop: 1 }}>
+                          {item.staff.designation || item.staff.role} • {item.khata.entriesNewestFirst.length} entries
+                        </Text>
+                      </View>
+                    </View>
+                    <Text style={{ flex: 1, fontSize: 12.5, fontWeight: '700', color: '#334155', textAlign: 'right' }}>
+                      Rs. {item.khata.totalPurchasesAllTime.toLocaleString()}
                     </Text>
-                    <Text style={{ fontSize: 11, color: '#64748B', marginTop: 2 }}>
-                      POS Bills: Rs. {item.khata.totalPurchasesAllTime.toLocaleString()} • Advances: Rs. {item.khata.totalAdvancesAllTime.toLocaleString()} • Paid/Deducted: Rs. {item.khata.totalRecoveredAllTime.toLocaleString()} • {item.khata.entriesNewestFirst.length} entries
+                    <Text style={{ flex: 1, fontSize: 12.5, fontWeight: '700', color: '#B45309', textAlign: 'right' }}>
+                      Rs. {item.khata.totalAdvancesAllTime.toLocaleString()}
                     </Text>
-                  </View>
-                  <View style={{ alignItems: 'flex-end', gap: 3 }}>
-                    <Text style={{ fontSize: 13.5, fontWeight: '900', color: item.khata.outstandingAdvanceBalance > 0 ? '#B45309' : '#047857' }}>
-                      Due: Rs. {item.khata.outstandingAdvanceBalance.toLocaleString()}
+                    <Text style={{ flex: 1, fontSize: 12.5, fontWeight: '800', color: '#047857', textAlign: 'right' }}>
+                      Rs. {item.khata.totalRecoveredAllTime.toLocaleString()}
                     </Text>
-                    <Text style={{ fontSize: 10.5, fontWeight: '800', color: '#52141C' }}>Open Khata →</Text>
-                  </View>
-                </TouchableOpacity>
-              ))
+                    <View style={{ flex: 1.1, alignItems: 'flex-end' }}>
+                      <View style={{ paddingHorizontal: 8, paddingVertical: 3, borderRadius: 999, backgroundColor: dueAmt > 0 ? '#FEF3C7' : '#ECFDF5', borderWidth: 1, borderColor: dueAmt > 0 ? '#FDE68A' : '#A7F3D0' }}>
+                        <Text style={{ fontSize: 12, fontWeight: '900', color: dueAmt > 0 ? '#B45309' : '#047857' }}>
+                          {dueAmt > 0 ? `Rs. ${dueAmt.toLocaleString()}` : 'Settled ✓'}
+                        </Text>
+                      </View>
+                    </View>
+                    <View style={{ width: 110, alignItems: 'flex-end' }}>
+                      <View style={{ paddingHorizontal: 10, paddingVertical: 5, borderRadius: 7, backgroundColor: '#F8FAFC', borderWidth: 1, borderColor: '#E2E8F0' }}>
+                        <Text style={{ fontSize: 11, fontWeight: '800', color: '#52141C' }}>Open Khata →</Text>
+                      </View>
+                    </View>
+                  </TouchableOpacity>
+                );
+              })
             )}
           </View>
 
@@ -1197,8 +1288,21 @@ export default function AccountsScreen({ backRoute = '/admin/dashboard' }: { bac
         onRequestClose={() => setSelectedKhataStaffId(null)}
       >
         <View style={styles.modalOverlay}>
-          <View style={[styles.modalCard, { maxWidth: 640, maxHeight: '90%' }, isMobile && { width: '96%' }]}>
-            {selectedKhataStaffData && (
+          <View style={[styles.modalCard, { maxWidth: 940, maxHeight: '92%', width: '96%' }]}>
+            {selectedKhataStaffData && (() => {
+              const kh = selectedKhataStaffData.khata;
+              const qm = khataModalSearch.trim().toLowerCase();
+              const filteredModalEntries = kh.entriesNewestFirst.filter((row) => {
+                if (khataModalFilter === 'purchases' && row.entryType !== 'staff_purchase') return false;
+                if (khataModalFilter === 'payments' && row.entryType !== 'advance_repayment' && row.entryType !== 'salary_advance_adjusted') return false;
+                if (khataModalFilter === 'advances' && row.entryType !== 'advance') return false;
+                if (qm) {
+                  const hay = `${row.voucherNumber || ''} ${row.itemsSummary || ''} ${row.note || ''} ${row.entryDate || ''}`.toLowerCase();
+                  if (!hay.includes(qm)) return false;
+                }
+                return true;
+              });
+              return (
               <>
                 <View style={styles.modalHdr}>
                   <View style={{ flex: 1 }}>
@@ -1206,20 +1310,20 @@ export default function AccountsScreen({ backRoute = '/admin/dashboard' }: { bac
                       {selectedKhataStaffData.member.name} — Staff Khata Statement
                     </Text>
                     <Text style={{ fontSize: 11.5, color: '#64748B', marginTop: 2 }}>
-                      {selectedKhataStaffData.member.designation || selectedKhataStaffData.member.role} • Due Balance: Rs. {selectedKhataStaffData.khata.outstandingAdvanceBalance.toLocaleString()}
+                      {selectedKhataStaffData.member.designation || selectedKhataStaffData.member.role} • {kh.entriesNewestFirst.length} Total Entries
                     </Text>
                   </View>
                   <TouchableOpacity
                     onPress={() => {
                       const html = buildEmployeeKhataPrintHtml({
                         member: selectedKhataStaffData.member,
-                        summary: selectedKhataStaffData.khata,
+                        summary: kh,
                         monthLabel: 'All Time Statement',
                       });
                       const res = printHtmlDocument(html, 'sultan-staff-khata-statement');
                       if (!res.ok && Platform.OS === 'web') window.alert(res.message);
                     }}
-                    style={{ flexDirection: 'row', alignItems: 'center', gap: 4, backgroundColor: '#52141C', paddingHorizontal: 10, paddingVertical: 6, borderRadius: 8, marginRight: 8 }}
+                    style={{ flexDirection: 'row', alignItems: 'center', gap: 4, backgroundColor: '#52141C', paddingHorizontal: 11, paddingVertical: 7, borderRadius: 8, marginRight: 8 }}
                   >
                     <Ionicons name="print-outline" size={14} color="#F3D179" />
                     <Text style={{ fontSize: 11.5, fontWeight: '900', color: '#F3D179' }}>Print Statement</Text>
@@ -1229,32 +1333,64 @@ export default function AccountsScreen({ backRoute = '/admin/dashboard' }: { bac
                   </TouchableOpacity>
                 </View>
 
+                {/* 4 Employee KPI Cards */}
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 10 }}>
+                  <View style={{ flex: 1, minWidth: 120, backgroundColor: '#FFF7ED', borderWidth: 1, borderColor: '#FED7AA', borderRadius: 9, padding: 8 }}>
+                    <Text style={{ fontSize: 9.5, fontWeight: '800', color: '#9A3412', textTransform: 'uppercase' }}>POS Bills (+)</Text>
+                    <Text style={{ fontSize: 14, fontWeight: '900', color: '#9A3412', marginTop: 2 }}>Rs. {kh.totalPurchasesAllTime.toLocaleString()}</Text>
+                  </View>
+                  <View style={{ flex: 1, minWidth: 120, backgroundColor: '#FFFBEB', borderWidth: 1, borderColor: '#FDE68A', borderRadius: 9, padding: 8 }}>
+                    <Text style={{ fontSize: 9.5, fontWeight: '800', color: '#B45309', textTransform: 'uppercase' }}>Advances (+)</Text>
+                    <Text style={{ fontSize: 14, fontWeight: '900', color: '#B45309', marginTop: 2 }}>Rs. {kh.totalAdvancesAllTime.toLocaleString()}</Text>
+                  </View>
+                  <View style={{ flex: 1, minWidth: 120, backgroundColor: '#ECFDF5', borderWidth: 1, borderColor: '#A7F3D0', borderRadius: 9, padding: 8 }}>
+                    <Text style={{ fontSize: 9.5, fontWeight: '800', color: '#047857', textTransform: 'uppercase' }}>Paid / Jama (-)</Text>
+                    <Text style={{ fontSize: 14, fontWeight: '900', color: '#047857', marginTop: 2 }}>Rs. {kh.totalRecoveredAllTime.toLocaleString()}</Text>
+                  </View>
+                  <View style={{ flex: 1, minWidth: 120, backgroundColor: kh.outstandingAdvanceBalance > 0 ? '#FEF2F2' : '#ECFDF5', borderWidth: 1, borderColor: kh.outstandingAdvanceBalance > 0 ? '#FECACA' : '#A7F3D0', borderRadius: 9, padding: 8 }}>
+                    <Text style={{ fontSize: 9.5, fontWeight: '800', color: kh.outstandingAdvanceBalance > 0 ? '#52141C' : '#047857', textTransform: 'uppercase' }}>Net Balance Due</Text>
+                    <Text style={{ fontSize: 15, fontWeight: '900', color: kh.outstandingAdvanceBalance > 0 ? '#52141C' : '#047857', marginTop: 2 }}>Rs. {kh.outstandingAdvanceBalance.toLocaleString()}</Text>
+                  </View>
+                </View>
+
                 {/* Quick Entry Form inside Employee Statement */}
                 <View style={{ backgroundColor: '#F8FAFC', borderWidth: 1, borderColor: '#E2E8F0', borderRadius: 10, padding: 10, marginBottom: 10, gap: 8 }}>
-                  <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
-                    {(
-                      [
-                        { k: 'advance_repayment', l: 'Cash Return / Jama (-)' },
-                        { k: 'staff_purchase', l: 'Manual Purchase (+)' },
-                        { k: 'advance', l: 'Cash Advance (+)' },
-                        { k: 'fine_deduction', l: 'Fine / Penalty' },
-                      ] as const
-                    ).map((opt) => (
+                  <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, alignItems: 'center', justifyContent: 'space-between' }}>
+                    <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+                      {(
+                        [
+                          { k: 'advance_repayment', l: 'Cash Return / Jama (-)' },
+                          { k: 'staff_purchase', l: 'Manual Purchase (+)' },
+                          { k: 'advance', l: 'Cash Advance (+)' },
+                          { k: 'fine_deduction', l: 'Fine / Penalty' },
+                        ] as const
+                      ).map((opt) => (
+                        <TouchableOpacity
+                          key={opt.k}
+                          onPress={() => setKhataEntryType(opt.k)}
+                          style={[styles.filterChip, khataEntryType === opt.k && styles.filterChipActive]}
+                        >
+                          <Text style={[styles.filterChipText, khataEntryType === opt.k && styles.filterChipTextActive]}>
+                            {opt.l}
+                          </Text>
+                        </TouchableOpacity>
+                      ))}
+                    </View>
+                    {khataEntryType === 'advance_repayment' && kh.outstandingAdvanceBalance > 0 && (
                       <TouchableOpacity
-                        key={opt.k}
-                        onPress={() => setKhataEntryType(opt.k)}
-                        style={[styles.filterChip, khataEntryType === opt.k && styles.filterChipActive]}
+                        onPress={() => setKhataAmountInput(String(kh.outstandingAdvanceBalance))}
+                        style={{ paddingHorizontal: 9, paddingVertical: 4, borderRadius: 6, backgroundColor: '#ECFDF5', borderWidth: 1, borderColor: '#6EE7B7' }}
                       >
-                        <Text style={[styles.filterChipText, khataEntryType === opt.k && styles.filterChipTextActive]}>
-                          {opt.l}
+                        <Text style={{ fontSize: 11, fontWeight: '900', color: '#047857' }}>
+                          Fill Full Due (Rs. {kh.outstandingAdvanceBalance.toLocaleString()})
                         </Text>
                       </TouchableOpacity>
-                    ))}
+                    )}
                   </View>
                   {khataFormError ? <Text style={styles.errTxt}>{khataFormError}</Text> : null}
                   <View style={{ flexDirection: 'row', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
                     <TextInput
-                      style={[styles.input, { width: 120, fontWeight: '900' }]}
+                      style={[styles.input, { width: 130, fontWeight: '900' }]}
                       keyboardType="numeric"
                       value={khataAmountInput}
                       onChangeText={(t) => setKhataAmountInput(t.replace(/[^0-9]/g, ''))}
@@ -1262,55 +1398,140 @@ export default function AccountsScreen({ backRoute = '/admin/dashboard' }: { bac
                     />
                     <TouchableOpacity
                       onPress={() => setKhataMethod((m) => (m === 'cash' ? 'online' : 'cash'))}
-                      style={styles.filterChip}
+                      style={[styles.filterChip, { paddingVertical: 8 }]}
                     >
                       <Text style={styles.filterChipText}>{khataMethod.toUpperCase()}</Text>
                     </TouchableOpacity>
                     <TextInput
-                      style={[styles.input, { flex: 1, minWidth: 140 }]}
+                      style={[styles.input, { flex: 1, minWidth: 180 }]}
                       value={khataNoteInput}
                       onChangeText={setKhataNoteInput}
-                      placeholder="Note / remarks..."
+                      placeholder="Note / remarks (e.g. Cash received by Admin)..."
                     />
                     <TouchableOpacity style={styles.saveBtn} onPress={handleSaveKhataEntry}>
-                      <Text style={{ color: '#F3D179', fontWeight: '900', fontSize: 12 }}>Save</Text>
+                      <Text style={{ color: '#F3D179', fontWeight: '900', fontSize: 12 }}>Save Entry</Text>
                     </TouchableOpacity>
                   </View>
                 </View>
 
-                <ScrollView style={{ maxHeight: 340 }}>
-                  {selectedKhataStaffData.khata.entriesNewestFirst.length === 0 ? (
-                    <Text style={{ padding: 16, textAlign: 'center', color: '#64748B', fontSize: 12.5 }}>
-                      No transactions in this staff khata yet.
+                {/* Filter & Search Bar for Statement */}
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, alignItems: 'center', marginBottom: 8 }}>
+                  <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 5 }}>
+                    {(
+                      [
+                        { k: 'all', l: 'All Entries' },
+                        { k: 'purchases', l: 'POS Bills' },
+                        { k: 'payments', l: 'Paid / Jama' },
+                        { k: 'advances', l: 'Advances' },
+                      ] as const
+                    ).map((f) => (
+                      <TouchableOpacity
+                        key={f.k}
+                        onPress={() => setKhataModalFilter(f.k)}
+                        style={[styles.filterChip, khataModalFilter === f.k && styles.filterChipActive]}
+                      >
+                        <Text style={[styles.filterChipText, khataModalFilter === f.k && styles.filterChipTextActive]}>{f.l}</Text>
+                      </TouchableOpacity>
+                    ))}
+                  </View>
+                  <TextInput
+                    style={[styles.input, { flex: 1, minWidth: 160, paddingVertical: 6 }]}
+                    value={khataModalSearch}
+                    onChangeText={setKhataModalSearch}
+                    placeholder="Filter by INV#, item, date..."
+                    placeholderTextColor="#94A3B8"
+                  />
+                </View>
+
+                {/* Proper Accounting Columns Header (Desktop/Tablet) */}
+                {!isMobile && filteredModalEntries.length > 0 && (
+                  <View style={{ flexDirection: 'row', alignItems: 'center', paddingHorizontal: 10, paddingVertical: 7, backgroundColor: '#52141C', borderTopLeftRadius: 8, borderTopRightRadius: 8 }}>
+                    <Text style={{ width: 105, fontSize: 10, fontWeight: '900', color: '#F3D179', textTransform: 'uppercase' }}>Date &amp; Time</Text>
+                    <Text style={{ flex: 2.2, fontSize: 10, fontWeight: '900', color: '#F3D179', textTransform: 'uppercase' }}>Particulars / Invoice</Text>
+                    <Text style={{ width: 95, fontSize: 10, fontWeight: '900', color: '#F3D179', textAlign: 'right', textTransform: 'uppercase' }}>Debit (+)</Text>
+                    <Text style={{ width: 95, fontSize: 10, fontWeight: '900', color: '#F3D179', textAlign: 'right', textTransform: 'uppercase' }}>Credit (-)</Text>
+                    <Text style={{ width: 105, fontSize: 10, fontWeight: '900', color: '#F3D179', textAlign: 'right', textTransform: 'uppercase' }}>Balance</Text>
+                  </View>
+                )}
+
+                <ScrollView style={{ maxHeight: 330, borderWidth: 1, borderColor: '#E2E8F0', borderBottomLeftRadius: 8, borderBottomRightRadius: 8 }}>
+                  {filteredModalEntries.length === 0 ? (
+                    <Text style={{ padding: 20, textAlign: 'center', color: '#64748B', fontSize: 12.5 }}>
+                      Koi matching ledger entry nahi mili.
                     </Text>
                   ) : (
-                    selectedKhataStaffData.khata.entriesNewestFirst.map((row) => {
+                    filteredModalEntries.map((row, idx) => {
                       const meta = getEntryTypeDisplay(row.entryType);
+                      const isDebit = meta.sign === '+';
+                      const isCredit = meta.sign === '-';
+                      const particulars = [row.itemsSummary, row.note].filter(Boolean).join(' — ') || 'Staff Ledger';
+                      if (isMobile) {
+                        return (
+                          <View key={row.id} style={[styles.ledgerRow, { backgroundColor: idx % 2 === 1 ? '#F8FAFC' : '#FFFFFF' }]}>
+                            <View style={{ flex: 1 }}>
+                              <Text style={{ fontSize: 12.5, fontWeight: '800', color: meta.color }}>
+                                {meta.label} {row.voucherNumber ? `• ${row.voucherNumber}` : ''}
+                              </Text>
+                              <Text style={{ fontSize: 11, color: '#475569' }}>
+                                {row.entryDate} {row.entryTime || ''} • {particulars}
+                              </Text>
+                            </View>
+                            <View style={{ alignItems: 'flex-end' }}>
+                              <Text style={{ fontSize: 13, fontWeight: '900', color: meta.color }}>
+                                {meta.sign}Rs. {row.amount.toLocaleString()}
+                              </Text>
+                              <Text style={{ fontSize: 10.5, fontWeight: '700', color: '#64748B' }}>
+                                Bal: Rs. {row.runningAdvanceBalance.toLocaleString()}
+                              </Text>
+                            </View>
+                          </View>
+                        );
+                      }
                       return (
-                        <View key={row.id} style={styles.ledgerRow}>
-                          <View style={{ flex: 1 }}>
-                            <Text style={{ fontSize: 12.5, fontWeight: '800', color: meta.color }}>
-                              {meta.label} {row.voucherNumber ? `• ${row.voucherNumber}` : ''}
-                            </Text>
-                            <Text style={{ fontSize: 11, color: '#475569' }}>
-                              {row.entryDate} {row.entryTime || ''} • {[row.itemsSummary, row.note].filter(Boolean).join(' — ') || 'Staff Ledger'}
-                            </Text>
+                        <View
+                          key={row.id}
+                          style={{
+                            flexDirection: 'row',
+                            alignItems: 'center',
+                            paddingHorizontal: 10,
+                            paddingVertical: 9,
+                            backgroundColor: idx % 2 === 1 ? '#F8FAFC' : '#FFFFFF',
+                            borderBottomWidth: 1,
+                            borderBottomColor: '#F1F5F9',
+                          }}
+                        >
+                          <View style={{ width: 105, paddingRight: 6 }}>
+                            <Text style={{ fontSize: 11.5, fontWeight: '800', color: '#0F172A' }}>{row.entryDate}</Text>
+                            <Text style={{ fontSize: 10.5, color: '#64748B' }}>{row.entryTime || '—'}</Text>
                           </View>
-                          <View style={{ alignItems: 'flex-end' }}>
-                            <Text style={{ fontSize: 13, fontWeight: '900', color: meta.color }}>
-                              {meta.sign}Rs. {row.amount.toLocaleString()}
-                            </Text>
-                            <Text style={{ fontSize: 10.5, fontWeight: '700', color: '#64748B' }}>
-                              Bal: Rs. {row.runningAdvanceBalance.toLocaleString()}
-                            </Text>
+                          <View style={{ flex: 2.2, paddingRight: 10 }}>
+                            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                              <View style={{ paddingHorizontal: 6, paddingVertical: 2, borderRadius: 5, backgroundColor: meta.bg }}>
+                                <Text style={{ fontSize: 10, fontWeight: '900', color: meta.color }}>{meta.label}</Text>
+                              </View>
+                              {row.voucherNumber ? (
+                                <Text style={{ fontSize: 11.5, fontWeight: '900', color: '#0F172A' }}>{row.voucherNumber}</Text>
+                              ) : null}
+                            </View>
+                            <Text style={{ fontSize: 11, color: '#475569', marginTop: 2 }}>{particulars}</Text>
                           </View>
+                          <Text style={{ width: 95, fontSize: 12.5, fontWeight: '900', color: isDebit ? '#9A3412' : '#CBD5E1', textAlign: 'right' }}>
+                            {isDebit ? `+Rs. ${row.amount.toLocaleString()}` : '—'}
+                          </Text>
+                          <Text style={{ width: 95, fontSize: 12.5, fontWeight: '900', color: isCredit ? '#047857' : '#CBD5E1', textAlign: 'right' }}>
+                            {isCredit ? `-Rs. ${row.amount.toLocaleString()}` : '—'}
+                          </Text>
+                          <Text style={{ width: 105, fontSize: 12.5, fontWeight: '900', color: '#0F172A', textAlign: 'right' }}>
+                            Rs. {row.runningAdvanceBalance.toLocaleString()}
+                          </Text>
                         </View>
                       );
                     })
                   )}
                 </ScrollView>
               </>
-            )}
+              );
+            })()}
           </View>
         </View>
       </Modal>
