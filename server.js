@@ -4999,7 +4999,7 @@ function allocateServerUnifiedOrderSeq(opts = {}) {
   for (const inv of (Array.isArray(serverState.invoices) ? serverState.invoices : [])) {
     if (!inv || !inv.id) continue;
     existingInvIds.add(inv.id);
-    if (inv.isUnpaidBill || inv.status === 'unpaid') continue;
+    if (inv.isUnpaidBill || inv.status === 'unpaid' || inv.status === 'voided') continue;
     if (activeOpenShiftId && inv.shiftId && String(inv.shiftId) !== activeOpenShiftId) continue;
     const ts = Number(inv.timeSettled || inv.timePlaced || 0);
     if (ts >= dayStartAt) {
@@ -11580,16 +11580,15 @@ async function handleRequest(req, res) {
       if (!serverState.invoiceSequenceState || Math.abs(Number(serverState.invoiceSequenceState.dayStartAt || 0) - dayStart) > 600000) {
         serverState.invoiceSequenceState = { dayStartAt: dayStart, lastSeq: 0, lastPendingSeq: 0, pendingByTableId: {} };
       }
-      if (body.invoiceId && Number(body.seq || 0) > 0) {
-        const reqSeqBill = Number(body.seq);
-        if (reqSeqBill < 10000) {
-          if (!serverState.invoiceSequenceState.pendingByTableId) serverState.invoiceSequenceState.pendingByTableId = {};
-          serverState.invoiceSequenceState.pendingByTableId[tableId] = reqSeqBill;
-          serverState.invoiceSequenceState.lastPendingSeq = Math.max(
-            Number(serverState.invoiceSequenceState.lastPendingSeq || 0),
-            reqSeqBill
-          );
-        }
+      const reqSeqBill = Number(body.seq || 0);
+      const billAlloc = allocateServerUnifiedOrderSeq({
+        ownerKey: tableId,
+        requestedSeq: reqSeqBill > 0 && reqSeqBill < 10000 ? reqSeqBill : 0,
+        isFinalSettlement: false,
+      });
+      if (updatedTable && billAlloc && billAlloc.dailyInvoiceNumber) {
+        updatedTable.lastInvoiceId = billAlloc.dailyInvoiceNumber;
+        serverState.tables = serverState.tables.map((t) => (t && t.id === tableId ? updatedTable : t));
       }
       serverState.lastUpdated = now;
       lastStateFingerprint = computeStateFingerprint(serverState);
@@ -11947,20 +11946,21 @@ async function handleRequest(req, res) {
           .slice(0, 80);
         serverState.pendingTakeaways = [...active, ...archived];
 
-        if (entry.pendingBillId && Number(entry.pendingSeq || 0) > 0) {
-          const dayStart = getEffectiveOperationalDayStartAt();
-          if (!serverState.invoiceSequenceState || Math.abs(Number(serverState.invoiceSequenceState.dayStartAt || 0) - dayStart) > 600000) {
-            serverState.invoiceSequenceState = { dayStartAt: dayStart, lastSeq: 0, lastPendingSeq: 0, pendingByTableId: {} };
-          }
-          const reqSeqTw = Number(entry.pendingSeq);
+        if (entry.pendingBillId || Number(entry.pendingSeq || entry.orderSeq || 0) > 0) {
+          const reqSeqTw = Number(entry.pendingSeq || entry.orderSeq || 0);
           const twCreatedAt = Number(entry.timePlaced || entry.createdAt || now);
-          if (twCreatedAt >= dayStart - 600000 && reqSeqTw < 10000) {
-            if (!serverState.invoiceSequenceState.pendingByTableId) serverState.invoiceSequenceState.pendingByTableId = {};
-            serverState.invoiceSequenceState.pendingByTableId[targetId] = reqSeqTw;
-            serverState.invoiceSequenceState.lastPendingSeq = Math.max(
-              Number(serverState.invoiceSequenceState.lastPendingSeq || 0),
-              reqSeqTw
-            );
+          const dayStart = getEffectiveOperationalDayStartAt();
+          if (twCreatedAt >= dayStart - 600000) {
+            const twAlloc = allocateServerUnifiedOrderSeq({
+              ownerKey: targetId,
+              requestedSeq: reqSeqTw > 0 && reqSeqTw < 10000 ? reqSeqTw : 0,
+              isFinalSettlement: false,
+            });
+            if (twAlloc && twAlloc.seq > 0) {
+              nextEntry.orderSeq = twAlloc.seq;
+              nextEntry.pendingSeq = twAlloc.seq;
+              nextEntry.pendingBillId = twAlloc.dailyInvoiceNumber;
+            }
           }
         }
       }
@@ -12678,11 +12678,33 @@ async function handleRequest(req, res) {
             );
             return tableAlreadyCleared || sameSittingTs || sharesKot;
           });
-          if (dupT) {
-            duplicateCanonical = dupT;
-            duplicateReason = `Table ${invoice.tableName || tableId} already settled by ${dupT.cashier || dupT.server || 'Cashier'} as ${dupT.dailyInvoiceNumber || dupT.id}`;
+            if (dupT) {
+              duplicateCanonical = dupT;
+              duplicateReason = `Table ${invoice.tableName || tableId} already settled by ${dupT.cashier || dupT.server || 'Cashier'} as ${dupT.dailyInvoiceNumber || dupT.id}`;
+            }
           }
-        }
+
+          // Check D: Takeaway / Direct POS double-settle lock within 60s (same customer/table label, total, and item qty sum)
+          if (!duplicateCanonical && !tableId) {
+            const incLabel = String(invoice.tableName || invoice.customerName || invoice.orderType || '').trim().toLowerCase();
+            const incTot = Math.round(Number(invoice.total || 0));
+            const incQtySum = (Array.isArray(invoice.items) ? invoice.items : []).reduce((s, it) => s + Number(it?.qty || 1), 0);
+            if (incLabel && incTot > 0 && incQtySum > 0) {
+              const dupDirect = serverState.invoices.find((ex) => {
+                if (!ex || !ex.id || ex.id === invoice.id || ex.status === 'voided' || ex.status === 'refunded' || ex.isSplitBill || ex.isUnpaidBill) return false;
+                const exTs = Number(ex.timeSettled || ex.timePlaced || 0);
+                if (!exTs || Math.abs(now - exTs) > 60000) return false;
+                const exLabel = String(ex.tableName || ex.customerName || ex.orderType || '').trim().toLowerCase();
+                const exTot = Math.round(Number(ex.total || 0));
+                const exQtySum = (Array.isArray(ex.items) ? ex.items : []).reduce((s, it) => s + Number(it?.qty || 1), 0);
+                return exLabel === incLabel && exTot === incTot && exQtySum === incQtySum;
+              });
+              if (dupDirect) {
+                duplicateCanonical = dupDirect;
+                duplicateReason = `Order (${invoice.tableName || invoice.customerName || 'Takeaway'}) already settled as ${dupDirect.dailyInvoiceNumber || dupDirect.id}`;
+              }
+            }
+          }
 
         if (duplicateCanonical) {
           if (!serverState.rejectedDuplicateInvoiceIds.includes(String(invoice.id))) {
@@ -12741,6 +12763,8 @@ async function handleRequest(req, res) {
              serverState.shifts.find((s) => s && s.status === 'open'))
           : null;
         let resolvedInvId = String(invoice.id);
+        let resolvedInvSeq = Number(invoice.invoiceSeq || 0) || (Number((String(invoice.dailyInvoiceNumber || invoice.id || '').match(/(\d+)$/) || [])[1]) || 0);
+        let resolvedDailyNum = invoice.dailyInvoiceNumber || (resolvedInvSeq > 0 ? `INV-${resolvedInvSeq}` : undefined);
         const existingIdx = serverState.invoices.findIndex((i) => i && i.id === resolvedInvId);
         // Never allow a colliding bare invoice ID to overwrite an invoice from an earlier shift/day!
         let isSameInvoiceUpdate = false;
@@ -12750,9 +12774,53 @@ async function handleRequest(req, res) {
           if (prevTs > 0 && Math.abs(safeSettled - prevTs) > 6 * 3600 * 1000) {
             const dInv = new Date(safeSettled);
             const ymdInv = `${dInv.getFullYear()}${String(dInv.getMonth() + 1).padStart(2, '0')}${String(dInv.getDate()).padStart(2, '0')}`;
-            resolvedInvId = `INV-${ymdInv}-${Number(invoice.invoiceSeq || 0) || 'X'}-${Math.random().toString(36).slice(2, 5)}`;
+            resolvedInvId = `INV-${ymdInv}-${resolvedInvSeq || 'X'}-${Math.random().toString(36).slice(2, 5)}`;
           } else {
             isSameInvoiceUpdate = true;
+          }
+        }
+        // Authoritative Server Invoice Sequence Guard:
+        // Never let a poisoned/stale browser localStorage sequence (e.g. 286, 302) jump past the server's active shift counter!
+        const isFinalPaidSettle = !invoice.isUnpaidBill && invoice.status !== 'unpaid' && invoice.status !== 'voided';
+        if (!isSameInvoiceUpdate && isFinalPaidSettle) {
+          const ownerKeyForSettle = tableId || pendingTakeawayIdEarly || '';
+          const curHighForSettle = Math.max(
+            Number(serverState.invoiceSequenceState?.lastSeq || 0),
+            Number(serverState.invoiceSequenceState?.lastPendingSeq || 0)
+          );
+          const lockedOwnerSeq = ownerKeyForSettle
+            ? Number(serverState.invoiceSequenceState?.pendingByTableId?.[ownerKeyForSettle] || 0)
+            : 0;
+          const authSettleAlloc = allocateServerUnifiedOrderSeq({
+            ownerKey: ownerKeyForSettle,
+            requestedSeq: lockedOwnerSeq > 0 ? lockedOwnerSeq : resolvedInvSeq,
+            isFinalSettlement: true,
+          });
+          if (authSettleAlloc && authSettleAlloc.seq > 0) {
+            const clientSentPoisonedSeq =
+              (lockedOwnerSeq > 0 && resolvedInvSeq !== lockedOwnerSeq) ||
+              (curHighForSettle > 0 && resolvedInvSeq > curHighForSettle + 5) ||
+              resolvedInvSeq <= 0 ||
+              existingIdx >= 0;
+            if (clientSentPoisonedSeq) {
+              const oldClientInvId = String(invoice.id || '').trim();
+              if (oldClientInvId && oldClientInvId !== authSettleAlloc.id) {
+                if (!Array.isArray(serverState.deletedRecordIds)) serverState.deletedRecordIds = [];
+                if (!serverState.deletedRecordIds.includes(oldClientInvId)) {
+                  serverState.deletedRecordIds = [...serverState.deletedRecordIds.slice(-1499), oldClientInvId];
+                }
+                if (!Array.isArray(serverState.rejectedDuplicateInvoiceIds)) serverState.rejectedDuplicateInvoiceIds = [];
+                if (!serverState.rejectedDuplicateInvoiceIds.includes(oldClientInvId)) {
+                  serverState.rejectedDuplicateInvoiceIds = [...serverState.rejectedDuplicateInvoiceIds.slice(-1499), oldClientInvId];
+                }
+              }
+              resolvedInvId = authSettleAlloc.id;
+              resolvedInvSeq = authSettleAlloc.seq;
+              resolvedDailyNum = authSettleAlloc.dailyInvoiceNumber;
+            } else {
+              resolvedInvSeq = authSettleAlloc.seq;
+              resolvedDailyNum = authSettleAlloc.dailyInvoiceNumber;
+            }
           }
         }
         // Server-Side Fraud / Leakage Audit Flags (Phase 1 #2 — catches even legacy/bypassed clients!)
@@ -12821,6 +12889,8 @@ function normalizeServerInvoicePaymentsToTotal(payments, invoiceTotal) {
           ...invoice,
           ...(normalizedInvPayments ? { payments: normalizedInvPayments } : {}),
           id: resolvedInvId,
+          ...(resolvedInvSeq > 0 ? { invoiceSeq: resolvedInvSeq } : {}),
+          ...(resolvedDailyNum ? { dailyInvoiceNumber: resolvedDailyNum } : {}),
           shiftId: invoice.shiftId || openShiftForInv?.id || undefined,
           timePlaced: safePlaced,
           timeSettled: safeSettled,
@@ -12864,7 +12934,21 @@ function normalizeServerInvoicePaymentsToTotal(payments, invoiceTotal) {
           ].slice(0, 60);
         }
         const cleanInvoice = sanitizeInvoicesCashierRoleLabels([timeCheckedInvoice])[0] || timeCheckedInvoice;
+        if (cleanInvoice && cleanInvoice.id) {
+          invoice.id = cleanInvoice.id;
+          if (cleanInvoice.invoiceSeq) invoice.invoiceSeq = cleanInvoice.invoiceSeq;
+          if (cleanInvoice.dailyInvoiceNumber) invoice.dailyInvoiceNumber = cleanInvoice.dailyInvoiceNumber;
+        }
         const settledIsPaid = !cleanInvoice.isUnpaidBill && cleanInvoice.status !== 'unpaid' && cleanInvoice.status !== 'voided';
+        // Ensure a legitimately settled/allocated invoice ID is never masked by an older deletedRecordIds / rejectedDuplicateInvoiceIds tombstone!
+        if (cleanInvoice && cleanInvoice.id) {
+          if (Array.isArray(serverState.deletedRecordIds) && serverState.deletedRecordIds.includes(cleanInvoice.id)) {
+            serverState.deletedRecordIds = serverState.deletedRecordIds.filter((x) => x !== cleanInvoice.id);
+          }
+          if (Array.isArray(serverState.rejectedDuplicateInvoiceIds) && serverState.rejectedDuplicateInvoiceIds.includes(cleanInvoice.id)) {
+            serverState.rejectedDuplicateInvoiceIds = serverState.rejectedDuplicateInvoiceIds.filter((x) => x !== cleanInvoice.id);
+          }
+        }
         if (isSameInvoiceUpdate && existingIdx >= 0) {
           serverState.invoices[existingIdx] = {
             ...serverState.invoices[existingIdx],
@@ -15237,7 +15321,17 @@ function applyStateUpdate(partialState, senderId, originWs = null, options = {})
             const incRank = STATUS_RANK[inc.status] ?? 0;
             let chosen = extRank > incRank ? { ...ext } : { ...inc };
 
-            // Preserve server-assigned station KOT/SOT sequences across all sync packets
+            // Preserve server-assigned unified order / station KOT/SOT sequences across all sync packets
+            const serverLockedTblSeq = !ext.isSettled && ext.tableId
+              ? Number(serverState.invoiceSequenceState?.pendingByTableId?.[ext.tableId] || 0)
+              : 0;
+            if (serverLockedTblSeq > 0) {
+              chosen.unifiedOrderSeq = serverLockedTblSeq;
+              chosen.invoiceNumber = `INV-${serverLockedTblSeq}`;
+            } else if ((ext.unifiedOrderSeq ?? inc.unifiedOrderSeq) !== undefined) {
+              chosen.unifiedOrderSeq = ext.unifiedOrderSeq ?? inc.unifiedOrderSeq;
+              chosen.invoiceNumber = ext.invoiceNumber || inc.invoiceNumber;
+            }
             if ((ext.kitchenKotSeq ?? inc.kitchenKotSeq) !== undefined) {
               chosen.kitchenKotSeq = ext.kitchenKotSeq ?? inc.kitchenKotSeq;
             }
@@ -15463,10 +15557,13 @@ function applyStateUpdate(partialState, senderId, originWs = null, options = {})
           }
         }
 
-        serverState.tickets = capServerTicketsWithHistory(deduplicatedMerged);
-
-        // Assign authoritative per-shift Kitchen KOT / Juice Bar SOT sequences (1, 2, 3...) and sync ledger statuses
+        // Assign authoritative per-shift Kitchen KOT / Juice Bar SOT sequences (1, 2, 3...) BEFORE committing serverState.tickets
+        // so existingTicket lookup inside assignStationKotSequences sees true pre-sync state and clamps poisoned client unifiedOrderSeq!
         const nowSeqCheck = Date.now();
+        const curServerHighForTk = Math.max(
+          Number(serverState.invoiceSequenceState?.lastSeq || 0),
+          Number(serverState.invoiceSequenceState?.lastPendingSeq || 0)
+        );
         for (const tk of deduplicatedMerged) {
           if (!tk || !tk.id) continue;
           if (tk.isSettled) recordSettledTicketId(tk.id);
@@ -15474,10 +15571,18 @@ function applyStateUpdate(partialState, senderId, originWs = null, options = {})
           const ticketAgeMs = nowSeqCheck - Number(tk.timePlaced || nowSeqCheck);
           // Allow up to 4 hours (same active shift) so tablets recovering from router drops still get sequenced & printed
           if (isBrandNewTicket && !tk.isSettled && !isCancelOrMinusTicket(tk) && ticketAgeMs < 4 * 60 * 60 * 1000) {
+            if (curServerHighForTk > 0 && Number(tk.unifiedOrderSeq || 0) > curServerHighForTk + 5) {
+              tk.unifiedOrderSeq = 0;
+              tk.kitchenKotSeq = 0;
+              tk.juiceKotSeq = 0;
+              delete tk.invoiceNumber;
+            }
             assignStationKotSequences(tk);
           }
           syncTicketStatusToLedger(tk);
         }
+
+        serverState.tickets = capServerTicketsWithHistory(deduplicatedMerged);
         if (filteredIncomingDeleted.length > 0 && serverState.kotSequenceState?.ledger) {
           for (const delId of filteredIncomingDeleted) {
             for (const stKey of ['main', 'juice']) {
@@ -16532,18 +16637,51 @@ function applyStateUpdate(partialState, senderId, originWs = null, options = {})
               }
               const prev = rMap.get(inc.id);
               if (key === 'invoices' && !prev && !inc.isSplitBill && inc.status !== 'voided' && inc.status !== 'refunded') {
-                // Phase 1 #1 Sync-level duplicate guard for same waiterPayId or same table sitting within 120s
+                // Block poisoned high-sequence local ghosts from stale client caches in active shift
+                const activeShForSync = String(serverState.activeShiftId || '');
+                const curHighForSync = Math.max(
+                  Number(serverState.invoiceSequenceState?.lastSeq || 0),
+                  Number(serverState.invoiceSequenceState?.lastPendingSeq || 0)
+                );
+                const incSeqNum = Number(inc.invoiceSeq || 0) || (Number((String(inc.dailyInvoiceNumber || inc.id || '').match(/(\d+)$/) || [])[1]) || 0);
+                if (activeShForSync && inc.shiftId === activeShForSync && curHighForSync > 0 && incSeqNum > curHighForSync + 10) {
+                  if (!Array.isArray(serverState.deletedRecordIds)) serverState.deletedRecordIds = [];
+                  if (!serverState.deletedRecordIds.includes(String(inc.id))) {
+                    serverState.deletedRecordIds = [...serverState.deletedRecordIds.slice(-1499), String(inc.id)];
+                  }
+                  if (!Array.isArray(serverState.rejectedDuplicateInvoiceIds)) serverState.rejectedDuplicateInvoiceIds = [];
+                  if (!serverState.rejectedDuplicateInvoiceIds.includes(String(inc.id))) {
+                    serverState.rejectedDuplicateInvoiceIds = [...serverState.rejectedDuplicateInvoiceIds.slice(-1499), String(inc.id)];
+                  }
+                  deletedRecSet.add(String(inc.id));
+                  rejectedDupInvSet.add(String(inc.id));
+                  modified = true;
+                  continue;
+                }
+                // Phase 1 #1 Sync-level duplicate guard for same waiterPayId, same table sitting, or identical bill within 60s
                 const incWp = String(inc.waiterPayId || '').trim();
                 const incTs = Number(inc.timeSettled || inc.timePlaced || 0);
                 const incOcc = Number(inc.tableOccupiedSince || 0);
                 const incKots = new Set((Array.isArray(inc.kotNumbers) ? inc.kotNumbers : []).map((k) => String(k).trim()).filter(Boolean));
+                const incLabel = String(inc.tableId || inc.tableName || inc.customerName || inc.orderType || '').trim().toLowerCase();
+                const incTot = Math.round(Number(inc.total || 0));
+                const incQtySum = (Array.isArray(inc.items) ? inc.items : []).reduce((s, it) => s + Number(it?.qty || 1), 0);
                 let isSyncDup = false;
                 for (const ex of rMap.values()) {
                   if (!ex || !ex.id || ex.id === inc.id || ex.status === 'voided' || ex.status === 'refunded' || ex.isSplitBill) continue;
                   if (incWp && String(ex.waiterPayId || '').trim() === incWp) { isSyncDup = true; break; }
+                  const exTs = Number(ex.timeSettled || ex.timePlaced || 0);
+                  const ageMs = exTs > 0 && incTs > 0 ? Math.abs(incTs - exTs) : Number.MAX_SAFE_INTEGER;
+                  if (ageMs <= 60000 && incLabel && incTot > 0 && incQtySum > 0) {
+                    const exLabel = String(ex.tableId || ex.tableName || ex.customerName || ex.orderType || '').trim().toLowerCase();
+                    const exTot = Math.round(Number(ex.total || 0));
+                    const exQtySum = (Array.isArray(ex.items) ? ex.items : []).reduce((s, it) => s + Number(it?.qty || 1), 0);
+                    if (exLabel === incLabel && exTot === incTot && exQtySum === incQtySum) {
+                      isSyncDup = true;
+                      break;
+                    }
+                  }
                   if (inc.tableId && String(ex.tableId || '') === String(inc.tableId)) {
-                    const exTs = Number(ex.timeSettled || ex.timePlaced || 0);
-                    const ageMs = exTs > 0 && incTs > 0 ? Math.abs(incTs - exTs) : Number.MAX_SAFE_INTEGER;
                     if (ageMs <= 12 * 60 * 60 * 1000) {
                       const exOcc = Number(ex.tableOccupiedSince || 0);
                       const sameOcc = incOcc > 0 && exOcc > 0 && incOcc === exOcc;
@@ -16560,7 +16698,20 @@ function applyStateUpdate(partialState, senderId, originWs = null, options = {})
                     }
                   }
                 }
-                if (isSyncDup) continue;
+                if (isSyncDup) {
+                  if (!Array.isArray(serverState.deletedRecordIds)) serverState.deletedRecordIds = [];
+                  if (!serverState.deletedRecordIds.includes(String(inc.id))) {
+                    serverState.deletedRecordIds = [...serverState.deletedRecordIds.slice(-1499), String(inc.id)];
+                  }
+                  if (!Array.isArray(serverState.rejectedDuplicateInvoiceIds)) serverState.rejectedDuplicateInvoiceIds = [];
+                  if (!serverState.rejectedDuplicateInvoiceIds.includes(String(inc.id))) {
+                    serverState.rejectedDuplicateInvoiceIds = [...serverState.rejectedDuplicateInvoiceIds.slice(-1499), String(inc.id)];
+                  }
+                  deletedRecSet.add(String(inc.id));
+                  rejectedDupInvSet.add(String(inc.id));
+                  modified = true;
+                  continue;
+                }
               }
               if (key === 'invoices' && prev) {
                 // Phase 1 #3: Closed-Shift Invoice Lock on Server!

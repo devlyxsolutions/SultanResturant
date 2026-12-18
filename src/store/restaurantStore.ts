@@ -6460,21 +6460,24 @@ export const useRestaurantStore = create<RestaurantState>()(
                       settledSeqSet.add(inv.invoiceSeq);
                     }
                   }
+                  const rHigh = Math.max(Number(rSeq.lastSeq || 0), Number(rSeq.lastPendingSeq || 0));
+                  const lHigh = Math.max(Number(lSeq.lastSeq || 0), Number(lSeq.lastPendingSeq || 0));
+                  // Server is authoritative: never let a stale local browser sequence >5 ahead of server poison the sequence!
+                  const allowLocalBump = rHigh === 0 ? lHigh <= 5 : lHigh <= rHigh + 5;
                   const mergedPending: Record<string, number> = {};
-                  for (const [k, v] of Object.entries({ ...(lSeq.pendingByTableId || {}), ...(rSeq.pendingByTableId || {}) })) {
+                  const basePendingSrc = allowLocalBump
+                    ? { ...(lSeq.pendingByTableId || {}), ...(rSeq.pendingByTableId || {}) }
+                    : { ...(rSeq.pendingByTableId || {}) };
+                  for (const [k, v] of Object.entries(basePendingSrc)) {
                     const n = typeof v === 'object' && v ? Number((v as any).seq || 0) : Number(v || 0);
                     if (!k || !(n > 0 && n < 10000) || settledSeqSet.has(n)) continue;
+                    if (!allowLocalBump && rHigh > 0 && n > rHigh + 5) continue;
                     const st = statusMap.get(k);
                     if ((st && st !== 'available') || activeTwIds.has(k) || k.startsWith('ORD-')) {
                       mergedPending[k] = n;
                     }
                   }
-                  const nextHigh = Math.max(
-                    Number(rSeq.lastSeq || 0),
-                    Number(lSeq.lastSeq || 0),
-                    Number(rSeq.lastPendingSeq || 0),
-                    Number(lSeq.lastPendingSeq || 0)
-                  );
+                  const nextHigh = allowLocalBump ? Math.max(rHigh, lHigh) : rHigh;
                   return {
                     dayStartAt: Number(rSeq.dayStartAt || lSeq.dayStartAt || 0),
                     lastSeq: nextHigh,
@@ -6492,9 +6495,10 @@ export const useRestaurantStore = create<RestaurantState>()(
             ...(mergedTickets ? { tickets: mergedTickets } : {}),
             ...(remoteState.invoices ? {
               invoices: (() => {
-                const deletedRecSet = new Set<string>(
-                  Array.isArray((remoteState as any).deletedRecordIds) ? (remoteState as any).deletedRecordIds : []
-                );
+                const deletedRecSet = new Set<string>([
+                  ...(Array.isArray((remoteState as any).deletedRecordIds) ? (remoteState as any).deletedRecordIds : []),
+                  ...(Array.isArray((remoteState as any).rejectedDuplicateInvoiceIds) ? (remoteState as any).rejectedDuplicateInvoiceIds : []),
+                ]);
                 const getInvTs = (i: any) => Number(i?.timeSettled || i?.timePlaced || i?.updatedAt || 0);
                 const isInvUnpaid = (i: any) => Boolean(i && (i.isUnpaidBill === true || i.status === 'unpaid'));
                 const isInvPaidFinal = (i: any) => Boolean(i && !isInvUnpaid(i) && i.status !== 'voided' && i.status !== 'refunded');
