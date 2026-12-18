@@ -124,7 +124,9 @@ export default function StaffManagementScreen({
       if (isDeleted(initS.id)) return false;
       const found = rawStaff.find((s) => s.id === initS.id);
       if (!found) return true;
-      if (initS.hasSystemAccess && (!found.pin || found.hasSystemAccess === false || !found.username)) return true;
+      // Never override an admin's explicit "No Access" (hasSystemAccess === false) except Master Admin
+      if (initS.id === 'st-master' && (!found.pin || found.hasSystemAccess === false || !found.username)) return true;
+      if (initS.hasSystemAccess && found.hasSystemAccess !== false && (!found.pin || !found.username)) return true;
       return false;
     });
     if (hasDummy || missingInitialOrLogins) {
@@ -138,7 +140,8 @@ export default function StaffManagementScreen({
         if (existing && existing.id && !isLegacyDummyStaff(existing) && !isDeleted(existing.id)) {
           const base = sMap.get(existing.id);
           const merged: StaffMember = { ...(base || {}), ...existing };
-          if (base?.hasSystemAccess && (!existing.pin || existing.hasSystemAccess === false || !existing.username)) {
+          const allowAutoLogin = existing.id === 'st-master' || existing.hasSystemAccess !== false;
+          if (base?.hasSystemAccess && allowAutoLogin && (!existing.pin || !existing.username || existing.id === 'st-master')) {
             merged.hasSystemAccess = true;
             merged.username = existing.username || base.username;
             merged.pin = existing.pin || base.pin;
@@ -488,16 +491,17 @@ export default function StaffManagementScreen({
       nextOverrides.canAccessPlayland = formAllowPlayland;
     }
 
+    const effectiveHasAccess = editingStaff?.id === 'st-master' ? true : formHasSystemAccess;
     const staffPayload = {
-      hasSystemAccess: formHasSystemAccess,
-      username: formHasSystemAccess ? (cleanUsername || undefined) : undefined,
+      hasSystemAccess: effectiveHasAccess,
+      username: effectiveHasAccess ? (cleanUsername || '') : '',
       name: formName.trim(),
       phone: formPhone.trim(),
       role: formRole,
       customRoleId: formCustomRoleId,
       shift: formShift,
       status: formStatus,
-      pin: formHasSystemAccess ? formPin.trim() : '',
+      pin: effectiveHasAccess ? formPin.trim() : '',
       assignedZone: isFloorRole ? primaryZone : undefined,
       assignedZones: isFloorRole ? formAssignedZones : undefined,
       permissionOverrides: Object.keys(nextOverrides).length > 0 ? nextOverrides : undefined,

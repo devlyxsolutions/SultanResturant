@@ -3168,7 +3168,7 @@ try {
         const existing = serverState.staff.find(s => s && s.id === initSt.id);
         if (!existing) {
           serverState.staff.push({ ...initSt });
-        } else if (initSt.hasSystemAccess) {
+        } else if (initSt.hasSystemAccess && (existing.id === 'st-master' || existing.hasSystemAccess !== false)) {
           existing.hasSystemAccess = true;
           if (!existing.username) existing.username = initSt.username;
           if (!existing.pin) existing.pin = initSt.pin;
@@ -12434,12 +12434,19 @@ async function handleRequest(req, res) {
       for (const inc of incomingMembers) {
         const sid = String(inc.id).trim();
         const prev = sMap.get(sid);
+        const revokedAccess = sid !== 'st-master' && inc.hasSystemAccess === false;
         sMap.set(sid, {
           ...(prev || {}),
           ...inc,
           id: sid,
+          ...(revokedAccess ? { hasSystemAccess: false, username: '', pin: '' } : {}),
           updatedAt: Math.max(Number(inc.updatedAt || 0), now),
         });
+        if (revokedAccess && Array.isArray(serverState.activeStaffSessions)) {
+          serverState.activeStaffSessions = serverState.activeStaffSessions.filter(
+            (sess) => sess && String(sess.staffId || '') !== sid
+          );
+        }
       }
       serverState.staff = Array.from(sMap.values());
       serverState.lastUpdated = now;
