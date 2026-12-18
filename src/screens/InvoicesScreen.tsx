@@ -1544,7 +1544,7 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
             onPress={() => router.push(backRoute as any)}
             activeOpacity={0.7}
           >
-            <Ionicons name="arrow-back" size={22} color="#FFFFFF" />
+            <Ionicons name="arrow-back" size={20} color="#52141C" />
           </TouchableOpacity>
           <View style={{ flex: 1 }}>
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
@@ -1568,39 +1568,39 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
 
         <View style={styles.headerRight}>
           {canExportReports && (
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
               <TouchableOpacity
                 style={[
                   styles.exportBtn,
-                  { backgroundColor: '#10B981', opacity: isSavingPdf ? 0.65 : 1 },
+                  { backgroundColor: '#059669', borderColor: '#047857', opacity: isSavingPdf ? 0.65 : 1 },
                   isSmallMobile && { paddingHorizontal: 9, paddingVertical: 6 },
                 ]}
                 onPress={() => void handleSaveInvoicesPdf()}
                 disabled={isSavingPdf}
                 activeOpacity={0.85}
               >
-                <Ionicons name="document-text-outline" size={16} color="#FFFFFF" style={{ marginRight: 4 }} />
+                <Ionicons name="document-text-outline" size={15} color="#FFFFFF" style={{ marginRight: 4 }} />
                 <Text style={[styles.exportBtnText, { color: '#FFFFFF' }]}>
                   {isSavingPdf ? 'Saving...' : 'Save PDF'}
                 </Text>
               </TouchableOpacity>
               {!isSmallMobile && (
                 <TouchableOpacity
-                  style={[styles.exportBtn, { backgroundColor: 'rgba(255,255,255,0.16)', borderWidth: 1, borderColor: 'rgba(243,209,121,0.5)' }]}
+                  style={[styles.exportBtn, { backgroundColor: '#52141C', borderColor: '#52141C' }]}
                   onPress={handlePrintInvoicesA4}
                   activeOpacity={0.8}
                 >
-                  <Ionicons name="print-outline" size={16} color="#F3D179" style={{ marginRight: 4 }} />
+                  <Ionicons name="print-outline" size={15} color="#F3D179" style={{ marginRight: 4 }} />
                   <Text style={[styles.exportBtnText, { color: '#F3D179' }]}>Print A4</Text>
                 </TouchableOpacity>
               )}
               <TouchableOpacity
-                style={[styles.exportBtn, isSmallMobile && { paddingHorizontal: 10, paddingVertical: 6 }]}
+                style={[styles.exportBtn, { backgroundColor: '#FDF8F3', borderColor: '#E2D6C8' }, isSmallMobile && { paddingHorizontal: 10, paddingVertical: 6 }]}
                 onPress={handleExportCSV}
                 activeOpacity={0.8}
               >
-                <Ionicons name="download-outline" size={17} color="#4a121a" style={{ marginRight: isSmallMobile ? 3 : 5 }} />
-                <Text style={styles.exportBtnText}>{isMobile ? 'CSV' : 'Export CSV'}</Text>
+                <Ionicons name="download-outline" size={16} color="#52141C" style={{ marginRight: isSmallMobile ? 3 : 5 }} />
+                <Text style={[styles.exportBtnText, { color: '#52141C' }]}>{isMobile ? 'CSV' : 'Export CSV'}</Text>
               </TouchableOpacity>
             </View>
           )}
@@ -1719,15 +1719,13 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
               styles.kpiCard,
               kpiCardResponsiveStyle,
               {
-                backgroundColor: allPendingBills.length > 0 ? '#FFF7ED' : '#F0FDF4',
+                borderTopColor: allPendingBills.length > 0 ? '#EA580C' : '#10B981',
                 borderColor:
                   statusFilter === 'pending'
                     ? '#EA580C'
-                    : allPendingBills.length > 0
-                      ? '#FDBA74'
-                      : '#BBF7D0',
-                borderLeftColor: allPendingBills.length > 0 ? '#EA580C' : '#10B981',
-                borderWidth: statusFilter === 'pending' ? 2 : 1.5,
+                    : '#E8DDD0',
+                borderWidth: statusFilter === 'pending' ? 2 : 1,
+                borderTopWidth: 3,
               },
             ]}
           >
@@ -4955,26 +4953,35 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
 const styles = StyleSheet.create({
   container: {
     flex: 1,
-    backgroundColor: '#F8F9FA',
+    backgroundColor: '#FDFBF7',
   },
   header: {
-    backgroundColor: '#4a121a',
-    paddingHorizontal: 20,
-    paddingVertical: 16,
+    backgroundColor: '#FFFFFF',
+    marginHorizontal: 16,
+    marginTop: 14,
+    paddingHorizontal: 18,
+    paddingVertical: 14,
+    borderRadius: 16,
+    borderWidth: 1,
+    borderColor: '#E8DDD0',
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.15,
-    shadowRadius: 5,
-    elevation: 4,
+    ...Platform.select({
+      web: {
+        boxShadow: '0 2px 10px rgba(82, 20, 28, 0.04)',
+      } as any,
+    }),
+    elevation: 2,
   },
   headerMobile: {
+    marginHorizontal: 12,
+    marginTop: 10,
     paddingHorizontal: 14,
     paddingVertical: 12,
   },
   headerSmallMobile: {
+    marginHorizontal: 10,
     paddingHorizontal: 10,
     paddingVertical: 10,
     gap: 8,
@@ -4986,33 +4993,37 @@ const styles = StyleSheet.create({
     flex: 1,
   },
   backBtn: {
-    backgroundColor: 'rgba(255,255,255,0.15)',
-    width: 38,
-    height: 38,
-    borderRadius: 19,
+    backgroundColor: '#F8F4EE',
+    borderWidth: 1,
+    borderColor: '#E8DDD0',
+    width: 36,
+    height: 36,
+    borderRadius: 11,
     justifyContent: 'center',
     alignItems: 'center',
   },
   headerTitle: {
-    color: '#FFFFFF',
-    fontSize: 20,
-    fontWeight: '800',
-    letterSpacing: 0.3,
+    color: '#1C090C',
+    fontSize: 19,
+    fontWeight: '900',
+    letterSpacing: 0.2,
   },
   roleBadge: {
-    backgroundColor: '#D5A943',
-    paddingHorizontal: 7,
+    backgroundColor: '#FEF3C7',
+    borderWidth: 1,
+    borderColor: '#FDE68A',
+    paddingHorizontal: 8,
     paddingVertical: 2,
     borderRadius: 6,
   },
   roleBadgeText: {
-    color: '#4a121a',
+    color: '#92400E',
     fontSize: 10,
-    fontWeight: '800',
+    fontWeight: '900',
     letterSpacing: 0.5,
   },
   headerSubtitle: {
-    color: 'rgba(255,255,255,0.75)',
+    color: '#64748B',
     fontSize: 12,
     marginTop: 2,
   },
@@ -5053,43 +5064,43 @@ const styles = StyleSheet.create({
     flex: 1,
     minWidth: 155,
     backgroundColor: '#FFFFFF',
-    borderRadius: 13,
+    borderRadius: 14,
     padding: 13,
-    borderLeftWidth: 4,
-    borderWidth: 1.5,
-    borderColor: '#E5E5EA',
+    borderTopWidth: 3,
+    borderWidth: 1,
+    borderColor: '#E8DDD0',
     justifyContent: 'space-between',
     ...Platform.select({
       web: {
-        boxShadow: '0 4px 14px rgba(0, 0, 0, 0.04)',
+        boxShadow: '0 2px 10px rgba(82, 20, 28, 0.04)',
       } as any,
     }),
     elevation: 2,
   },
   kpiCardEmerald: {
-    backgroundColor: '#ECFDF5',
-    borderColor: 'rgba(16, 185, 129, 0.35)',
-    borderLeftColor: '#10B981',
+    backgroundColor: '#FFFFFF',
+    borderColor: '#E8DDD0',
+    borderTopColor: '#10B981',
   },
   kpiCardSapphire: {
-    backgroundColor: '#F0F9FF',
-    borderColor: 'rgba(2, 132, 199, 0.35)',
-    borderLeftColor: '#0284C7',
+    backgroundColor: '#FFFFFF',
+    borderColor: '#E8DDD0',
+    borderTopColor: '#0284C7',
   },
   kpiCardAmber: {
-    backgroundColor: '#FEF3C7',
-    borderColor: 'rgba(245, 158, 11, 0.35)',
-    borderLeftColor: '#F59E0B',
+    backgroundColor: '#FFFFFF',
+    borderColor: '#E8DDD0',
+    borderTopColor: '#F59E0B',
   },
   kpiCardViolet: {
-    backgroundColor: '#F5F3FF',
-    borderColor: 'rgba(124, 58, 237, 0.35)',
-    borderLeftColor: '#7C3AED',
+    backgroundColor: '#FFFFFF',
+    borderColor: '#E8DDD0',
+    borderTopColor: '#7C3AED',
   },
   kpiCardRuby: {
-    backgroundColor: '#FEE2E2',
-    borderColor: 'rgba(239, 68, 68, 0.35)',
-    borderLeftColor: '#EF4444',
+    backgroundColor: '#FFFFFF',
+    borderColor: '#E8DDD0',
+    borderTopColor: '#EF4444',
   },
   kpiIconWrap: {
     width: 30,
