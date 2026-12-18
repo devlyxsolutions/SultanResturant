@@ -1354,7 +1354,22 @@ export default function AccountsScreen({ backRoute = '/admin/dashboard' }: { bac
                 </View>
 
                 {/* Quick Entry Form inside Employee Statement */}
-                <View style={{ backgroundColor: '#F8FAFC', borderWidth: 1, borderColor: '#E2E8F0', borderRadius: 10, padding: 10, marginBottom: 10, gap: 8 }}>
+                {(() => {
+                  const previewAmt = Math.round(Number(khataAmountInput || 0));
+                  const curDue = kh.outstandingAdvanceBalance;
+                  const isJama = khataEntryType === 'advance_repayment';
+                  const isDebitAdd = khataEntryType === 'staff_purchase' || khataEntryType === 'advance';
+                  const nextDue = isJama ? Math.max(0, curDue - previewAmt) : isDebitAdd ? curDue + previewAmt : curDue;
+                  const saveBtnLabel =
+                    khataEntryType === 'advance_repayment'
+                      ? 'Save Jama (-)'
+                      : khataEntryType === 'staff_purchase'
+                      ? 'Save Purchase (+)'
+                      : khataEntryType === 'advance'
+                      ? 'Save Advance (+)'
+                      : 'Save Fine';
+                  return (
+                <View style={{ backgroundColor: '#F8FAFC', borderWidth: 1, borderColor: '#CBD5E1', borderRadius: 10, padding: 11, marginBottom: 10, gap: 9 }}>
                   <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, alignItems: 'center', justifyContent: 'space-between' }}>
                     <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
                       {(
@@ -1376,43 +1391,109 @@ export default function AccountsScreen({ backRoute = '/admin/dashboard' }: { bac
                         </TouchableOpacity>
                       ))}
                     </View>
-                    {khataEntryType === 'advance_repayment' && kh.outstandingAdvanceBalance > 0 && (
+                    {isJama && curDue > 0 && (
                       <TouchableOpacity
-                        onPress={() => setKhataAmountInput(String(kh.outstandingAdvanceBalance))}
-                        style={{ paddingHorizontal: 9, paddingVertical: 4, borderRadius: 6, backgroundColor: '#ECFDF5', borderWidth: 1, borderColor: '#6EE7B7' }}
+                        onPress={() => setKhataAmountInput(String(curDue))}
+                        style={{ paddingHorizontal: 10, paddingVertical: 5, borderRadius: 7, backgroundColor: '#ECFDF5', borderWidth: 1, borderColor: '#6EE7B7' }}
                       >
                         <Text style={{ fontSize: 11, fontWeight: '900', color: '#047857' }}>
-                          Fill Full Due (Rs. {kh.outstandingAdvanceBalance.toLocaleString()})
+                          Fill Full Due (Rs. {curDue.toLocaleString()})
                         </Text>
                       </TouchableOpacity>
                     )}
                   </View>
+
                   {khataFormError ? <Text style={styles.errTxt}>{khataFormError}</Text> : null}
-                  <View style={{ flexDirection: 'row', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
-                    <TextInput
-                      style={[styles.input, { width: 130, fontWeight: '900' }]}
-                      keyboardType="numeric"
-                      value={khataAmountInput}
-                      onChangeText={(t) => setKhataAmountInput(t.replace(/[^0-9]/g, ''))}
-                      placeholder="Amount Rs."
-                    />
-                    <TouchableOpacity
-                      onPress={() => setKhataMethod((m) => (m === 'cash' ? 'online' : 'cash'))}
-                      style={[styles.filterChip, { paddingVertical: 8 }]}
-                    >
-                      <Text style={styles.filterChipText}>{khataMethod.toUpperCase()}</Text>
-                    </TouchableOpacity>
-                    <TextInput
-                      style={[styles.input, { flex: 1, minWidth: 180 }]}
-                      value={khataNoteInput}
-                      onChangeText={setKhataNoteInput}
-                      placeholder="Note / remarks (e.g. Cash received by Admin)..."
-                    />
-                    <TouchableOpacity style={styles.saveBtn} onPress={handleSaveKhataEntry}>
-                      <Text style={{ color: '#F3D179', fontWeight: '900', fontSize: 12 }}>Save Entry</Text>
+
+                  <View style={{ flexDirection: 'row', gap: 10, flexWrap: 'wrap', alignItems: 'flex-end' }}>
+                    <View style={{ width: 155 }}>
+                      <Text style={{ fontSize: 10, fontWeight: '800', color: '#475569', marginBottom: 3, textTransform: 'uppercase' }}>
+                        Amount (PKR) *
+                      </Text>
+                      <View style={{ flexDirection: 'row', alignItems: 'center', borderWidth: 1, borderColor: '#CBD5E1', borderRadius: 8, backgroundColor: '#FFFFFF', paddingHorizontal: 9 }}>
+                        <Text style={{ fontSize: 12.5, fontWeight: '900', color: '#64748B', marginRight: 5 }}>Rs.</Text>
+                        <TextInput
+                          style={{ flex: 1, paddingVertical: 7, fontSize: 14, fontWeight: '900', color: '#0F172A' }}
+                          keyboardType="numeric"
+                          value={khataAmountInput}
+                          onChangeText={(t) => setKhataAmountInput(t.replace(/[^0-9]/g, ''))}
+                          placeholder="0"
+                          placeholderTextColor="#94A3B8"
+                        />
+                      </View>
+                    </View>
+
+                    <View>
+                      <Text style={{ fontSize: 10, fontWeight: '800', color: '#475569', marginBottom: 3, textTransform: 'uppercase' }}>
+                        Payment Mode
+                      </Text>
+                      <View style={{ flexDirection: 'row', gap: 4, backgroundColor: '#E2E8F0', padding: 3, borderRadius: 8 }}>
+                        <TouchableOpacity
+                          onPress={() => setKhataMethod('cash')}
+                          style={{ paddingHorizontal: 10, paddingVertical: 5, borderRadius: 6, backgroundColor: khataMethod === 'cash' ? '#52141C' : 'transparent' }}
+                        >
+                          <Text style={{ fontSize: 11.5, fontWeight: '900', color: khataMethod === 'cash' ? '#F3D179' : '#475569' }}>Cash</Text>
+                        </TouchableOpacity>
+                        <TouchableOpacity
+                          onPress={() => setKhataMethod('online')}
+                          style={{ paddingHorizontal: 10, paddingVertical: 5, borderRadius: 6, backgroundColor: khataMethod === 'online' ? '#52141C' : 'transparent' }}
+                        >
+                          <Text style={{ fontSize: 11.5, fontWeight: '900', color: khataMethod === 'online' ? '#F3D179' : '#475569' }}>Online</Text>
+                        </TouchableOpacity>
+                      </View>
+                    </View>
+
+                    <View style={{ flex: 1, minWidth: 180 }}>
+                      <Text style={{ fontSize: 10, fontWeight: '800', color: '#475569', marginBottom: 3, textTransform: 'uppercase' }}>
+                        Note / Remarks
+                      </Text>
+                      <TextInput
+                        style={[styles.input, { backgroundColor: '#FFFFFF', paddingVertical: 7 }]}
+                        value={khataNoteInput}
+                        onChangeText={setKhataNoteInput}
+                        placeholder="e.g. Cash received by Admin..."
+                        placeholderTextColor="#94A3B8"
+                      />
+                    </View>
+
+                    <TouchableOpacity style={[styles.saveBtn, { paddingVertical: 9, paddingHorizontal: 16 }]} onPress={handleSaveKhataEntry}>
+                      <Text style={{ color: '#F3D179', fontWeight: '900', fontSize: 12.5 }}>{saveBtnLabel}</Text>
                     </TouchableOpacity>
                   </View>
+
+                  {previewAmt > 0 && (
+                    <View
+                      style={{
+                        flexDirection: 'row',
+                        flexWrap: 'wrap',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: 8,
+                        paddingHorizontal: 10,
+                        paddingVertical: 6,
+                        borderRadius: 7,
+                        backgroundColor: isJama ? '#ECFDF5' : isDebitAdd ? '#FFF7ED' : '#FEF2F2',
+                        borderWidth: 1,
+                        borderColor: isJama ? '#A7F3D0' : isDebitAdd ? '#FED7AA' : '#FECACA',
+                      }}
+                    >
+                      <Text style={{ fontSize: 11.5, fontWeight: '800', color: isJama ? '#047857' : isDebitAdd ? '#9A3412' : '#DC2626' }}>
+                        {isJama
+                          ? `Jama / Deduction (-Rs. ${previewAmt.toLocaleString()} via ${khataMethod.toUpperCase()})`
+                          : isDebitAdd
+                          ? `Add to Khata (+Rs. ${previewAmt.toLocaleString()} via ${khataMethod.toUpperCase()})`
+                          : `Fine / Penalty Recorded (Rs. ${previewAmt.toLocaleString()})`}
+                      </Text>
+                      {khataEntryType !== 'fine_deduction' && (
+                        <Text style={{ fontSize: 12, fontWeight: '900', color: '#0F172A' }}>
+                          New Due Balance: Rs. {nextDue.toLocaleString()}
+                        </Text>
+                      )}
+                    </View>
+                  )}
                 </View>
+                  );
+                })()}
 
                 {/* Filter & Search Bar for Statement */}
                 <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, alignItems: 'center', marginBottom: 8 }}>
