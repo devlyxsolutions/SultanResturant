@@ -31,6 +31,7 @@ import { usePagination } from '../hooks/usePagination';
 import { broadcastImmediately, getActiveServerHttpUrl } from '../services/syncService';
 import { useAuthStore } from '../store/authStore';
 import { Invoice, OrderItem, Payment, StaffMember, useRestaurantStore } from '../store/restaurantStore';
+import { PlaylandTicket, usePlaylandStore } from '../store/playlandStore';
 import { useRoleStore, useRolePermissions } from '../store/roleStore';
 import { useSettingsStore } from '../store/settingsStore';
 import { useShiftStore } from '../store/shiftStore';
@@ -100,6 +101,11 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
   const systemSettings = useSettingsStore((state) => state.settings);
   const allRoles = useRoleStore((state) => state.roles) || [];
   const rawInvoices = useRestaurantStore((state) => state.invoices);
+  const playlandTickets = usePlaylandStore((state) => state.tickets) || [];
+  const syncPlaylandFromServer = usePlaylandStore((state) => state.syncFromServer);
+  useEffect(() => {
+    void syncPlaylandFromServer().catch(() => false);
+  }, [syncPlaylandFromServer]);
   const operationalDayStartAt = useRestaurantStore((state) => state.operationalDayStartAt) || 0;
   const staff = useRestaurantStore((state) => state.staff) || [];
   const activeStaffRecord = useMemo(() => findActiveStaffMember(user, staff), [user, staff]);
@@ -111,7 +117,61 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
     () => buildCashierIdentityKeys(user, activeStaffRecord),
     [user, activeStaffRecord]
   );
-  const allUnscopedInvoices = useMemo(() => rawInvoices || [], [rawInvoices]);
+  const isPlaylandInv = (inv?: Invoice | null) => String(inv?.id || '').startsWith('PL-');
+  const allUnscopedInvoices = useMemo(() => {
+    const rest = rawInvoices || [];
+    const plInvs: Invoice[] = (playlandTickets || [])
+      .filter((pt: PlaylandTicket) => pt && pt.id && pt.billStatus !== 'pending')
+      .map((pt: PlaylandTicket) => {
+        const isRef = pt.billStatus === 'refunded' || pt.status === 'refunded';
+        const amt = Number(pt.totalAmount || 0);
+        const payType: Payment['type'] =
+          pt.paymentMethod === 'card' || pt.paymentMethod === 'online'
+            ? pt.paymentMethod
+            : pt.paymentMethod === 'reference'
+              ? 'online'
+              : 'cash';
+        return {
+          id: pt.id,
+          dailyInvoiceNumber: pt.ticketCode || pt.id,
+          orderType: 'dine-in',
+          tableId: 'PLAYLAND',
+          tableName: pt.linkedTableName ? `Playland • ${pt.linkedTableName}` : 'Playland Zone',
+          items: (pt.items || []).map((it) => ({
+            id: it.cartItemId || it.rideId,
+            name: it.variantName ? `${it.name} (${it.variantName})` : it.name,
+            price: Number(it.price || 0),
+            qty: Number(it.qty || 1),
+            completed: true,
+          })),
+          subTotal: Number(pt.subTotal ?? amt),
+          discount: 0,
+          roundOff: Number(pt.roundOff || 0),
+          tax: 0,
+          total: amt,
+          payments: [{ type: payType, amount: amt }],
+          server: pt.issuedBy || pt.paidBy || 'Playland',
+          orderTakenBy: pt.issuedBy || 'Playland',
+          cashier: pt.paidBy || pt.issuedBy || 'Playland',
+          shiftId: pt.shiftId,
+          timePlaced: Number(pt.issuedAt || pt.updatedAt || 0),
+          timeSettled: Number(pt.paidAt || pt.issuedAt || pt.updatedAt || 0),
+          status: isRef ? 'refunded' : 'settled',
+          isUnpaidBill: false,
+          customer:
+            pt.childName || pt.parentName
+              ? {
+                  id: `pl-cust-${pt.id}`,
+                  name: pt.childName || pt.parentName || 'Playland Guest',
+                  phone: pt.parentPhone || '',
+                  totalOrders: 1,
+                  totalSpent: amt,
+                }
+              : undefined,
+        };
+      });
+    return [...rest, ...plInvs];
+  }, [rawInvoices, playlandTickets]);
   const invoices = useMemo(() => {
     if (!isDedicatedCashier) return allUnscopedInvoices;
     return allUnscopedInvoices.filter((inv) => doesInvoiceBelongToCashier(inv, myCashierKeys));
@@ -526,10 +586,12 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
       if (t.id) byId.set(t.id, fl);
       if (t.name) byName.set(t.name.trim().toLowerCase(), fl);
     });
+    if (playlandTickets.length > 0) floorSet.add('Playland');
     return { byId, byName, floors: Array.from(floorSet).sort() };
-  }, [tables]);
+  }, [tables, playlandTickets.length]);
 
   const getInvoiceFloor = (inv: Invoice): string => {
+    if (isPlaylandInv(inv)) return 'Playland';
     if (inv.orderType === 'takeaway') return 'Takeaway';
     if (inv.orderType === 'delivery') return 'Delivery';
     const fl =
@@ -641,6 +703,7 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
     if (floorFilter !== 'all') {
       result = result.filter((inv) => {
         const fl =
+          (isPlaylandInv(inv) ? 'Playland' : undefined) ||
           (inv.tableId ? floorLookup.byId.get(inv.tableId) : undefined) ||
           (inv.tableName ? floorLookup.byName.get(inv.tableName.trim().toLowerCase()) : undefined) ||
           (inv.orderType === 'takeaway' ? 'Takeaway' : inv.orderType === 'delivery' ? 'Delivery' : 'Dine-In');
@@ -3077,7 +3140,7 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
                           <Text style={styles.actionBtnReceiptText}>Receipt</Text>
                         </TouchableOpacity>
 
-                        {isActualAdmin && !isVoided && (
+                        {isActualAdmin && !isVoided && !isPlaylandInv(inv) && (
                           <TouchableOpacity
                             style={{
                               flexDirection: 'row',
@@ -3109,7 +3172,7 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
                           </Text>
                         </TouchableOpacity>
 
-                        {!isVoided && !isRefunded && canProcessReturns && systemSettings.enableReturnsModule !== false && (
+                        {!isVoided && !isRefunded && !isPlaylandInv(inv) && canProcessReturns && systemSettings.enableReturnsModule !== false && (
                           <TouchableOpacity
                             style={styles.actionBtnReturn}
                             onPress={() => {
@@ -3314,7 +3377,7 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
                       </TouchableOpacity>
 
                       {/* Admin Edit Button */}
-                      {isActualAdmin && !isVoided && (
+                      {isActualAdmin && !isVoided && !isPlaylandInv(inv) && (
                         <TouchableOpacity
                           style={{
                             flexDirection: 'row',
@@ -3347,7 +3410,7 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
                       </TouchableOpacity>
 
                       {/* Return Button */}
-                      {!isVoided && !isRefunded && canProcessReturns && systemSettings.enableReturnsModule !== false && (
+                      {!isVoided && !isRefunded && !isPlaylandInv(inv) && canProcessReturns && systemSettings.enableReturnsModule !== false && (
                         <TouchableOpacity
                           style={styles.actionBtnReturn}
                           onPress={() => {
@@ -3362,7 +3425,7 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
                       )}
 
                       {/* Void / Cancel Button */}
-                      {!isVoided && canVoidInvoice && (
+                      {!isVoided && !isPlaylandInv(inv) && canVoidInvoice && (
                         <TouchableOpacity
                           style={[styles.actionBtnVoid, { flexDirection: 'row', alignItems: 'center', gap: 3, paddingHorizontal: 8, width: 'auto' }]}
                           onPress={() => handleOpenVoidModal(inv)}
@@ -3883,7 +3946,7 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
                     <Text style={[styles.modalPrintBtnText, isSmallMobile && { fontSize: 13 }]}>Print / Share Receipt</Text>
                   </TouchableOpacity>
 
-                  {isActualAdmin && selectedInvoice.status !== 'voided' && (
+                  {isActualAdmin && selectedInvoice.status !== 'voided' && !isPlaylandInv(selectedInvoice) && (
                     <TouchableOpacity
                       style={[
                         styles.modalReturnBtn,
@@ -3900,7 +3963,7 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
                     </TouchableOpacity>
                   )}
 
-                  {selectedInvoice.status !== 'voided' && selectedInvoice.status !== 'refunded' && canProcessReturns && systemSettings.enableReturnsModule !== false && (
+                  {selectedInvoice.status !== 'voided' && selectedInvoice.status !== 'refunded' && !isPlaylandInv(selectedInvoice) && canProcessReturns && systemSettings.enableReturnsModule !== false && (
                     <TouchableOpacity
                       style={[styles.modalReturnBtn, isSmallMobile && { paddingVertical: 10, paddingHorizontal: 12 }]}
                       onPress={() => {
