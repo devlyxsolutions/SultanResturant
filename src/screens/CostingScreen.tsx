@@ -13,6 +13,7 @@ import {
 import { Ionicons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
 import KitchenOpsNav from '../components/KitchenOpsNav';
+import { PaginationBar } from '../components/PaginationBar';
 import { useKitchenStore } from '../store/kitchenStore';
 import { useOpsStore } from '../store/opsStore';
 import { useRestaurantStore, MenuItem } from '../store/restaurantStore';
@@ -56,6 +57,8 @@ export default function CostingScreen({ backRoute = '/admin/dashboard' }: { back
   const [search, setSearch] = useState('');
   const [selectedCat, setSelectedCat] = useState('all');
   const [marginFilter, setMarginFilter] = useState<'all' | 'healthy' | 'low' | 'no_recipe'>('all');
+  const [costingPage, setCostingPage] = useState(1);
+  const [costingPageSize, setCostingPageSize] = useState(20);
 
   // Settings modal
   const [settingsModalOpen, setSettingsModalOpen] = useState(false);
@@ -470,7 +473,13 @@ export default function CostingScreen({ backRoute = '/admin/dashboard' }: { back
                   <Text style={[styles.th, { flex: 1.5, textAlign: 'center' }]}>Price Action</Text>
                 </View>
 
-                {filteredList.map((item) => {
+                {(() => {
+                  const totalCostPages = Math.max(1, Math.ceil(filteredList.length / costingPageSize));
+                  const safeCostPage = Math.min(costingPage, totalCostPages);
+                  const pagedCostItems = filteredList.slice((safeCostPage - 1) * costingPageSize, safeCostPage * costingPageSize);
+                  return (
+                  <>
+                {pagedCostItems.map((item) => {
                   const isLow = item.status === 'low';
                   const isNoRecipe = item.status === 'no_recipe';
 
@@ -568,6 +577,21 @@ export default function CostingScreen({ backRoute = '/admin/dashboard' }: { back
                     </View>
                   );
                 })}
+                <PaginationBar
+                  currentPage={safeCostPage}
+                  totalItems={filteredList.length}
+                  pageSize={costingPageSize}
+                  onPageChange={setCostingPage}
+                  onPageSizeChange={(sz) => {
+                    setCostingPageSize(sz);
+                    setCostingPage(1);
+                  }}
+                  pageSizeOptions={[15, 20, 50]}
+                  itemLabel="dishes"
+                />
+                  </>
+                  );
+                })()}
               </View>
             </ScrollView>
           </View>

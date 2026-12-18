@@ -28,6 +28,7 @@ import {
   getEntryTypeDisplay,
 } from '../../utils/payrollLedgerHelpers';
 import { printHtmlDocument } from '../../utils/shiftReportHelpers';
+import { PaginationBar } from '../PaginationBar';
 import SalaryVoucherModal from './SalaryVoucherModal';
 
 interface PayrollTabProps {
@@ -90,6 +91,10 @@ export default function PayrollTab({ canViewSalaries = true }: PayrollTabProps) 
   // Individual Employee Ledger (Khata Viewer Modal)
   const [viewingKhataStaff, setViewingKhataStaff] = useState<StaffMember | null>(null);
   const [khataMonthScope, setKhataMonthScope] = useState<'all' | 'month'>('all');
+  const [payrollPage, setPayrollPage] = useState(1);
+  const [payrollPageSize, setPayrollPageSize] = useState(15);
+  const [historyPage, setHistoryPage] = useState(1);
+  const [historyPageSize, setHistoryPageSize] = useState(10);
   const [inlineKhataType, setInlineKhataType] = useState<'advance_repayment' | 'advance' | 'staff_purchase' | 'fine_deduction'>('advance_repayment');
   const [inlineKhataAmount, setInlineKhataAmount] = useState('');
   const [inlineKhataMethod, setInlineKhataMethod] = useState<'cash' | 'online'>('cash');
@@ -523,9 +528,13 @@ export default function PayrollTab({ canViewSalaries = true }: PayrollTabProps) 
           </Text>
         </View>
 
-        {isMobile ? (
+        {(() => {
+          const totalPayPages = Math.max(1, Math.ceil(visiblePayrollRows.length / payrollPageSize));
+          const safePayPage = Math.min(payrollPage, totalPayPages);
+          const pagedPayRows = visiblePayrollRows.slice((safePayPage - 1) * payrollPageSize, safePayPage * payrollPageSize);
+          return isMobile ? (
           <View style={{ padding: 12, gap: 12 }}>
-            {visiblePayrollRows.map((row) => (
+            {pagedPayRows.map((row) => (
               <View key={row.member.id} style={styles.mobileRowCard}>
                 <View style={styles.mobileRowTop}>
                   <View style={{ flex: 1 }}>
@@ -610,6 +619,17 @@ export default function PayrollTab({ canViewSalaries = true }: PayrollTabProps) 
                 </View>
               </View>
             ))}
+            <PaginationBar
+              currentPage={safePayPage}
+              totalItems={visiblePayrollRows.length}
+              pageSize={payrollPageSize}
+              onPageChange={setPayrollPage}
+              onPageSizeChange={(sz) => {
+                setPayrollPageSize(sz);
+                setPayrollPage(1);
+              }}
+              itemLabel="employees"
+            />
           </View>
         ) : (
           /* Desktop Table View */
@@ -624,7 +644,7 @@ export default function PayrollTab({ canViewSalaries = true }: PayrollTabProps) 
               <Text style={[styles.th, { flex: 2.3, textAlign: 'right' }]}>ACTIONS & KHATA</Text>
             </View>
 
-            {visiblePayrollRows.map((row) => (
+            {pagedPayRows.map((row) => (
               <View key={row.member.id} style={styles.tr}>
                 {/* Employee */}
                 <View style={[styles.td, { flex: 1.9 }]}>
@@ -737,8 +757,20 @@ export default function PayrollTab({ canViewSalaries = true }: PayrollTabProps) 
                 </View>
               </View>
             ))}
+            <PaginationBar
+              currentPage={safePayPage}
+              totalItems={visiblePayrollRows.length}
+              pageSize={payrollPageSize}
+              onPageChange={setPayrollPage}
+              onPageSizeChange={(sz) => {
+                setPayrollPageSize(sz);
+                setPayrollPage(1);
+              }}
+              itemLabel="employees"
+            />
           </View>
-        )}
+        );
+        })()}
       </View>
 
       {/* Disbursed History Log */}
@@ -758,45 +790,66 @@ export default function PayrollTab({ canViewSalaries = true }: PayrollTabProps) 
             </Text>
           </View>
         ) : (
-          <View style={{ padding: 12 }}>
-            {salaryPayments.map((p) => (
-              <View key={p.id} style={styles.historyRow}>
-                <View style={{ flex: 1.8, minWidth: 120 }}>
-                  <Text style={styles.histVoucher}>{p.voucherNumber || p.id}</Text>
-                  <Text style={styles.histStaff}>{p.staffName}</Text>
-                </View>
+          (() => {
+            const totalHistPages = Math.max(1, Math.ceil(salaryPayments.length / historyPageSize));
+            const safeHistPage = Math.min(historyPage, totalHistPages);
+            const pagedPayments = salaryPayments.slice((safeHistPage - 1) * historyPageSize, safeHistPage * historyPageSize);
+            return (
+          <View>
+            <View style={{ padding: 12 }}>
+              {pagedPayments.map((p) => (
+                <View key={p.id} style={styles.historyRow}>
+                  <View style={{ flex: 1.8, minWidth: 120 }}>
+                    <Text style={styles.histVoucher}>{p.voucherNumber || p.id}</Text>
+                    <Text style={styles.histStaff}>{p.staffName}</Text>
+                  </View>
 
-                <View style={{ flex: 1.2, minWidth: 100 }}>
-                  <Text style={styles.histDate}>{p.paymentDate}</Text>
-                  <Text style={styles.histMonth}>Month: {p.month}</Text>
-                </View>
+                  <View style={{ flex: 1.2, minWidth: 100 }}>
+                    <Text style={styles.histDate}>{p.paymentDate}</Text>
+                    <Text style={styles.histMonth}>Month: {p.month}</Text>
+                  </View>
 
-                <View style={{ flex: 1.4, minWidth: 100 }}>
-                  <Text style={styles.histAmount}>
-                    {canViewSalaries ? `Rs. ${p.netPaid.toLocaleString()}` : '••••••'}
-                  </Text>
-                  <Text style={styles.histMethod}>Via {p.paymentMethod?.toUpperCase()}</Text>
-                </View>
+                  <View style={{ flex: 1.4, minWidth: 100 }}>
+                    <Text style={styles.histAmount}>
+                      {canViewSalaries ? `Rs. ${p.netPaid.toLocaleString()}` : '••••••'}
+                    </Text>
+                    <Text style={styles.histMethod}>Via {p.paymentMethod?.toUpperCase()}</Text>
+                  </View>
 
-                <View style={{ flexDirection: 'row', gap: 8, alignItems: 'center' }}>
-                  <TouchableOpacity
-                    style={styles.viewVoucherSmall}
-                    onPress={() => openVoucher(p)}
-                  >
-                    <Ionicons name="document-text-outline" size={15} color="#52171B" />
-                    <Text style={styles.viewVoucherSmallText}>Slip</Text>
-                  </TouchableOpacity>
+                  <View style={{ flexDirection: 'row', gap: 8, alignItems: 'center' }}>
+                    <TouchableOpacity
+                      style={styles.viewVoucherSmall}
+                      onPress={() => openVoucher(p)}
+                    >
+                      <Ionicons name="document-text-outline" size={15} color="#52171B" />
+                      <Text style={styles.viewVoucherSmallText}>Slip</Text>
+                    </TouchableOpacity>
 
-                  <TouchableOpacity
-                    style={styles.delVoucherSmall}
-                    onPress={() => handleDeleteVoucher(p.id, p.staffName)}
-                  >
-                    <Ionicons name="trash-outline" size={15} color="#EF4444" />
-                  </TouchableOpacity>
+                    <TouchableOpacity
+                      style={styles.delVoucherSmall}
+                      onPress={() => handleDeleteVoucher(p.id, p.staffName)}
+                    >
+                      <Ionicons name="trash-outline" size={15} color="#EF4444" />
+                    </TouchableOpacity>
+                  </View>
                 </View>
-              </View>
-            ))}
+              ))}
+            </View>
+            <PaginationBar
+              currentPage={safeHistPage}
+              totalItems={salaryPayments.length}
+              pageSize={historyPageSize}
+              onPageChange={setHistoryPage}
+              onPageSizeChange={(sz) => {
+                setHistoryPageSize(sz);
+                setHistoryPage(1);
+              }}
+              pageSizeOptions={[10, 20, 50]}
+              itemLabel="vouchers"
+            />
           </View>
+            );
+          })()
         )}
       </View>
 

@@ -14,6 +14,7 @@ import {
   View,
 } from 'react-native';
 import PermissionDeniedScreen from '../../components/PermissionDeniedScreen';
+import { PaginationBar } from '../../components/PaginationBar';
 import SultanLogo from '../../components/SultanLogo';
 import AttendanceTab from '../../components/staff/AttendanceTab';
 import PayrollTab from '../../components/staff/PayrollTab';
@@ -174,6 +175,8 @@ export default function StaffManagementScreen({
   const [roleFilterDropdownOpen, setRoleFilterDropdownOpen] = useState(false);
   const [roleFilterSearch, setRoleFilterSearch] = useState('');
   const [activeAccessFilter, setActiveAccessFilter] = useState<'all' | 'has_access' | 'no_access'>('all');
+  const [staffPage, setStaffPage] = useState(1);
+  const [staffPageSize, setStaffPageSize] = useState(15);
   const [revealedPins, setRevealedPins] = useState<Record<string, boolean>>({});
   const [formRoleDropdownOpen, setFormRoleDropdownOpen] = useState(false);
   const [formRoleSearch, setFormRoleSearch] = useState('');
@@ -995,9 +998,13 @@ export default function StaffManagementScreen({
             </Modal>
 
             {/* Staff Presentation: Mobile Cards vs Desktop Table */}
-            {isMobile ? (
+            {(() => {
+              const totalStaffPages = Math.max(1, Math.ceil(filteredStaff.length / staffPageSize));
+              const safeStaffPage = Math.min(staffPage, totalStaffPages);
+              const pagedStaff = filteredStaff.slice((safeStaffPage - 1) * staffPageSize, safeStaffPage * staffPageSize);
+              return isMobile ? (
               <View style={styles.mobileListContainer}>
-                {filteredStaff.map((member) => {
+                {pagedStaff.map((member) => {
                   const isPinRevealed = !!revealedPins[member.id];
                   const color = getRoleColor(member.role);
                   return (
@@ -1137,6 +1144,17 @@ export default function StaffManagementScreen({
                     </View>
                   );
                 })}
+                <PaginationBar
+                  currentPage={safeStaffPage}
+                  totalItems={filteredStaff.length}
+                  pageSize={staffPageSize}
+                  onPageChange={setStaffPage}
+                  onPageSizeChange={(sz) => {
+                    setStaffPageSize(sz);
+                    setStaffPage(1);
+                  }}
+                  itemLabel="staff"
+                />
               </View>
             ) : (
               /* Desktop Table View */
@@ -1151,7 +1169,7 @@ export default function StaffManagementScreen({
                   <Text style={[styles.thText, { flex: 1.4, textAlign: 'right' }]}>ACTIONS</Text>
                 </View>
 
-                {filteredStaff.map((member) => {
+                {pagedStaff.map((member) => {
                   const isPinRevealed = !!revealedPins[member.id];
                   const color = getRoleColor(member.role);
                   return (
@@ -1296,8 +1314,20 @@ export default function StaffManagementScreen({
                     <Text style={styles.emptySubtitle}>Try adjusting your search query or role filter.</Text>
                   </View>
                 )}
+                <PaginationBar
+                  currentPage={safeStaffPage}
+                  totalItems={filteredStaff.length}
+                  pageSize={staffPageSize}
+                  onPageChange={setStaffPage}
+                  onPageSizeChange={(sz) => {
+                    setStaffPageSize(sz);
+                    setStaffPage(1);
+                  }}
+                  itemLabel="staff"
+                />
               </View>
-            )}
+            );
+            })()}
           </>
         )}
 

@@ -18,6 +18,7 @@ import {
   AttendanceRecord,
 } from '../../store/restaurantStore';
 import { broadcastImmediately } from '../../services/syncService';
+import { PaginationBar } from '../PaginationBar';
 
 const STATUS_CONFIG: Record<
   StaffAttendanceStatus,
@@ -41,6 +42,8 @@ export default function AttendanceTab() {
   // Selected Date (defaults to today in YYYY-MM-DD format)
   const [selectedDate, setSelectedDate] = useState(() => new Date().toISOString().split('T')[0]);
   const [saveSuccessMsg, setSaveSuccessMsg] = useState<string | null>(null);
+  const [attPage, setAttPage] = useState(1);
+  const [attPageSize, setAttPageSize] = useState(20);
 
   // Draft attendance state keyed by staffId
   const [draftState, setDraftState] = useState<
@@ -344,9 +347,13 @@ export default function AttendanceTab() {
       </View>
 
       {/* Attendance Register (Table for Desktop / Cards for Mobile) */}
-      {isMobile ? (
+      {(() => {
+        const totalAttPages = Math.max(1, Math.ceil(staff.length / attPageSize));
+        const safeAttPage = Math.min(attPage, totalAttPages);
+        const pagedAttStaff = staff.slice((safeAttPage - 1) * attPageSize, safeAttPage * attPageSize);
+        return isMobile ? (
         <View style={styles.mobileList}>
-          {staff.map((member) => {
+          {pagedAttStaff.map((member) => {
             const draft = draftState[member.id] || {
               status: 'Present',
               checkIn: '09:00 AM',
@@ -456,6 +463,18 @@ export default function AttendanceTab() {
               </View>
             );
           })}
+          <PaginationBar
+            currentPage={safeAttPage}
+            totalItems={staff.length}
+            pageSize={attPageSize}
+            onPageChange={setAttPage}
+            onPageSizeChange={(sz) => {
+              setAttPageSize(sz);
+              setAttPage(1);
+            }}
+            pageSizeOptions={[15, 20, 40]}
+            itemLabel="employees"
+          />
         </View>
       ) : (
         /* Desktop Table View */
@@ -469,7 +488,7 @@ export default function AttendanceTab() {
             <Text style={[styles.thText, { flex: 2.2 }]}>REMARKS / NOTES</Text>
           </View>
 
-          {staff.map((member) => {
+          {pagedAttStaff.map((member) => {
             const draft = draftState[member.id] || {
               status: 'Present',
               checkIn: '09:00 AM',
@@ -580,8 +599,21 @@ export default function AttendanceTab() {
               </View>
             );
           })}
+          <PaginationBar
+            currentPage={safeAttPage}
+            totalItems={staff.length}
+            pageSize={attPageSize}
+            onPageChange={setAttPage}
+            onPageSizeChange={(sz) => {
+              setAttPageSize(sz);
+              setAttPage(1);
+            }}
+            pageSizeOptions={[15, 20, 40]}
+            itemLabel="employees"
+          />
         </View>
-      )}
+      );
+      })()}
 
       {/* Floating Save Footer */}
       <View style={styles.footerBar}>

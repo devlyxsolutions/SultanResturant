@@ -16,6 +16,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
 import { BRAND } from '../constants/brand';
 import PermissionDeniedScreen from '../components/PermissionDeniedScreen';
+import { PaginationBar } from '../components/PaginationBar';
 import RoyalDropdown from '../components/RoyalDropdown';
 import { broadcastImmediately, getActiveServerHttpUrl } from '../services/syncService';
 import { useAuthStore } from '../store/authStore';
@@ -262,6 +263,10 @@ export default function AccountsScreen({ backRoute = '/admin/dashboard' }: { bac
   // Staff Khata Ledger Search & Modal State
   const [staffKhataSearch, setStaffKhataSearch] = useState('');
   const [staffKhataFilter, setStaffKhataFilter] = useState<'activity' | 'due' | 'all'>('activity');
+  const [staffKhataPage, setStaffKhataPage] = useState(1);
+  const [staffKhataPageSize, setStaffKhataPageSize] = useState(15);
+  const [cashbookPage, setCashbookPage] = useState(1);
+  const [cashbookPageSize, setCashbookPageSize] = useState(20);
   const [selectedKhataStaffId, setSelectedKhataStaffId] = useState<string | null>(null);
   const [khataEntryType, setKhataEntryType] = useState<'advance_repayment' | 'advance' | 'staff_purchase' | 'fine_deduction'>('advance_repayment');
   const [khataAmountInput, setKhataAmountInput] = useState('');
@@ -973,7 +978,13 @@ export default function AccountsScreen({ backRoute = '/admin/dashboard' }: { bac
               />
             </View>
 
-            {filteredCashBook.map((row) => (
+            {(() => {
+              const totalCbPages = Math.max(1, Math.ceil(filteredCashBook.length / cashbookPageSize));
+              const safeCbPage = Math.min(cashbookPage, totalCbPages);
+              const pagedCashBook = filteredCashBook.slice((safeCbPage - 1) * cashbookPageSize, safeCbPage * cashbookPageSize);
+              return (
+              <>
+            {pagedCashBook.map((row) => (
               <View key={row.id} style={styles.ledgerRow}>
                 <View
                   style={{
@@ -1009,6 +1020,21 @@ export default function AccountsScreen({ backRoute = '/admin/dashboard' }: { bac
                 </Text>
               </View>
             ))}
+            <PaginationBar
+              currentPage={safeCbPage}
+              totalItems={filteredCashBook.length}
+              pageSize={cashbookPageSize}
+              onPageChange={setCashbookPage}
+              onPageSizeChange={(sz) => {
+                setCashbookPageSize(sz);
+                setCashbookPage(1);
+              }}
+              pageSizeOptions={[15, 20, 50]}
+              itemLabel="entries"
+            />
+              </>
+              );
+            })()}
           </View>
         </View>
       )}
@@ -1177,7 +1203,13 @@ export default function AccountsScreen({ backRoute = '/admin/dashboard' }: { bac
                 Koi matching Staff Khata record nahi mila. Filter &quot;All Staff&quot; ya search clear karein.
               </Text>
             ) : (
-              staffAdvanceRows.map((item) => {
+              (() => {
+                const totalSkPages = Math.max(1, Math.ceil(staffAdvanceRows.length / staffKhataPageSize));
+                const safeSkPage = Math.min(staffKhataPage, totalSkPages);
+                const pagedStaffAdvance = staffAdvanceRows.slice((safeSkPage - 1) * staffKhataPageSize, safeSkPage * staffKhataPageSize);
+                return (
+                <>
+              {pagedStaffAdvance.map((item) => {
                 const openStaffModal = () => {
                   setSelectedKhataStaffId(item.staff.id);
                   setKhataEntryType('advance_repayment');
@@ -1251,7 +1283,21 @@ export default function AccountsScreen({ backRoute = '/admin/dashboard' }: { bac
                     </View>
                   </TouchableOpacity>
                 );
-              })
+              })}
+              <PaginationBar
+                currentPage={safeSkPage}
+                totalItems={staffAdvanceRows.length}
+                pageSize={staffKhataPageSize}
+                onPageChange={setStaffKhataPage}
+                onPageSizeChange={(sz) => {
+                  setStaffKhataPageSize(sz);
+                  setStaffKhataPage(1);
+                }}
+                itemLabel="staff"
+              />
+                </>
+                );
+              })()
             )}
           </View>
 
