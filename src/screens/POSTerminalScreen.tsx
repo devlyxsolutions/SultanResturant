@@ -1260,13 +1260,50 @@ export default function POSTerminalScreen({
       loadedSittingRef.current = { tableId: selectedTableId, occupiedSince: Number(liveSelTbl.occupiedSince) };
     }
 
-    if (buildCartSignature(cart) !== buildCartSignature(loadedCart)) return;
-
     const { combinedItems } = computeTableBaseline(selectedTableId);
-    if (buildCartSignature(combinedItems) !== buildCartSignature(loadedCart)) {
+    if (buildCartSignature(combinedItems) === buildCartSignature(loadedCart)) return;
+
+    if (buildCartSignature(cart) === buildCartSignature(loadedCart)) {
       setCart(combinedItems);
       setLoadedCart(JSON.parse(JSON.stringify(combinedItems)));
+      return;
     }
+
+    // Cashier has unsent local edits in `cart` WHILE an Order Taker / another counter punched new items on this table!
+    // Additively merge newly arrived remote deltas (combinedItems - loadedCart) into `cart` so floor Add-On items NEVER disappear!
+    const normKey = (it: OrderItem) => normalizeCartItemName(it.name) || String(it.id || '');
+    const loadedQtyByKey = new Map<string, number>();
+    loadedCart.forEach((lc) => {
+      const k = normKey(lc);
+      loadedQtyByKey.set(k, (loadedQtyByKey.get(k) || 0) + Number(lc.qty || 1));
+    });
+    const remoteQtyByKey = new Map<string, { sample: OrderItem; qty: number }>();
+    combinedItems.forEach((ci) => {
+      const k = normKey(ci);
+      const prev = remoteQtyByKey.get(k);
+      if (prev) prev.qty += Number(ci.qty || 1);
+      else remoteQtyByKey.set(k, { sample: ci, qty: Number(ci.qty || 1) });
+    });
+
+    const nextCart = cart.map((c) => ({ ...c }));
+    let mergedAnyRemoteAdd = false;
+    remoteQtyByKey.forEach(({ sample, qty: rQty }, k) => {
+      const prevLoadedQty = loadedQtyByKey.get(k) || 0;
+      if (rQty > prevLoadedQty) {
+        const addedRemoteDiff = rQty - prevLoadedQty;
+        mergedAnyRemoteAdd = true;
+        const idx = nextCart.findIndex((c) => normKey(c) === k);
+        if (idx >= 0) {
+          nextCart[idx] = { ...nextCart[idx], qty: Number(nextCart[idx].qty || 1) + addedRemoteDiff };
+        } else {
+          nextCart.push({ ...sample, qty: addedRemoteDiff });
+        }
+      }
+    });
+    if (mergedAnyRemoteAdd) {
+      setCart(nextCart);
+    }
+    setLoadedCart(JSON.parse(JSON.stringify(combinedItems)));
   }, [orderType, selectedTableId, tables, tickets]);
 
   // Select Table & Load Running Orders
@@ -2600,7 +2637,19 @@ export default function POSTerminalScreen({
       hasPriorSentOrder = loadedCart.length > 0;
       loadedCart.forEach(addToBaseMap);
     }
+    // Build explicit loaded-baseline map strictly from `loadedCart` (what cashier actually loaded & saw):
+    // `minusKotItems` MUST ONLY come from explicit reductions below `loadedCart`, NEVER from unseen remote floor KOTs!
+    const loadedOnlyMap = new Map<string, { item: OrderItem; qty: number; normName: string }>();
+    loadedCart.forEach((lc) => {
+      const normName = normalizeCartItemName(lc.name);
+      const key = findCanonicalKey(loadedOnlyMap, lc.id, normName);
+      const prev = loadedOnlyMap.get(key);
+      if (prev) prev.qty += lc.qty;
+      else loadedOnlyMap.set(key, { item: lc, qty: lc.qty, normName });
+    });
+
     const matchedBaseKeys = new Set<string>();
+    const matchedLoadedKeys = new Set<string>();
 
     cartMap.forEach(({ item: cItem, qty: cQty, normName }, cartKey) => {
       const baseKey = findCanonicalKey(baseMap, cartKey, normName);
@@ -2613,17 +2662,24 @@ export default function POSTerminalScreen({
           qty: cQty - lQty,
           notes: cItem.notes,
         });
-      } else if (lQty > cQty) {
-        minusKotItems.push({
-          item: resolveMenuObjForCartItem(cItem),
-          qty: lQty - cQty,
-          notes: cItem.notes,
-        });
+      }
+
+      const loadedKey = findCanonicalKey(loadedOnlyMap, cartKey, normName);
+      const loadedEntry = loadedOnlyMap.get(loadedKey);
+      if (loadedEntry) {
+        matchedLoadedKeys.add(loadedKey);
+        if (loadedEntry.qty > cQty) {
+          minusKotItems.push({
+            item: resolveMenuObjForCartItem(cItem),
+            qty: loadedEntry.qty - cQty,
+            notes: cItem.notes,
+          });
+        }
       }
     });
 
-    baseMap.forEach(({ item: lItem, qty: lQty }, baseKey) => {
-      if (matchedBaseKeys.has(baseKey)) return;
+    loadedOnlyMap.forEach(({ item: lItem, qty: lQty }, loadedKey) => {
+      if (matchedLoadedKeys.has(loadedKey)) return;
       if (lQty > 0) {
         minusKotItems.push({
           item: resolveMenuObjForCartItem(lItem),

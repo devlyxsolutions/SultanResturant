@@ -11537,11 +11537,59 @@ async function handleRequest(req, res) {
       let updatedTable = null;
       serverState.tables = serverState.tables.map((t) => {
         if (!t || t.id !== tableId) return t;
-        const nextOrders = Array.isArray(body.orders) ? body.orders.map((i) => ({ ...i })) : (t.orders || []);
+        const rawIncomingOrders = Array.isArray(body.orders) ? body.orders.map((i) => ({ ...i })) : (t.orders || []);
+        // Protect floor Order Taker Add-On KOT items (e.g. punched 1-3 mins ago while cashier had stale cart open on clock-skewed PC!)
+        // Unless an explicit cancellation/minus log occurred for this table in the last 120s, never let mark-billed drop active unsettled KOT items!
+        const hasRecentTableCancel = Array.isArray(serverState.cancelledOrderLogs) && serverState.cancelledOrderLogs.some(
+          (c) => c && c.tableId === tableId && Math.abs(now - Number(c.cancelledAt || c.timestamp || 0)) <= 120000
+        );
+        const activeTblKots = (Array.isArray(serverState.tickets) ? serverState.tickets : []).filter(
+          (tk) => tk && !tk.isSettled && !isCancelOrMinusTicket(tk) && tk.tableId === tableId
+        );
+        const nextOrders = [...rawIncomingOrders];
+        let restoredMissingKotItem = false;
+        if (!hasRecentTableCancel && activeTblKots.length > 0) {
+          const normKey = (it) => String(it?.name || it?.id || '').replace(/\s+/g, ' ').trim().toLowerCase();
+          const kotSumByKey = new Map();
+          for (const tk of activeTblKots) {
+            for (const kit of (Array.isArray(tk.items) ? tk.items : [])) {
+              if (!kit) continue;
+              const k = normKey(kit);
+              if (!k) continue;
+              const prev = kotSumByKey.get(k);
+              const q = Math.max(1, Number(kit.qty || 1));
+              if (prev) prev.qty += q;
+              else kotSumByKey.set(k, { item: { ...kit }, qty: q });
+            }
+          }
+          for (const [k, { item: kotSample, qty: kotQty }] of kotSumByKey.entries()) {
+            const matchIdx = nextOrders.findIndex((o) => normKey(o) === k);
+            const curQty = nextOrders.reduce((s, o) => (normKey(o) === k ? s + Number(o?.qty || 1) : s), 0);
+            if (kotQty > curQty) {
+              const missingDiff = kotQty - curQty;
+              restoredMissingKotItem = true;
+              if (matchIdx >= 0) {
+                nextOrders[matchIdx] = { ...nextOrders[matchIdx], qty: Number(nextOrders[matchIdx].qty || 1) + missingDiff };
+              } else {
+                nextOrders.push({
+                  id: kotSample.id,
+                  name: kotSample.name,
+                  price: Number(kotSample.price || 0),
+                  qty: missingDiff,
+                  notes: kotSample.notes,
+                  station: kotSample.station || 'main',
+                  completed: Boolean(kotSample.completed),
+                  itemStatus: kotSample.itemStatus || 'pending',
+                });
+              }
+            }
+          }
+        }
+        const computedOrdersSum = nextOrders.reduce((s, it) => s + (Number(it?.price || 0) * Number(it?.qty || 1)), 0);
         const nextBillTotal =
-          typeof body.billTotal === 'number'
+          !restoredMissingKotItem && typeof body.billTotal === 'number'
             ? body.billTotal
-            : nextOrders.reduce((s, it) => s + (Number(it?.price || 0) * Number(it?.qty || 1)), 0);
+            : computedOrdersSum;
         const hasExtraArg = body.extraCharge !== undefined && body.extraCharge !== null;
         const resolvedExtra = hasExtraArg ? Math.max(0, Number(body.extraCharge) || 0) : (t.extraCharge || 0);
         const resolvedReason = hasExtraArg
@@ -12729,6 +12777,7 @@ async function handleRequest(req, res) {
             duplicateBlocked: true,
             rejectedInvoiceId: String(invoice.id),
             invoiceId: duplicateCanonical.id,
+            invoice: duplicateCanonical,
             canonicalInvoice: duplicateCanonical,
             message: `Duplicate bill blocked: ${duplicateReason}`,
             timestamp: now,
@@ -12751,6 +12800,7 @@ async function handleRequest(req, res) {
         Number(body?.tempBillPrintedTotal || 0)
       );
 
+      let savedAuthoritativeInvoice = null;
       if (invoice && invoice.id) {
         if (!Array.isArray(serverState.invoices)) serverState.invoices = [];
         // Authoritative Server Clock Guard: if client PC clock is skewed by >2 minutes (e.g. AM/PM mismatch), stamp serverNow
@@ -12804,7 +12854,8 @@ async function handleRequest(req, res) {
               existingIdx >= 0;
             if (clientSentPoisonedSeq) {
               const oldClientInvId = String(invoice.id || '').trim();
-              if (oldClientInvId && oldClientInvId !== authSettleAlloc.id) {
+              // Never tombstone oldClientInvId if existingIdx >= 0 (belongs to an earlier table's legitimate invoice!)
+              if (oldClientInvId && oldClientInvId !== authSettleAlloc.id && existingIdx < 0) {
                 if (!Array.isArray(serverState.deletedRecordIds)) serverState.deletedRecordIds = [];
                 if (!serverState.deletedRecordIds.includes(oldClientInvId)) {
                   serverState.deletedRecordIds = [...serverState.deletedRecordIds.slice(-1499), oldClientInvId];
@@ -12955,10 +13006,13 @@ function normalizeServerInvoicePaymentsToTotal(payments, invoiceTotal) {
             ...cleanInvoice,
             ...(settledIsPaid ? { isUnpaidBill: false, status: cleanInvoice.status || 'settled' } : {}),
           };
+          savedAuthoritativeInvoice = serverState.invoices[existingIdx];
         } else {
-          serverState.invoices.unshift(
-            settledIsPaid ? { ...cleanInvoice, isUnpaidBill: false, status: cleanInvoice.status || 'settled' } : cleanInvoice
-          );
+          const insertedInv = settledIsPaid
+            ? { ...cleanInvoice, isUnpaidBill: false, status: cleanInvoice.status || 'settled' }
+            : cleanInvoice;
+          serverState.invoices.unshift(insertedInv);
+          savedAuthoritativeInvoice = insertedInv;
         }
         // Scrub any lingering explicit 'unpaid' stub invoice for this same daily bill/table so a bill can NEVER be both Paid and Unpaid!
         if (settledIsPaid) {
@@ -13134,7 +13188,8 @@ function normalizeServerInvoicePaymentsToTotal(payments, invoiceTotal) {
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({
         success: true,
-        invoiceId: invoice?.id || null,
+        invoiceId: savedAuthoritativeInvoice?.id || invoice?.id || null,
+        invoice: savedAuthoritativeInvoice || invoice || null,
         timestamp: now,
         state: buildLeanBroadcastState(serverState, {
           includeInvoices: Boolean(invoice && invoice.id),
@@ -15142,9 +15197,25 @@ function applyStateUpdate(partialState, senderId, originWs = null, options = {})
     }
   }
   const explicitCancelledIds = new Set(
-    (Array.isArray(partialState.cancelledOrderLogs) ? partialState.cancelledOrderLogs : [])
-      .filter(l => l && l.ticketId && l.cancelledAt && Date.now() - Number(l.cancelledAt) < 120000)
+    [
+      ...(Array.isArray(partialState.cancelledOrderLogs) ? partialState.cancelledOrderLogs : []),
+      ...(Array.isArray(serverState.cancelledOrderLogs) ? serverState.cancelledOrderLogs : []),
+    ]
+      .filter(l => l && l.ticketId && (l.cancelledAt || l.timestamp) && Math.abs(Date.now() - Number(l.cancelledAt || l.timestamp)) < 180000)
       .map(l => l.ticketId)
+  );
+  const explicitCancelledTableIds = new Set(
+    [
+      ...(Array.isArray(partialState.cancelledOrderLogs) ? partialState.cancelledOrderLogs : []),
+      ...(Array.isArray(serverState.cancelledOrderLogs) ? serverState.cancelledOrderLogs : []),
+    ]
+      .filter(l => l && l.tableId && (l.cancelledAt || l.timestamp) && Math.abs(Date.now() - Number(l.cancelledAt || l.timestamp)) < 180000)
+      .map(l => l.tableId)
+  );
+  const incomingMinusTableIds = new Set(
+    (Array.isArray(partialState.tickets) ? partialState.tickets : [])
+      .filter(tk => tk && tk.tableId && isCancelOrMinusTicket(tk) && Math.abs(Date.now() - Number(tk.timePlaced || 0)) < 180000)
+      .map(tk => tk.tableId)
   );
   const serverTicketById = new Map(
     (Array.isArray(serverState.tickets) ? serverState.tickets : [])
@@ -15154,12 +15225,21 @@ function applyStateUpdate(partialState, senderId, originWs = null, options = {})
   const filteredIncomingDeleted = incomingDeleted.filter(id => {
     if (autoSettledTicketIds.has(id) && !explicitCancelledIds.has(id)) return false;
     const ext = serverTicketById.get(id);
-    if (ext && (ext.isSettled || ext.status === 'served') && !explicitCancelledIds.has(id)) {
-      const idx = (serverState.tickets || []).findIndex(t => t && t.id === id);
-      if (idx >= 0) {
-        serverState.tickets[idx] = archiveServerTicketForSettlement(serverState.tickets[idx], Date.now());
+    if (ext) {
+      const hasAuthCancel =
+        explicitCancelledIds.has(id) ||
+        (ext.tableId && (explicitCancelledTableIds.has(ext.tableId) || incomingMinusTableIds.has(ext.tableId)));
+      if ((ext.isSettled || ext.status === 'served') && !hasAuthCancel) {
+        const idx = (serverState.tickets || []).findIndex(t => t && t.id === id);
+        if (idx >= 0) {
+          serverState.tickets[idx] = archiveServerTicketForSettlement(serverState.tickets[idx], Date.now());
+        }
+        return false;
       }
-      return false;
+      // Protect active unsettled pending/cooking/ready KOTs (e.g. Order Taker floor Add-On!) from silent deletion by a stale POS cart!
+      if (!ext.isSettled && ext.tableId !== 'SETTLED-HISTORY' && ext.tableId !== 'SETTLED-ORDER' && !hasAuthCancel) {
+        return false;
+      }
     }
     return true;
   });

@@ -2196,7 +2196,11 @@ export async function postPosSettleWithOutbox(payload: Record<string, any>): Pro
   const res = await sendSettleBillRequest(payload);
   if (res.reachedServer) {
     removePosSettleJobByInvoiceId(String(payload?.invoice?.id || ''));
-    if (res.ok && res.invoice && res.invoice.id && payload?.invoice?.id && res.invoice.id !== payload.invoice.id) {
+    if (res.duplicateBlocked && payload?.invoice?.id) {
+      try {
+        useRestaurantStore.getState().removeRejectedInvoice(String(payload.invoice.id));
+      } catch { }
+    } else if (res.ok && res.invoice && res.invoice.id && payload?.invoice?.id && res.invoice.id !== payload.invoice.id) {
       try {
         useRestaurantStore.setState((s) => ({
           invoices: [
