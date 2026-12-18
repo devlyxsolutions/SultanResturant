@@ -27,7 +27,7 @@ import {
   computeEmployeeKhata,
   getEntryTypeDisplay,
 } from '../../utils/payrollLedgerHelpers';
-import { printHtmlDocument } from '../../utils/shiftReportHelpers';
+import { downloadHtmlAsPdf, printHtmlDocument } from '../../utils/shiftReportHelpers';
 import { PaginationBar } from '../PaginationBar';
 import SalaryVoucherModal from './SalaryVoucherModal';
 
@@ -100,6 +100,7 @@ export default function PayrollTab({ canViewSalaries = true }: PayrollTabProps) 
   const [inlineKhataMethod, setInlineKhataMethod] = useState<'cash' | 'online'>('cash');
   const [inlineKhataNote, setInlineKhataNote] = useState('');
   const [inlineKhataError, setInlineKhataError] = useState('');
+  const [isSavingKhataPdf, setIsSavingKhataPdf] = useState(false);
 
   // Change Month
   const changeMonth = (delta: number) => {
@@ -1203,6 +1204,42 @@ export default function PayrollTab({ canViewSalaries = true }: PayrollTabProps) 
                     </Text>
                   </View>
                   <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                    <TouchableOpacity
+                      style={[
+                        styles.viewVoucherBtn,
+                        { paddingVertical: 6, backgroundColor: '#15803D', borderColor: '#166534' },
+                        isSavingKhataPdf && { opacity: 0.6 },
+                      ]}
+                      disabled={isSavingKhataPdf}
+                      onPress={async () => {
+                        if (isSavingKhataPdf) return;
+                        setIsSavingKhataPdf(true);
+                        try {
+                          const html = buildEmployeeKhataPrintHtml({
+                            member: viewingKhataStaff,
+                            summary: khataSum,
+                            monthLabel: khataMonthScope === 'month' ? formattedMonthTitle : 'All History',
+                            salaryPayments,
+                          });
+                          const slug = String(viewingKhataStaff.name || 'Employee').replace(/[^a-zA-Z0-9_-]+/g, '_');
+                          const res = await downloadHtmlAsPdf(
+                            html,
+                            `Khata_${slug}_${new Date().toISOString().slice(0, 10)}`
+                          );
+                          if (!res.ok) {
+                            if (Platform.OS === 'web') window.alert(res.message);
+                            else Alert.alert('Save PDF', res.message);
+                          }
+                        } finally {
+                          setIsSavingKhataPdf(false);
+                        }
+                      }}
+                    >
+                      <Ionicons name="document-text-outline" size={14} color="#FFFFFF" />
+                      <Text style={[styles.viewVoucherText, { color: '#FFFFFF' }]}>
+                        {isSavingKhataPdf ? 'Saving...' : 'Save PDF'}
+                      </Text>
+                    </TouchableOpacity>
                     <TouchableOpacity
                       style={[styles.viewVoucherBtn, { paddingVertical: 6 }]}
                       onPress={() => {
