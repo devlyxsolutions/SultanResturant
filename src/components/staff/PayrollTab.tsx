@@ -13,6 +13,7 @@ import {
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import {
+  Invoice,
   useRestaurantStore,
   StaffMember,
   SalaryPayment,
@@ -28,6 +29,7 @@ import {
   getEntryTypeDisplay,
 } from '../../utils/payrollLedgerHelpers';
 import { downloadHtmlAsPdf, printHtmlDocument } from '../../utils/shiftReportHelpers';
+import { printInvoiceReceipt } from '../Invoice';
 import { PaginationBar } from '../PaginationBar';
 import SalaryVoucherModal from './SalaryVoucherModal';
 
@@ -101,6 +103,7 @@ export default function PayrollTab({ canViewSalaries = true }: PayrollTabProps) 
   const [inlineKhataNote, setInlineKhataNote] = useState('');
   const [inlineKhataError, setInlineKhataError] = useState('');
   const [isSavingKhataPdf, setIsSavingKhataPdf] = useState(false);
+  const [viewingKhataInvoice, setViewingKhataInvoice] = useState<Invoice | null>(null);
 
   // Change Month
   const changeMonth = (delta: number) => {
@@ -1473,6 +1476,16 @@ export default function PayrollTab({ canViewSalaries = true }: PayrollTabProps) 
                   ) : (
                     shownRows.map((entry) => {
                       const meta = getEntryTypeDisplay(entry.entryType);
+                      const matchedInvoice =
+                        entry.entryType === 'staff_purchase'
+                          ? invoices.find(
+                              (inv) =>
+                                inv &&
+                                ((entry.id?.startsWith('pos_inv_') && inv.id === entry.id.replace(/^pos_inv_/, '')) ||
+                                  (entry.voucherNumber &&
+                                    (inv.dailyInvoiceNumber === entry.voucherNumber || inv.id === entry.voucherNumber)))
+                            ) || null
+                          : null;
                       return (
                         <View
                           key={entry.id}
@@ -1507,6 +1520,26 @@ export default function PayrollTab({ canViewSalaries = true }: PayrollTabProps) 
                             )}
                           </View>
 
+                          {matchedInvoice && (
+                            <TouchableOpacity
+                              onPress={() => setViewingKhataInvoice(matchedInvoice)}
+                              style={{
+                                flexDirection: 'row',
+                                alignItems: 'center',
+                                gap: 4,
+                                paddingHorizontal: 9,
+                                paddingVertical: 6,
+                                borderRadius: 7,
+                                backgroundColor: '#F8F4EE',
+                                borderWidth: 1,
+                                borderColor: '#E2D6C8',
+                              }}
+                            >
+                              <Ionicons name="eye-outline" size={14} color="#52171B" />
+                              <Text style={{ fontSize: 11, fontWeight: '900', color: '#52171B' }}>View INV</Text>
+                            </TouchableOpacity>
+                          )}
+
                           <View style={{ alignItems: 'flex-end', gap: 2 }}>
                             <Text style={{ fontSize: 14, fontWeight: '900', color: meta.color }}>
                               {meta.sign === '+' ? '+' : meta.sign === '-' ? '-' : ''}Rs. {entry.amount.toLocaleString()}
@@ -1529,6 +1562,117 @@ export default function PayrollTab({ canViewSalaries = true }: PayrollTabProps) 
               </View>
             );
           })()}
+        </View>
+      </Modal>
+
+      {/* ========================================================================= */}
+      {/* MODAL: VIEW LINKED POS INVOICE FROM EMPLOYEE KHATA */}
+      {/* ========================================================================= */}
+      <Modal
+        visible={Boolean(viewingKhataInvoice)}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setViewingKhataInvoice(null)}
+      >
+        <View style={styles.modalOverlay}>
+          {viewingKhataInvoice && (
+            <View style={[styles.modalContent, { maxWidth: 520, width: '95%', maxHeight: '88%' }]}>
+              <View style={styles.modalHeader}>
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.modalTitle}>
+                    Invoice #{viewingKhataInvoice.dailyInvoiceNumber || viewingKhataInvoice.id}
+                  </Text>
+                  <Text style={styles.modalSub}>
+                    {viewingKhataInvoice.tableName || viewingKhataInvoice.orderType?.toUpperCase() || 'POS'} •{' '}
+                    {new Date(viewingKhataInvoice.timeSettled || viewingKhataInvoice.timePlaced || Date.now()).toLocaleString('en-PK')}
+                  </Text>
+                </View>
+                <TouchableOpacity onPress={() => setViewingKhataInvoice(null)} style={{ padding: 4 }}>
+                  <Ionicons name="close" size={22} color="#64748B" />
+                </TouchableOpacity>
+              </View>
+
+              <View style={{ backgroundColor: '#F8FAFC', borderRadius: 9, padding: 10, borderWidth: 1, borderColor: '#E2E8F0', marginBottom: 10, gap: 3 }}>
+                <Text style={{ fontSize: 12, fontWeight: '700', color: '#334155' }}>
+                  Server / Order Taker: <Text style={{ fontWeight: '900', color: '#0F172A' }}>{viewingKhataInvoice.orderTakenBy || viewingKhataInvoice.server || 'Staff'}</Text>
+                </Text>
+                <Text style={{ fontSize: 12, fontWeight: '700', color: '#334155' }}>
+                  Cashier: <Text style={{ fontWeight: '900', color: '#0F172A' }}>{viewingKhataInvoice.cashier || 'Cashier'}</Text>
+                </Text>
+                {viewingKhataInvoice.staffAccountName ? (
+                  <Text style={{ fontSize: 12, fontWeight: '700', color: '#9A3412' }}>
+                    Staff Khata: <Text style={{ fontWeight: '900' }}>{viewingKhataInvoice.staffAccountName}</Text>
+                  </Text>
+                ) : null}
+              </View>
+
+              <ScrollView style={{ maxHeight: 280, borderWidth: 1, borderColor: '#E2E8F0', borderRadius: 9, marginBottom: 12 }}>
+                {(viewingKhataInvoice.items || []).map((it, idx) => (
+                  <View
+                    key={`${it.id || idx}-${idx}`}
+                    style={{
+                      flexDirection: 'row',
+                      justifyContent: 'space-between',
+                      alignItems: 'center',
+                      paddingHorizontal: 12,
+                      paddingVertical: 9,
+                      borderBottomWidth: 1,
+                      borderBottomColor: '#F1F5F9',
+                    }}
+                  >
+                    <View style={{ flex: 1, paddingRight: 8 }}>
+                      <Text style={{ fontSize: 13, fontWeight: '800', color: '#0F172A' }}>
+                        {it.qty}× {it.name}
+                      </Text>
+                      <Text style={{ fontSize: 11, color: '#64748B' }}>@ Rs. {Number(it.price || 0).toLocaleString()}</Text>
+                    </View>
+                    <Text style={{ fontSize: 13, fontWeight: '900', color: '#0F172A' }}>
+                      Rs. {((it.qty || 1) * (it.price || 0)).toLocaleString()}
+                    </Text>
+                  </View>
+                ))}
+              </ScrollView>
+
+              <View style={{ gap: 4, paddingTop: 4, borderTopWidth: 1, borderTopColor: '#E2E8F0', marginBottom: 12 }}>
+                <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
+                  <Text style={{ fontSize: 12, color: '#64748B', fontWeight: '700' }}>Subtotal</Text>
+                  <Text style={{ fontSize: 12.5, color: '#0F172A', fontWeight: '800' }}>
+                    Rs. {Number(viewingKhataInvoice.subTotal || viewingKhataInvoice.total || 0).toLocaleString()}
+                  </Text>
+                </View>
+                {Number(viewingKhataInvoice.discount || 0) > 0 && (
+                  <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
+                    <Text style={{ fontSize: 12, color: '#DC2626', fontWeight: '700' }}>Discount</Text>
+                    <Text style={{ fontSize: 12.5, color: '#DC2626', fontWeight: '800' }}>
+                      -Rs. {Number(viewingKhataInvoice.discount || 0).toLocaleString()}
+                    </Text>
+                  </View>
+                )}
+                <View style={{ flexDirection: 'row', justifyContent: 'space-between', marginTop: 2 }}>
+                  <Text style={{ fontSize: 14, color: '#52171B', fontWeight: '900' }}>Total Bill</Text>
+                  <Text style={{ fontSize: 16, color: '#52171B', fontWeight: '900' }}>
+                    Rs. {Number(viewingKhataInvoice.total || 0).toLocaleString()}
+                  </Text>
+                </View>
+              </View>
+
+              <View style={{ flexDirection: 'row', gap: 8, justifyContent: 'flex-end' }}>
+                <TouchableOpacity
+                  onPress={() => printInvoiceReceipt(viewingKhataInvoice)}
+                  style={{ flexDirection: 'row', alignItems: 'center', gap: 5, backgroundColor: '#52171B', paddingHorizontal: 14, paddingVertical: 8, borderRadius: 8 }}
+                >
+                  <Ionicons name="print-outline" size={15} color="#F3D179" />
+                  <Text style={{ fontSize: 12, fontWeight: '900', color: '#F3D179' }}>Print Receipt</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  onPress={() => setViewingKhataInvoice(null)}
+                  style={{ backgroundColor: '#F1F5F9', paddingHorizontal: 14, paddingVertical: 8, borderRadius: 8 }}
+                >
+                  <Text style={{ fontSize: 12, fontWeight: '800', color: '#334155' }}>Close</Text>
+                </TouchableOpacity>
+              </View>
+            </View>
+          )}
         </View>
       </Modal>
 
