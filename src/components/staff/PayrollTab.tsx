@@ -90,6 +90,11 @@ export default function PayrollTab({ canViewSalaries = true }: PayrollTabProps) 
   // Individual Employee Ledger (Khata Viewer Modal)
   const [viewingKhataStaff, setViewingKhataStaff] = useState<StaffMember | null>(null);
   const [khataMonthScope, setKhataMonthScope] = useState<'all' | 'month'>('all');
+  const [inlineKhataType, setInlineKhataType] = useState<'advance_repayment' | 'advance' | 'staff_purchase' | 'fine_deduction'>('advance_repayment');
+  const [inlineKhataAmount, setInlineKhataAmount] = useState('');
+  const [inlineKhataMethod, setInlineKhataMethod] = useState<'cash' | 'online'>('cash');
+  const [inlineKhataNote, setInlineKhataNote] = useState('');
+  const [inlineKhataError, setInlineKhataError] = useState('');
 
   // Change Month
   const changeMonth = (delta: number) => {
@@ -264,6 +269,32 @@ export default function PayrollTab({ canViewSalaries = true }: PayrollTabProps) 
     });
     broadcastImmediately();
     setKhataEntryModalOpen(false);
+  };
+
+  const handleSaveInlineKhataEntry = () => {
+    if (!viewingKhataStaff) return;
+    const num = Math.round(Number(inlineKhataAmount || 0));
+    if (!num || num <= 0) {
+      setInlineKhataError('Valid amount (Rs. > 0) darj karein.');
+      return;
+    }
+    setInlineKhataError('');
+    const nowD = new Date();
+    recordStaffLedgerEntry({
+      staffId: viewingKhataStaff.id,
+      staffName: viewingKhataStaff.name,
+      entryType: inlineKhataType,
+      amount: num,
+      paymentMethod: inlineKhataMethod,
+      entryDate: nowD.toISOString().split('T')[0],
+      entryTime: nowD.toTimeString().slice(0, 5),
+      note: inlineKhataNote.trim() || undefined,
+      recordedBy: currentUser?.name || 'Admin',
+      skipAutoExpense: inlineKhataType === 'staff_purchase' || inlineKhataType === 'advance_repayment' || inlineKhataType === 'fine_deduction',
+    });
+    setInlineKhataAmount('');
+    setInlineKhataNote('');
+    broadcastImmediately();
   };
 
   const handleDeleteKhataEntry = (entry: StaffLedgerEntry) => {
@@ -1110,7 +1141,7 @@ export default function PayrollTab({ canViewSalaries = true }: PayrollTabProps) 
               : khataSum.entriesNewestFirst;
 
             return (
-              <View style={[styles.modalContent, { maxWidth: 820, maxHeight: '90%' }, isMobile && { width: '96%', padding: 14 }]}>
+              <View style={[styles.modalContent, { maxWidth: 880, width: '96%', maxHeight: '92%' }, isMobile && { width: '96%', padding: 14 }]}>
                 <View style={styles.modalHeader}>
                   <View style={{ flex: 1 }}>
                     <Text style={styles.modalTitle}>Employee Khata • {viewingKhataStaff.name}</Text>
@@ -1119,16 +1150,6 @@ export default function PayrollTab({ canViewSalaries = true }: PayrollTabProps) 
                     </Text>
                   </View>
                   <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-                    <TouchableOpacity
-                      style={[styles.khataMiniBtn, { paddingVertical: 6, paddingHorizontal: 10 }]}
-                      onPress={() => {
-                        setViewingKhataStaff(null);
-                        openKhataEntryModal(viewingKhataStaff, 'advance');
-                      }}
-                    >
-                      <Ionicons name="add-circle" size={14} color="#92400E" />
-                      <Text style={styles.khataMiniBtnText}>+ Advance / Entry</Text>
-                    </TouchableOpacity>
                     <TouchableOpacity
                       style={[styles.viewVoucherBtn, { paddingVertical: 6 }]}
                       onPress={() => {
@@ -1151,7 +1172,7 @@ export default function PayrollTab({ canViewSalaries = true }: PayrollTabProps) 
                 </View>
 
                 {/* Khata KPI Cards */}
-                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 12 }}>
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 10 }}>
                   <View style={{ flex: 1, minWidth: 140, backgroundColor: '#FFFBEB', borderWidth: 1, borderColor: '#FDE68A', borderRadius: 9, padding: 10 }}>
                     <Text style={{ fontSize: 10, fontWeight: '800', color: '#92400E' }}>REMAINING BALANCE DUE</Text>
                     <Text style={{ fontSize: 16, fontWeight: '900', color: '#B45309', marginTop: 2 }}>
@@ -1177,6 +1198,160 @@ export default function PayrollTab({ canViewSalaries = true }: PayrollTabProps) 
                     </Text>
                   </View>
                 </View>
+
+                {/* Inline Payment / Khata Entry Form */}
+                {(() => {
+                  const previewAmt = Math.round(Number(inlineKhataAmount || 0));
+                  const curDue = khataSum.outstandingAdvanceBalance;
+                  const isJama = inlineKhataType === 'advance_repayment';
+                  const isDebitAdd = inlineKhataType === 'staff_purchase' || inlineKhataType === 'advance';
+                  const nextDue = isJama ? Math.max(0, curDue - previewAmt) : isDebitAdd ? curDue + previewAmt : curDue;
+                  const saveLabel =
+                    inlineKhataType === 'advance_repayment'
+                      ? 'Save Jama (-)'
+                      : inlineKhataType === 'staff_purchase'
+                      ? 'Save Purchase (+)'
+                      : inlineKhataType === 'advance'
+                      ? 'Save Advance (+)'
+                      : 'Save Fine';
+                  return (
+                    <View style={{ backgroundColor: '#F8FAFC', borderWidth: 1, borderColor: '#CBD5E1', borderRadius: 10, padding: 10, marginBottom: 10, gap: 8 }}>
+                      <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, alignItems: 'center', justifyContent: 'space-between' }}>
+                        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 5 }}>
+                          {(
+                            [
+                              { k: 'advance_repayment', l: 'Cash Return / Jama (-)' },
+                              { k: 'staff_purchase', l: 'Manual Purchase (+)' },
+                              { k: 'advance', l: 'Cash Advance (+)' },
+                              { k: 'fine_deduction', l: 'Fine / Penalty' },
+                            ] as const
+                          ).map((opt) => (
+                            <TouchableOpacity
+                              key={opt.k}
+                              onPress={() => setInlineKhataType(opt.k)}
+                              style={{
+                                paddingHorizontal: 10,
+                                paddingVertical: 5,
+                                borderRadius: 7,
+                                borderWidth: 1,
+                                backgroundColor: inlineKhataType === opt.k ? '#52171B' : '#FFFFFF',
+                                borderColor: inlineKhataType === opt.k ? '#D4AF37' : '#CBD5E1',
+                              }}
+                            >
+                              <Text style={{ fontSize: 11, fontWeight: '800', color: inlineKhataType === opt.k ? '#F3D179' : '#475569' }}>
+                                {opt.l}
+                              </Text>
+                            </TouchableOpacity>
+                          ))}
+                        </View>
+                        {isJama && curDue > 0 && (
+                          <TouchableOpacity
+                            onPress={() => setInlineKhataAmount(String(curDue))}
+                            style={{ paddingHorizontal: 9, paddingVertical: 4, borderRadius: 6, backgroundColor: '#ECFDF5', borderWidth: 1, borderColor: '#6EE7B7' }}
+                          >
+                            <Text style={{ fontSize: 11, fontWeight: '900', color: '#047857' }}>
+                              Fill Full Due (Rs. {curDue.toLocaleString()})
+                            </Text>
+                          </TouchableOpacity>
+                        )}
+                      </View>
+
+                      {inlineKhataError ? (
+                        <Text style={{ fontSize: 11.5, fontWeight: '800', color: '#DC2626' }}>{inlineKhataError}</Text>
+                      ) : null}
+
+                      <View style={{ flexDirection: 'row', gap: 8, flexWrap: 'wrap', alignItems: 'flex-end' }}>
+                        <View style={{ width: 145 }}>
+                          <Text style={{ fontSize: 10, fontWeight: '800', color: '#475569', marginBottom: 3, textTransform: 'uppercase' }}>
+                            Amount (PKR) *
+                          </Text>
+                          <View style={{ flexDirection: 'row', alignItems: 'center', borderWidth: 1, borderColor: '#CBD5E1', borderRadius: 8, backgroundColor: '#FFFFFF', paddingHorizontal: 8 }}>
+                            <Text style={{ fontSize: 12, fontWeight: '900', color: '#64748B', marginRight: 4 }}>Rs.</Text>
+                            <TextInput
+                              style={{ flex: 1, paddingVertical: 6, fontSize: 13.5, fontWeight: '900', color: '#0F172A' }}
+                              keyboardType="numeric"
+                              value={inlineKhataAmount}
+                              onChangeText={(t) => setInlineKhataAmount(t.replace(/[^0-9]/g, ''))}
+                              placeholder="0"
+                              placeholderTextColor="#94A3B8"
+                            />
+                          </View>
+                        </View>
+
+                        <View>
+                          <Text style={{ fontSize: 10, fontWeight: '800', color: '#475569', marginBottom: 3, textTransform: 'uppercase' }}>
+                            Payment Mode
+                          </Text>
+                          <View style={{ flexDirection: 'row', gap: 3, backgroundColor: '#E2E8F0', padding: 3, borderRadius: 8 }}>
+                            <TouchableOpacity
+                              onPress={() => setInlineKhataMethod('cash')}
+                              style={{ paddingHorizontal: 10, paddingVertical: 5, borderRadius: 6, backgroundColor: inlineKhataMethod === 'cash' ? '#52171B' : 'transparent' }}
+                            >
+                              <Text style={{ fontSize: 11, fontWeight: '900', color: inlineKhataMethod === 'cash' ? '#F3D179' : '#475569' }}>Cash</Text>
+                            </TouchableOpacity>
+                            <TouchableOpacity
+                              onPress={() => setInlineKhataMethod('online')}
+                              style={{ paddingHorizontal: 10, paddingVertical: 5, borderRadius: 6, backgroundColor: inlineKhataMethod === 'online' ? '#52171B' : 'transparent' }}
+                            >
+                              <Text style={{ fontSize: 11, fontWeight: '900', color: inlineKhataMethod === 'online' ? '#F3D179' : '#475569' }}>Online</Text>
+                            </TouchableOpacity>
+                          </View>
+                        </View>
+
+                        <View style={{ flex: 1, minWidth: 160 }}>
+                          <Text style={{ fontSize: 10, fontWeight: '800', color: '#475569', marginBottom: 3, textTransform: 'uppercase' }}>
+                            Note / Remarks
+                          </Text>
+                          <TextInput
+                            style={{ borderWidth: 1, borderColor: '#CBD5E1', borderRadius: 8, backgroundColor: '#FFFFFF', paddingHorizontal: 10, paddingVertical: 6, fontSize: 12.5, color: '#0F172A' }}
+                            value={inlineKhataNote}
+                            onChangeText={setInlineKhataNote}
+                            placeholder="e.g. Cash received by Admin..."
+                            placeholderTextColor="#94A3B8"
+                          />
+                        </View>
+
+                        <TouchableOpacity
+                          onPress={handleSaveInlineKhataEntry}
+                          style={{ backgroundColor: '#52171B', paddingHorizontal: 14, paddingVertical: 8, borderRadius: 8 }}
+                        >
+                          <Text style={{ color: '#F3D179', fontWeight: '900', fontSize: 12 }}>{saveLabel}</Text>
+                        </TouchableOpacity>
+                      </View>
+
+                      {previewAmt > 0 && (
+                        <View
+                          style={{
+                            flexDirection: 'row',
+                            flexWrap: 'wrap',
+                            alignItems: 'center',
+                            justifyContent: 'space-between',
+                            gap: 8,
+                            paddingHorizontal: 10,
+                            paddingVertical: 5,
+                            borderRadius: 7,
+                            backgroundColor: isJama ? '#ECFDF5' : isDebitAdd ? '#FFF7ED' : '#FEF2F2',
+                            borderWidth: 1,
+                            borderColor: isJama ? '#A7F3D0' : isDebitAdd ? '#FED7AA' : '#FECACA',
+                          }}
+                        >
+                          <Text style={{ fontSize: 11, fontWeight: '800', color: isJama ? '#047857' : isDebitAdd ? '#9A3412' : '#DC2626' }}>
+                            {isJama
+                              ? `Jama / Deduction (-Rs. ${previewAmt.toLocaleString()} via ${inlineKhataMethod.toUpperCase()})`
+                              : isDebitAdd
+                              ? `Add to Khata (+Rs. ${previewAmt.toLocaleString()} via ${inlineKhataMethod.toUpperCase()})`
+                              : `Fine / Penalty Recorded (Rs. ${previewAmt.toLocaleString()})`}
+                          </Text>
+                          {inlineKhataType !== 'fine_deduction' && (
+                            <Text style={{ fontSize: 11.5, fontWeight: '900', color: '#0F172A' }}>
+                              New Due Balance: Rs. {nextDue.toLocaleString()}
+                            </Text>
+                          )}
+                        </View>
+                      )}
+                    </View>
+                  );
+                })()}
 
                 <View style={{ flexDirection: 'row', gap: 8, marginBottom: 10 }}>
                   {(['all', 'month'] as const).map((sc) => (
