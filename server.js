@@ -4677,9 +4677,10 @@ function ensureKotSequenceForActiveShift(explicitShiftId = null, explicitStarted
     const carriedMainLedger = [];
     const carriedJuiceLedger = [];
     for (const tk of activeUnsettled) {
-      if (String(targetShiftId).startsWith('SH-')) {
+      if (String(targetShiftId).startsWith('SH-') && !tk.kotShiftId) {
         tk.kotShiftId = targetShiftId;
       }
+      tk.carriedFromPrevShift = true;
       const u = Number(tk.unifiedOrderSeq || 0);
       const k = Number(tk.kitchenKotSeq || 0);
       const j = Number(tk.juiceKotSeq || 0);
@@ -4726,15 +4727,13 @@ function ensureKotSequenceForActiveShift(explicitShiftId = null, explicitStarted
         });
       }
     }
-    const maxK = Math.max(maxActiveKSeq, maxActiveUSeq);
-    const maxJ = Math.max(maxActiveJSeq, maxActiveUSeq);
-    seqState.kitchenSeq = maxK;
-    seqState.juiceSeq = maxJ;
+    seqState.kitchenSeq = 0;
+    seqState.juiceSeq = 0;
     seqState.ledger = { main: carriedMainLedger, juice: carriedJuiceLedger };
     serverState.invoiceSequenceState = {
       dayStartAt: seqState.shiftStartedAt,
-      lastSeq: maxActiveUSeq,
-      lastPendingSeq: maxActiveUSeq,
+      lastSeq: 0,
+      lastPendingSeq: 0,
       pendingByTableId: carriedPending,
     };
     console.log(`[Sultan Hub KOT Series] Shift ${targetShiftId} synced (previous: ${prevShift || 'none'}; carried ${activeUnsettled.length} active KOTs, highWater=${maxActiveUSeq})`);
@@ -5025,7 +5024,7 @@ function allocateServerUnifiedOrderSeq(opts = {}) {
     const belongsToActiveCycle = (activeOpenShiftId && tk.kotShiftId === activeOpenShiftId) || tkTs >= dayStartAt;
     if (belongsToActiveCycle) {
       const uSeq = Number(tk.unifiedOrderSeq || 0);
-      if (uSeq > 0 && uSeq < 10000 && uSeq > maxTicketUnifiedSeq) {
+      if (!tk.carriedFromPrevShift && uSeq > 0 && uSeq < 10000 && uSeq > maxTicketUnifiedSeq) {
         maxTicketUnifiedSeq = uSeq;
       }
       if (ownerKey && !tk.isSettled && tk.tableId === ownerKey && uSeq > 0 && !settledPaidSeqs.has(uSeq)) {
@@ -5034,12 +5033,7 @@ function allocateServerUnifiedOrderSeq(opts = {}) {
     }
   }
 
-  let maxPendingSeq = 0;
-  for (const v of Object.values(pendingMap)) {
-    if (Number(v) > maxPendingSeq) maxPendingSeq = Number(v);
-  }
-
-  const highWater = Math.max(baseLastSeq, baseLastPend, maxPaidInvSeq, maxTicketUnifiedSeq, maxPendingSeq);
+  const highWater = Math.max(baseLastSeq, baseLastPend, maxPaidInvSeq, maxTicketUnifiedSeq);
 
   let chosenSeq = 0;
   const existingOwnerSeq = ownerKey ? Number(pendingMap[ownerKey] || activeTicketOwnerSeq || 0) : 0;
@@ -15043,10 +15037,9 @@ function applyStateUpdate(partialState, senderId, originWs = null, options = {})
             if (incTk && incTk.tableId && incTk.tableId !== incT.id && (incTk.lastMovedAt || 0) > 0) {
               continue;
             }
-            // Fresh-KOT Anti-Vanish Guard (prevents clock-skewed stale 'available' echoes from retiring a brand-new KOT like F-05 KOT-197!):
-            // If ticket is < 30s old, ONLY retire if backed by an actual invoice or cancel log for this table/ticket!
-            const tkAgeMs = nowRetire - Number(tk.timePlaced || 0);
-            if (!newlyBilled && tkAgeMs >= 0 && tkAgeMs < 30000) {
+            // Anti-Vanish Guard: never let a stale 'available' echo retire active KOTs (even moved tables >30s old)
+            // unless backed by an actual invoice or cancel log for this table/ticket!
+            if (!newlyBilled) {
               const hasBackingInvoice = allKnownInvoices.some(
                 (inv) => inv && inv.tableId === incT.id && Number(inv.timeSettled || inv.timePlaced || 0) >= Number(tk.timePlaced || 0) - 5000
               );
