@@ -1103,6 +1103,7 @@ export default function ShiftManagementScreen() {
                 <div class="row"><span>Open: Rs.${r.openingFloat.toLocaleString()}</span><span>Cash: Rs.${r.cashSales.toLocaleString()}</span></div>
                 <div class="row"><span>Card: Rs.${r.cardSales.toLocaleString()}</span><span>Online: Rs.${r.onlineSales.toLocaleString()}</span></div>
                 ${(r.playlandSales || 0) > 0 ? `<div class="row"><span>Playland (${r.playlandTicketsCount || 0} tkt):</span><span>Rs.${(r.playlandSales || 0).toLocaleString()}</span></div>` : ''}
+                ${(r.cashTips || 0) > 0 ? `<div class="row"><span>Tip Cash (Deducted):</span><span>-Rs.${(r.cashTips || 0).toLocaleString()}</span></div>` : ''}
                 <div class="row"><span class="bold">Total Sale: Rs.${r.totalSales.toLocaleString()}</span><span class="bold">Bal Cash: Rs.${r.expectedCash.toLocaleString()}</span></div>
                 ${typeof r.actualCountedCash === 'number' ? `<div class="row"><span class="bold">Counted: Rs.${r.actualCountedCash.toLocaleString()}</span><span class="bold">Var: ${(r.cashVariance || 0) >= 0 ? '+' : ''}Rs.${(r.cashVariance || 0).toLocaleString()}</span></div>` : ''}
                 ${hasAnyDenominationCount(r.denominations) ? `<div style="font-size:10px;margin-top:2px;">Notes: ${formatDenominationBreakdownLines(r.denominations).map((l) => `${l.label}x${l.count}`).join(', ')}</div>` : ''}
@@ -1710,7 +1711,11 @@ export default function ShiftManagementScreen() {
                     <Text style={styles.metricValue}>
                       {isCashierPrivacy ? '••••••••' : `Rs. ${shiftFinancials.cashPayouts.toLocaleString()}`}
                     </Text>
-                    <Text style={styles.metricLabel}>Expenses / Payouts</Text>
+                    <Text style={styles.metricLabel}>
+                      {shiftFinancials.cashTipsTotal > 0 && !isCashierPrivacy
+                        ? `Exp / Payouts (Tip: -Rs. ${shiftFinancials.cashTipsTotal.toLocaleString()})`
+                        : 'Expenses / Payouts'}
+                    </Text>
                   </View>
                 </View>
 
@@ -4735,6 +4740,50 @@ export default function ShiftManagementScreen() {
                         </View>
                       ))}
                     </View>
+
+                    {/* CASHIER TIP CASH DEDUCTIONS */}
+                    {Array.isArray(fullShiftReport.cashierTips) && fullShiftReport.cashierTips.length > 0 && (
+                      <View
+                        style={{
+                          borderWidth: 1,
+                          borderColor: '#FDE68A',
+                          borderRadius: 12,
+                          padding: 13,
+                          backgroundColor: '#FFFBEB',
+                          gap: 8,
+                        }}
+                      >
+                        <Text style={{ fontSize: 14, fontWeight: '900', color: '#92400E' }}>
+                          Cashier Tip Cash ({fullShiftReport.cashierTips.length} Entries • -Rs. {(fullShiftReport.cashTipsTotal || 0).toLocaleString()} Deducted)
+                        </Text>
+                        {fullShiftReport.cashierTips.map((tip) => (
+                          <View
+                            key={tip.id}
+                            style={{
+                              flexDirection: 'row',
+                              justifyContent: 'space-between',
+                              alignItems: 'center',
+                              paddingVertical: 6,
+                              borderBottomWidth: 1,
+                              borderBottomColor: '#FEF3C7',
+                            }}
+                          >
+                            <View style={{ flex: 1 }}>
+                              <Text style={{ fontSize: 12.5, fontWeight: '800', color: '#0F172A' }}>
+                                {tip.cashierName || 'Cashier'}{tip.invoiceRef ? ` • ${tip.invoiceRef}` : ''}
+                              </Text>
+                              <Text style={{ fontSize: 11, color: '#64748B' }}>
+                                {new Date(tip.createdAt).toLocaleString('en-PK', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' })}
+                                {tip.note ? ` • ${tip.note}` : ''}
+                              </Text>
+                            </View>
+                            <Text style={{ fontSize: 13, fontWeight: '900', color: '#B45309' }}>
+                              -Rs. {Math.round(Number(tip.amount || 0)).toLocaleString()}
+                            </Text>
+                          </View>
+                        ))}
+                      </View>
+                    )}
 
                     {/* CASHIER-WISE BREAKDOWN */}
                     <View

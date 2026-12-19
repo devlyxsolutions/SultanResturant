@@ -34,7 +34,7 @@ import { Invoice, OrderItem, Payment, StaffMember, useRestaurantStore } from '..
 import { PlaylandTicket, usePlaylandStore } from '../store/playlandStore';
 import { useRoleStore, useRolePermissions } from '../store/roleStore';
 import { useSettingsStore } from '../store/settingsStore';
-import { useShiftStore } from '../store/shiftStore';
+import { useShiftStore, type CashierTipEntry } from '../store/shiftStore';
 import { findActiveStaffMember } from '../utils/orderTakerScope';
 import {
   collectPendingBills,
@@ -962,6 +962,56 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
     };
   }, [filteredInvoices]);
 
+  // Cashier Tip Cash entries filtered by selected shift / cashier / date window
+  const filteredCashTips = useMemo<CashierTipEntry[]>(() => {
+    const scopeShifts = activeSelectedShift ? [activeSelectedShift] : shifts;
+    const allTips: CashierTipEntry[] = [];
+    scopeShifts.forEach((sh) => {
+      (sh?.cashierTips || []).forEach((tip) => {
+        if (tip && tip.method === 'cash' && Number(tip.amount || 0) > 0) {
+          allTips.push(tip);
+        }
+      });
+    });
+
+    const now = new Date();
+    const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+    const yestStart = todayStart - 86400000;
+    const yestEnd = todayStart - 1;
+    const weekStart = todayStart - 6 * 86400000;
+    const monthStart = new Date(now.getFullYear(), now.getMonth(), 1).getTime();
+
+    return allTips
+      .filter((tip) => {
+        if (selectedCashiers.length > 0) {
+          const tName = String(tip.cashierName || '').trim().toLowerCase();
+          const matchCashier = selectedCashiers.some((c) => {
+            const cLower = c.trim().toLowerCase();
+            return cLower === tName || tName.includes(cLower) || cLower.includes(tName);
+          });
+          if (!matchCashier) return false;
+        }
+        if (activeSelectedShift) return true;
+        const ts = Number(tip.createdAt || 0);
+        if (dateFilter === 'today') return ts >= todayStart;
+        if (dateFilter === 'yesterday') return ts >= yestStart && ts <= yestEnd;
+        if (dateFilter === 'week') return ts >= weekStart;
+        if (dateFilter === 'month') return ts >= monthStart;
+        if (dateFilter === 'custom') {
+          const fromTs = customFromDate ? new Date(`${customFromDate}T00:00:00`).getTime() : 0;
+          const toTs = customToDate ? new Date(`${customToDate}T23:59:59.999`).getTime() : Number.MAX_SAFE_INTEGER;
+          return ts >= fromTs && ts <= toTs;
+        }
+        return true;
+      })
+      .sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0));
+  }, [activeSelectedShift, shifts, selectedCashiers, dateFilter, customFromDate, customToDate]);
+
+  const cashTipsTotal = useMemo(
+    () => filteredCashTips.reduce((s, t) => s + Math.max(0, Math.round(Number(t.amount || 0))), 0),
+    [filteredCashTips]
+  );
+
   // Format Date and Time
   const formatDateTime = (timestamp: number) => {
     if (!timestamp) return 'N/A';
@@ -1238,6 +1288,9 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
         totalDiscount: metrics.totalDiscount,
         totalTax: metrics.totalTax,
         voidedCount: metrics.voidedCount,
+        cashTipsTotal,
+        cashTipsCount: filteredCashTips.length,
+        cashierTips: filteredCashTips,
       });
       const slug = activeSelectedShift
         ? activeSelectedShift.id
@@ -1330,9 +1383,12 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
           <div class="card" style="border-top-color:#F59E0B;"><div class="lbl">Cash Sales</div><div class="val" style="color:#B45309;">${fmt(metrics.cashTotal)}</div><div class="note">Cash collected</div></div>
           <div class="card" style="border-top-color:#0284C7;"><div class="lbl">Card / Online Digital</div><div class="val" style="color:#0369A1;">${fmt(metrics.digitalTotal)}</div><div class="note">Bank / Card / Online</div></div>
           <div class="card" style="border-top-color:#7C3AED;"><div class="lbl">Playland Sales</div><div class="val" style="color:#6D28D9;">${fmt(metrics.playlandSales)}</div><div class="note">${metrics.playlandCount} tickets included</div></div>
+          <div class="card" style="border-top-color:#B45309;"><div class="lbl">Cashier Tip Cash</div><div class="val" style="color:#B45309;">-${fmt(cashTipsTotal)}</div><div class="note">${filteredCashTips.length} drawer tip ${filteredCashTips.length === 1 ? 'entry' : 'entries'}</div></div>
           <div class="card" style="border-top-color:#B45309;"><div class="lbl">Staff Khata / Ref</div><div class="val">${fmt(metrics.referenceTotal)}</div><div class="note">Discounts: ${fmt(metrics.totalDiscount)}</div></div>
           <div class="card" style="border-top-color:#EF4444;"><div class="lbl">Voided &amp; Tax</div><div class="val" style="color:#DC2626;">${metrics.voidedCount} Voided</div><div class="note">Tax Collected: ${fmt(metrics.totalTax)}</div></div>
         </div>
+        ${filteredCashTips.length > 0 ? `<h2>Cashier Tip Cash Withdrawals (Deducted From Drawer)</h2>
+        <table><thead><tr><th>Time</th><th>Cashier</th><th>Invoice / Ref</th><th>Note</th><th class="num">Tip Cash</th></tr></thead><tbody>${filteredCashTips.map((t) => `<tr><td>${new Date(t.createdAt).toLocaleString('en-PK', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' })}</td><td><b>${t.cashierName || 'Cashier'}</b></td><td>${t.invoiceRef || '-'}</td><td>${t.note || 'Tip Cash'}</td><td class="num" style="color:#B45309;"><b>-${fmt(t.amount)}</b></td></tr>`).join('')}</tbody></table>` : ''}
         <h2>Zone / Floor Summary</h2>
         <table><thead><tr><th>Floor / Channel</th><th class="num">Bills</th><th class="num">Total Sale</th></tr></thead><tbody>${zoneRows}</tbody></table>
         <h2>Cashier-Wise Summary</h2>
@@ -1374,6 +1430,9 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
       totalDiscount: metrics.totalDiscount,
       totalTax: metrics.totalTax,
       voidedCount: metrics.voidedCount,
+      cashTipsTotal,
+      cashTipsCount: filteredCashTips.length,
+      cashierTips: filteredCashTips,
     });
     const res = printHtmlDocument(html, 'sultan-invoices-ledger-print');
     if (!res.ok) Alert.alert('Print Notice', res.message);
@@ -1813,6 +1872,21 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
               {metrics.playlandCount} {metrics.playlandCount === 1 ? 'ticket' : 'tickets'} • Tap to filter
             </Text>
           </TouchableOpacity>
+
+          <View style={[styles.kpiCard, styles.kpiCardAmber, kpiCardResponsiveStyle]}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 6 }}>
+              <View style={[styles.kpiIconWrap, { backgroundColor: 'rgba(217, 119, 6, 0.16)', marginBottom: 0 }]}>
+                <Ionicons name="wallet" size={17} color="#B45309" />
+              </View>
+              <Text style={[styles.kpiLabel, { color: '#92400E', flex: 1 }, isSmallMobile && { fontSize: 10 }]} numberOfLines={1}>Tip Cash</Text>
+            </View>
+            <Text style={[styles.kpiValue, { color: '#B45309' }, isSmallMobile && { fontSize: 16 }]}>
+              {canViewRevenue ? `-Rs. ${cashTipsTotal.toLocaleString()}` : '••••••••'}
+            </Text>
+            <Text style={[styles.kpiSub, { color: '#92400E' }, isSmallMobile && { fontSize: 10 }]}>
+              {filteredCashTips.length} {filteredCashTips.length === 1 ? 'entry' : 'entries'} • Deducted from drawer
+            </Text>
+          </View>
 
           <View style={[styles.kpiCard, styles.kpiCardRuby, kpiCardResponsiveStyle]}>
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 6 }}>

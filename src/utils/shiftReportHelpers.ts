@@ -4,7 +4,13 @@ import { getTableFloor } from '../constants/floors';
 import { getActiveServerHttpUrl } from '../services/syncService';
 import type { CancelledOrderLog, Invoice, SalesReturn, StaffMember, Table, Ticket } from '../store/restaurantStore';
 import type { ChillerHandoverRecord, DamageRecord, Expense, InventoryItem } from '../store/opsStore';
-import type { CashDenominations, CashierDrawerEntry, ShiftRecord } from '../store/shiftStore';
+import {
+  getShiftCashTipsTotal,
+  type CashDenominations,
+  type CashierDrawerEntry,
+  type CashierTipEntry,
+  type ShiftRecord,
+} from '../store/shiftStore';
 import type { PlaylandTicket } from '../store/playlandStore';
 import type { CashEntry, ConsumptionEntry, KitchenSession, ManualUsage } from '../types/kitchen';
 import {
@@ -132,6 +138,7 @@ export interface CashierShiftSummaryRow {
   referenceSales: number;
   totalSales: number;
   discounts: number;
+  cashTips?: number;
   expectedCash: number;
 }
 
@@ -214,6 +221,8 @@ export interface FullShiftDetailedReport {
   returnsTotal: number;
   cashExpenses: Expense[];
   allExpenses: Expense[];
+  cashierTips?: CashierTipEntry[];
+  cashTipsTotal?: number;
   cashPayouts: number;
   totalExpenses: number;
   totalOpeningFloat: number;
@@ -955,6 +964,9 @@ export function computeCashierWiseShiftReport(
   }
 
   for (const row of byKey.values()) {
+    const rowTips = getShiftCashTipsTotal(shift, row.cashierId, row.cashierName);
+    row.cashTips = rowTips;
+    row.expectedCash = row.openingFloat + row.cashSales - rowTips;
     if (typeof row.actualCountedCash === 'number') {
       const v = row.actualCountedCash - row.expectedCash;
       row.cashVariance = v;
@@ -1317,12 +1329,16 @@ export function buildFullShiftDetailedReport(params: {
 
   const allExpenses = (params.expenses || []).filter((e) => e && e.at >= startAt && e.at <= endAt);
   const cashExpenses = allExpenses.filter((e) => e.method === 'cash');
+  const shiftCashierTips = Array.isArray(shift.cashierTips)
+    ? shift.cashierTips.filter((t) => t && t.method === 'cash' && Number(t.amount || 0) > 0)
+    : [];
+  const cashTipsTotal = shiftCashierTips.reduce((s, t) => s + Math.max(0, Math.round(Number(t.amount || 0))), 0);
   const cashPayouts = cashExpenses.reduce((s, e) => s + Number(e.amount || 0), 0);
   const totalExpenses = allExpenses.reduce((s, e) => s + Number(e.amount || 0), 0);
 
   const cashierReport = computeCashierWiseShiftReport(shift, shiftInvoices, params.staff, shiftPlaylandTickets);
   const totalOpeningFloat = getTotalShiftOpeningFloat(shift);
-  const expectedCash = totalOpeningFloat + cashSales - cashPayouts;
+  const expectedCash = totalOpeningFloat + cashSales - cashPayouts - cashTipsTotal;
   const countedCash = typeof shift.actualCountedCash === 'number' ? shift.actualCountedCash : undefined;
   const variance = typeof countedCash === 'number' ? countedCash - expectedCash : undefined;
 
@@ -1363,6 +1379,8 @@ export function buildFullShiftDetailedReport(params: {
     returnsTotal,
     cashExpenses,
     allExpenses,
+    cashierTips: shiftCashierTips,
+    cashTipsTotal,
     cashPayouts,
     totalExpenses,
     totalOpeningFloat,
@@ -1417,8 +1435,11 @@ export function buildFullShiftReportPrintHtml(report: FullShiftDetailedReport): 
         const playlandNote = (r.playlandSales || 0) > 0
           ? `<div style="margin-top:2px;font-size:9px;color:#7C3AED;font-weight:700;">Playland: ${fmtRs(r.playlandSales || 0)} (${r.playlandTicketsCount || 0} tkt)</div>`
           : '';
+        const tipNote = (r.cashTips || 0) > 0
+          ? `<div style="margin-top:2px;font-size:9px;color:#B45309;font-weight:700;">Tip Cash: -${fmtRs(r.cashTips || 0)}</div>`
+          : '';
         return `<tr>
-        <td><b>${escapeHtml(r.cashierName)}</b><div style="font-size:9px;color:#64748B;">${statusCell}</div>${playlandNote}${denomHtml}</td>
+        <td><b>${escapeHtml(r.cashierName)}</b><div style="font-size:9px;color:#64748B;">${statusCell}</div>${playlandNote}${tipNote}${denomHtml}</td>
         <td>${escapeHtml(r.assignedFloors.length > 0 ? r.assignedFloors.join(', ') : 'All Floors')}</td>
         <td class="num">${fmtRs(r.openingFloat)}</td>
         <td class="num">${r.ordersCount}</td>
@@ -1513,6 +1534,20 @@ export function buildFullShiftReportPrintHtml(report: FullShiftDetailedReport): 
     )
     .join('');
 
+  const tipEntries = Array.isArray(report.cashierTips) ? report.cashierTips : [];
+  const tipCashTotal = Number(report.cashTipsTotal || 0);
+  const tipRows = tipEntries
+    .map(
+      (t) => `<tr>
+        <td>${escapeHtml(new Date(t.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }))}</td>
+        <td><b>${escapeHtml(t.cashierName || 'Cashier')}</b></td>
+        <td>${escapeHtml(t.invoiceRef || '-')}</td>
+        <td>${escapeHtml(t.note || 'Tip Cash paid from drawer')}</td>
+        <td class="num" style="color:#B45309;"><b>-${fmtRs(t.amount)}</b></td>
+      </tr>`
+    )
+    .join('');
+
   const cancelRows = kitchen.cancelledLogs
     .slice(0, 30)
     .map(
@@ -1568,7 +1603,7 @@ export function buildFullShiftReportPrintHtml(report: FullShiftDetailedReport): 
       <div class="kpi"><div class="kpi-lbl">Total Card</div><div class="kpi-val" style="color:#1D4ED8">${fmtRs(report.cardSales)}</div></div>
       <div class="kpi"><div class="kpi-lbl">Total Online</div><div class="kpi-val" style="color:#7C3AED">${fmtRs(report.onlineSales)}</div></div>
       <div class="kpi"><div class="kpi-lbl">Total Discounts</div><div class="kpi-val" style="color:#B45309">${fmtRs(report.totalDiscounts)}${report.returnsTotal > 0 ? ` / Ret ${fmtRs(report.returnsTotal)}` : ''}</div></div>
-      <div class="kpi"><div class="kpi-lbl">Opening Float / Exp</div><div class="kpi-val">${fmtRs(report.totalOpeningFloat)} / -${fmtRs(report.cashPayouts)}</div></div>
+      <div class="kpi"><div class="kpi-lbl">Opening Float / Exp${tipCashTotal > 0 ? ' / Tips' : ''}</div><div class="kpi-val">${fmtRs(report.totalOpeningFloat)} / -${fmtRs(report.cashPayouts)}${tipCashTotal > 0 ? `<div style="font-size:9px;color:#B45309;font-weight:700;">Tip Cash: -${fmtRs(tipCashTotal)} (${tipEntries.length})</div>` : ''}</div></div>
       <div class="kpi"><div class="kpi-lbl">Balance Cash (Expected)</div><div class="kpi-val" style="color:#52171B">${fmtRs(report.expectedCash)}</div></div>
       <div class="kpi"><div class="kpi-lbl">Counted / Variance</div><div class="kpi-val">${report.countedCash !== undefined ? `${fmtRs(report.countedCash)} (${(report.variance || 0) >= 0 ? '+' : ''}${fmtRs(report.variance || 0)})` : 'Live Shift'}</div></div>
     </div>
@@ -1594,6 +1629,8 @@ export function buildFullShiftReportPrintHtml(report: FullShiftDetailedReport): 
     <table><thead><tr><th>Floor / Channel</th><th class="num">Water (S)</th><th class="num">Water (L)</th><th class="num">Soft (Tin)</th><th class="num">Soft (1.5L)</th><th class="num">Total Water</th><th class="num">Total Drinks</th><th class="num">Revenue</th></tr></thead><tbody>${floorDrinkRows}${floorDrinkTotalRow}</tbody></table>
 
     ${cashExpenses.length > 0 ? `<h2>5. Cash Expenses & Payouts (${cashExpenses.length})</h2><table><thead><tr><th>Time</th><th>Category</th><th>Note</th><th>Paid By</th><th class="num">Amount</th></tr></thead><tbody>${expenseRows}</tbody></table>` : ''}
+
+    ${tipEntries.length > 0 ? `<h2>5B. Cashier Tip Cash Withdrawals (${tipEntries.length} • -${fmtRs(tipCashTotal)})</h2><table><thead><tr><th>Time</th><th>Cashier</th><th>Invoice / Ref</th><th>Note</th><th class="num">Tip Cash</th></tr></thead><tbody>${tipRows}<tr style="background:#FFFBEB;font-weight:900;"><td colspan="4"><b>TOTAL TIP CASH (DEDUCTED FROM DRAWER)</b></td><td class="num" style="color:#B45309;"><b>-${fmtRs(tipCashTotal)}</b></td></tr></tbody></table>` : ''}
 
     ${kitchen.cancelledLogs.length > 0 ? `<h2>6. Cancelled Orders / Unpaid Releases Audit (${kitchen.cancelledLogs.length} • ${fmtRs(kitchen.cancelledAmount)})</h2><table><thead><tr><th>Time</th><th>Table / KOT</th><th>Cancelled By</th><th>Reason</th><th class="num">Qty</th><th class="num">Value</th></tr></thead><tbody>${cancelRows}</tbody></table>` : ''}
 
@@ -1692,6 +1729,9 @@ export function buildInvoicesLedgerPrintHtml(params: {
   totalDiscount: number;
   totalTax: number;
   voidedCount: number;
+  cashTipsTotal?: number;
+  cashTipsCount?: number;
+  cashierTips?: CashierTipEntry[];
 }): string {
   const fmtRs = (n: number) => `Rs. ${Math.round(Number(n || 0)).toLocaleString()}`;
   const validCount = params.invoices.filter((i) => i.status !== 'voided').length;
@@ -1758,10 +1798,18 @@ export function buildInvoicesLedgerPrintHtml(params: {
 
     <div class="kpi-grid">
       <div class="kpi"><div class="kpi-lbl">Total Paid Revenue</div><div class="kpi-val" style="color:#047857">${fmtRs(params.totalRevenue)}</div></div>
-      <div class="kpi"><div class="kpi-lbl">Cash Collected</div><div class="kpi-val">${fmtRs(params.cashTotal)}</div></div>
+      <div class="kpi"><div class="kpi-lbl">Cash Collected</div><div class="kpi-val">${fmtRs(params.cashTotal)}${(params.cashTipsTotal || 0) > 0 ? `<div style="font-size:9px;color:#B45309;font-weight:700;">Tip Cash: -${fmtRs(params.cashTipsTotal || 0)} (${params.cashTipsCount || 0})</div>` : ''}</div></div>
       <div class="kpi"><div class="kpi-lbl">Card / Online</div><div class="kpi-val" style="color:#1D4ED8">${fmtRs(params.digitalTotal)}</div></div>
       <div class="kpi"><div class="kpi-lbl">Discounts / Tax</div><div class="kpi-val" style="color:#B45309">${fmtRs(params.totalDiscount)} / ${fmtRs(params.totalTax)}</div></div>
     </div>
+
+    ${Array.isArray(params.cashierTips) && params.cashierTips.length > 0 ? `
+    <div style="margin-bottom:12px;border:1px solid #FDE68A;border-radius:7px;padding:8px 10px;background:#FFFBEB;">
+      <div style="font-size:11px;font-weight:900;color:#92400E;margin-bottom:5px;text-transform:uppercase;">Cashier Tip Cash (${params.cashierTips.length} Entries • Total: -${fmtRs(params.cashTipsTotal || 0)} Deducted From Drawer)</div>
+      <table><thead><tr><th>Time</th><th>Cashier</th><th>Invoice / Ref</th><th>Note</th><th class="num">Tip Cash</th></tr></thead><tbody>
+        ${params.cashierTips.map((t) => `<tr><td>${escapeHtml(new Date(t.createdAt).toLocaleString('en-PK', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' }))}</td><td><b>${escapeHtml(t.cashierName || 'Cashier')}</b></td><td>${escapeHtml(t.invoiceRef || '-')}</td><td>${escapeHtml(t.note || 'Tip Cash')}</td><td class="num" style="color:#B45309;"><b>-${fmtRs(t.amount)}</b></td></tr>`).join('')}
+      </tbody></table>
+    </div>` : ''}
 
     <table>
       <thead>
