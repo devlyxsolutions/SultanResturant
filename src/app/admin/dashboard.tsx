@@ -484,14 +484,56 @@ export default function AdminDashboard() {
   const [categoryGraphMode, setCategoryGraphMode] = useState<'bar' | 'donut'>('bar');
   const [itemGraphMode, setItemGraphMode] = useState<'bar' | 'ranked'>('bar');
 
-  const menuItemLookup = useMemo(() => {
+  const { menuItemLookup, menuItemIdsSorted } = useMemo(() => {
     const map = new Map<string, any>();
+    const ids: string[] = [];
     (menuItems || []).forEach(m => {
-      if (m.id) map.set(m.id.toLowerCase(), m);
+      if (m.id) {
+        const lid = m.id.toLowerCase();
+        map.set(lid, m);
+        ids.push(lid);
+      }
       if (m.name) map.set(m.name.trim().toLowerCase(), m);
     });
-    return map;
+    // Longest-first so prefix matching hits exact base ID before shorter prefixes
+    ids.sort((a, b) => b.length - a.length);
+    return { menuItemLookup: map, menuItemIdsSorted: ids };
   }, [menuItems]);
+
+  const resolveMenuItem = useMemo(() => {
+    return (it: { id?: string; name?: string }) => {
+      const rawId = (it.id || '').trim().toLowerCase();
+      const rawName = (it.name || '').trim().toLowerCase();
+      if (rawId) {
+        const direct = menuItemLookup.get(rawId);
+        if (direct) return direct;
+        // Strip __v_<variant> suffix (e.g. slt-des-three-milk-cake__v_slice)
+        const vIdx = rawId.indexOf('__v_');
+        if (vIdx > 0) {
+          const base = menuItemLookup.get(rawId.slice(0, vIdx));
+          if (base) return base;
+        }
+        // Prefix match for legacy "<baseId>-<variant>" IDs (e.g. slt-des-three-milk-cake-2 pound)
+        for (const knownId of menuItemIdsSorted) {
+          if (rawId.startsWith(`${knownId}-`) || rawId.startsWith(`${knownId}__`)) {
+            const match = menuItemLookup.get(knownId);
+            if (match) return match;
+          }
+        }
+      }
+      if (rawName) {
+        const directName = menuItemLookup.get(rawName);
+        if (directName) return directName;
+        // Strip trailing parenthetical variant (e.g. "Three Milk Cake (Slice)" -> "three milk cake")
+        const baseName = rawName.replace(/\s*\([^)]*\)\s*$/, '').trim();
+        if (baseName && baseName !== rawName) {
+          const matchBaseName = menuItemLookup.get(baseName);
+          if (matchBaseName) return matchBaseName;
+        }
+      }
+      return undefined;
+    };
+  }, [menuItemLookup, menuItemIdsSorted]);
 
   const { regionSales, categorySales, itemSales, totalCulinaryRevenue, totalCulinaryUnits } = useMemo(() => {
     const regionMap: { [key: string]: { name: string; revenue: number; qty: number; topDishName: string; topDishQty: number } } = {};
@@ -508,7 +550,7 @@ export default function AdminDashboard() {
         totalRev += lineTotal;
         totalUnits += qty;
 
-        const matched = menuItemLookup.get(it.id?.toLowerCase()) || menuItemLookup.get(it.name?.trim().toLowerCase());
+        const matched = resolveMenuItem(it);
         const catName = (matched?.category || (it.station === 'juice' ? 'Beverages' : 'Mains')).trim();
         
         let regName = (matched?.region || '').trim();
@@ -625,7 +667,7 @@ export default function AdminDashboard() {
       totalCulinaryRevenue: totalRev,
       totalCulinaryUnits: totalUnits,
     };
-  }, [todaysInvoices, menuItemLookup]);
+  }, [todaysInvoices, resolveMenuItem]);
 
   // SVG Chart Data Mappings
   const regionDonutData = useMemo(() => {
