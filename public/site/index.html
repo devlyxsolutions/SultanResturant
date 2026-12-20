@@ -118,26 +118,47 @@
     .hero {
       position: relative; min-height: calc(100vh - 72px); display: flex; align-items: center; overflow: hidden;
       background:
-        radial-gradient(ellipse at 75% 50%, rgba(82,23,27,.85) 0%, rgba(36,5,10,.9) 40%, rgba(18,3,6,1) 75%);
+        radial-gradient(circle at 76% 42%, rgba(120,28,34,.75) 0%, rgba(42,7,12,.92) 42%, rgba(14,2,5,1) 76%),
+        radial-gradient(circle at 16% 80%, rgba(213,169,67,.12) 0%, transparent 45%);
     }
     .hero::before {
-      content: ""; position: absolute; inset: 0; background: var(--lattice) center/90px 90px; opacity: .07;
-      mask-image: radial-gradient(ellipse at center, #000 30%, transparent 80%);
-      -webkit-mask-image: radial-gradient(ellipse at center, #000 30%, transparent 80%);
+      content: ""; position: absolute; inset: 0; background: var(--lattice) center/86px 86px; opacity: .075;
+      mask-image: radial-gradient(ellipse at center, #000 32%, transparent 82%);
+      -webkit-mask-image: radial-gradient(ellipse at center, #000 32%, transparent 82%);
+      pointer-events: none;
     }
-    .hero-grid { position: relative; display: grid; grid-template-columns: 1.1fr .9fr; gap: 56px; align-items: center; padding: 70px 0 90px; }
-    .welcome-urdu { font-size: 26px; color: var(--gold); line-height: 2; }
-    .ornament { display: flex; align-items: center; gap: 14px; color: var(--gold); margin: 6px 0 14px; }
-    .ornament::before, .ornament::after { content: ""; height: 1px; width: 60px; background: linear-gradient(90deg, transparent, var(--gold)); }
+    .hero::after {
+      content: ""; position: absolute; width: 520px; height: 520px; right: -120px; top: -120px; border-radius: 50%;
+      background: radial-gradient(circle, rgba(213,169,67,.18) 0%, transparent 68%);
+      filter: blur(18px); pointer-events: none;
+    }
+    .hero-grid { position: relative; z-index: 2; display: grid; grid-template-columns: 1.12fr .88fr; gap: 56px; align-items: center; padding: 64px 0 96px; }
+    .hero-pill {
+      display: inline-flex; align-items: center; gap: 8px;
+      padding: 6px 14px; border-radius: 999px;
+      background: rgba(213,169,67,.1); border: 1px solid rgba(213,169,67,.38);
+      color: var(--gold-soft); font-size: 11px; font-weight: 800; letter-spacing: 2.2px; text-transform: uppercase;
+      margin-bottom: 14px; backdrop-filter: blur(6px);
+    }
+    .hero-pill .dot { width: 7px; height: 7px; border-radius: 50%; background: #34D399; box-shadow: 0 0 10px rgba(52,211,153,.85); }
+    .welcome-urdu { font-size: 27px; color: var(--gold); line-height: 1.9; }
+    .ornament { display: flex; align-items: center; gap: 14px; color: var(--gold); margin: 4px 0 12px; }
+    .ornament::before, .ornament::after { content: ""; height: 1px; width: 54px; background: linear-gradient(90deg, transparent, var(--gold)); }
     .ornament::after { background: linear-gradient(90deg, var(--gold), transparent); }
-    .ornament span { font-size: 11px; letter-spacing: 5px; font-weight: 800; text-transform: uppercase; }
-    .hero h1 { font-family: "Cinzel", serif; font-weight: 900; font-size: clamp(38px, 6vw, 72px); line-height: 1.05; letter-spacing: 1px; }
-    .hero h1 .line2 { display: block; font-size: .62em; letter-spacing: 3px; color: #fff; margin-top: 10px; font-weight: 700; }
-    .hero p.lead { font-family: "Cormorant Garamond", serif; font-size: 22px; color: var(--text-soft); max-width: 540px; margin-top: 22px; font-style: italic; }
-    .hero .cta { display: flex; gap: 14px; margin-top: 34px; flex-wrap: wrap; }
-    .hero-stats { display: flex; gap: 34px; margin-top: 46px; flex-wrap: wrap; }
-    .hero-stats div b { display: block; font-family: "Cinzel", serif; font-size: 26px; color: var(--gold-soft); }
-    .hero-stats div span { font-size: 12px; letter-spacing: 2px; color: rgba(217,199,174,.8); text-transform: uppercase; font-weight: 700; }
+    .ornament span { font-size: 11px; letter-spacing: 4.5px; font-weight: 800; text-transform: uppercase; }
+    .hero h1 { font-family: "Cinzel", serif; font-weight: 900; font-size: clamp(42px, 6.4vw, 78px); line-height: 1.02; letter-spacing: 1.5px; text-shadow: 0 10px 36px rgba(0,0,0,.55); }
+    .hero h1 .line2 { display: block; font-size: .56em; letter-spacing: 5px; color: #fff; margin-top: 10px; font-weight: 700; opacity: .94; }
+    .hero p.lead { font-family: "Cormorant Garamond", serif; font-size: 23px; color: var(--text-soft); max-width: 540px; margin-top: 20px; font-style: italic; line-height: 1.5; }
+    .hero .cta { display: flex; gap: 14px; margin-top: 32px; flex-wrap: wrap; }
+    .hero-stats {
+      display: inline-grid; grid-template-columns: repeat(3, minmax(105px, 1fr)); gap: 1px;
+      margin-top: 42px; border-radius: 16px; overflow: hidden;
+      background: rgba(213,169,67,.22); border: 1px solid rgba(213,169,67,.3);
+      backdrop-filter: blur(8px); box-shadow: 0 16px 38px rgba(0,0,0,.38);
+    }
+    .hero-stats div { background: rgba(24,4,8,.82); padding: 14px 20px; }
+    .hero-stats div b { display: block; font-family: "Cinzel", serif; font-size: 23px; color: var(--gold-soft); line-height: 1.15; }
+    .hero-stats div span { font-size: 10.5px; letter-spacing: 1.8px; color: rgba(217,199,174,.82); text-transform: uppercase; font-weight: 700; }
 
     /* Mihrab (arch) framed dish */
     .arch-wrap { position: relative; justify-self: center; width: min(420px, 100%); }
@@ -214,18 +235,40 @@
     .split li { padding: 8px 0; color: var(--text-soft); border-bottom: 1px dashed rgba(213,169,67,.18); }
     .split li::before { content: "✦  "; color: var(--gold); }
 
-    /* Contact */
-    .contact { display: grid; gap: 22px; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); }
+    /* Contact & Map */
+    .visit-layout { display: grid; grid-template-columns: 1.05fr .95fr; gap: 28px; align-items: stretch; }
+    .contact { display: grid; gap: 16px; grid-template-columns: repeat(2, 1fr); align-content: start; }
     .contact .item {
-      background: linear-gradient(180deg, rgba(58,15,18,.6), rgba(18,3,6,.85)); border: 1px solid rgba(213,169,67,.28);
-      border-radius: 18px; padding: 28px 22px; text-align: center; transition: border-color .25s;
+      background: linear-gradient(150deg, rgba(66,18,22,.72), rgba(18,3,6,.92));
+      border: 1px solid rgba(213,169,67,.28);
+      border-radius: 18px; padding: 22px 20px; text-align: left;
+      display: flex; flex-direction: column; gap: 6px;
+      box-shadow: 0 12px 30px rgba(0,0,0,.35);
+      transition: border-color .25s, transform .25s, box-shadow .25s;
     }
-    .contact .item:hover { border-color: rgba(213,169,67,.7); }
-    .contact .item .ic { font-size: 30px; }
-    .contact .item h3 { font-family: "Cinzel", serif; color: var(--gold-soft); font-size: 16px; margin: 10px 0 6px; letter-spacing: 1px; }
-    .contact .item p { color: var(--text-soft); font-size: 15px; word-break: break-word; }
-    .contact .item a.link { color: var(--gold-soft); font-weight: 700; font-size: 15px; word-break: break-word; }
-    .contact .item a.link:hover { text-decoration: underline; }
+    .contact .item:hover { border-color: rgba(213,169,67,.78); transform: translateY(-3px); box-shadow: 0 18px 40px rgba(0,0,0,.5); }
+    .contact .item .ic-wrap {
+      width: 42px; height: 42px; border-radius: 12px; display: grid; place-items: center;
+      background: rgba(213,169,67,.12); border: 1px solid rgba(213,169,67,.35); color: var(--gold-soft);
+      margin-bottom: 4px; font-size: 20px;
+    }
+    .contact .item h3 { font-family: "Cinzel", serif; color: var(--gold-soft); font-size: 14.5px; margin: 0; letter-spacing: 1px; }
+    .contact .item p { color: var(--text-soft); font-size: 13.5px; word-break: break-word; line-height: 1.5; }
+    .contact .item a.link { color: var(--cream); font-weight: 700; font-size: 14px; word-break: break-word; transition: color .2s; }
+    .contact .item a.link:hover { color: var(--gold-soft); text-decoration: underline; }
+    .map-card {
+      background: linear-gradient(155deg, rgba(66,18,22,.65), rgba(18,3,6,.95));
+      border: 1px solid rgba(213,169,67,.38); border-radius: 20px; overflow: hidden;
+      display: flex; flex-direction: column; box-shadow: 0 18px 46px rgba(0,0,0,.48);
+    }
+    .map-frame-wrap { position: relative; flex: 1; min-height: 300px; background: #1A0408; }
+    .map-frame-wrap iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; filter: contrast(1.04) saturate(.92); }
+    .map-bar {
+      padding: 16px 20px; display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap;
+      border-top: 1px solid rgba(213,169,67,.25); background: rgba(18,3,6,.92);
+    }
+    .map-bar b { font-family: "Cinzel", serif; font-size: 14px; color: var(--gold-soft); letter-spacing: .8px; display: block; }
+    .map-bar span { font-size: 12.5px; color: var(--text-soft); }
 
     /* Footer */
     footer { background: #0B0103; border-top: 1px solid rgba(213,169,67,.25); padding: 46px 0 26px; font-size: 14px; color: var(--text-soft); }
@@ -237,21 +280,43 @@
 
     /* Floating WhatsApp */
     #waFloat {
-      display: none; position: fixed; right: 18px; bottom: 18px; z-index: 60; width: 56px; height: 56px; border-radius: 50%;
-      background: #25D366; color: #fff; place-items: center; font-size: 28px; box-shadow: 0 10px 26px rgba(0,0,0,.4);
+      display: none; position: fixed; right: 20px; bottom: 20px; z-index: 60;
+      width: 58px; height: 58px; border-radius: 50%;
+      background: linear-gradient(145deg, #2EE676, #1DA851);
+      color: #fff; place-items: center;
+      border: 2px solid rgba(255,255,255,.35);
+      box-shadow: 0 10px 28px rgba(29,168,81,.48), 0 4px 12px rgba(0,0,0,.4);
+      transition: transform .2s ease, box-shadow .2s ease;
     }
+    #waFloat:hover { transform: translateY(-3px) scale(1.06); box-shadow: 0 14px 36px rgba(29,168,81,.62); }
+    #waFloat::before {
+      content: ""; position: absolute; inset: -6px; border-radius: 50%;
+      border: 2px solid rgba(37,211,102,.5); animation: waPulse 2.4s ease-out infinite; pointer-events: none;
+    }
+    #waFloat svg { width: 30px; height: 30px; fill: #fff; }
+    @keyframes waPulse { 0% { transform: scale(.92); opacity: .85; } 100% { transform: scale(1.32); opacity: 0; } }
 
     /* Reveal on scroll */
     .reveal { opacity: 0; transform: translateY(26px); transition: opacity .8s ease, transform .8s ease; }
     .reveal.in { opacity: 1; transform: none; }
 
     @media (max-width: 900px) {
-      .hero-grid { grid-template-columns: 1fr; text-align: center; gap: 70px; padding: 54px 0 90px; }
-      .hero .cta, .hero-stats { justify-content: center; }
+      .hero-grid { grid-template-columns: 1fr; text-align: center; gap: 56px; padding: 48px 0 82px; }
+      .hero .cta { justify-content: center; }
+      .hero-stats { margin-left: auto; margin-right: auto; }
       .hero p.lead { margin-left: auto; margin-right: auto; }
       .ornament { justify-content: center; }
       .arch-wrap { width: min(320px, 86%); }
       .split { grid-template-columns: 1fr; }
+      .visit-layout { grid-template-columns: 1fr; }
+    }
+    @media (max-width: 560px) {
+      .contact { grid-template-columns: 1fr; }
+      .hero-stats { grid-template-columns: repeat(3, 1fr); width: 100%; }
+      .hero-stats div { padding: 12px 10px; }
+      .hero-stats div b { font-size: 19px; }
+      #waFloat { right: 14px; bottom: 14px; width: 52px; height: 52px; }
+      #waFloat svg { width: 26px; height: 26px; }
     }
     @media (max-width: 820px) {
       .menu-toggle { display: block; }
@@ -309,19 +374,18 @@
     <section class="hero" style="padding:0">
       <div class="wrap hero-grid">
         <div>
+          <div class="hero-pill"><span class="dot"></span>Open Daily • Royal Family Dining</div>
           <div class="welcome-urdu urdu">خوش آمدید</div>
           <div class="ornament"><span>Since the days of royalty</span></div>
           <h1><span class="gold-text">SULTAN</span><span class="line2">RESTAURANT</span></h1>
           <p class="lead" id="heroTagline">Royal Mughlai &amp; BBQ dining, where every table is served like a Sultan's court.</p>
           <div class="cta">
             <a class="btn btn-gold" href="/digital-menu">See Digital Menu</a>
-            <!-- Order Online feature temporarily disabled -->
-            <!-- <a class="btn btn-burgundy" href="/menu">Order Online</a> -->
             <a class="btn btn-ghost" href="#events" id="heroBook">Reserve a Table</a>
           </div>
           <div class="hero-stats">
             <div><b>4</b><span>Royal Floors</span></div>
-            <div><b>100+</b><span>Signature Dishes</span></div>
+            <div><b>150+</b><span>Fresh Dishes</span></div>
             <div><b>Majlis</b><span>Private Cabins</span></div>
           </div>
         </div>
@@ -402,18 +466,48 @@
       </div>
     </section>
 
-    <!-- ================= CONTACT (live from Master Admin portal) ================= -->
+    <!-- ================= CONTACT & MAP (live from Master Admin portal) ================= -->
     <section id="contact">
       <div class="wrap">
         <div class="sec-head reveal">
           <div class="urdu">رابطہ</div>
           <h2 class="gold-text">Visit the Sultan</h2>
-          <p>We look forward to welcoming you.</p>
+          <p>Step into royal dining — find us on the map or reach us directly for reservations.</p>
         </div>
-        <div class="contact" id="contactGrid">
-          <div class="item"><div class="ic">📖</div><h3>Digital Menu</h3><a class="link" href="/digital-menu">Browse Dishes &amp; Prices</a></div>
-          <!-- Order Online feature temporarily disabled -->
-          <!-- <div class="item"><div class="ic">🛵</div><h3>Order Online</h3><a class="link" href="/menu">Place Online Order</a></div> -->
+        <div class="visit-layout reveal">
+          <div class="contact" id="contactGrid">
+            <div class="item">
+              <div class="ic-wrap">📖</div>
+              <h3>Digital Menu</h3>
+              <p>Explore 150+ dishes with live prices &amp; photos.</p>
+              <a class="link" href="/digital-menu">Browse Full Menu →</a>
+            </div>
+          </div>
+          <div class="map-card">
+            <div class="map-frame-wrap">
+              <iframe
+                id="sultanMapFrame"
+                title="Sultan Restaurant Location Map"
+                loading="lazy"
+                referrerpolicy="no-referrer-when-downgrade"
+                src="https://maps.google.com/maps?q=Sultan%20Restaurant%20Chakwal&t=&z=15&ie=UTF8&iwloc=&output=embed"
+                allowfullscreen
+              ></iframe>
+            </div>
+            <div class="map-bar">
+              <div>
+                <b>Sultan Restaurant</b>
+                <span id="mapAddressLabel">Open in Google Maps for turn-by-turn directions</span>
+              </div>
+              <a
+                id="mapOpenBtn"
+                class="btn btn-gold btn-sm"
+                target="_blank"
+                rel="noopener"
+                href="https://maps.app.goo.gl/yzSt6t7TuCG8ucy48?g_st=aw"
+              >Get Directions ↗</a>
+            </div>
+          </div>
         </div>
       </div>
     </section>
@@ -434,7 +528,11 @@
     </div>
   </footer>
 
-  <a id="waFloat" target="_blank" rel="noopener" aria-label="WhatsApp">💬</a>
+  <a id="waFloat" target="_blank" rel="noopener" aria-label="Chat on WhatsApp" title="Chat on WhatsApp">
+    <svg viewBox="0 0 32 32" aria-hidden="true">
+      <path d="M16.004 3.2c-7.07 0-12.8 5.73-12.8 12.8 0 2.256.59 4.46 1.71 6.404L3.2 28.8l6.58-1.724a12.74 12.74 0 0 0 6.224 1.624h.006c7.07 0 12.796-5.73 12.796-12.8 0-3.42-1.332-6.634-3.75-9.052A12.716 12.716 0 0 0 16.004 3.2Zm0 23.332h-.004a10.58 10.58 0 0 1-5.398-1.478l-.388-.23-3.904 1.024 1.042-3.806-.252-.392a10.576 10.576 0 0 1-1.62-5.65c0-5.854 4.764-10.618 10.622-10.618 2.836 0 5.5 1.106 7.506 3.112a10.556 10.556 0 0 1 3.11 7.508c0 5.854-4.764 10.618-10.614 10.618Zm5.826-7.95c-.32-.16-1.89-.932-2.182-1.038-.292-.106-.506-.16-.718.16-.212.32-.824 1.038-1.01 1.25-.186.212-.372.24-.692.08-.32-.16-1.35-.498-2.57-1.586-.95-.846-1.592-1.892-1.778-2.212-.186-.32-.02-.492.14-.652.144-.142.32-.372.478-.558.16-.186.212-.32.32-.532.106-.212.054-.398-.026-.558-.08-.16-.718-1.732-.984-2.37-.26-.622-.524-.538-.718-.548-.186-.008-.398-.01-.612-.01-.212 0-.558.08-.85.398-.292.32-1.116 1.092-1.116 2.662s1.142 3.088 1.302 3.3c.16.212 2.248 3.432 5.446 4.812.762.328 1.356.524 1.82.67.764.242 1.46.208 2.01.126.612-.092 1.89-.772 2.156-1.518.266-.746.266-1.384.186-1.518-.08-.132-.292-.212-.612-.372Z"/>
+    </svg>
+  </a>
 
   <script>
     (function () {
@@ -470,7 +568,7 @@
         function add(icon, title, html) {
           var d = document.createElement('div');
           d.className = 'item reveal in';
-          d.innerHTML = '<div class="ic">' + icon + '</div><h3>' + title + '</h3>' + html;
+          d.innerHTML = '<div class="ic-wrap">' + icon + '</div><h3>' + title + '</h3>' + html;
           grid.appendChild(d);
         }
         if (info.tagline) document.getElementById('heroTagline').textContent = info.tagline + ', where every table is served like a Sultan\u2019s court.';
@@ -485,10 +583,15 @@
           var f = document.getElementById('waFloat'); f.href = waLink; f.style.display = 'grid';
         }
         if (info.address) {
-          var maps = safeUrl(info.mapsUrl);
-          add('📍', 'Location', '<p>' + esc(info.address) + '</p>' + (maps ? '<a class="link" target="_blank" rel="noopener" href="' + esc(maps) + '">Open in Google Maps</a>' : ''));
-        } else if (safeUrl(info.mapsUrl)) {
-          add('📍', 'Location', '<a class="link" target="_blank" rel="noopener" href="' + esc(safeUrl(info.mapsUrl)) + '">Open in Google Maps</a>');
+          var mapLbl = document.getElementById('mapAddressLabel');
+          if (mapLbl) mapLbl.textContent = info.address;
+          var mapFrame = document.getElementById('sultanMapFrame');
+          if (mapFrame) mapFrame.src = 'https://maps.google.com/maps?q=' + encodeURIComponent(info.address) + '&t=&z=15&ie=UTF8&iwloc=&output=embed';
+        }
+        var mapsUrl = safeUrl(info.mapsUrl);
+        if (mapsUrl) {
+          var mapBtn = document.getElementById('mapOpenBtn');
+          if (mapBtn) mapBtn.href = mapsUrl;
         }
         if (info.hours) add('🕰️', 'Opening Hours', '<p>' + esc(info.hours) + '</p>');
         if (info.email) add('✉️', 'Email', '<a class="link" href="mailto:' + esc(info.email) + '">' + esc(info.email) + '</a>');
