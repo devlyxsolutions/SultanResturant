@@ -1681,8 +1681,22 @@ function broadcastLocalState(force = false) {
               )
               .slice(0, 350);
           }
+          // Preserve server-computed cloudArchiveSummary & Playland tickets so online browser tabs
+          // never wipe them out when pushing CLIENT_UPDATE to Firestore.
+          const curCloudSummary = useCloudSummaryStore.getState().summary;
+          if (curCloudSummary && !cleanPayload.state.cloudArchiveSummary) {
+            cleanPayload.state.cloudArchiveSummary = curCloudSummary;
+          }
+          const curPlaylandTickets = usePlaylandStore.getState().tickets;
+          if (
+            Array.isArray(curPlaylandTickets) &&
+            curPlaylandTickets.length > 0 &&
+            !Array.isArray(cleanPayload.state.playlandTickets)
+          ) {
+            cleanPayload.state.playlandTickets = curPlaylandTickets.slice(0, 120);
+          }
         }
-        setDoc(doc(firestoreDb, 'sultan_restaurant', 'live_state'), cleanPayload)
+        setDoc(doc(firestoreDb, 'sultan_restaurant', 'live_state'), cleanPayload, { merge: true })
           .then(() => {
             if (broadcastSeq === currentBroadcastSeq) {
               lastSyncedAt = Date.now();
