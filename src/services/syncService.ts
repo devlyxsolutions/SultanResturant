@@ -12,6 +12,7 @@ import { useRoleStore } from '../store/roleStore';
 import { useSettingsStore } from '../store/settingsStore';
 import { useShiftStore } from '../store/shiftStore';
 import { usePlaylandStore } from '../store/playlandStore';
+import { useCloudSummaryStore } from '../store/cloudSummaryStore';
 import {
   fetchPublicMenuFromCloud,
   isCustomerPortalRoute,
@@ -279,6 +280,9 @@ function applyRemoteState(state: any) {
     Array.isArray(state.playlandCustomers)
   ) {
     usePlaylandStore.getState().hydrateFromServerState?.(state);
+  }
+  if (state.cloudArchiveSummary && typeof state.cloudArchiveSummary === 'object') {
+    useCloudSummaryStore.getState().setSummary(state.cloudArchiveSummary);
   }
 }
 

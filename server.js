@@ -17374,6 +17374,95 @@ function encodeFirestoreValue(val) {
   return { stringValue: String(val) };
 }
 
+function buildCloudArchiveSummary() {
+  const invs = Array.isArray(serverState.invoices) ? serverState.invoices : [];
+  const pl = Array.isArray(serverState.playlandTickets) ? serverState.playlandTickets : [];
+  let totalInvoices = 0;
+  let settledCount = 0;
+  let voidedCount = 0;
+  let totalRevenue = 0;
+  let totalTax = 0;
+  let cashTotal = 0;
+  let digitalTotal = 0;
+  let referenceTotal = 0;
+  let staffKhataBillsCount = 0;
+  let staffKhataBillsAmount = 0;
+
+  for (const inv of invs) {
+    if (!inv) continue;
+    totalInvoices += 1;
+    if (inv.status === 'voided') {
+      voidedCount += 1;
+      continue;
+    }
+    const amt = Number(inv.total || 0);
+    settledCount += 1;
+    totalRevenue += amt;
+    totalTax += Number(inv.tax || 0);
+    if (Array.isArray(inv.payments) && inv.payments.length > 0) {
+      for (const p of inv.payments) {
+        const pa = Number(p?.amount || 0);
+        if (p?.type === 'cash') cashTotal += pa;
+        else if (p?.type === 'reference' || p?.type === 'staff_khata') referenceTotal += pa;
+        else digitalTotal += pa;
+      }
+    } else if (inv.referenceHeadId || inv.staffAccountId) {
+      referenceTotal += amt;
+    } else {
+      cashTotal += amt;
+    }
+    if (
+      inv.status !== 'refunded' &&
+      (inv.staffAccountId ||
+        inv.staffAccountName ||
+        (Array.isArray(inv.payments) && inv.payments.some((p) => p?.type === 'staff_khata')))
+    ) {
+      staffKhataBillsCount += 1;
+      staffKhataBillsAmount += amt;
+    }
+  }
+
+  let playlandSales = 0;
+  let playlandCount = 0;
+  for (const pt of pl) {
+    if (!pt || !pt.id || pt.billStatus === 'pending') continue;
+    const isRef = pt.billStatus === 'refunded' || pt.status === 'refunded';
+    const amt = Number(pt.totalAmount || 0);
+    playlandCount += 1;
+    playlandSales += amt;
+    totalInvoices += 1;
+    settledCount += 1;
+    totalRevenue += amt;
+    if (!isRef) {
+      if (pt.paymentMethod === 'card' || pt.paymentMethod === 'online' || pt.paymentMethod === 'reference') {
+        digitalTotal += amt;
+      } else {
+        cashTotal += amt;
+      }
+    } else if (pt.paymentMethod === 'card' || pt.paymentMethod === 'online' || pt.paymentMethod === 'reference') {
+      digitalTotal += amt;
+    } else {
+      cashTotal += amt;
+    }
+  }
+
+  return {
+    totalInvoices,
+    settledCount,
+    voidedCount,
+    totalRevenue: Math.round(totalRevenue),
+    totalTax: Math.round(totalTax),
+    cashTotal: Math.round(cashTotal),
+    digitalTotal: Math.round(digitalTotal),
+    referenceTotal: Math.round(referenceTotal),
+    playlandSales: Math.round(playlandSales),
+    playlandCount,
+    staffKhataBillsCount,
+    staffKhataBillsAmount: Math.round(staffKhataBillsAmount),
+    computedAt: Date.now(),
+  };
+}
+
 function buildSlimCloudState() {
   // Keep Cloud Firestore live_state document strictly well under Firestore's 1 MB hard limit
   // by sending active/recent tickets, recent consumption/movements, and full core business ledgers.
@@ -17446,6 +17535,8 @@ function buildSlimCloudState() {
     roles: serverState.roles || [],
     shifts: (serverState.shifts || []).slice(0, 30),
     activeShiftId: serverState.activeShiftId || null,
+    playlandTickets: (Array.isArray(serverState.playlandTickets) ? serverState.playlandTickets : []).slice(0, 120),
+    cloudArchiveSummary: buildCloudArchiveSummary(),
     systemSettings: serverState.systemSettings || {},
   };
 }

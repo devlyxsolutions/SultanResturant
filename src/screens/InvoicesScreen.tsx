@@ -32,6 +32,7 @@ import { broadcastImmediately, getActiveServerHttpUrl } from '../services/syncSe
 import { useAuthStore } from '../store/authStore';
 import { Invoice, OrderItem, Payment, StaffMember, useRestaurantStore } from '../store/restaurantStore';
 import { PlaylandTicket, usePlaylandStore } from '../store/playlandStore';
+import { useCloudSummaryStore } from '../store/cloudSummaryStore';
 import { useRoleStore, useRolePermissions } from '../store/roleStore';
 import { useSettingsStore } from '../store/settingsStore';
 import { useShiftStore, type CashierTipEntry } from '../store/shiftStore';
@@ -102,6 +103,7 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
   const allRoles = useRoleStore((state) => state.roles) || [];
   const rawInvoices = useRestaurantStore((state) => state.invoices);
   const playlandTickets = usePlaylandStore((state) => state.tickets) || [];
+  const cloudArchiveSummary = useCloudSummaryStore((state) => state.summary);
   const syncPlaylandFromServer = usePlaylandStore((state) => state.syncFromServer);
   useEffect(() => {
     void syncPlaylandFromServer().catch(() => false);
@@ -986,7 +988,20 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
     () => (activeSelectedShift ? shiftSummaries.find((s) => s.shift.id === activeSelectedShift.id) || null : null),
     [activeSelectedShift, shiftSummaries]
   );
+  const usingCloudAllTimeSummary = Boolean(
+    cloudArchiveSummary &&
+    cloudArchiveSummary.totalInvoices > allUnscopedInvoices.length &&
+    !activeSelectedShift &&
+    dateFilter === 'all' &&
+    selectedCashiers.length === 0 &&
+    !searchQuery.trim() &&
+    floorFilter === 'all' &&
+    orderTypeFilter === 'all' &&
+    paymentFilter === 'all' &&
+    (statusFilter === 'all' || statusFilter === 'settled')
+  );
   const usingArchivedShiftTotals = Boolean(
+    !usingCloudAllTimeSummary &&
     selectedShiftSummaryRow?.isArchivedSummary &&
     selectedCashiers.length === 0 &&
     !searchQuery.trim() &&
@@ -996,6 +1011,23 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
     (statusFilter === 'all' || statusFilter === 'settled')
   );
   const displayMetrics = useMemo(() => {
+    if (usingCloudAllTimeSummary && cloudArchiveSummary) {
+      const cnt = cloudArchiveSummary.settledCount;
+      const tot = cloudArchiveSummary.totalRevenue;
+      return {
+        ...metrics,
+        count: cnt,
+        voidedCount: cloudArchiveSummary.voidedCount,
+        totalSales: tot,
+        totalTax: cloudArchiveSummary.totalTax,
+        aov: cnt > 0 ? Math.round(tot / cnt) : 0,
+        cashTotal: cloudArchiveSummary.cashTotal,
+        digitalTotal: cloudArchiveSummary.digitalTotal,
+        referenceTotal: cloudArchiveSummary.referenceTotal,
+        playlandSales: cloudArchiveSummary.playlandSales,
+        playlandCount: cloudArchiveSummary.playlandCount,
+      };
+    }
     if (!usingArchivedShiftTotals || !selectedShiftSummaryRow) return metrics;
     const cnt = selectedShiftSummaryRow.paidCount;
     const tot = selectedShiftSummaryRow.totalSales;
@@ -1007,7 +1039,7 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
       cashTotal: selectedShiftSummaryRow.cashSales,
       digitalTotal: selectedShiftSummaryRow.digitalSales,
     };
-  }, [usingArchivedShiftTotals, selectedShiftSummaryRow, metrics]);
+  }, [usingCloudAllTimeSummary, cloudArchiveSummary, usingArchivedShiftTotals, selectedShiftSummaryRow, metrics]);
 
   // Cashier Tip Cash entries filtered by selected shift / cashier / date window
   const filteredCashTips = useMemo<CashierTipEntry[]>(() => {
@@ -1866,7 +1898,9 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
               {canViewRevenue ? `Rs. ${displayMetrics.totalSales.toLocaleString()}` : '••••••••'}
             </Text>
             <Text style={[styles.kpiSub, { color: '#065F46' }, isSmallMobile && { fontSize: 10 }]}>
-              {usingArchivedShiftTotals ? `Cloud summary • ${displayMetrics.count} bills` : `From ${displayMetrics.count} settled bills`}
+              {usingCloudAllTimeSummary || usingArchivedShiftTotals
+                ? `Cloud summary • ${displayMetrics.count} bills`
+                : `From ${displayMetrics.count} settled bills`}
             </Text>
           </View>
 
@@ -1915,10 +1949,10 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
               <Text style={[styles.kpiLabel, { color: '#5B21B6', flex: 1 }, isSmallMobile && { fontSize: 10 }]} numberOfLines={1}>Playland Sales</Text>
             </View>
             <Text style={[styles.kpiValue, { color: '#6D28D9' }, isSmallMobile && { fontSize: 16 }]}>
-              {canViewRevenue ? `Rs. ${metrics.playlandSales.toLocaleString()}` : '••••••••'}
+              {canViewRevenue ? `Rs. ${displayMetrics.playlandSales.toLocaleString()}` : '••••••••'}
             </Text>
             <Text style={[styles.kpiSub, { color: '#5B21B6' }, isSmallMobile && { fontSize: 10 }]}>
-              {metrics.playlandCount} {metrics.playlandCount === 1 ? 'ticket' : 'tickets'} • Tap to filter
+              {displayMetrics.playlandCount} {displayMetrics.playlandCount === 1 ? 'ticket' : 'tickets'} • Tap to filter
             </Text>
           </TouchableOpacity>
 
@@ -2039,7 +2073,11 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
         >
           {(
             [
-              { key: 'all', label: `All Invoices (${invoices.length})`, icon: 'layers-outline' as const },
+              {
+                key: 'all',
+                label: `All Invoices (${usingCloudAllTimeSummary && cloudArchiveSummary ? cloudArchiveSummary.totalInvoices : invoices.length})`,
+                icon: 'layers-outline' as const,
+              },
               {
                 key: 'pending',
                 label: `Pending Bills (${allPendingBills.length})`,
@@ -2048,7 +2086,7 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
               },
               {
                 key: 'staff_khata',
-                label: `Staff Khata (${staffKhataSummary.totalBillsCount})`,
+                label: `Staff Khata (${usingCloudAllTimeSummary && cloudArchiveSummary ? cloudArchiveSummary.staffKhataBillsCount : staffKhataSummary.totalBillsCount})`,
                 icon: 'person-circle-outline' as const,
                 badgeAmount:
                   staffKhataSummary.totalBalanceDue > 0
