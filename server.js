@@ -16512,12 +16512,23 @@ function applyStateUpdate(partialState, senderId, originWs = null, options = {})
           const prevShiftId = serverState.activeShiftId;
           const validShifts = Array.isArray(serverState.shifts) ? serverState.shifts : [];
           const nextShiftObj = sanitized ? validShifts.find(s => s && s.id === sanitized && s.status === 'open') : null;
-          // Open Shift Lock: never let a stale/cloud client sending activeShiftId=null disconnect an open shift on the server
-          // unless that shift was explicitly closed in serverState.shifts!
+          // Open Shift Lock: never let a stale/cloud client sending activeShiftId=null disconnect an open shift on the server,
+          // AND never let a stale client switch activeShiftId backward to an OLDER shift while a newer shift is open!
           const existingOpenShift = prevShiftId
             ? validShifts.find(s => s && s.id === prevShiftId && s.status === 'open')
             : validShifts.find(s => s && s.status === 'open');
-          serverState.activeShiftId = nextShiftObj ? sanitized : (existingOpenShift ? existingOpenShift.id : null);
+          const isBackwardSwitchToOlderShift = Boolean(
+            nextShiftObj &&
+            existingOpenShift &&
+            nextShiftObj.id !== existingOpenShift.id &&
+            Number(nextShiftObj.openedAt || 0) < Number(existingOpenShift.openedAt || 0)
+          );
+          if (isBackwardSwitchToOlderShift) {
+            console.log(`🛡️ [SHIFT GUARD] Blocked backward activeShiftId switch from newer ${existingOpenShift.id} to older ${nextShiftObj.id}`);
+            serverState.activeShiftId = existingOpenShift.id;
+          } else {
+            serverState.activeShiftId = nextShiftObj ? sanitized : (existingOpenShift ? existingOpenShift.id : null);
+          }
           if (serverState.activeShiftId && serverState.activeShiftId !== prevShiftId) {
             ensureKotSequenceForActiveShift(serverState.activeShiftId, (nextShiftObj || existingOpenShift)?.openedAt || Date.now());
           }
@@ -16560,9 +16571,13 @@ function applyStateUpdate(partialState, senderId, originWs = null, options = {})
               if (c && c.id) sMap.set(c.id, c);
             }
             // Pass 1: Merge existing shifts first — STRICTLY block unattributed auto-close (missing closedBy)
+            // AND strictly block stale clients from reopening an older closed shift while a newer shift exists!
             let blockedUnattributedAutoClose = false;
             let latestNewlyClosedShiftTs = 0;
             const pendingNewShifts = [];
+            const newestExistingOpenShift = currShifts
+              .filter((s) => s && s.status === 'open')
+              .sort((a, b) => Number(b.openedAt || 0) - Number(a.openedAt || 0))[0] || null;
             for (const inc of incShifts) {
               if (!inc || !inc.id) continue;
               const prev = sMap.get(inc.id);
@@ -16574,6 +16589,14 @@ function applyStateUpdate(partialState, senderId, originWs = null, options = {})
                   prev.status === 'open' &&
                   inc.status !== 'open' &&
                   !String(inc.closedBy || '').trim();
+                const isStaleReopenOfOlderClosedShift =
+                  prev.status === 'closed' &&
+                  inc.status === 'open' &&
+                  Boolean(
+                    newestExistingOpenShift &&
+                    newestExistingOpenShift.id !== prev.id &&
+                    Number(newestExistingOpenShift.openedAt || 0) > Number(prev.openedAt || 0)
+                  );
                 if (isUnattributedAutoClose) {
                   blockedUnattributedAutoClose = true;
                   console.log(`🛡️ [SHIFT GUARD] Blocked automatic shift close without closedBy for ${prev.id}`);
@@ -16581,6 +16604,9 @@ function applyStateUpdate(partialState, senderId, originWs = null, options = {})
                     ...prev,
                     ...(mergedDrawers ? { cashierDrawers: mergedDrawers } : {}),
                   });
+                } else if (isStaleReopenOfOlderClosedShift) {
+                  console.log(`🛡️ [SHIFT GUARD] Blocked stale reopen of older closed shift ${prev.id} while newer shift ${newestExistingOpenShift.id} is open`);
+                  sMap.set(prev.id, prev);
                 } else {
                   const chosen = getShiftVerTs(inc) >= getShiftVerTs(prev) ? inc : prev;
                   if (prev.status === 'open' && chosen.status !== 'open' && Number(chosen.closedAt || 0) > 0) {
