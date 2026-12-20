@@ -642,14 +642,21 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
           cashSales += Number(inv.total || 0);
         }
       }
+      const savedCount = Number(sh.settledOrdersCount || 0);
+      const savedTotal = Number(sh.systemTotalSales || 0);
+      const savedCash = Number(sh.systemCashSales || 0);
+      const savedDigital = Number(sh.systemCardSales || 0) + Number(sh.systemOnlineSales || 0);
+      const isClosedPartialWindow = sh.status !== 'open' && savedCount > paidCount && savedTotal > 0;
       return {
         shift: sh,
         isLive: sh.id === activeShiftId && sh.status === 'open',
-        paidCount,
+        paidCount: isClosedPartialWindow ? savedCount : paidCount,
+        loadedCount: paidCount,
         voidedCount,
-        totalSales,
-        cashSales,
-        digitalSales,
+        totalSales: isClosedPartialWindow ? savedTotal : totalSales,
+        cashSales: isClosedPartialWindow ? savedCash : cashSales,
+        digitalSales: isClosedPartialWindow ? savedDigital : digitalSales,
+        isArchivedSummary: isClosedPartialWindow,
       };
     });
   }, [shifts, activeShiftId, invoices]);
@@ -840,7 +847,7 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
         value: item.shift.id,
         icon: item.isLive ? 'radio-button-on' : 'time-outline',
         badge: item.isLive ? 'LIVE' : `${item.paidCount} bills`,
-        sublabel: `${cashierLbl} • ${canViewRevenue ? `Rs. ${Math.round(item.totalSales).toLocaleString()}` : '••••••'}${item.voidedCount > 0 ? ` (${item.voidedCount} void)` : ''}`,
+        sublabel: `${cashierLbl} • ${canViewRevenue ? `Rs. ${Math.round(item.totalSales).toLocaleString()}` : '••••••'}${item.voidedCount > 0 ? ` (${item.voidedCount} void)` : ''}${item.isArchivedSummary ? ' • Summary' : ''}`,
       });
     });
     return opts;
@@ -972,6 +979,35 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
       playlandCount,
     };
   }, [filteredInvoices]);
+
+  // Cloud-safe KPI fallback: if an older closed shift is selected online whose full invoice rows are outside
+  // the slim Cloud window, display its saved exact totals instead of showing 0 bills / Rs. 0!
+  const selectedShiftSummaryRow = useMemo(
+    () => (activeSelectedShift ? shiftSummaries.find((s) => s.shift.id === activeSelectedShift.id) || null : null),
+    [activeSelectedShift, shiftSummaries]
+  );
+  const usingArchivedShiftTotals = Boolean(
+    selectedShiftSummaryRow?.isArchivedSummary &&
+    selectedCashiers.length === 0 &&
+    !searchQuery.trim() &&
+    floorFilter === 'all' &&
+    orderTypeFilter === 'all' &&
+    paymentFilter === 'all' &&
+    (statusFilter === 'all' || statusFilter === 'settled')
+  );
+  const displayMetrics = useMemo(() => {
+    if (!usingArchivedShiftTotals || !selectedShiftSummaryRow) return metrics;
+    const cnt = selectedShiftSummaryRow.paidCount;
+    const tot = selectedShiftSummaryRow.totalSales;
+    return {
+      ...metrics,
+      count: cnt,
+      totalSales: tot,
+      aov: cnt > 0 ? Math.round(tot / cnt) : 0,
+      cashTotal: selectedShiftSummaryRow.cashSales,
+      digitalTotal: selectedShiftSummaryRow.digitalSales,
+    };
+  }, [usingArchivedShiftTotals, selectedShiftSummaryRow, metrics]);
 
   // Cashier Tip Cash entries filtered by selected shift / cashier / date window
   const filteredCashTips = useMemo<CashierTipEntry[]>(() => {
@@ -1827,9 +1863,11 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
               </Text>
             </View>
             <Text style={[styles.kpiValue, { color: '#047857' }, isSmallMobile && { fontSize: 16 }]}>
-              {canViewRevenue ? `Rs. ${metrics.totalSales.toLocaleString()}` : '••••••••'}
+              {canViewRevenue ? `Rs. ${displayMetrics.totalSales.toLocaleString()}` : '••••••••'}
             </Text>
-            <Text style={[styles.kpiSub, { color: '#065F46' }, isSmallMobile && { fontSize: 10 }]}>From {metrics.count} settled bills</Text>
+            <Text style={[styles.kpiSub, { color: '#065F46' }, isSmallMobile && { fontSize: 10 }]}>
+              {usingArchivedShiftTotals ? `Cloud summary • ${displayMetrics.count} bills` : `From ${displayMetrics.count} settled bills`}
+            </Text>
           </View>
 
           <View style={[styles.kpiCard, styles.kpiCardSapphire, kpiCardResponsiveStyle]}>
@@ -1839,9 +1877,9 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
               </View>
               <Text style={[styles.kpiLabel, { color: '#075985', flex: 1 }, isSmallMobile && { fontSize: 10 }]} numberOfLines={1}>Settled Bills</Text>
             </View>
-            <Text style={[styles.kpiValue, { color: '#0369A1' }, isSmallMobile && { fontSize: 16 }]}>{metrics.count} Bills</Text>
+            <Text style={[styles.kpiValue, { color: '#0369A1' }, isSmallMobile && { fontSize: 16 }]}>{displayMetrics.count} Bills</Text>
             <Text style={[styles.kpiSub, { color: '#075985' }, isSmallMobile && { fontSize: 10 }]}>
-              Avg: {canViewRevenue ? `Rs. ${metrics.aov.toLocaleString()}` : '••••'} / bill
+              Avg: {canViewRevenue ? `Rs. ${displayMetrics.aov.toLocaleString()}` : '••••'} / bill
             </Text>
           </View>
 
@@ -1853,10 +1891,10 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
               <Text style={[styles.kpiLabel, { color: '#92400E', flex: 1 }, isSmallMobile && { fontSize: 10 }]} numberOfLines={1}>Cash vs Digital</Text>
             </View>
             <Text style={[styles.kpiValue, { color: '#B45309' }, isSmallMobile && { fontSize: 16 }]}>
-              {canViewRevenue ? `Rs. ${metrics.cashTotal.toLocaleString()}` : '••••••••'}
+              {canViewRevenue ? `Rs. ${displayMetrics.cashTotal.toLocaleString()}` : '••••••••'}
             </Text>
             <Text style={[styles.kpiSub, { color: '#92400E' }, isSmallMobile && { fontSize: 10 }]}>
-              Card/Online: {canViewRevenue ? `Rs. ${metrics.digitalTotal.toLocaleString()}` : '••••••••'}
+              Card/Online: {canViewRevenue ? `Rs. ${displayMetrics.digitalTotal.toLocaleString()}` : '••••••••'}
             </Text>
           </View>
 
