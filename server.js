@@ -17214,6 +17214,7 @@ const FIRESTORE_PROJECT_ID = "sultan-resturant";
 const FIRESTORE_DOC_URL = `https://firestore.googleapis.com/v1/projects/${FIRESTORE_PROJECT_ID}/databases/(default)/documents/sultan_restaurant/live_state?key=${FIRESTORE_API_KEY}`;
 const FIRESTORE_OWNER_LIVE_URL = `https://firestore.googleapis.com/v1/projects/${FIRESTORE_PROJECT_ID}/databases/(default)/documents/sultan_restaurant/owner_live?key=${FIRESTORE_API_KEY}`;
 const FIRESTORE_CLOUD_SUMMARY_URL = `https://firestore.googleapis.com/v1/projects/${FIRESTORE_PROJECT_ID}/databases/(default)/documents/sultan_restaurant/cloud_summary?key=${FIRESTORE_API_KEY}`;
+const FIRESTORE_ARCHIVE_BASE_URL = `https://firestore.googleapis.com/v1/projects/${FIRESTORE_PROJECT_ID}/databases/(default)/documents/sultan_invoice_archives`;
 const FIRESTORE_PUBLIC_MENU_URL = `https://firestore.googleapis.com/v1/projects/${FIRESTORE_PROJECT_ID}/databases/(default)/documents/sultan_restaurant/public_menu?key=${FIRESTORE_API_KEY}`;
 
 let lastProcessedCloudTimestamp = 0;
@@ -17241,6 +17242,10 @@ let isPushingCloudSummary = false;
 let lastCloudSummaryPushTime = 0;
 let cloudSummaryPushTimer = null;
 const CLOUD_SUMMARY_PUSH_INTERVAL = 15000; // 15s debounce for dedicated tamper-proof cloud_summary doc
+const pushedArchiveChunkHashes = new Map();
+let isSyncingInvoiceArchives = false;
+let lastInvoiceArchiveSyncAt = 0;
+const INVOICE_ARCHIVE_SYNC_INTERVAL = 5 * 60 * 1000; // Check every 5 min; only changed chunks ever write!
 const FIRESTORE_AUTO_HEAL_COOLDOWN_MS = 10 * 60 * 1000; // Max 1 stale-client heal per 10 min (prevents v62 ping-pong quota burn!)
 const RUSH_KOTS_PER_MIN_THRESHOLD = 4;
 const RUSH_POSTS_PER_MIN_THRESHOLD = 12;
@@ -18200,9 +18205,73 @@ function scheduleCloudSummaryPush(forceImmediate = false) {
   }, waitMs);
 }
 
+function buildInvoiceArchiveChunks() {
+  const invs = sortInvoicesNewestFirst([...(Array.isArray(serverState.invoices) ? serverState.invoices : [])]);
+  const groups = new Map();
+  for (const inv of invs) {
+    if (!inv || !inv.id) continue;
+    const rawKey = String(inv.shiftId || 'LEGACY').replace(/[^A-Za-z0-9_-]/g, '_');
+    if (!groups.has(rawKey)) groups.set(rawKey, []);
+    groups.get(rawKey).push(inv);
+  }
+  const chunks = [];
+  for (const [key, arr] of groups.entries()) {
+    if (arr.length <= 220) {
+      chunks.push({ id: key, invoices: arr });
+    } else {
+      for (let i = 0; i < arr.length; i += 220) {
+        chunks.push({ id: `${key}_P${Math.floor(i / 220) + 1}`, invoices: arr.slice(i, i + 220) });
+      }
+    }
+  }
+  return chunks;
+}
+
+async function syncInvoiceArchivesToCloud(force = false) {
+  if (!IS_CLOUD_SYNC_ENABLED || isApplyingCloudUpdate || isSyncingInvoiceArchives) return;
+  const now = Date.now();
+  if (now < firestoreBackoffUntil) return;
+  if (!force && lastInvoiceArchiveSyncAt > 0 && now - lastInvoiceArchiveSyncAt < INVOICE_ARCHIVE_SYNC_INTERVAL) return;
+
+  isSyncingInvoiceArchives = true;
+  lastInvoiceArchiveSyncAt = now;
+  try {
+    const chunks = buildInvoiceArchiveChunks();
+    for (const chunk of chunks) {
+      if (Date.now() < firestoreBackoffUntil) break;
+      const hash = crypto.createHash('sha256').update(JSON.stringify(chunk.invoices)).digest('hex');
+      if (!force && pushedArchiveChunkHashes.get(chunk.id) === hash) continue;
+      const fields = {
+        chunkId: encodeFirestoreValue(chunk.id),
+        count: encodeFirestoreValue(chunk.invoices.length),
+        updatedAt: encodeFirestoreValue(Date.now()),
+        invoices: encodeFirestoreValue(chunk.invoices),
+      };
+      const url = `${FIRESTORE_ARCHIVE_BASE_URL}/${encodeURIComponent(chunk.id)}?key=${FIRESTORE_API_KEY}`;
+      const res = await fetch(url, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ fields }),
+      });
+      if (res.status === 429) {
+        firestoreBackoffUntil = Date.now() + 30 * 60 * 1000;
+        break;
+      }
+      if (res.ok) {
+        pushedArchiveChunkHashes.set(chunk.id, hash);
+      }
+      await new Promise((r) => setTimeout(r, 350));
+    }
+  } catch (_) {
+  } finally {
+    isSyncingInvoiceArchives = false;
+  }
+}
+
 function pushToFirestoreCloud(forceImmediate = false) {
   scheduleOwnerLiveCloudPush(forceImmediate);
   scheduleCloudSummaryPush(forceImmediate);
+  syncInvoiceArchivesToCloud(false);
   if (!IS_CLOUD_SYNC_ENABLED || isApplyingCloudUpdate) return;
   const now = Date.now();
   if (now < firestoreBackoffUntil) return;

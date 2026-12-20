@@ -104,6 +104,7 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
   const rawInvoices = useRestaurantStore((state) => state.invoices);
   const playlandTickets = usePlaylandStore((state) => state.tickets) || [];
   const cloudArchiveSummary = useCloudSummaryStore((state) => state.summary);
+  const archivedCloudInvoices = useCloudSummaryStore((state) => state.archivedInvoices);
   const syncPlaylandFromServer = usePlaylandStore((state) => state.syncFromServer);
   useEffect(() => {
     void syncPlaylandFromServer().catch(() => false);
@@ -122,6 +123,22 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
   const isPlaylandInv = (inv?: Invoice | null) => String(inv?.id || '').startsWith('PL-');
   const allUnscopedInvoices = useMemo(() => {
     const rest = rawInvoices || [];
+    const seenIds = new Set<string>();
+    const combinedRest: Invoice[] = [];
+    for (const inv of rest) {
+      if (inv && inv.id && !seenIds.has(inv.id)) {
+        seenIds.add(inv.id);
+        combinedRest.push(inv);
+      }
+    }
+    if (Array.isArray(archivedCloudInvoices) && archivedCloudInvoices.length > 0) {
+      for (const inv of archivedCloudInvoices) {
+        if (inv && inv.id && !seenIds.has(inv.id)) {
+          seenIds.add(inv.id);
+          combinedRest.push(inv);
+        }
+      }
+    }
     const plInvs: Invoice[] = (playlandTickets || [])
       .filter((pt: PlaylandTicket) => pt && pt.id && pt.billStatus !== 'pending')
       .map((pt: PlaylandTicket) => {
@@ -172,8 +189,8 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
               : undefined,
         };
       });
-    return [...rest, ...plInvs];
-  }, [rawInvoices, playlandTickets]);
+    return [...combinedRest, ...plInvs];
+  }, [rawInvoices, archivedCloudInvoices, playlandTickets]);
   const invoices = useMemo(() => {
     if (!isDedicatedCashier) return allUnscopedInvoices;
     return allUnscopedInvoices.filter((inv) => doesInvoiceBelongToCashier(inv, myCashierKeys));

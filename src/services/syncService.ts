@@ -1,7 +1,7 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import Constants from 'expo-constants';
 import { onValue, ref, set } from 'firebase/database';
-import { doc, getDoc, onSnapshot, setDoc, Unsubscribe } from 'firebase/firestore';
+import { collection, doc, getDoc, getDocs, onSnapshot, setDoc, Unsubscribe } from 'firebase/firestore';
 import { Platform } from 'react-native';
 import { IS_MASTER_ADMIN_APP, IS_OWNER_APP } from '../constants/appEdition';
 import { initOwnerLiveSync } from './ownerLiveSync';
@@ -188,6 +188,36 @@ const processedPacketIds = new Set<string>();
 let sseConnection: any = null;
 let firestoreUnsubscribe: Unsubscribe | null = null;
 let cloudSummaryUnsubscribe: Unsubscribe | null = null;
+let cloudArchivesFetchStarted = false;
+
+async function loadCloudInvoiceArchivesOnce(firestoreDb: ReturnType<typeof getFirestoreDb>) {
+  if (!firestoreDb || isLanConnected || cloudArchivesFetchStarted) return;
+  cloudArchivesFetchStarted = true;
+  try {
+    const snap = await getDocs(collection(firestoreDb, 'sultan_invoice_archives'));
+    const byId = new Map<string, any>();
+    snap.forEach((docSnap) => {
+      const data = docSnap.data();
+      if (data && Array.isArray(data.invoices)) {
+        for (const inv of data.invoices) {
+          if (inv && inv.id && !byId.has(inv.id)) {
+            byId.set(inv.id, inv);
+          }
+        }
+      }
+    });
+    if (byId.size > 0) {
+      const merged = Array.from(byId.values()).sort(
+        (a: any, b: any) =>
+          Number(b?.timeSettled || b?.timePlaced || 0) - Number(a?.timeSettled || a?.timePlaced || 0)
+      );
+      useCloudSummaryStore.getState().setArchivedInvoices(merged);
+    }
+  } catch (err) {
+    cloudArchivesFetchStarted = false;
+    console.warn('[SyncService] Failed to load cloud invoice archives:', err);
+  }
+}
 let isApplyingRemoteUpdate = false;
 let hasReceivedInitialSync = false;
 let hasHydratedRemoteOps = false;
@@ -783,6 +813,7 @@ function initFirebaseSync() {
     }
 
     try {
+      loadCloudInvoiceArchivesOnce(firestoreDb);
       const cloudSummaryDocRef = doc(firestoreDb, 'sultan_restaurant', 'cloud_summary');
       cloudSummaryUnsubscribe = onSnapshot(
         cloudSummaryDocRef,
@@ -1988,6 +2019,9 @@ export async function forceSyncNow(): Promise<boolean> {
     const firestoreDb = getFirestoreDb();
     if (firestoreDb) {
       try {
+        // Load full historical invoice archives once per Cloud Live session (non-persisted, zero localStorage bloat)
+        loadCloudInvoiceArchivesOnce(firestoreDb);
+
         // Hydrate dedicated tamper-proof cloud_summary doc (never overwritten by old CLIENT_UPDATE tabs)
         getDoc(doc(firestoreDb, 'sultan_restaurant', 'cloud_summary'))
           .then((sumSnap) => {
