@@ -114,51 +114,110 @@
     .btn-sm { padding: 9px 18px; font-size: 13px; }
     .menu-toggle { display: none; background: none; border: 0; color: var(--gold-soft); font-size: 28px; cursor: pointer; }
 
-    /* ================= HERO ================= */
+    /* ================= CINEMATIC ROYAL HERO ================= */
     .hero {
       position: relative; min-height: calc(100vh - 72px); display: flex; align-items: center; overflow: hidden;
+      background: #0D0204;
+    }
+    .hero-bg-photo {
+      position: absolute; inset: -4%; z-index: 0;
       background:
-        radial-gradient(circle at 76% 42%, rgba(120,28,34,.75) 0%, rgba(42,7,12,.92) 42%, rgba(14,2,5,1) 76%),
-        radial-gradient(circle at 16% 80%, rgba(213,169,67,.12) 0%, transparent 45%);
+        url("/menu-images/slt-plt-grand-sultan.jpg") center/cover no-repeat;
+      filter: brightness(.36) saturate(1.18) contrast(1.06);
+      transform: scale(1.04);
+      animation: heroPan 26s ease-in-out infinite alternate;
+    }
+    @keyframes heroPan { from { transform: scale(1.04) translate(0, 0); } to { transform: scale(1.12) translate(-1.5%, -1%); } }
+    .hero-vignette {
+      position: absolute; inset: 0; z-index: 1; pointer-events: none;
+      background:
+        radial-gradient(ellipse at 50% 44%, rgba(82,23,27,.42) 0%, rgba(16,3,6,.82) 60%, rgba(10,1,3,.97) 100%),
+        linear-gradient(180deg, rgba(12,2,4,.72) 0%, rgba(12,2,4,.18) 38%, rgba(12,2,4,.95) 100%);
     }
     .hero::before {
-      content: ""; position: absolute; inset: 0; background: var(--lattice) center/86px 86px; opacity: .075;
-      mask-image: radial-gradient(ellipse at center, #000 32%, transparent 82%);
-      -webkit-mask-image: radial-gradient(ellipse at center, #000 32%, transparent 82%);
+      content: ""; position: absolute; inset: 0; z-index: 1; background: var(--lattice) center/92px 92px; opacity: .07;
+      mask-image: radial-gradient(ellipse at center, #000 26%, transparent 78%);
+      -webkit-mask-image: radial-gradient(ellipse at center, #000 26%, transparent 78%);
       pointer-events: none;
     }
-    .hero::after {
-      content: ""; position: absolute; width: 520px; height: 520px; right: -120px; top: -120px; border-radius: 50%;
-      background: radial-gradient(circle, rgba(213,169,67,.18) 0%, transparent 68%);
-      filter: blur(18px); pointer-events: none;
+    .hero-inner {
+      position: relative; z-index: 2; padding: 68px 0 84px;
+      display: flex; flex-direction: column; align-items: center; text-align: center;
     }
-    .hero-grid { position: relative; z-index: 2; display: grid; grid-template-columns: 1.12fr .88fr; gap: 56px; align-items: center; padding: 64px 0 96px; }
     .hero-pill {
-      display: inline-flex; align-items: center; gap: 8px;
-      padding: 6px 14px; border-radius: 999px;
-      background: rgba(213,169,67,.1); border: 1px solid rgba(213,169,67,.38);
-      color: var(--gold-soft); font-size: 11px; font-weight: 800; letter-spacing: 2.2px; text-transform: uppercase;
-      margin-bottom: 14px; backdrop-filter: blur(6px);
+      display: inline-flex; align-items: center; gap: 9px;
+      padding: 7px 18px; border-radius: 999px;
+      background: rgba(18,3,6,.68); border: 1px solid rgba(213,169,67,.52);
+      color: var(--gold-soft); font-size: 11px; font-weight: 800; letter-spacing: 2.5px; text-transform: uppercase;
+      backdrop-filter: blur(10px); box-shadow: 0 8px 26px rgba(0,0,0,.4);
+      margin-bottom: 18px;
     }
-    .hero-pill .dot { width: 7px; height: 7px; border-radius: 50%; background: #34D399; box-shadow: 0 0 10px rgba(52,211,153,.85); }
-    .welcome-urdu { font-size: 27px; color: var(--gold); line-height: 1.9; }
-    .ornament { display: flex; align-items: center; gap: 14px; color: var(--gold); margin: 4px 0 12px; }
-    .ornament::before, .ornament::after { content: ""; height: 1px; width: 54px; background: linear-gradient(90deg, transparent, var(--gold)); }
-    .ornament::after { background: linear-gradient(90deg, var(--gold), transparent); }
-    .ornament span { font-size: 11px; letter-spacing: 4.5px; font-weight: 800; text-transform: uppercase; }
-    .hero h1 { font-family: "Cinzel", serif; font-weight: 900; font-size: clamp(42px, 6.4vw, 78px); line-height: 1.02; letter-spacing: 1.5px; text-shadow: 0 10px 36px rgba(0,0,0,.55); }
-    .hero h1 .line2 { display: block; font-size: .56em; letter-spacing: 5px; color: #fff; margin-top: 10px; font-weight: 700; opacity: .94; }
-    .hero p.lead { font-family: "Cormorant Garamond", serif; font-size: 23px; color: var(--text-soft); max-width: 540px; margin-top: 20px; font-style: italic; line-height: 1.5; }
-    .hero .cta { display: flex; gap: 14px; margin-top: 32px; flex-wrap: wrap; }
+    .hero-pill .dot { width: 7px; height: 7px; border-radius: 50%; background: #34D399; box-shadow: 0 0 12px rgba(52,211,153,.95); }
+    .hero-crest-top {
+      width: 82px; height: 82px; border-radius: 50%; margin-bottom: 14px;
+      display: grid; place-items: center;
+      background: radial-gradient(circle, rgba(82,23,27,.95), rgba(18,3,6,.95));
+      border: 2px solid var(--gold);
+      box-shadow: 0 0 0 8px rgba(213,169,67,.1), 0 0 42px rgba(213,169,67,.35);
+    }
+    .hero-crest-top img { width: 58px; height: 58px; object-fit: contain; }
+    .welcome-urdu { font-size: 26px; color: var(--gold); line-height: 1.7; text-shadow: 0 4px 16px rgba(0,0,0,.6); }
+    .hero h1 {
+      font-family: "Cinzel", serif; font-weight: 900;
+      font-size: clamp(46px, 8vw, 92px); line-height: .98; letter-spacing: 6px;
+      margin-top: 6px; text-shadow: 0 14px 44px rgba(0,0,0,.72);
+    }
+    .hero h1 .line2 {
+      display: block; font-size: .34em; letter-spacing: 12px; color: var(--cream);
+      margin-top: 14px; font-weight: 700; opacity: .94;
+    }
+    .hero-divider {
+      display: flex; align-items: center; gap: 14px; margin: 20px auto 16px; color: var(--gold);
+    }
+    .hero-divider::before, .hero-divider::after {
+      content: ""; width: 84px; height: 1px;
+      background: linear-gradient(90deg, transparent, var(--gold-soft));
+    }
+    .hero-divider::after { background: linear-gradient(90deg, var(--gold-soft), transparent); }
+    .hero p.lead {
+      font-family: "Cormorant Garamond", serif; font-size: clamp(20px, 2.5vw, 26px);
+      color: #F3E5CF; max-width: 660px; font-style: italic; line-height: 1.48;
+      text-shadow: 0 6px 20px rgba(0,0,0,.65);
+    }
+    .hero .cta { display: flex; gap: 14px; margin-top: 30px; flex-wrap: wrap; justify-content: center; }
+
+    /* Showcase Dish Strip inside Hero */
+    .hero-showcase {
+      display: grid; grid-template-columns: repeat(4, minmax(150px, 1fr)); gap: 14px;
+      width: min(920px, 100%); margin-top: 44px;
+    }
+    .hero-mini-card {
+      position: relative; border-radius: 16px; overflow: hidden; aspect-ratio: 4/3;
+      border: 1.5px solid rgba(213,169,67,.48);
+      box-shadow: 0 16px 36px rgba(0,0,0,.55);
+      transition: transform .28s ease, border-color .28s ease, box-shadow .28s ease;
+    }
+    .hero-mini-card:hover { transform: translateY(-6px) scale(1.02); border-color: var(--gold-soft); box-shadow: 0 22px 46px rgba(0,0,0,.68); }
+    .hero-mini-card img { width: 100%; height: 100%; object-fit: cover; }
+    .hero-mini-card::after {
+      content: ""; position: absolute; inset: 0;
+      background: linear-gradient(180deg, transparent 42%, rgba(12,2,4,.92) 100%);
+    }
+    .hero-mini-card span {
+      position: absolute; left: 10px; right: 10px; bottom: 9px; z-index: 2;
+      font-family: "Cinzel", serif; font-size: 11.5px; font-weight: 700;
+      color: var(--gold-soft); letter-spacing: .8px; text-align: left;
+    }
+
     .hero-stats {
-      display: inline-grid; grid-template-columns: repeat(3, minmax(105px, 1fr)); gap: 1px;
-      margin-top: 42px; border-radius: 16px; overflow: hidden;
-      background: rgba(213,169,67,.22); border: 1px solid rgba(213,169,67,.3);
-      backdrop-filter: blur(8px); box-shadow: 0 16px 38px rgba(0,0,0,.38);
+      display: inline-grid; grid-template-columns: repeat(4, minmax(110px, 1fr)); gap: 1px;
+      margin-top: 32px; border-radius: 16px; overflow: hidden;
+      background: rgba(213,169,67,.28); border: 1px solid rgba(213,169,67,.38);
+      backdrop-filter: blur(12px); box-shadow: 0 16px 38px rgba(0,0,0,.5);
     }
-    .hero-stats div { background: rgba(24,4,8,.82); padding: 14px 20px; }
-    .hero-stats div b { display: block; font-family: "Cinzel", serif; font-size: 23px; color: var(--gold-soft); line-height: 1.15; }
-    .hero-stats div span { font-size: 10.5px; letter-spacing: 1.8px; color: rgba(217,199,174,.82); text-transform: uppercase; font-weight: 700; }
+    .hero-stats div { background: rgba(18,3,6,.8); padding: 13px 20px; }
+    .hero-stats div b { display: block; font-family: "Cinzel", serif; font-size: 20px; color: var(--gold-soft); line-height: 1.15; }
+    .hero-stats div span { font-size: 10px; letter-spacing: 1.8px; color: rgba(243,229,207,.82); text-transform: uppercase; font-weight: 700; }
 
     /* Mihrab (arch) framed dish */
     .arch-wrap { position: relative; justify-self: center; width: min(420px, 100%); }
@@ -270,6 +329,22 @@
     .map-bar b { font-family: "Cinzel", serif; font-size: 14px; color: var(--gold-soft); letter-spacing: .8px; display: block; }
     .map-bar span { font-size: 12.5px; color: var(--text-soft); }
 
+    /* Social Icon Buttons (Contact & Footer) */
+    .social-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 6px; }
+    .social-btn {
+      display: inline-flex; align-items: center; justify-content: center; gap: 7px;
+      width: 40px; height: 40px; border-radius: 12px;
+      border: 1px solid rgba(213,169,67,.36); background: rgba(213,169,67,.08);
+      color: var(--gold-soft); transition: transform .2s ease, background .2s ease, border-color .2s ease, color .2s ease;
+    }
+    .social-btn svg { width: 19px; height: 19px; fill: currentColor; }
+    .social-btn:hover { transform: translateY(-2px); color: #fff; }
+    .social-btn.ig:hover { background: linear-gradient(135deg, #F58529, #DD2A7B, #8134AF); border-color: transparent; }
+    .social-btn.fb:hover { background: #1877F2; border-color: transparent; }
+    .social-btn.tt:hover { background: #010101; border-color: #25F4EE; }
+    .social-btn.wa:hover { background: #25D366; border-color: transparent; }
+    .contact .item.social-card { grid-column: 1 / -1; flex-direction: row; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 14px; padding: 18px 22px; }
+
     /* Footer */
     footer { background: #0B0103; border-top: 1px solid rgba(213,169,67,.25); padding: 46px 0 26px; font-size: 14px; color: var(--text-soft); }
     .foot { display: flex; justify-content: space-between; align-items: center; gap: 20px; flex-wrap: wrap; }
@@ -301,20 +376,19 @@
     .reveal.in { opacity: 1; transform: none; }
 
     @media (max-width: 900px) {
-      .hero-grid { grid-template-columns: 1fr; text-align: center; gap: 56px; padding: 48px 0 82px; }
-      .hero .cta { justify-content: center; }
-      .hero-stats { margin-left: auto; margin-right: auto; }
-      .hero p.lead { margin-left: auto; margin-right: auto; }
-      .ornament { justify-content: center; }
-      .arch-wrap { width: min(320px, 86%); }
+      .hero-inner { padding: 48px 0 68px; }
+      .hero-showcase { grid-template-columns: repeat(2, 1fr); margin-top: 34px; }
+      .hero-stats { grid-template-columns: repeat(2, 1fr); width: min(460px, 100%); }
       .split { grid-template-columns: 1fr; }
       .visit-layout { grid-template-columns: 1fr; }
     }
     @media (max-width: 560px) {
       .contact { grid-template-columns: 1fr; }
-      .hero-stats { grid-template-columns: repeat(3, 1fr); width: 100%; }
-      .hero-stats div { padding: 12px 10px; }
-      .hero-stats div b { font-size: 19px; }
+      .hero h1 { letter-spacing: 3px; }
+      .hero h1 .line2 { letter-spacing: 7px; }
+      .hero-stats { grid-template-columns: repeat(2, 1fr); width: 100%; }
+      .hero-stats div { padding: 11px 10px; }
+      .hero-stats div b { font-size: 18px; }
       #waFloat { right: 14px; bottom: 14px; width: 52px; height: 52px; }
       #waFloat svg { width: 26px; height: 26px; }
     }
@@ -370,32 +444,32 @@
   </header>
 
   <main id="top">
-    <!-- ================= ROYAL HERO ================= -->
+    <!-- ================= CINEMATIC ROYAL HERO ================= -->
     <section class="hero" style="padding:0">
-      <div class="wrap hero-grid">
-        <div>
-          <div class="hero-pill"><span class="dot"></span>Open Daily • Royal Family Dining</div>
-          <div class="welcome-urdu urdu">خوش آمدید</div>
-          <div class="ornament"><span>Since the days of royalty</span></div>
-          <h1><span class="gold-text">SULTAN</span><span class="line2">RESTAURANT</span></h1>
-          <p class="lead" id="heroTagline">Royal Mughlai &amp; BBQ dining, where every table is served like a Sultan's court.</p>
-          <div class="cta">
-            <a class="btn btn-gold" href="/digital-menu">See Digital Menu</a>
-            <a class="btn btn-ghost" href="#events" id="heroBook">Reserve a Table</a>
-          </div>
-          <div class="hero-stats">
-            <div><b>4</b><span>Royal Floors</span></div>
-            <div><b>150+</b><span>Fresh Dishes</span></div>
-            <div><b>Majlis</b><span>Private Cabins</span></div>
-          </div>
+      <div class="hero-bg-photo" aria-hidden="true"></div>
+      <div class="hero-vignette" aria-hidden="true"></div>
+      <div class="wrap hero-inner">
+        <div class="hero-pill"><span class="dot"></span>Open Daily &nbsp;•&nbsp; Royal Family &amp; Rooftop Dining</div>
+        <div class="hero-crest-top"><img src="/site/logo.png" alt="Sultan Restaurant Crest" /></div>
+        <div class="welcome-urdu urdu">خوش آمدید</div>
+        <h1><span class="gold-text">SULTAN</span><span class="line2">RESTAURANT</span></h1>
+        <div class="hero-divider"><span>✦</span></div>
+        <p class="lead" id="heroTagline">Royal Mughlai &amp; BBQ dining, where every table is served like a Sultan's court.</p>
+        <div class="cta">
+          <a class="btn btn-gold" href="/digital-menu">Explore Digital Menu →</a>
+          <a class="btn btn-ghost" href="#events" id="heroBook">Reserve a Table</a>
         </div>
-        <div class="arch-wrap">
-          <div class="crest-badge"><img src="/site/logo.png" alt="" /></div>
-          <div class="arch-outline"></div>
-          <div class="arch">
-            <img src="/menu-images/slt-plt-grand-sultan.jpg" alt="Grand Sultan Platter" fetchpriority="high" />
-            <div class="arch-caption"><b>GRAND SULTAN PLATTER</b><span>THE ROYAL FEAST</span></div>
-          </div>
+        <div class="hero-showcase">
+          <a href="/digital-menu" class="hero-mini-card"><img src="/menu-images/slt-plt-grand-sultan.jpg" alt="Grand Sultan Platter" fetchpriority="high" /><span>Grand Sultan Platter</span></a>
+          <a href="/digital-menu" class="hero-mini-card"><img src="/menu-images/slt-bbq-mutton-champ.jpg" alt="Mutton Champ" fetchpriority="high" /><span>Mutton Champ</span></a>
+          <a href="/digital-menu" class="hero-mini-card"><img src="/menu-images/slt-mnd-lahm.jpg" alt="Lahm Mandi" fetchpriority="high" /><span>Lahm Mandi</span></a>
+          <a href="/digital-menu" class="hero-mini-card"><img src="/menu-images/slt-tur-pasha-gosht.jpg" alt="Pasha Gosht" fetchpriority="high" /><span>Turkish Pasha Gosht</span></a>
+        </div>
+        <div class="hero-stats">
+          <div><b>4 Floors</b><span>Ground • Family • Rooftop</span></div>
+          <div><b>150+</b><span>Signature Dishes</span></div>
+          <div><b>Majlis</b><span>Private Cabins</span></div>
+          <div><b>Events</b><span>Party Hall Bookings</span></div>
         </div>
       </div>
       <div class="scroll-hint">SCROLL<i></i></div>
@@ -595,14 +669,26 @@
         }
         if (info.hours) add('🕰️', 'Opening Hours', '<p>' + esc(info.hours) + '</p>');
         if (info.email) add('✉️', 'Email', '<a class="link" href="mailto:' + esc(info.email) + '">' + esc(info.email) + '</a>');
-        var social = [];
-        [['instagram', 'Instagram'], ['facebook', 'Facebook'], ['tiktok', 'TikTok']].forEach(function (p) {
+        var socialIcons = {
+          instagram: '<svg viewBox="0 0 24 24"><path d="M12 2.2c3.2 0 3.6 0 4.8.1 1.2.1 1.9.3 2.4.5.6.2 1 .5 1.5 1 .5.5.8.9 1 1.5.2.5.4 1.2.5 2.4.1 1.2.1 1.6.1 4.8s0 3.6-.1 4.8c-.1 1.2-.3 1.9-.5 2.4-.2.6-.5 1-1 1.5-.5.5-.9.8-1.5 1-.5.2-1.2.4-2.4.5-1.2.1-1.6.1-4.8.1s-3.6 0-4.8-.1c-1.2-.1-1.9-.3-2.4-.5-.6-.2-1-.5-1.5-1-.5-.5-.8-.9-1-1.5-.2-.5-.4-1.2-.5-2.4-.1-1.2-.1-1.6-.1-4.8s0-3.6.1-4.8c.1-1.2.3-1.9.5-2.4.2-.6.5-1 1-1.5.5-.5.9-.8 1.5-1 .5-.2 1.2-.4 2.4-.5 1.2-.1 1.6-.1 4.8-.1Zm0 1.8c-3.1 0-3.5 0-4.7.1-1.1.1-1.7.2-2.1.4-.5.2-.9.4-1.3.8-.4.4-.6.8-.8 1.3-.2.4-.3 1-.4 2.1-.1 1.2-.1 1.6-.1 4.7s0 3.5.1 4.7c.1 1.1.2 1.7.4 2.1.2.5.4.9.8 1.3.4.4.8.6 1.3.8.4.2 1 .3 2.1.4 1.2.1 1.6.1 4.7.1s3.5 0 4.7-.1c1.1-.1 1.7-.2 2.1-.4.5-.2.9-.4 1.3-.8.4-.4.6-.8.8-1.3.2-.4.3-1 .4-2.1.1-1.2.1-1.6.1-4.7s0-3.5-.1-4.7c-.1-1.1-.2-1.7-.4-2.1-.2-.5-.4-.9-.8-1.3-.4-.4-.8-.6-1.3-.8-.4-.2-1-.3-2.1-.4-1.2-.1-1.6-.1-4.7-.1Zm0 3.1a4.9 4.9 0 1 1 0 9.8 4.9 4.9 0 0 1 0-9.8Zm0 8.1a3.2 3.2 0 1 0 0-6.4 3.2 3.2 0 0 0 0 6.4Zm6.2-8.3a1.2 1.2 0 1 1-2.4 0 1.2 1.2 0 0 1 2.4 0Z"/></svg>',
+          facebook: '<svg viewBox="0 0 24 24"><path d="M13.5 22v-8.2h2.8l.4-3.2h-3.2V8.6c0-.9.3-1.6 1.6-1.6h1.7V4.1c-.3 0-1.3-.1-2.5-.1-2.5 0-4.2 1.5-4.2 4.3v2.3H7.3v3.2h2.8V22h3.4Z"/></svg>',
+          tiktok: '<svg viewBox="0 0 24 24"><path d="M19.6 7.3a4.9 4.9 0 0 1-3.3-1.3 4.8 4.8 0 0 1-1.6-3h-3.1v12.8a2.9 2.9 0 1 1-2-2.8V9.8a6 6 0 1 0 5.1 6V9.2a7.9 7.9 0 0 0 4.9 1.6V7.3Z"/></svg>',
+          whatsapp: '<svg viewBox="0 0 32 32"><path d="M16.004 3.2c-7.07 0-12.8 5.73-12.8 12.8 0 2.256.59 4.46 1.71 6.404L3.2 28.8l6.58-1.724a12.74 12.74 0 0 0 6.224 1.624h.006c7.07 0 12.796-5.73 12.796-12.8 0-3.42-1.332-6.634-3.75-9.052A12.716 12.716 0 0 0 16.004 3.2Zm0 23.332h-.004a10.58 10.58 0 0 1-5.398-1.478l-.388-.23-3.904 1.024 1.042-3.806-.252-.392a10.576 10.576 0 0 1-1.62-5.65c0-5.854 4.764-10.618 10.622-10.618 2.836 0 5.5 1.106 7.506 3.112a10.556 10.556 0 0 1 3.11 7.508c0 5.854-4.764 10.618-10.614 10.618Zm5.826-7.95c-.32-.16-1.89-.932-2.182-1.038-.292-.106-.506-.16-.718.16-.212.32-.824 1.038-1.01 1.25-.186.212-.372.24-.692.08-.32-.16-1.35-.498-2.57-1.586-.95-.846-1.592-1.892-1.778-2.212-.186-.32-.02-.492.14-.652.144-.142.32-.372.478-.558.16-.186.212-.32.32-.532.106-.212.054-.398-.026-.558-.08-.16-.718-1.732-.984-2.37-.26-.622-.524-.538-.718-.548-.186-.008-.398-.01-.612-.01-.212 0-.558.08-.85.398-.292.32-1.116 1.092-1.116 2.662s1.142 3.088 1.302 3.3c.16.212 2.248 3.432 5.446 4.812.762.328 1.356.524 1.82.67.764.242 1.46.208 2.01.126.612-.092 1.89-.772 2.156-1.518.266-.746.266-1.384.186-1.518-.08-.132-.292-.212-.612-.372Z"/></svg>'
+        };
+        var socialBtns = [];
+        if (wa) {
+          socialBtns.push('<a class="social-btn wa" target="_blank" rel="noopener" aria-label="WhatsApp" title="WhatsApp" href="https://wa.me/' + wa + '">' + socialIcons.whatsapp + '</a>');
+        }
+        [['instagram', 'Instagram', 'ig'], ['facebook', 'Facebook', 'fb'], ['tiktok', 'TikTok', 'tt']].forEach(function (p) {
           var u = safeUrl(info[p[0]]);
-          if (u) social.push('<a class="link" target="_blank" rel="noopener" href="' + esc(u) + '">' + p[1] + '</a>');
+          if (u) socialBtns.push('<a class="social-btn ' + p[2] + '" target="_blank" rel="noopener" aria-label="' + p[1] + '" title="' + p[1] + '" href="' + esc(u) + '">' + socialIcons[p[0]] + '</a>');
         });
-        if (social.length) {
-          add('✨', 'Follow Us', social.join(' &nbsp;·&nbsp; '));
-          document.getElementById('socialFoot').innerHTML = social.join(' &nbsp; ').replace(/class="link"/g, '');
+        if (socialBtns.length) {
+          var sc = document.createElement('div');
+          sc.className = 'item social-card reveal in';
+          sc.innerHTML = '<div><h3>Follow Us</h3><p>Stay connected for new dishes &amp; offers</p></div><div class="social-row">' + socialBtns.join('') + '</div>';
+          grid.appendChild(sc);
+          document.getElementById('socialFoot').innerHTML = '<div class="social-row" style="margin-top:0">' + socialBtns.join('') + '</div>';
         }
       }
       fetch(URL, { cache: 'no-store' })
