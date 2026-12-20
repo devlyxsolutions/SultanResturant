@@ -17213,6 +17213,7 @@ const FIRESTORE_API_KEY = "AIzaSyAzsBG5kc0gFf83DJaluvF42sk_m-9JdAU";
 const FIRESTORE_PROJECT_ID = "sultan-resturant";
 const FIRESTORE_DOC_URL = `https://firestore.googleapis.com/v1/projects/${FIRESTORE_PROJECT_ID}/databases/(default)/documents/sultan_restaurant/live_state?key=${FIRESTORE_API_KEY}`;
 const FIRESTORE_OWNER_LIVE_URL = `https://firestore.googleapis.com/v1/projects/${FIRESTORE_PROJECT_ID}/databases/(default)/documents/sultan_restaurant/owner_live?key=${FIRESTORE_API_KEY}`;
+const FIRESTORE_CLOUD_SUMMARY_URL = `https://firestore.googleapis.com/v1/projects/${FIRESTORE_PROJECT_ID}/databases/(default)/documents/sultan_restaurant/cloud_summary?key=${FIRESTORE_API_KEY}`;
 const FIRESTORE_PUBLIC_MENU_URL = `https://firestore.googleapis.com/v1/projects/${FIRESTORE_PROJECT_ID}/databases/(default)/documents/sultan_restaurant/public_menu?key=${FIRESTORE_API_KEY}`;
 
 let lastProcessedCloudTimestamp = 0;
@@ -17235,6 +17236,11 @@ let lastOwnerLivePushTime = 0;
 let lastPushedOwnerLiveHash = '';
 let isPushingOwnerLive = false;
 let ownerLivePushTimer = null;
+let lastPushedCloudSummaryHash = '';
+let isPushingCloudSummary = false;
+let lastCloudSummaryPushTime = 0;
+let cloudSummaryPushTimer = null;
+const CLOUD_SUMMARY_PUSH_INTERVAL = 15000; // 15s debounce for dedicated tamper-proof cloud_summary doc
 const FIRESTORE_AUTO_HEAL_COOLDOWN_MS = 10 * 60 * 1000; // Max 1 stale-client heal per 10 min (prevents v62 ping-pong quota burn!)
 const RUSH_KOTS_PER_MIN_THRESHOLD = 4;
 const RUSH_POSTS_PER_MIN_THRESHOLD = 12;
@@ -18136,8 +18142,67 @@ function scheduleOwnerLiveCloudPush(forceImmediate = false) {
   }, waitMs);
 }
 
+function scheduleCloudSummaryPush(forceImmediate = false) {
+  if (!IS_CLOUD_SYNC_ENABLED || isApplyingCloudUpdate) return;
+  const now = Date.now();
+  if (now < firestoreBackoffUntil) return;
+
+  const runPush = async () => {
+    if (isPushingCloudSummary || Date.now() < firestoreBackoffUntil) return;
+    const summary = buildCloudArchiveSummary();
+    const playlandTickets = (Array.isArray(serverState.playlandTickets) ? serverState.playlandTickets : []).slice(0, 120);
+    const hashPayload = { ...summary, computedAt: 0, plCount: playlandTickets.length, plTop: playlandTickets[0]?.id || '' };
+    const hash = crypto.createHash('sha256').update(JSON.stringify(hashPayload)).digest('hex');
+    if (!forceImmediate && hash === lastPushedCloudSummaryHash) return;
+
+    isPushingCloudSummary = true;
+    lastCloudSummaryPushTime = Date.now();
+    try {
+      const fields = {
+        senderId: encodeFirestoreValue(SERVER_INSTANCE_ID),
+        updatedAt: encodeFirestoreValue(lastCloudSummaryPushTime),
+        cloudArchiveSummary: encodeFirestoreValue(summary),
+        playlandTickets: encodeFirestoreValue(playlandTickets),
+      };
+      const res = await fetch(FIRESTORE_CLOUD_SUMMARY_URL, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ fields }),
+      });
+      if (res.status === 429) {
+        firestoreBackoffUntil = Date.now() + 30 * 60 * 1000;
+        return;
+      }
+      if (res.ok) {
+        lastPushedCloudSummaryHash = hash;
+      }
+    } catch (_) {
+    } finally {
+      isPushingCloudSummary = false;
+    }
+  };
+
+  if (forceImmediate) {
+    if (cloudSummaryPushTimer) {
+      clearTimeout(cloudSummaryPushTimer);
+      cloudSummaryPushTimer = null;
+    }
+    runPush();
+    return;
+  }
+
+  const elapsed = now - lastCloudSummaryPushTime;
+  const waitMs = elapsed >= CLOUD_SUMMARY_PUSH_INTERVAL ? 500 : (CLOUD_SUMMARY_PUSH_INTERVAL - elapsed);
+  if (cloudSummaryPushTimer) return;
+  cloudSummaryPushTimer = setTimeout(() => {
+    cloudSummaryPushTimer = null;
+    runPush();
+  }, waitMs);
+}
+
 function pushToFirestoreCloud(forceImmediate = false) {
   scheduleOwnerLiveCloudPush(forceImmediate);
+  scheduleCloudSummaryPush(forceImmediate);
   if (!IS_CLOUD_SYNC_ENABLED || isApplyingCloudUpdate) return;
   const now = Date.now();
   if (now < firestoreBackoffUntil) return;

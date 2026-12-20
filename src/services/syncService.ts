@@ -187,6 +187,7 @@ let lastProcessedPacketId: string = '';
 const processedPacketIds = new Set<string>();
 let sseConnection: any = null;
 let firestoreUnsubscribe: Unsubscribe | null = null;
+let cloudSummaryUnsubscribe: Unsubscribe | null = null;
 let isApplyingRemoteUpdate = false;
 let hasReceivedInitialSync = false;
 let hasHydratedRemoteOps = false;
@@ -774,6 +775,35 @@ function initFirebaseSync() {
       } catch { }
       firestoreUnsubscribe = null;
     }
+    if (cloudSummaryUnsubscribe) {
+      try {
+        cloudSummaryUnsubscribe();
+      } catch { }
+      cloudSummaryUnsubscribe = null;
+    }
+
+    try {
+      const cloudSummaryDocRef = doc(firestoreDb, 'sultan_restaurant', 'cloud_summary');
+      cloudSummaryUnsubscribe = onSnapshot(
+        cloudSummaryDocRef,
+        (sumSnap) => {
+          try {
+            if (!sumSnap.exists()) return;
+            const sData = sumSnap.data();
+            if (!sData) return;
+            if (sData.cloudArchiveSummary && typeof sData.cloudArchiveSummary === 'object') {
+              useCloudSummaryStore.getState().setSummary(sData.cloudArchiveSummary);
+            }
+            if (Array.isArray(sData.playlandTickets) && sData.playlandTickets.length > 0) {
+              usePlaylandStore.getState().hydrateFromServerState?.({
+                playlandTickets: sData.playlandTickets,
+              });
+            }
+          } catch { }
+        },
+        () => { }
+      );
+    } catch { }
 
     try {
       const liveStateDocRef = doc(firestoreDb, 'sultan_restaurant', 'live_state');
@@ -1074,6 +1104,12 @@ function openVerifiedWebSocket(wsUrl: string) {
           firestoreUnsubscribe();
         } catch { }
         firestoreUnsubscribe = null;
+      }
+      if (cloudSummaryUnsubscribe) {
+        try {
+          cloudSummaryUnsubscribe();
+        } catch { }
+        cloudSummaryUnsubscribe = null;
       }
       notifyListeners();
 
@@ -1952,6 +1988,22 @@ export async function forceSyncNow(): Promise<boolean> {
     const firestoreDb = getFirestoreDb();
     if (firestoreDb) {
       try {
+        // Hydrate dedicated tamper-proof cloud_summary doc (never overwritten by old CLIENT_UPDATE tabs)
+        getDoc(doc(firestoreDb, 'sultan_restaurant', 'cloud_summary'))
+          .then((sumSnap) => {
+            if (!sumSnap.exists()) return;
+            const sData = sumSnap.data();
+            if (sData?.cloudArchiveSummary && typeof sData.cloudArchiveSummary === 'object') {
+              useCloudSummaryStore.getState().setSummary(sData.cloudArchiveSummary);
+            }
+            if (Array.isArray(sData?.playlandTickets) && sData.playlandTickets.length > 0) {
+              usePlaylandStore.getState().hydrateFromServerState?.({
+                playlandTickets: sData.playlandTickets,
+              });
+            }
+          })
+          .catch(() => { });
+
         const docSnap = await getDoc(doc(firestoreDb, 'sultan_restaurant', 'live_state'));
         if (docSnap.exists()) {
           const data = docSnap.data();
