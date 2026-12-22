@@ -642,6 +642,85 @@ export function computeAccountingSnapshot(input: AccountingSnapshotInput): Accou
 
   for (const je of journalEntries) {
     if (!je || !inWindow(Number(je.at || je.createdAt || 0))) continue;
+
+    // Multi-line Journal Voucher support (backward-compatible with 2-account JVs)
+    if (Array.isArray(je.lines) && je.lines.length > 0) {
+      je.lines.forEach((ln, idx) => {
+        if (!ln || !ln.accountCode) return;
+        const dr = Math.max(0, Number(ln.debit || 0));
+        const cr = Math.max(0, Number(ln.credit || 0));
+        if (dr <= 0 && cr <= 0) return;
+        if (dr > 0) addJournalMap(journalDebitByCode, ln.accountCode, dr);
+        if (cr > 0) addJournalMap(journalCreditByCode, ln.accountCode, cr);
+
+        const descTxt = ln.memo ? `${je.description} — ${ln.memo}` : je.description;
+        if (ln.accountCode === '1010') {
+          if (dr > 0) {
+            journalCashDelta += dr;
+            pushLedger({
+              id: `jv_ml_dr_c_${je.id}_${idx}`,
+              at: je.at || je.createdAt,
+              accountCode: '1010',
+              direction: 'in',
+              amount: dr,
+              category: `Journal (${je.entryKind})`,
+              description: descTxt,
+              voucherRef: je.voucherNo,
+              by: je.createdBy,
+            });
+          }
+          if (cr > 0) {
+            journalCashDelta -= cr;
+            pushLedger({
+              id: `jv_ml_cr_c_${je.id}_${idx}`,
+              at: je.at || je.createdAt,
+              accountCode: '1010',
+              direction: 'out',
+              amount: cr,
+              category: `Journal (${je.entryKind})`,
+              description: descTxt,
+              voucherRef: je.voucherNo,
+              by: je.createdBy,
+            });
+          }
+        }
+        if (ln.accountCode === '1020') {
+          if (dr > 0) {
+            journalBankDelta += dr;
+            pushLedger({
+              id: `jv_ml_dr_b_${je.id}_${idx}`,
+              at: je.at || je.createdAt,
+              accountCode: '1020',
+              direction: 'in',
+              amount: dr,
+              category: `Journal (${je.entryKind})`,
+              description: descTxt,
+              voucherRef: je.voucherNo,
+              by: je.createdBy,
+            });
+          }
+          if (cr > 0) {
+            journalBankDelta -= cr;
+            pushLedger({
+              id: `jv_ml_cr_b_${je.id}_${idx}`,
+              at: je.at || je.createdAt,
+              accountCode: '1020',
+              direction: 'out',
+              amount: cr,
+              category: `Journal (${je.entryKind})`,
+              description: descTxt,
+              voucherRef: je.voucherNo,
+              by: je.createdBy,
+            });
+          }
+        }
+        if (ln.accountCode === '3010') {
+          ownerCapitalDelta += cr - dr;
+        }
+      });
+      continue;
+    }
+
     const amt = Number(je.amount || 0);
     if (amt <= 0) continue;
 

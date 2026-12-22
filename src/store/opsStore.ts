@@ -384,6 +384,14 @@ export type JournalEntryKind =
   | 'opening_balance'
   | 'adjustment';
 
+export type JournalEntryLine = {
+  accountCode: string;
+  accountName: string;
+  debit: number;
+  credit: number;
+  memo?: string;
+};
+
 export type JournalEntry = {
   id: string;
   voucherNo: string;
@@ -396,6 +404,7 @@ export type JournalEntry = {
   creditAccountCode: string;
   creditAccountName: string;
   amount: number;
+  lines?: JournalEntryLine[];
   description: string;
   reference?: string;
   createdBy: string;

@@ -25,8 +25,10 @@ import {
   ChartAccount,
   JournalEntry,
   JournalEntryKind,
+  JournalEntryLine,
   useOpsStore,
 } from '../store/opsStore';
+import { getJournalEntryLines, printJournalVoucher } from '../utils/journalVoucherPrint';
 import { usePlaylandStore } from '../store/playlandStore';
 import { useRestaurantStore } from '../store/restaurantStore';
 import { useRolePermissions } from '../store/roleStore';
@@ -42,7 +44,7 @@ import {
 } from '../utils/payrollLedgerHelpers';
 import { getEffectiveBusinessDayStart, printHtmlDocument } from '../utils/shiftReportHelpers';
 
-type AccountsTab = 'coa' | 'cashbook' | 'statements' | 'subledgers';
+type AccountsTab = 'coa' | 'cashbook' | 'vouchers' | 'statements' | 'subledgers';
 type PeriodPreset = 'all' | 'today' | 'month';
 
 const CLASS_META: Record<
@@ -239,8 +241,9 @@ export default function AccountsScreen({ backRoute = '/admin/dashboard' }: { bac
   const [cashbookFilter, setCashbookFilter] = useState<'all' | '1010' | '1020'>('all');
   const [cashbookSearch, setCashbookSearch] = useState('');
 
-  // Journal Voucher Modal
+  // Journal Voucher Modal (Simple + Multi-Line JV)
   const [jvModalOpen, setJvModalOpen] = useState(false);
+  const [jvMode, setJvMode] = useState<'simple' | 'multiline'>('simple');
   const [jvKind, setJvKind] = useState<JournalEntryKind>('cash_to_bank');
   const [jvDebitCode, setJvDebitCode] = useState('1020');
   const [jvCreditCode, setJvCreditCode] = useState('1010');
@@ -250,6 +253,20 @@ export default function AccountsScreen({ backRoute = '/admin/dashboard' }: { bac
   const [jvDesc, setJvDesc] = useState('');
   const [jvRef, setJvRef] = useState('');
   const [jvError, setJvError] = useState('');
+  const [jvLines, setJvLines] = useState<
+    { id: string; accountCode: string; debit: string; credit: string; memo: string }[]
+  >([
+    { id: 'ln-1', accountCode: '1020', debit: '', credit: '', memo: '' },
+    { id: 'ln-2', accountCode: '1010', debit: '', credit: '', memo: '' },
+  ]);
+
+  // Dedicated Journal Vouchers Tab State
+  const [jvSearch, setJvSearch] = useState('');
+  const [jvTypeFilter, setJvTypeFilter] = useState<
+    'all' | 'transfers' | 'capital' | 'manual' | 'multiline'
+  >('all');
+  const [jvPage, setJvPage] = useState(1);
+  const [jvPageSize, setJvPageSize] = useState(10);
 
   // New Custom Account Head Modal
   const [coaModalOpen, setCoaModalOpen] = useState(false);
@@ -474,7 +491,135 @@ export default function AccountsScreen({ backRoute = '/admin/dashboard' }: { bac
     }
   };
 
+  const jvMultiTotals = useMemo(() => {
+    let debit = 0;
+    let credit = 0;
+    for (const ln of jvLines) {
+      debit += Math.max(0, Math.round(parseFloat(ln.debit) || 0));
+      credit += Math.max(0, Math.round(parseFloat(ln.credit) || 0));
+    }
+    return { debit, credit, diff: debit - credit, balanced: debit > 0 && debit === credit };
+  }, [jvLines]);
+
+  const filteredJournalVouchers = useMemo(() => {
+    const q = jvSearch.trim().toLowerCase();
+    return (mergedData.journalEntries || []).filter((je: JournalEntry) => {
+      if (!je) return false;
+      if (jvTypeFilter === 'transfers' && je.entryKind !== 'cash_to_bank' && je.entryKind !== 'bank_to_cash') {
+        return false;
+      }
+      if (jvTypeFilter === 'capital' && je.entryKind !== 'owner_capital' && je.entryKind !== 'owner_drawing') {
+        return false;
+      }
+      if (
+        jvTypeFilter === 'manual' &&
+        je.entryKind !== 'manual_journal' &&
+        je.entryKind !== 'adjustment' &&
+        je.entryKind !== 'opening_balance'
+      ) {
+        return false;
+      }
+      if (jvTypeFilter === 'multiline' && !(Array.isArray(je.lines) && je.lines.length > 2)) {
+        return false;
+      }
+      if (!q) return true;
+      const linesTxt = (je.lines || []).map((l) => `${l.accountCode} ${l.accountName} ${l.memo || ''}`).join(' ');
+      const hay = `${je.voucherNo} ${je.entryDate} ${je.debitAccountName} ${je.creditAccountName} ${je.description} ${je.reference || ''} ${je.createdBy || ''} ${linesTxt}`.toLowerCase();
+      return hay.includes(q);
+    });
+  }, [mergedData.journalEntries, jvSearch, jvTypeFilter]);
+
+  const jvTotalPages = Math.max(1, Math.ceil(filteredJournalVouchers.length / jvPageSize));
+  const pagedJournalVouchers = useMemo(() => {
+    const safePage = Math.min(jvPage, jvTotalPages);
+    const start = (safePage - 1) * jvPageSize;
+    return filteredJournalVouchers.slice(start, start + jvPageSize);
+  }, [filteredJournalVouchers, jvPage, jvPageSize, jvTotalPages]);
+
+  const jvSummaryTotals = useMemo(() => {
+    let totalAmount = 0;
+    let transfersCount = 0;
+    let multiCount = 0;
+    for (const je of filteredJournalVouchers) {
+      totalAmount += Math.max(0, Number(je.amount || 0));
+      if (je.entryKind === 'cash_to_bank' || je.entryKind === 'bank_to_cash') transfersCount += 1;
+      if (Array.isArray(je.lines) && je.lines.length > 2) multiCount += 1;
+    }
+    return { count: filteredJournalVouchers.length, totalAmount, transfersCount, multiCount };
+  }, [filteredJournalVouchers]);
+
   const handleSaveJournal = () => {
+    const dm = /^(\d{4})-(\d{2})-(\d{2})$/.exec(jvDate.trim());
+    const tm = /^(\d{1,2}):(\d{2})$/.exec(jvTime.trim());
+    const at = dm
+      ? new Date(Number(dm[1]), Number(dm[2]) - 1, Number(dm[3]), tm ? Number(tm[1]) : 12, tm ? Number(tm[2]) : 0, 0).getTime()
+      : Date.now();
+
+    if (jvMode === 'multiline') {
+      const cleanedLines: JournalEntryLine[] = [];
+      for (const ln of jvLines) {
+        const dr = Math.max(0, Math.round(parseFloat(ln.debit) || 0));
+        const cr = Math.max(0, Math.round(parseFloat(ln.credit) || 0));
+        if (dr <= 0 && cr <= 0) continue;
+        if (dr > 0 && cr > 0) {
+          setJvError('Each line must have either Debit OR Credit (not both).');
+          return;
+        }
+        const acc = snapshot.coaRows.find((a) => a.code === ln.accountCode);
+        if (!acc) {
+          setJvError('Please select a valid account for every line.');
+          return;
+        }
+        cleanedLines.push({
+          accountCode: acc.code,
+          accountName: acc.name,
+          debit: dr,
+          credit: cr,
+          memo: ln.memo.trim() || undefined,
+        });
+      }
+      if (cleanedLines.length < 2) {
+        setJvError('Multi-line voucher requires at least 2 active lines.');
+        return;
+      }
+      const sumDr = cleanedLines.reduce((s, l) => s + l.debit, 0);
+      const sumCr = cleanedLines.reduce((s, l) => s + l.credit, 0);
+      if (sumDr <= 0 || sumDr !== sumCr) {
+        setJvError(`Debit (Rs. ${sumDr.toLocaleString()}) and Credit (Rs. ${sumCr.toLocaleString()}) must be equal.`);
+        return;
+      }
+      const firstDr = cleanedLines.find((l) => l.debit > 0) || cleanedLines[0];
+      const firstCr = cleanedLines.find((l) => l.credit > 0) || cleanedLines[cleanedLines.length - 1];
+      const drCount = cleanedLines.filter((l) => l.debit > 0).length;
+      const crCount = cleanedLines.filter((l) => l.credit > 0).length;
+
+      addJournalEntry({
+        entryDate: jvDate.trim() || new Date().toISOString().split('T')[0],
+        entryTime: jvTime.trim() || new Date().toTimeString().slice(0, 5),
+        at: Number.isFinite(at) ? at : Date.now(),
+        entryKind: jvKind === 'cash_to_bank' || jvKind === 'bank_to_cash' ? 'manual_journal' : jvKind,
+        debitAccountCode: firstDr.accountCode,
+        debitAccountName: drCount > 1 ? `${firstDr.accountName} (+${drCount - 1} more)` : firstDr.accountName,
+        creditAccountCode: firstCr.accountCode,
+        creditAccountName: crCount > 1 ? `${firstCr.accountName} (+${crCount - 1} more)` : firstCr.accountName,
+        amount: sumDr,
+        lines: cleanedLines,
+        description: jvDesc.trim() || `Multi-line Journal Voucher (${cleanedLines.length} lines)`,
+        reference: jvRef.trim() || undefined,
+        createdBy: user?.name || 'Admin',
+      });
+      broadcastImmediately();
+      setJvModalOpen(false);
+      setJvLines([
+        { id: `ln-${Date.now()}-1`, accountCode: '1020', debit: '', credit: '', memo: '' },
+        { id: `ln-${Date.now()}-2`, accountCode: '1010', debit: '', credit: '', memo: '' },
+      ]);
+      setJvDesc('');
+      setJvRef('');
+      setJvError('');
+      return;
+    }
+
     const amt = Math.round(parseFloat(jvAmount) || 0);
     if (amt <= 0) {
       setJvError('Please enter an amount greater than 0.');
@@ -490,11 +635,6 @@ export default function AccountsScreen({ backRoute = '/admin/dashboard' }: { bac
       setJvError('Please select valid accounts.');
       return;
     }
-    const dm = /^(\d{4})-(\d{2})-(\d{2})$/.exec(jvDate.trim());
-    const tm = /^(\d{1,2}):(\d{2})$/.exec(jvTime.trim());
-    const at = dm
-      ? new Date(Number(dm[1]), Number(dm[2]) - 1, Number(dm[3]), tm ? Number(tm[1]) : 12, tm ? Number(tm[2]) : 0, 0).getTime()
-      : Date.now();
 
     addJournalEntry({
       entryDate: jvDate.trim() || new Date().toISOString().split('T')[0],
@@ -771,8 +911,9 @@ export default function AccountsScreen({ backRoute = '/admin/dashboard' }: { bac
         {[
           { key: 'coa', label: '1. Account Heads', icon: 'list-outline' },
           { key: 'cashbook', label: `2. Cash & Bank Book (${filteredCashBook.length})`, icon: 'book-outline' },
-          { key: 'statements', label: '3. Profit & Balance Sheet', icon: 'stats-chart-outline' },
-          { key: 'subledgers', label: '4. Staff Khata & Ledgers', icon: 'people-outline' },
+          { key: 'vouchers', label: `3. Journal Vouchers (${mergedData.journalEntries.length})`, icon: 'document-text-outline' },
+          { key: 'statements', label: '4. Profit & Balance Sheet', icon: 'stats-chart-outline' },
+          { key: 'subledgers', label: '5. Staff Khata & Ledgers', icon: 'people-outline' },
         ].map((t) => {
           const active = activeTab === t.key;
           return (
@@ -919,6 +1060,20 @@ export default function AccountsScreen({ backRoute = '/admin/dashboard' }: { bac
                     Rs. {je.amount.toLocaleString()}
                   </Text>
                   <TouchableOpacity
+                    onPress={() => printJournalVoucher(je)}
+                    style={{
+                      paddingHorizontal: 8,
+                      paddingVertical: 5,
+                      borderRadius: 6,
+                      backgroundColor: '#FEF3C7',
+                      borderWidth: 1,
+                      borderColor: '#D97706',
+                      marginLeft: 6,
+                    }}
+                  >
+                    <Ionicons name="print-outline" size={15} color="#92400E" />
+                  </TouchableOpacity>
+                  <TouchableOpacity
                     onPress={() => {
                       const msg = `Remove transfer/journal voucher ${je.voucherNo}?`;
                       if (Platform.OS === 'web') {
@@ -1040,7 +1195,260 @@ export default function AccountsScreen({ backRoute = '/admin/dashboard' }: { bac
       )}
 
       {/* ================================================================ */}
-      {/* TAB 3: PROFIT & LOSS + BALANCE SHEET */}
+      {/* TAB 3: DEDICATED JOURNAL VOUCHERS (SEARCH, MULTI-LINE & PDF PRINT) */}
+      {/* ================================================================ */}
+      {activeTab === 'vouchers' && (
+        <View style={{ gap: 14 }}>
+          <View style={styles.card}>
+            <View style={[styles.cardHeader, { flexWrap: 'wrap', gap: 10 }]}>
+              <View>
+                <Text style={styles.cardTitle}>Journal Vouchers Register ({jvSummaryTotals.count})</Text>
+                <Text style={{ fontSize: 11.5, color: '#64748B', marginTop: 2 }}>
+                  Total Posted Value: Rs. {jvSummaryTotals.totalAmount.toLocaleString()} • Transfers: {jvSummaryTotals.transfersCount} • Multi-Line: {jvSummaryTotals.multiCount}
+                </Text>
+              </View>
+              <View style={{ flexDirection: 'row', gap: 8, flexWrap: 'wrap' }}>
+                <TouchableOpacity
+                  onPress={() => {
+                    setJvMode('simple');
+                    setJvError('');
+                    setJvModalOpen(true);
+                  }}
+                  style={[styles.saveBtn, { paddingVertical: 8, paddingHorizontal: 14, flexDirection: 'row', alignItems: 'center', gap: 6 }]}
+                >
+                  <Ionicons name="add-circle-outline" size={16} color="#F3D179" />
+                  <Text style={{ fontWeight: '900', color: '#F3D179', fontSize: 12.5 }}>+ New Voucher</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  onPress={() => {
+                    setJvMode('multiline');
+                    setJvKind('manual_journal');
+                    setJvError('');
+                    setJvModalOpen(true);
+                  }}
+                  style={{
+                    paddingVertical: 8,
+                    paddingHorizontal: 14,
+                    borderRadius: 8,
+                    backgroundColor: '#FEF3C7',
+                    borderWidth: 1,
+                    borderColor: '#D97706',
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    gap: 6,
+                  }}
+                >
+                  <Ionicons name="layers-outline" size={15} color="#92400E" />
+                  <Text style={{ fontWeight: '900', color: '#92400E', fontSize: 12.5 }}>+ Multi-Line JV</Text>
+                </TouchableOpacity>
+              </View>
+            </View>
+
+            {/* Search & Type Filter Bar */}
+            <View style={{ flexDirection: isMobile ? 'column' : 'row', gap: 10, marginBottom: 12, alignItems: isMobile ? 'stretch' : 'center' }}>
+              <View style={{ flex: 1, flexDirection: 'row', alignItems: 'center', backgroundColor: '#F8FAFC', borderWidth: 1, borderColor: '#E2E8F0', borderRadius: 10, paddingHorizontal: 10 }}>
+                <Ionicons name="search-outline" size={16} color="#64748B" />
+                <TextInput
+                  style={{ flex: 1, paddingVertical: 8, paddingHorizontal: 8, fontSize: 13, color: '#0F172A' }}
+                  placeholder="Search voucher no, account head, remarks, reference..."
+                  placeholderTextColor="#94A3B8"
+                  value={jvSearch}
+                  onChangeText={(t) => {
+                    setJvSearch(t);
+                    setJvPage(1);
+                  }}
+                />
+                {jvSearch ? (
+                  <TouchableOpacity onPress={() => { setJvSearch(''); setJvPage(1); }}>
+                    <Ionicons name="close-circle" size={16} color="#94A3B8" />
+                  </TouchableOpacity>
+                ) : null}
+              </View>
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+                {(
+                  [
+                    { k: 'all', l: 'All' },
+                    { k: 'transfers', l: 'Cash / Bank' },
+                    { k: 'capital', l: 'Capital / Drawing' },
+                    { k: 'manual', l: 'Adjustments' },
+                    { k: 'multiline', l: 'Multi-Line' },
+                  ] as const
+                ).map((f) => (
+                  <TouchableOpacity
+                    key={f.k}
+                    onPress={() => {
+                      setJvTypeFilter(f.k);
+                      setJvPage(1);
+                    }}
+                    style={[styles.filterChip, jvTypeFilter === f.k && styles.filterChipActive]}
+                  >
+                    <Text style={[styles.filterChipText, jvTypeFilter === f.k && styles.filterChipTextActive]}>{f.l}</Text>
+                  </TouchableOpacity>
+                ))}
+              </View>
+            </View>
+
+            {pagedJournalVouchers.length === 0 ? (
+              <View style={{ paddingVertical: 32, alignItems: 'center' }}>
+                <Ionicons name="document-text-outline" size={34} color="#CBD5E1" />
+                <Text style={{ fontSize: 14, fontWeight: '800', color: '#475569', marginTop: 8 }}>
+                  No Journal Vouchers Found
+                </Text>
+                <Text style={{ fontSize: 12, color: '#94A3B8', marginTop: 3 }}>
+                  Click &quot;+ New Voucher&quot; or &quot;+ Multi-Line JV&quot; to post a balanced double-entry voucher.
+                </Text>
+              </View>
+            ) : (
+              <View style={{ gap: 10 }}>
+                {pagedJournalVouchers.map((je: JournalEntry) => {
+                  const lines = getJournalEntryLines(je);
+                  const isMulti = Array.isArray(je.lines) && je.lines.length > 2;
+                  return (
+                    <View
+                      key={je.id}
+                      style={{
+                        borderWidth: 1,
+                        borderColor: '#E2E8F0',
+                        borderRadius: 12,
+                        backgroundColor: '#FFFFFF',
+                        overflow: 'hidden',
+                      }}
+                    >
+                      <View
+                        style={{
+                          flexDirection: 'row',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          flexWrap: 'wrap',
+                          gap: 8,
+                          paddingHorizontal: 14,
+                          paddingVertical: 10,
+                          backgroundColor: '#FFFBF2',
+                          borderBottomWidth: 1,
+                          borderBottomColor: '#F1F5F9',
+                        }}
+                      >
+                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                          <Text style={{ fontSize: 13, fontWeight: '900', color: '#52141C' }}>{je.voucherNo}</Text>
+                          <Text style={{ fontSize: 11.5, fontWeight: '700', color: '#64748B' }}>
+                            {je.entryDate}{je.entryTime ? ` • ${je.entryTime}` : ''}
+                          </Text>
+                          {isMulti && (
+                            <View style={{ paddingHorizontal: 7, paddingVertical: 2, borderRadius: 99, backgroundColor: '#FEF3C7', borderWidth: 1, borderColor: '#F59E0B' }}>
+                              <Text style={{ fontSize: 10, fontWeight: '800', color: '#92400E' }}>MULTI-LINE ({lines.length})</Text>
+                            </View>
+                          )}
+                          {je.reference ? (
+                            <Text style={{ fontSize: 11, color: '#0369A1', fontWeight: '700' }}>Ref: {je.reference}</Text>
+                          ) : null}
+                        </View>
+                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                          <Text style={{ fontSize: 14, fontWeight: '900', color: '#047857' }}>
+                            Rs. {Math.round(je.amount || 0).toLocaleString()}
+                          </Text>
+                          <TouchableOpacity
+                            onPress={() => printJournalVoucher(je)}
+                            style={{
+                              flexDirection: 'row',
+                              alignItems: 'center',
+                              gap: 4,
+                              paddingHorizontal: 10,
+                              paddingVertical: 5,
+                              borderRadius: 7,
+                              backgroundColor: '#52141C',
+                            }}
+                          >
+                            <Ionicons name="print-outline" size={14} color="#F3D179" />
+                            <Text style={{ fontSize: 11, fontWeight: '800', color: '#F3D179' }}>Print / PDF</Text>
+                          </TouchableOpacity>
+                          <TouchableOpacity
+                            onPress={() => {
+                              const msg = `Remove journal voucher ${je.voucherNo}?`;
+                              if (Platform.OS === 'web') {
+                                if (window.confirm(msg)) {
+                                  deleteJournalEntry(je.id);
+                                  broadcastImmediately();
+                                }
+                              } else {
+                                Alert.alert('Delete Voucher', msg, [
+                                  { text: 'Cancel', style: 'cancel' },
+                                  { text: 'Delete', style: 'destructive', onPress: () => { deleteJournalEntry(je.id); broadcastImmediately(); } },
+                                ]);
+                              }
+                            }}
+                            style={{ padding: 6 }}
+                          >
+                            <Ionicons name="trash-outline" size={16} color="#EF4444" />
+                          </TouchableOpacity>
+                        </View>
+                      </View>
+
+                      <View style={{ paddingHorizontal: 14, paddingVertical: 8, gap: 4 }}>
+                        {lines.map((ln, lIdx) => (
+                          <View
+                            key={`${je.id}-ln-${lIdx}`}
+                            style={{
+                              flexDirection: 'row',
+                              alignItems: 'center',
+                              justifyContent: 'space-between',
+                              paddingVertical: 3,
+                              borderBottomWidth: lIdx < lines.length - 1 ? 1 : 0,
+                              borderBottomColor: '#F8FAFC',
+                            }}
+                          >
+                            <View style={{ flex: 1, flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                              <Text style={{ fontSize: 11, fontWeight: '800', color: ln.debit > 0 ? '#047857' : '#B91C1C', width: 24 }}>
+                                {ln.debit > 0 ? 'DR' : 'CR'}
+                              </Text>
+                              <Text style={{ fontSize: 11, color: '#64748B', fontFamily: Platform.OS === 'web' ? 'monospace' : undefined }}>
+                                {ln.accountCode}
+                              </Text>
+                              <Text style={{ fontSize: 12.5, fontWeight: '700', color: '#0F172A', flex: 1 }} numberOfLines={1}>
+                                {ln.accountName}{ln.memo ? ` — ${ln.memo}` : ''}
+                              </Text>
+                            </View>
+                            <Text style={{ fontSize: 12.5, fontWeight: '800', color: ln.debit > 0 ? '#047857' : '#B91C1C' }}>
+                              Rs. {Math.round(ln.debit > 0 ? ln.debit : ln.credit).toLocaleString()}
+                            </Text>
+                          </View>
+                        ))}
+                        <View style={{ flexDirection: 'row', justifyContent: 'space-between', marginTop: 4, paddingTop: 4, borderTopWidth: 1, borderTopColor: '#F1F5F9' }}>
+                          <Text style={{ fontSize: 11.5, color: '#475569', flex: 1 }} numberOfLines={2}>
+                            {je.description}
+                          </Text>
+                          <Text style={{ fontSize: 11, color: '#94A3B8', marginLeft: 8 }}>
+                            By: {je.createdBy || 'Admin'}
+                          </Text>
+                        </View>
+                      </View>
+                    </View>
+                  );
+                })}
+              </View>
+            )}
+
+            {filteredJournalVouchers.length > 0 && (
+              <View style={{ marginTop: 12 }}>
+                <PaginationBar
+                  currentPage={Math.min(jvPage, jvTotalPages)}
+                  totalItems={filteredJournalVouchers.length}
+                  pageSize={jvPageSize}
+                  onPageChange={setJvPage}
+                  onPageSizeChange={(sz) => {
+                    setJvPageSize(sz);
+                    setJvPage(1);
+                  }}
+                  pageSizeOptions={[10, 20, 50]}
+                  itemLabel="vouchers"
+                />
+              </View>
+            )}
+          </View>
+        </View>
+      )}
+
+      {/* ================================================================ */}
+      {/* TAB 4: PROFIT & LOSS + BALANCE SHEET */}
       {/* ================================================================ */}
       {activeTab === 'statements' && (
         <View style={{ flexDirection: isMobile ? 'column' : 'row', gap: 14 }}>
@@ -1668,83 +2076,290 @@ export default function AccountsScreen({ backRoute = '/admin/dashboard' }: { bac
       {/* ================================================================ */}
       <Modal visible={jvModalOpen} transparent animationType="fade" onRequestClose={() => setJvModalOpen(false)}>
         <View style={styles.modalOverlay}>
-          <View style={[styles.modalCard, isMobile && { width: '95%' }]}>
+          <View style={[styles.modalCard, isMobile && { width: '95%' }, jvMode === 'multiline' && !isMobile && { width: 680, maxWidth: '94%' }]}>
             <View style={styles.modalHdr}>
-              <Text style={styles.modalTitle}>Post Fund Transfer / Capital Entry</Text>
+              <Text style={styles.modalTitle}>
+                {jvMode === 'multiline' ? 'Post Multi-Line Journal Voucher (JV)' : 'Post Journal Voucher / Transfer'}
+              </Text>
               <TouchableOpacity onPress={() => setJvModalOpen(false)}>
                 <Ionicons name="close" size={22} color="#64748B" />
               </TouchableOpacity>
             </View>
 
-            {jvError ? <Text style={styles.errTxt}>{jvError}</Text> : null}
-
-            <Text style={styles.fieldLbl}>Transaction Type</Text>
-            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginBottom: 12 }}>
-              {[
-                { k: 'cash_to_bank', l: 'Cash → Bank Deposit' },
-                { k: 'bank_to_cash', l: 'Bank → Cash Withdrawal' },
-                { k: 'owner_capital', l: 'Owner Capital (+)' },
-                { k: 'owner_drawing', l: 'Owner Drawing (-)' },
-                { k: 'manual_journal', l: 'Custom Transfer' },
-              ].map((t) => (
-                <TouchableOpacity
-                  key={t.k}
-                  onPress={() => applyJournalPreset(t.k as JournalEntryKind)}
-                  style={[styles.filterChip, jvKind === t.k && styles.filterChipActive]}
-                >
-                  <Text style={[styles.filterChipText, jvKind === t.k && styles.filterChipTextActive]}>{t.l}</Text>
-                </TouchableOpacity>
-              ))}
+            {/* Mode Switcher: Simple vs Multi-Line */}
+            <View style={{ flexDirection: 'row', gap: 8, marginBottom: 12 }}>
+              <TouchableOpacity
+                onPress={() => { setJvMode('simple'); setJvError(''); }}
+                style={[styles.filterChip, { flex: 1, alignItems: 'center', paddingVertical: 8 }, jvMode === 'simple' && styles.filterChipActive]}
+              >
+                <Text style={[styles.filterChipText, jvMode === 'simple' && styles.filterChipTextActive]}>
+                  Simple (Dr / Cr)
+                </Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                onPress={() => { setJvMode('multiline'); setJvError(''); }}
+                style={[styles.filterChip, { flex: 1, alignItems: 'center', paddingVertical: 8 }, jvMode === 'multiline' && styles.filterChipActive]}
+              >
+                <Text style={[styles.filterChipText, jvMode === 'multiline' && styles.filterChipTextActive]}>
+                  Multi-Line JV ({jvLines.length} lines)
+                </Text>
+              </TouchableOpacity>
             </View>
 
-            <View style={{ gap: 10 }}>
-              <RoyalDropdown
-                label="Receiving / Destination Account (Kis mein jaye)"
-                options={accountDropdownOptions}
-                value={jvDebitCode}
-                onSelect={(v) => setJvDebitCode(String(v))}
-              />
-              <RoyalDropdown
-                label="Source Account (Kis se niklay)"
-                options={accountDropdownOptions}
-                value={jvCreditCode}
-                onSelect={(v) => setJvCreditCode(String(v))}
-              />
-            </View>
+            <ScrollView style={{ maxHeight: 460 }} showsVerticalScrollIndicator={false}>
+              {jvError ? <Text style={styles.errTxt}>{jvError}</Text> : null}
 
-            <View style={{ flexDirection: 'row', gap: 8, marginTop: 10 }}>
-              <View style={{ flex: 1 }}>
-                <Text style={styles.fieldLbl}>Amount (Rs.) *</Text>
-                <TextInput
-                  style={[styles.input, { fontSize: 16, fontWeight: '900' }]}
-                  keyboardType="numeric"
-                  value={jvAmount}
-                  onChangeText={(t) => setJvAmount(t.replace(/[^0-9]/g, ''))}
-                  placeholder="0"
-                />
-              </View>
-              <View style={{ flex: 1 }}>
-                <Text style={styles.fieldLbl}>Date</Text>
-                <TextInput style={styles.input} value={jvDate} onChangeText={setJvDate} placeholder="YYYY-MM-DD" />
-              </View>
-              <View style={{ flex: 0.7 }}>
-                <Text style={styles.fieldLbl}>Time</Text>
-                <TextInput style={styles.input} value={jvTime} onChangeText={setJvTime} placeholder="HH:MM" />
-              </View>
-            </View>
+              {jvMode === 'simple' ? (
+                <>
+                  <Text style={styles.fieldLbl}>Transaction Type</Text>
+                  <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginBottom: 12 }}>
+                    {[
+                      { k: 'cash_to_bank', l: 'Cash → Bank Deposit' },
+                      { k: 'bank_to_cash', l: 'Bank → Cash Withdrawal' },
+                      { k: 'owner_capital', l: 'Owner Capital (+)' },
+                      { k: 'owner_drawing', l: 'Owner Drawing (-)' },
+                      { k: 'manual_journal', l: 'Custom Transfer' },
+                      { k: 'adjustment', l: 'Adjustment' },
+                    ].map((t) => (
+                      <TouchableOpacity
+                        key={t.k}
+                        onPress={() => applyJournalPreset(t.k as JournalEntryKind)}
+                        style={[styles.filterChip, jvKind === t.k && styles.filterChipActive]}
+                      >
+                        <Text style={[styles.filterChipText, jvKind === t.k && styles.filterChipTextActive]}>{t.l}</Text>
+                      </TouchableOpacity>
+                    ))}
+                  </View>
 
-            <Text style={[styles.fieldLbl, { marginTop: 10 }]}>Description / Remarks</Text>
-            <TextInput style={styles.input} value={jvDesc} onChangeText={setJvDesc} placeholder="e.g. Cash deposited into Meezan Bank" />
+                  <View style={{ gap: 10 }}>
+                    <RoyalDropdown
+                      label="Debit / Receiving Account (Dr)"
+                      options={accountDropdownOptions}
+                      value={jvDebitCode}
+                      onSelect={(v) => setJvDebitCode(String(v))}
+                    />
+                    <RoyalDropdown
+                      label="Credit / Source Account (Cr)"
+                      options={accountDropdownOptions}
+                      value={jvCreditCode}
+                      onSelect={(v) => setJvCreditCode(String(v))}
+                    />
+                  </View>
 
-            <Text style={[styles.fieldLbl, { marginTop: 10 }]}>Slip / Cheque Ref (Optional)</Text>
-            <TextInput style={styles.input} value={jvRef} onChangeText={setJvRef} placeholder="e.g. SLIP-4410" />
+                  <View style={{ flexDirection: 'row', gap: 8, marginTop: 10 }}>
+                    <View style={{ flex: 1 }}>
+                      <Text style={styles.fieldLbl}>Amount (Rs.) *</Text>
+                      <TextInput
+                        style={[styles.input, { fontSize: 16, fontWeight: '900' }]}
+                        keyboardType="numeric"
+                        value={jvAmount}
+                        onChangeText={(t) => setJvAmount(t.replace(/[^0-9]/g, ''))}
+                        placeholder="0"
+                      />
+                    </View>
+                    <View style={{ flex: 1 }}>
+                      <Text style={styles.fieldLbl}>Date</Text>
+                      <TextInput style={styles.input} value={jvDate} onChangeText={setJvDate} placeholder="YYYY-MM-DD" />
+                    </View>
+                    <View style={{ flex: 0.7 }}>
+                      <Text style={styles.fieldLbl}>Time</Text>
+                      <TextInput style={styles.input} value={jvTime} onChangeText={setJvTime} placeholder="HH:MM" />
+                    </View>
+                  </View>
+                </>
+              ) : (
+                <>
+                  <View style={{ flexDirection: 'row', gap: 8, marginBottom: 10 }}>
+                    <View style={{ flex: 1 }}>
+                      <Text style={styles.fieldLbl}>Date</Text>
+                      <TextInput style={styles.input} value={jvDate} onChangeText={setJvDate} placeholder="YYYY-MM-DD" />
+                    </View>
+                    <View style={{ flex: 0.7 }}>
+                      <Text style={styles.fieldLbl}>Time</Text>
+                      <TextInput style={styles.input} value={jvTime} onChangeText={setJvTime} placeholder="HH:MM" />
+                    </View>
+                    <View style={{ flex: 1 }}>
+                      <Text style={styles.fieldLbl}>Voucher Type</Text>
+                      <View style={{ flexDirection: 'row', gap: 4, marginTop: 2 }}>
+                        {([
+                          { k: 'manual_journal', l: 'JV' },
+                          { k: 'adjustment', l: 'Adj' },
+                          { k: 'opening_balance', l: 'Open' },
+                        ] as const).map((t) => (
+                          <TouchableOpacity
+                            key={t.k}
+                            onPress={() => setJvKind(t.k)}
+                            style={[styles.filterChip, { paddingHorizontal: 8 }, jvKind === t.k && styles.filterChipActive]}
+                          >
+                            <Text style={[styles.filterChipText, jvKind === t.k && styles.filterChipTextActive]}>{t.l}</Text>
+                          </TouchableOpacity>
+                        ))}
+                      </View>
+                    </View>
+                  </View>
 
-            <View style={{ flexDirection: 'row', justifyContent: 'flex-end', gap: 10, marginTop: 16 }}>
+                  <View style={{ gap: 8 }}>
+                    {jvLines.map((ln, idx) => (
+                      <View
+                        key={ln.id}
+                        style={{
+                          padding: 10,
+                          borderRadius: 10,
+                          backgroundColor: '#F8FAFC',
+                          borderWidth: 1,
+                          borderColor: '#E2E8F0',
+                          gap: 8,
+                        }}
+                      >
+                        <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
+                          <Text style={{ fontSize: 11, fontWeight: '800', color: '#52141C' }}>Line #{idx + 1}</Text>
+                          {jvLines.length > 2 && (
+                            <TouchableOpacity
+                              onPress={() => setJvLines((prev) => prev.filter((x) => x.id !== ln.id))}
+                            >
+                              <Ionicons name="trash-outline" size={15} color="#EF4444" />
+                            </TouchableOpacity>
+                          )}
+                        </View>
+                        <RoyalDropdown
+                          label="Account Head"
+                          options={accountDropdownOptions}
+                          value={ln.accountCode}
+                          onSelect={(v) =>
+                            setJvLines((prev) =>
+                              prev.map((x) => (x.id === ln.id ? { ...x, accountCode: String(v) } : x))
+                            )
+                          }
+                        />
+                        <View style={{ flexDirection: 'row', gap: 8 }}>
+                          <View style={{ flex: 1 }}>
+                            <Text style={styles.fieldLbl}>Debit (Dr)</Text>
+                            <TextInput
+                              style={[styles.input, { fontWeight: '800', color: '#047857' }]}
+                              keyboardType="numeric"
+                              value={ln.debit}
+                              placeholder="0"
+                              onChangeText={(t) => {
+                                const clean = t.replace(/[^0-9]/g, '');
+                                setJvLines((prev) =>
+                                  prev.map((x) => (x.id === ln.id ? { ...x, debit: clean, credit: clean ? '' : x.credit } : x))
+                                );
+                              }}
+                            />
+                          </View>
+                          <View style={{ flex: 1 }}>
+                            <Text style={styles.fieldLbl}>Credit (Cr)</Text>
+                            <TextInput
+                              style={[styles.input, { fontWeight: '800', color: '#B91C1C' }]}
+                              keyboardType="numeric"
+                              value={ln.credit}
+                              placeholder="0"
+                              onChangeText={(t) => {
+                                const clean = t.replace(/[^0-9]/g, '');
+                                setJvLines((prev) =>
+                                  prev.map((x) => (x.id === ln.id ? { ...x, credit: clean, debit: clean ? '' : x.debit } : x))
+                                );
+                              }}
+                            />
+                          </View>
+                          <View style={{ flex: 1.3 }}>
+                            <Text style={styles.fieldLbl}>Line Note</Text>
+                            <TextInput
+                              style={styles.input}
+                              value={ln.memo}
+                              placeholder="Optional memo"
+                              onChangeText={(t) =>
+                                setJvLines((prev) =>
+                                  prev.map((x) => (x.id === ln.id ? { ...x, memo: t } : x))
+                                )
+                              }
+                            />
+                          </View>
+                        </View>
+                      </View>
+                    ))}
+                  </View>
+
+                  <TouchableOpacity
+                    onPress={() =>
+                      setJvLines((prev) => [
+                        ...prev,
+                        { id: `ln-${Date.now()}-${prev.length + 1}`, accountCode: '1010', debit: '', credit: '', memo: '' },
+                      ])
+                    }
+                    style={{
+                      marginTop: 8,
+                      paddingVertical: 8,
+                      borderRadius: 8,
+                      borderWidth: 1,
+                      borderStyle: 'dashed',
+                      borderColor: '#52141C',
+                      alignItems: 'center',
+                      flexDirection: 'row',
+                      justifyContent: 'center',
+                      gap: 6,
+                    }}
+                  >
+                    <Ionicons name="add-outline" size={16} color="#52141C" />
+                    <Text style={{ fontSize: 12, fontWeight: '800', color: '#52141C' }}>Add Another Line</Text>
+                  </TouchableOpacity>
+
+                  {/* Live Balance Indicator */}
+                  <View
+                    style={{
+                      marginTop: 10,
+                      padding: 10,
+                      borderRadius: 10,
+                      backgroundColor: jvMultiTotals.balanced ? '#ECFDF5' : '#FEF2F2',
+                      borderWidth: 1,
+                      borderColor: jvMultiTotals.balanced ? '#10B981' : '#EF4444',
+                      flexDirection: 'row',
+                      justifyContent: 'space-between',
+                      alignItems: 'center',
+                      flexWrap: 'wrap',
+                      gap: 6,
+                    }}
+                  >
+                    <Text style={{ fontSize: 12, fontWeight: '800', color: '#047857' }}>
+                      Total Dr: Rs. {jvMultiTotals.debit.toLocaleString()}
+                    </Text>
+                    <Text style={{ fontSize: 12, fontWeight: '800', color: '#B91C1C' }}>
+                      Total Cr: Rs. {jvMultiTotals.credit.toLocaleString()}
+                    </Text>
+                    <Text
+                      style={{
+                        fontSize: 11.5,
+                        fontWeight: '900',
+                        color: jvMultiTotals.balanced ? '#047857' : '#DC2626',
+                      }}
+                    >
+                      {jvMultiTotals.balanced
+                        ? 'BALANCED ✓'
+                        : `Diff: Rs. ${Math.abs(jvMultiTotals.diff).toLocaleString()}`}
+                    </Text>
+                  </View>
+                </>
+              )}
+
+              <Text style={[styles.fieldLbl, { marginTop: 10 }]}>Narration / Description</Text>
+              <TextInput style={styles.input} value={jvDesc} onChangeText={setJvDesc} placeholder="e.g. Monthly rent & utility adjustment" />
+
+              <Text style={[styles.fieldLbl, { marginTop: 10 }]}>Slip / Cheque Ref (Optional)</Text>
+              <TextInput style={styles.input} value={jvRef} onChangeText={setJvRef} placeholder="e.g. SLIP-4410" />
+            </ScrollView>
+
+            <View style={{ flexDirection: 'row', justifyContent: 'flex-end', gap: 10, marginTop: 14 }}>
               <TouchableOpacity style={styles.cancelBtn} onPress={() => setJvModalOpen(false)}>
                 <Text style={{ fontWeight: '700', color: '#475569' }}>Cancel</Text>
               </TouchableOpacity>
-              <TouchableOpacity style={styles.saveBtn} onPress={handleSaveJournal}>
-                <Text style={{ fontWeight: '900', color: '#F3D179' }}>Save Entry</Text>
+              <TouchableOpacity
+                style={[
+                  styles.saveBtn,
+                  jvMode === 'multiline' && !jvMultiTotals.balanced && { opacity: 0.5 },
+                ]}
+                onPress={handleSaveJournal}
+              >
+                <Text style={{ fontWeight: '900', color: '#F3D179' }}>Post Voucher</Text>
               </TouchableOpacity>
             </View>
           </View>
