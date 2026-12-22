@@ -188,11 +188,22 @@ const processedPacketIds = new Set<string>();
 let sseConnection: any = null;
 let firestoreUnsubscribe: Unsubscribe | null = null;
 let cloudSummaryUnsubscribe: Unsubscribe | null = null;
-let cloudArchivesFetchStarted = false;
+let cloudArchivesFetchInFlight = false;
+const shiftArchiveFetchInFlight = new Set<string>();
 
-async function loadCloudInvoiceArchivesOnce(firestoreDb: ReturnType<typeof getFirestoreDb>) {
-  if (!firestoreDb || isLanConnected || cloudArchivesFetchStarted) return;
-  cloudArchivesFetchStarted = true;
+/**
+ * On-demand full cloud archive loader (called ONLY when user clicks "Load All History" on Cloud Live).
+ * Avoids downloading ~5.5 MB on every page load so Firebase Spark Free Quota stays well under limits!
+ */
+export async function loadAllCloudInvoiceArchives(): Promise<number> {
+  const store = useCloudSummaryStore.getState();
+  if (isLanConnected || store.archiveLoaded || cloudArchivesFetchInFlight) {
+    return store.archivedInvoices.length;
+  }
+  const firestoreDb = getFirestoreDb();
+  if (!firestoreDb) return 0;
+  cloudArchivesFetchInFlight = true;
+  store.setArchiveLoading(true);
   try {
     const snap = await getDocs(collection(firestoreDb, 'sultan_invoice_archives'));
     const byId = new Map<string, any>();
@@ -206,16 +217,58 @@ async function loadCloudInvoiceArchivesOnce(firestoreDb: ReturnType<typeof getFi
         }
       }
     });
-    if (byId.size > 0) {
-      const merged = Array.from(byId.values()).sort(
-        (a: any, b: any) =>
-          Number(b?.timeSettled || b?.timePlaced || 0) - Number(a?.timeSettled || a?.timePlaced || 0)
-      );
-      useCloudSummaryStore.getState().setArchivedInvoices(merged);
-    }
+    const merged = Array.from(byId.values()).sort(
+      (a: any, b: any) =>
+        Number(b?.timeSettled || b?.timePlaced || 0) - Number(a?.timeSettled || a?.timePlaced || 0)
+    );
+    useCloudSummaryStore.getState().setArchivedInvoices(merged);
+    return merged.length;
   } catch (err) {
-    cloudArchivesFetchStarted = false;
+    useCloudSummaryStore.getState().setArchiveLoading(false);
     console.warn('[SyncService] Failed to load cloud invoice archives:', err);
+    return 0;
+  } finally {
+    cloudArchivesFetchInFlight = false;
+  }
+}
+
+/**
+ * Smart 1-shift lazy loader (1–2 Firestore reads instead of 22!) when selecting an older closed shift online.
+ */
+export async function loadShiftCloudArchive(shiftId: string): Promise<number> {
+  const cleanId = String(shiftId || '').replace(/[^A-Za-z0-9_-]/g, '_');
+  if (!cleanId || isLanConnected) return 0;
+  const store = useCloudSummaryStore.getState();
+  if (store.archiveLoaded || store.loadedShiftIds.includes(cleanId) || shiftArchiveFetchInFlight.has(cleanId)) {
+    return 0;
+  }
+  const firestoreDb = getFirestoreDb();
+  if (!firestoreDb) return 0;
+  shiftArchiveFetchInFlight.add(cleanId);
+  store.setArchiveLoading(true);
+  try {
+    const collected: any[] = [];
+    const singleSnap = await getDoc(doc(firestoreDb, 'sultan_invoice_archives', cleanId));
+    if (singleSnap.exists()) {
+      const data = singleSnap.data();
+      if (data && Array.isArray(data.invoices)) collected.push(...data.invoices);
+    } else {
+      // Multi-part shift (> 220 bills, e.g. SH-20261209-13_P1, _P2)
+      for (let p = 1; p <= 4; p++) {
+        const partSnap = await getDoc(doc(firestoreDb, 'sultan_invoice_archives', `${cleanId}_P${p}`));
+        if (!partSnap.exists()) break;
+        const data = partSnap.data();
+        if (data && Array.isArray(data.invoices)) collected.push(...data.invoices);
+      }
+    }
+    useCloudSummaryStore.getState().mergeShiftArchiveInvoices(cleanId, collected);
+    return collected.length;
+  } catch (err) {
+    useCloudSummaryStore.getState().setArchiveLoading(false);
+    console.warn(`[SyncService] Failed to load shift archive ${cleanId}:`, err);
+    return 0;
+  } finally {
+    shiftArchiveFetchInFlight.delete(cleanId);
   }
 }
 let isApplyingRemoteUpdate = false;
@@ -813,7 +866,6 @@ function initFirebaseSync() {
     }
 
     try {
-      loadCloudInvoiceArchivesOnce(firestoreDb);
       const cloudSummaryDocRef = doc(firestoreDb, 'sultan_restaurant', 'cloud_summary');
       cloudSummaryUnsubscribe = onSnapshot(
         cloudSummaryDocRef,
@@ -2019,9 +2071,6 @@ export async function forceSyncNow(): Promise<boolean> {
     const firestoreDb = getFirestoreDb();
     if (firestoreDb) {
       try {
-        // Load full historical invoice archives once per Cloud Live session (non-persisted, zero localStorage bloat)
-        loadCloudInvoiceArchivesOnce(firestoreDb);
-
         // Hydrate dedicated tamper-proof cloud_summary doc (never overwritten by old CLIENT_UPDATE tabs)
         getDoc(doc(firestoreDb, 'sultan_restaurant', 'cloud_summary'))
           .then((sumSnap) => {

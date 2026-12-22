@@ -17255,8 +17255,8 @@ const FIRESTORE_PUSH_INTERVAL = 2 * 60 * 1000; // 2-minute normal live batch int
 let firestorePollInterval = 5 * 60 * 1000; // 5-minute poll interval (~288 reads/day max, <0.6% of free quota!)
 let firestoreBackoffUntil = 0;
 const MAX_DAILY_FIRESTORE_WRITES = 360; // Hard safety budget (< 2% of Spark 20,000/day free quota!)
-const MAX_DAILY_OWNER_LIVE_WRITES = 1800; // Ultra-light ~6KB Owner Live Stream budget (~9% of free quota)
-const OWNER_LIVE_PUSH_INTERVAL = 2000; // 2-second debounce for near-instant mobile owner updates
+const MAX_DAILY_OWNER_LIVE_WRITES = 900; // Ultra-light ~6KB Owner Live Stream budget (<= 4.5% of free quota)
+const OWNER_LIVE_PUSH_INTERVAL = 10000; // 10-second debounce (5x fewer writes, still near-real-time!)
 let ownerLiveDailyWritesDay = new Date().toISOString().slice(0, 10);
 let ownerLiveDailyWritesCount = 0;
 let lastOwnerLivePushTime = 0;
@@ -17267,11 +17267,14 @@ let lastPushedCloudSummaryHash = '';
 let isPushingCloudSummary = false;
 let lastCloudSummaryPushTime = 0;
 let cloudSummaryPushTimer = null;
-const CLOUD_SUMMARY_PUSH_INTERVAL = 15000; // 15s debounce for dedicated tamper-proof cloud_summary doc
+let cloudSummaryDailyWritesDay = new Date().toISOString().slice(0, 10);
+let cloudSummaryDailyWritesCount = 0;
+const MAX_DAILY_CLOUD_SUMMARY_WRITES = 400; // Hard cap for cloud_summary doc (< 2% of free quota)
+const CLOUD_SUMMARY_PUSH_INTERVAL = 60000; // 60s debounce for dedicated tamper-proof cloud_summary doc
 const pushedArchiveChunkHashes = new Map();
 let isSyncingInvoiceArchives = false;
 let lastInvoiceArchiveSyncAt = 0;
-const INVOICE_ARCHIVE_SYNC_INTERVAL = 5 * 60 * 1000; // Check every 5 min; only changed chunks ever write!
+const INVOICE_ARCHIVE_SYNC_INTERVAL = 30 * 60 * 1000; // Check every 30 min; only closed shifts & changed chunks write!
 const FIRESTORE_AUTO_HEAL_COOLDOWN_MS = 10 * 60 * 1000; // Max 1 stale-client heal per 10 min (prevents v62 ping-pong quota burn!)
 const RUSH_KOTS_PER_MIN_THRESHOLD = 4;
 const RUSH_POSTS_PER_MIN_THRESHOLD = 12;
@@ -18185,6 +18188,13 @@ function scheduleCloudSummaryPush(forceImmediate = false) {
     const hashPayload = { ...summary, computedAt: 0, plCount: playlandTickets.length, plTop: playlandTickets[0]?.id || '' };
     const hash = crypto.createHash('sha256').update(JSON.stringify(hashPayload)).digest('hex');
     if (!forceImmediate && hash === lastPushedCloudSummaryHash) return;
+    const todayUtc = new Date().toISOString().slice(0, 10);
+    if (todayUtc !== cloudSummaryDailyWritesDay) {
+      cloudSummaryDailyWritesDay = todayUtc;
+      cloudSummaryDailyWritesCount = 0;
+    }
+    if (cloudSummaryDailyWritesCount >= MAX_DAILY_CLOUD_SUMMARY_WRITES) return;
+    cloudSummaryDailyWritesCount += 1;
 
     isPushingCloudSummary = true;
     lastCloudSummaryPushTime = Date.now();
@@ -18233,9 +18243,12 @@ function scheduleCloudSummaryPush(forceImmediate = false) {
 
 function buildInvoiceArchiveChunks() {
   const invs = sortInvoicesNewestFirst([...(Array.isArray(serverState.invoices) ? serverState.invoices : [])]);
+  const openShiftId = serverState.activeShiftId ? String(serverState.activeShiftId) : '';
   const groups = new Map();
   for (const inv of invs) {
     if (!inv || !inv.id) continue;
+    // Skip currently active open shift — it is already live in live_state and avoids repeated 300KB archive rewrites!
+    if (openShiftId && String(inv.shiftId || '') === openShiftId) continue;
     const rawKey = String(inv.shiftId || 'LEGACY').replace(/[^A-Za-z0-9_-]/g, '_');
     if (!groups.has(rawKey)) groups.set(rawKey, []);
     groups.get(rawKey).push(inv);

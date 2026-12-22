@@ -28,7 +28,12 @@ import { recordSystemLog } from '../services/auditLogService';
 import { isCancellationPasswordRequired, verifyCancellationPassword } from '../utils/cancellationGuard';
 import { findClosedShiftForInvoice } from '../utils/billingGuards';
 import { usePagination } from '../hooks/usePagination';
-import { broadcastImmediately, getActiveServerHttpUrl } from '../services/syncService';
+import {
+  broadcastImmediately,
+  getActiveServerHttpUrl,
+  loadAllCloudInvoiceArchives,
+  loadShiftCloudArchive,
+} from '../services/syncService';
 import { useAuthStore } from '../store/authStore';
 import { Invoice, OrderItem, Payment, StaffMember, useRestaurantStore } from '../store/restaurantStore';
 import { PlaylandTicket, usePlaylandStore } from '../store/playlandStore';
@@ -105,6 +110,8 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
   const playlandTickets = usePlaylandStore((state) => state.tickets) || [];
   const cloudArchiveSummary = useCloudSummaryStore((state) => state.summary);
   const archivedCloudInvoices = useCloudSummaryStore((state) => state.archivedInvoices);
+  const cloudArchiveLoaded = useCloudSummaryStore((state) => state.archiveLoaded);
+  const cloudArchiveLoading = useCloudSummaryStore((state) => state.archiveLoading);
   const syncPlaylandFromServer = usePlaylandStore((state) => state.syncFromServer);
   useEffect(() => {
     void syncPlaylandFromServer().catch(() => false);
@@ -1005,6 +1012,13 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
     () => (activeSelectedShift ? shiftSummaries.find((s) => s.shift.id === activeSelectedShift.id) || null : null),
     [activeSelectedShift, shiftSummaries]
   );
+
+  // Smart 1-shift lazy cloud archive fetch (only 1-2 Firestore reads instead of loading all 22 chunks!)
+  useEffect(() => {
+    if (activeSelectedShift?.id && selectedShiftSummaryRow?.isArchivedSummary && !cloudArchiveLoaded) {
+      loadShiftCloudArchive(activeSelectedShift.id);
+    }
+  }, [activeSelectedShift?.id, selectedShiftSummaryRow?.isArchivedSummary, cloudArchiveLoaded]);
   const usingCloudAllTimeSummary = Boolean(
     cloudArchiveSummary &&
     cloudArchiveSummary.totalInvoices > allUnscopedInvoices.length &&
@@ -3237,29 +3251,70 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
 
         {/* Results Counter */}
         <View style={styles.resultsCounterRow}>
-          <Text style={styles.resultsCountText}>
-            Showing <Text style={{ fontWeight: '800', color: '#1C1C1E' }}>{filteredInvoices.length}</Text> invoice(s)
-            {activeSelectedShift && (
-              <Text style={{ fontWeight: '800', color: '#047857' }}>
-                {' '}• Shift: {activeSelectedShift.id} ({activeSelectedShift.shiftType})
-              </Text>
-            )}
-            {!activeSelectedShift && (customFromDate || customToDate || customFromTime || customToTime) && (
-              <Text style={{ fontWeight: '800', color: '#1D4ED8' }}>
-                {' '}• Window: {customFromDate || 'Any Date'} {customFromTime || '00:00'} → {customToDate || 'Now'} {customToTime || '23:59'}
-              </Text>
-            )}
-            {floorFilter !== 'all' && (
-              <Text style={{ fontWeight: '800', color: '#B45309' }}>
-                {' '}• Floor: {floorFilter}
-              </Text>
-            )}
-            {selectedCashiers.length > 0 && (
-              <Text style={{ fontWeight: '800', color: '#52141C' }}>
-                {' '}• Users: {cashierFilterOptions.filter((o) => selectedCashiers.includes(o.key)).map((o) => o.label).join(' + ')}
-              </Text>
-            )}
-          </Text>
+          <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 10, flex: 1 }}>
+            <Text style={styles.resultsCountText}>
+              Showing <Text style={{ fontWeight: '800', color: '#1C1C1E' }}>{filteredInvoices.length}</Text> invoice(s)
+              {activeSelectedShift && (
+                <Text style={{ fontWeight: '800', color: '#047857' }}>
+                  {' '}• Shift: {activeSelectedShift.id} ({activeSelectedShift.shiftType})
+                </Text>
+              )}
+              {!activeSelectedShift && (customFromDate || customToDate || customFromTime || customToTime) && (
+                <Text style={{ fontWeight: '800', color: '#1D4ED8' }}>
+                  {' '}• Window: {customFromDate || 'Any Date'} {customFromTime || '00:00'} → {customToDate || 'Now'} {customToTime || '23:59'}
+                </Text>
+              )}
+              {floorFilter !== 'all' && (
+                <Text style={{ fontWeight: '800', color: '#B45309' }}>
+                  {' '}• Floor: {floorFilter}
+                </Text>
+              )}
+              {selectedCashiers.length > 0 && (
+                <Text style={{ fontWeight: '800', color: '#52141C' }}>
+                  {' '}• Users: {cashierFilterOptions.filter((o) => selectedCashiers.includes(o.key)).map((o) => o.label).join(' + ')}
+                </Text>
+              )}
+            </Text>
+            {cloudArchiveSummary &&
+              cloudArchiveSummary.totalInvoices > allUnscopedInvoices.length &&
+              !cloudArchiveLoaded && (
+                <TouchableOpacity
+                  activeOpacity={0.85}
+                  disabled={cloudArchiveLoading}
+                  onPress={() => {
+                    loadAllCloudInvoiceArchives();
+                  }}
+                  style={{
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    gap: 6,
+                    paddingHorizontal: 12,
+                    paddingVertical: 6,
+                    borderRadius: 999,
+                    backgroundColor: cloudArchiveLoading ? '#F3F4F6' : '#FEF3C7',
+                    borderWidth: 1,
+                    borderColor: cloudArchiveLoading ? '#D1D5DB' : '#D97706',
+                  }}
+                >
+                  <Ionicons
+                    name={cloudArchiveLoading ? 'sync-outline' : 'cloud-download-outline'}
+                    size={14}
+                    color={cloudArchiveLoading ? '#6B7280' : '#92400E'}
+                  />
+                  <Text
+                    style={{
+                      fontSize: 12,
+                      fontWeight: '800',
+                      color: cloudArchiveLoading ? '#6B7280' : '#92400E',
+                    }}
+                  >
+                    {cloudArchiveLoading
+                      ? 'Loading History...'
+                      : `Load All History (${cloudArchiveSummary.totalInvoices.toLocaleString()})`}
+                  </Text>
+                </TouchableOpacity>
+              )}
+          </View>
           {(searchQuery || dateFilter !== 'all' || customFromDate || customFromTime || customToDate || customToTime || selectedShiftId || floorFilter !== 'all' || orderTypeFilter !== 'all' || paymentFilter !== 'all' || statusFilter !== 'all' || selectedCashiers.length > 0) && (
             <TouchableOpacity
               onPress={() => {
