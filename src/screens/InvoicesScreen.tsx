@@ -968,6 +968,8 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
     const aov = validInvoices.length > 0 ? Math.round(totalSales / validInvoices.length) : 0;
 
     let cashTotal = 0;
+    let cardTotal = 0;
+    let onlineTotal = 0;
     let digitalTotal = 0;
     let referenceTotal = 0;
     let playlandSales = 0;
@@ -980,9 +982,19 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
       }
       if (inv.payments && inv.payments.length > 0) {
         inv.payments.forEach((p) => {
-          if (p.type === 'cash') cashTotal += p.amount || 0;
-          else if (p.type === 'reference' || p.type === 'staff_khata') referenceTotal += p.amount || 0;
-          else digitalTotal += p.amount || 0;
+          const pAmt = p.amount || 0;
+          if (p.type === 'cash') cashTotal += pAmt;
+          else if (p.type === 'card') {
+            cardTotal += pAmt;
+            digitalTotal += pAmt;
+          } else if (p.type === 'online') {
+            onlineTotal += pAmt;
+            digitalTotal += pAmt;
+          } else if (p.type === 'reference' || p.type === 'staff_khata') {
+            referenceTotal += pAmt;
+          } else {
+            digitalTotal += pAmt;
+          }
         });
       } else if (inv.referenceHeadId || inv.staffAccountId) {
         referenceTotal += inv.total || 0;
@@ -999,6 +1011,8 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
       totalDiscount,
       aov,
       cashTotal,
+      cardTotal,
+      onlineTotal,
       digitalTotal,
       referenceTotal,
       playlandSales,
@@ -1922,16 +1936,40 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
                 <Ionicons name="cash" size={17} color="#059669" />
               </View>
               <Text style={[styles.kpiLabel, { color: '#065F46', flex: 1 }, isSmallMobile && { fontSize: 10 }]} numberOfLines={1}>
-                {isDedicatedCashier ? 'My Revenue' : 'Total Revenue'}
+                {paymentFilter === 'online'
+                  ? 'Online Total'
+                  : paymentFilter === 'card'
+                    ? 'Card Total'
+                    : paymentFilter === 'cash'
+                      ? 'Cash Total'
+                      : paymentFilter === 'staff_khata'
+                        ? 'Staff Khata Total'
+                        : isDedicatedCashier
+                          ? 'My Revenue'
+                          : 'Total Revenue'}
               </Text>
             </View>
             <Text style={[styles.kpiValue, { color: '#047857' }, isSmallMobile && { fontSize: 16 }]}>
-              {canViewRevenue ? `Rs. ${displayMetrics.totalSales.toLocaleString()}` : '••••••••'}
+              {canViewRevenue
+                ? `Rs. ${(
+                    paymentFilter === 'online'
+                      ? displayMetrics.onlineTotal
+                      : paymentFilter === 'card'
+                        ? displayMetrics.cardTotal
+                        : paymentFilter === 'cash'
+                          ? displayMetrics.cashTotal
+                          : paymentFilter === 'staff_khata'
+                            ? displayMetrics.referenceTotal
+                            : displayMetrics.totalSales
+                  ).toLocaleString()}`
+                : '••••••••'}
             </Text>
             <Text style={[styles.kpiSub, { color: '#065F46' }, isSmallMobile && { fontSize: 10 }]}>
-              {usingCloudAllTimeSummary || usingArchivedShiftTotals
-                ? `Cloud summary • ${displayMetrics.count} bills`
-                : `From ${displayMetrics.count} settled bills`}
+              {paymentFilter !== 'all'
+                ? `Full bills: Rs. ${displayMetrics.totalSales.toLocaleString()} (${displayMetrics.count} bills)`
+                : usingCloudAllTimeSummary || usingArchivedShiftTotals
+                  ? `Cloud summary • ${displayMetrics.count} bills`
+                  : `From ${displayMetrics.count} settled bills`}
             </Text>
           </View>
 
@@ -3472,10 +3510,14 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
                           <Text style={[styles.mobileTotalText, isVoided && styles.rowTotalAmountVoided]}>
                             {canViewRevenue ? `Rs. ${(inv.total || 0).toLocaleString()}` : '••••••'}
                           </Text>
-                          <View style={{ flexDirection: 'row', gap: 4, marginTop: 2 }}>
+                          <View style={{ flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'flex-end', gap: 4, marginTop: 2 }}>
                             {inv.payments?.map((p, idx) => (
                               <View key={idx} style={styles.rowPayModeBadge}>
-                                <Text style={styles.rowPayModeText}>{p.type?.toUpperCase()}</Text>
+                                <Text style={styles.rowPayModeText}>
+                                  {(inv.payments?.length || 0) > 1 && canViewRevenue
+                                    ? `${p.type?.toUpperCase()} Rs. ${Math.round(p.amount || 0).toLocaleString()}`
+                                    : p.type?.toUpperCase()}
+                                </Text>
                               </View>
                             ))}
                           </View>
@@ -3716,7 +3758,11 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
                       <View style={{ flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'flex-end', alignItems: 'center', gap: 5, marginTop: 2 }}>
                         {inv.payments?.map((p, idx) => (
                           <View key={idx} style={styles.rowPayModeBadge}>
-                            <Text style={styles.rowPayModeText}>{p.type?.toUpperCase()}</Text>
+                            <Text style={styles.rowPayModeText}>
+                              {(inv.payments?.length || 0) > 1 && canViewRevenue
+                                ? `${p.type?.toUpperCase()} Rs. ${Math.round(p.amount || 0).toLocaleString()}`
+                                : p.type?.toUpperCase()}
+                            </Text>
                           </View>
                         ))}
                         <Text style={styles.rowTaxHint}>
