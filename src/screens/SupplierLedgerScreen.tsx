@@ -308,21 +308,34 @@ export default function SupplierLedgerScreen({ backRoute = '/admin/suppliers' }:
       } else if (item.type === 'payment' && item.payment) {
         const pay = item.payment;
         const sup = suppliers.find((s) => s.id === pay.supplierId);
+        const isPosContra = pay.method === 'pos_contra';
         currentRunBal = currentRunBal - pay.amount;
-        const details = [pay.method.toUpperCase(), pay.bankName, pay.reference ? `Ref: ${pay.reference}` : null]
-          .filter(Boolean)
-          .join(' • ');
+        const details = isPosContra
+          ? [
+              'POS FOOD CONTRA',
+              pay.reference ? `Invoice: ${pay.reference}` : null,
+              pay.itemsSummary ? `Items: ${pay.itemsSummary}` : null,
+              pay.paidBy ? `By: ${pay.paidBy}` : null,
+            ]
+              .filter(Boolean)
+              .join(' • ')
+          : [pay.method.toUpperCase(), pay.bankName, pay.reference ? `Ref: ${pay.reference}` : null]
+              .filter(Boolean)
+              .join(' • ');
 
         computed.push({
           id: `ledger-pay-${pay.id}-${index}`,
           date: item.date,
           type: 'payment',
-          docNumber: `VCH-${pay.id.slice(-6).toUpperCase()}`,
+          docNumber: isPosContra && pay.reference ? pay.reference : `VCH-${pay.id.slice(-6).toUpperCase()}`,
+          invoiceNo: isPosContra ? pay.reference : undefined,
           supplierId: pay.supplierId,
           supplierName: pay.supplierName || sup?.name || 'Vendor',
           category: sup?.category,
-          title: 'ادائیگی واؤچر (Payment Settled)',
-          subtitle: `${details}${pay.notes ? ` • Note: ${pay.notes}` : ''}`,
+          title: isPosContra
+            ? `کھانا بل ایڈجسٹمنٹ (POS Food Contra • ${pay.reference || 'INV'})`
+            : 'ادائیگی واؤچر (Payment Settled)',
+          subtitle: `${details}${pay.notes ? ` • ${pay.notes}` : ''}`,
           debit: 0,
           credit: pay.amount,
           runningBalance: currentRunBal,

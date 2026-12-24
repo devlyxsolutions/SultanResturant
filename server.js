@@ -2643,6 +2643,7 @@ const INITIAL_STATE = {
   suppliers: [],
   purchaseOrders: [],
   supplierPayments: [],
+  customerLedgerEntries: [],
   recipes: [],
   kitchenSessions: [],
   kitchenConsumption: [],
@@ -10514,6 +10515,7 @@ async function handleRequest(req, res) {
       suppliers: serverState.suppliers || [],
       purchaseOrders: serverState.purchaseOrders || [],
       supplierPayments: serverState.supplierPayments || [],
+      customerLedgerEntries: serverState.customerLedgerEntries || [],
       salaryPayments: serverState.salaryPayments || [],
       staffLedgerEntries: serverState.staffLedgerEntries || [],
       staff: serverState.staff || [],
@@ -11496,10 +11498,6 @@ async function handleRequest(req, res) {
       });
       pushStateToLanPeers();
       res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
-      res.end(JSON.stringify({
-        success: true,
-        serverReceived: true,
-        orderSeq,
         dailyInvoiceNumber: `INV-${orderSeq}`,
         ticket: finalTicket,
         table: updatedTableRecord || undefined,
@@ -14963,7 +14961,7 @@ function applyStateUpdate(partialState, senderId, originWs = null, options = {})
   // so they MUST NOT appear in allowedKeys (otherwise the generic else-branch clobbers lastSeq backwards!).
   let modified = false;
   let hasNewSessionRevocation = false;
-  const allowedKeys = ['systemSettings', 'deletedTicketIds', 'deletedTableIds', 'deletedFloorIds', 'floors', 'inventoryResetEpoch', 'deletedInventoryIds', 'deletedStorageZoneIds', 'deletedInventoryCategories', 'deletedRecordIds', 'shifts', 'activeShiftId', 'tableMoveLogs', 'lastTableMoveAlert', 'tickets', 'pendingTakeaways', 'tables', 'onlineOrders', 'pendingFloorOrderAlert', 'appUsers', 'appUserLogs', 'invoices', 'menuItems', 'categories', 'regions', 'zones', 'staff', 'attendance', 'salaryPayments', 'staffLedgerEntries', 'feedbacks', 'salesReturns', 'customers', 'referenceHeads', 'reservations', 'lastBillPaidAlert', 'lastFoodReadyAlert', 'cancelledOrderLogs', 'lastOrderCancelledAlert', 'serviceRequests', 'playlandTickets', 'playlandRides', 'inventory', 'storageZones', 'inventoryCategories', 'assetCategories', 'expenseCategories', 'stockMovements', 'chillerHandovers', 'expenses', 'journalEntries', 'customChartAccounts', 'feedback', 'unavailableItemIds', 'suppliers', 'purchaseOrders', 'supplierPayments', 'recipes', 'kitchenSessions', 'kitchenConsumption', 'kitchenManualUsage', 'kitchenCash', 'kitchenSettings', 'assets', 'damageRecords', 'roles', 'activeStaffSessions', 'revokedDeviceIds'];
+  const allowedKeys = ['systemSettings', 'deletedTicketIds', 'deletedTableIds', 'deletedFloorIds', 'floors', 'inventoryResetEpoch', 'deletedInventoryIds', 'deletedStorageZoneIds', 'deletedInventoryCategories', 'deletedRecordIds', 'shifts', 'activeShiftId', 'tableMoveLogs', 'lastTableMoveAlert', 'tickets', 'pendingTakeaways', 'tables', 'onlineOrders', 'pendingFloorOrderAlert', 'appUsers', 'appUserLogs', 'invoices', 'menuItems', 'categories', 'regions', 'zones', 'staff', 'attendance', 'salaryPayments', 'staffLedgerEntries', 'feedbacks', 'salesReturns', 'customers', 'referenceHeads', 'reservations', 'lastBillPaidAlert', 'lastFoodReadyAlert', 'cancelledOrderLogs', 'lastOrderCancelledAlert', 'serviceRequests', 'playlandTickets', 'playlandRides', 'inventory', 'storageZones', 'inventoryCategories', 'assetCategories', 'expenseCategories', 'stockMovements', 'chillerHandovers', 'expenses', 'journalEntries', 'customChartAccounts', 'feedback', 'unavailableItemIds', 'suppliers', 'purchaseOrders', 'supplierPayments', 'customerLedgerEntries', 'recipes', 'kitchenSessions', 'kitchenConsumption', 'kitchenManualUsage', 'kitchenCash', 'kitchenSettings', 'assets', 'damageRecords', 'roles', 'activeStaffSessions', 'revokedDeviceIds'];
   if (partialState.operationalDayStartAt !== undefined) {
     const incDayStart = Number(partialState.operationalDayStartAt || 0);
     const curDayStart = Number(serverState.operationalDayStartAt || 0);
@@ -16698,7 +16696,7 @@ function applyStateUpdate(partialState, senderId, originWs = null, options = {})
           // Already merged into serverState sets above
         } else if (isStaleInventoryClient && (key === 'inventory' || key === 'inventoryCategories' || key === 'stockMovements' || key === 'chillerHandovers')) {
           // Ignore stale pre-reset inventory/categories/movements from older devices!
-        } else if (['suppliers', 'purchaseOrders', 'supplierPayments', 'expenses', 'journalEntries', 'customChartAccounts', 'salaryPayments', 'staffLedgerEntries', 'attendance', 'feedbacks', 'assets', 'damageRecords', 'recipes', 'invoices', 'customers', 'referenceHeads'].includes(key)) {
+        } else if (['suppliers', 'purchaseOrders', 'supplierPayments', 'customerLedgerEntries', 'expenses', 'journalEntries', 'customChartAccounts', 'salaryPayments', 'staffLedgerEntries', 'attendance', 'feedbacks', 'assets', 'damageRecords', 'recipes', 'invoices', 'customers', 'referenceHeads'].includes(key)) {
           const incArr = Array.isArray(sanitized) ? sanitized : [];
           const currArr = Array.isArray(serverState[key]) ? serverState[key] : [];
           if (incArr.length === 0 && currArr.length > 0 && !currArr.every((r) => r && deletedRecSet.has(r.id))) {
@@ -17443,7 +17441,7 @@ function buildCloudArchiveSummary() {
       for (const p of inv.payments) {
         const pa = Number(p?.amount || 0);
         if (p?.type === 'cash') cashTotal += pa;
-        else if (p?.type === 'reference' || p?.type === 'staff_khata') referenceTotal += pa;
+        else if (p?.type === 'reference' || p?.type === 'staff_khata' || p?.type === 'supplier_khata' || p?.type === 'customer_khata') referenceTotal += pa;
         else digitalTotal += pa;
       }
     } else if (inv.referenceHeadId || inv.staffAccountId) {
@@ -17557,6 +17555,7 @@ function buildSlimCloudState() {
     suppliers: serverState.suppliers || [],
     purchaseOrders: (serverState.purchaseOrders || []).slice(0, 100),
     supplierPayments: (serverState.supplierPayments || []).slice(0, 100),
+    customerLedgerEntries: (serverState.customerLedgerEntries || []).slice(0, 200),
     assets: serverState.assets || [],
     damageRecords: (serverState.damageRecords || []).slice(0, 80),
     recipes: serverState.recipes || [],
@@ -17610,7 +17609,7 @@ function summarizeInvoicePayments(invs) {
         if (p?.type === 'cash') cash += amt;
         else if (p?.type === 'card') card += amt;
         else if (p?.type === 'online') online += amt;
-        else if (p?.type === 'reference' || p?.type === 'staff_khata') reference += amt;
+        else if (p?.type === 'reference' || p?.type === 'staff_khata' || p?.type === 'supplier_khata' || p?.type === 'customer_khata') reference += amt;
       }
     } else if (inv.referenceHeadId || inv.staffAccountId) {
       reference += tot;
@@ -17789,7 +17788,7 @@ function buildOwnerLiveSummary(nowTs = Date.now()) {
           if (p?.type === 'cash') row.cashSales += a;
           else if (p?.type === 'card') row.cardSales += a;
           else if (p?.type === 'online') row.onlineSales += a;
-          else if (p?.type === 'reference' || p?.type === 'staff_khata') row.referenceSales += a;
+          else if (p?.type === 'reference' || p?.type === 'staff_khata' || p?.type === 'supplier_khata' || p?.type === 'customer_khata') row.referenceSales += a;
         }
       } else if (inv.referenceHeadId || inv.staffAccountId) row.referenceSales += Number(inv.total || 0);
       else row.cashSales += Number(inv.total || 0);

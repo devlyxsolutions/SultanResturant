@@ -467,6 +467,10 @@ export default function POSTerminalScreen({
     return getTotalShiftOpeningFloat(activeShift);
   }, [activeShift, isDedicatedCashierRole, activeStaffRecord, user]);
   const soldOutIds = useOpsStore((state) => state.unavailableItemIds);
+  const suppliers = useOpsStore((state) => state.suppliers) || [];
+  const customerLedgerEntries = useOpsStore((state) => state.customerLedgerEntries) || [];
+  const recordSupplierPayment = useOpsStore((state) => state.recordSupplierPayment);
+  const recordCustomerKhataEntry = useOpsStore((state) => state.recordCustomerKhataEntry);
 
   // Catalog Filters
   const [activeCategory, setActiveCategory] = useState<string>('ALL');
@@ -659,6 +663,15 @@ export default function POSTerminalScreen({
   const [selectedStaffKhataId, setSelectedStaffKhataId] = useState<string>('');
   const [staffKhataNote, setStaffKhataNote] = useState<string>('');
   const [staffKhataSearch, setStaffKhataSearch] = useState<string>('');
+  const [selectedSupplierKhataId, setSelectedSupplierKhataId] = useState<string>('');
+  const [supplierKhataSearch, setSupplierKhataSearch] = useState<string>('');
+  const [supplierKhataNote, setSupplierKhataNote] = useState<string>('');
+  const [selectedCustomerKhataId, setSelectedCustomerKhataId] = useState<string>('');
+  const [customerKhataSearch, setCustomerKhataSearch] = useState<string>('');
+  const [customerKhataNote, setCustomerKhataNote] = useState<string>('');
+  const [quickAddCustOpen, setQuickAddCustOpen] = useState<boolean>(false);
+  const [quickAddCustName, setQuickAddCustName] = useState<string>('');
+  const [quickAddCustPhone, setQuickAddCustPhone] = useState<string>('');
   // Phase 1 #2: Fraud / Discount / Temp-Bill Reduction Authorization Modal
   const [fraudAuthModal, setFraudAuthModal] = useState<{
     reasons: string[];
@@ -1393,6 +1406,13 @@ export default function POSTerminalScreen({
       setSelectedStaffKhataId('');
       setStaffKhataNote('');
       setStaffKhataSearch('');
+      setSelectedSupplierKhataId('');
+      setSupplierKhataNote('');
+      setSupplierKhataSearch('');
+      setSelectedCustomerKhataId('');
+      setCustomerKhataNote('');
+      setCustomerKhataSearch('');
+      setQuickAddCustOpen(false);
       setActiveTakeawayPendingId(null);
       setActiveDeliverySessionId(null);
       setTakeawayCustomerName('');
@@ -1610,6 +1630,53 @@ export default function POSTerminalScreen({
   };
 
   const isStaffKhataCheckout = payments.some((p) => p.type === 'staff_khata');
+  const isSupplierKhataCheckout = payments.some((p) => p.type === 'supplier_khata');
+  const isCustomerKhataCheckout = payments.some((p) => p.type === 'customer_khata');
+  const isAnyKhataCheckout = isStaffKhataCheckout || isSupplierKhataCheckout || isCustomerKhataCheckout;
+  const activeKhataSubTab: 'staff_khata' | 'supplier_khata' | 'customer_khata' = isSupplierKhataCheckout
+    ? 'supplier_khata'
+    : isCustomerKhataCheckout
+      ? 'customer_khata'
+      : 'staff_khata';
+
+  const filteredSuppliersForKhata = useMemo(() => {
+    const q = supplierKhataSearch.trim().toLowerCase();
+    const list = (suppliers || []).slice().sort((a, b) => (b.currentBalance || 0) - (a.currentBalance || 0) || a.name.localeCompare(b.name));
+    if (!q) return list;
+    return list.filter(
+      (s) =>
+        s.name.toLowerCase().includes(q) ||
+        String(s.contactPerson || '').toLowerCase().includes(q) ||
+        String(s.phone || '').includes(q) ||
+        String(s.category || '').toLowerCase().includes(q)
+    );
+  }, [suppliers, supplierKhataSearch]);
+  const selectedSupplierKhataObj = (suppliers || []).find((s) => s && s.id === selectedSupplierKhataId);
+
+  const customerDueMap = useMemo(() => {
+    const m = new Map<string, number>();
+    for (const e of customerLedgerEntries || []) {
+      if (!e || !e.customerId) continue;
+      const cur = m.get(e.customerId) || 0;
+      const delta = e.entryType === 'payment_received' ? -Math.abs(Number(e.amount || 0)) : Math.abs(Number(e.amount || 0));
+      m.set(e.customerId, cur + delta);
+    }
+    return m;
+  }, [customerLedgerEntries]);
+
+  const filteredCustomersForKhata = useMemo(() => {
+    const q = customerKhataSearch.trim().toLowerCase();
+    const list = (customers || []).slice().sort((a, b) => (customerDueMap.get(b.id) || 0) - (customerDueMap.get(a.id) || 0) || a.name.localeCompare(b.name));
+    if (!q) return list.slice(0, 60);
+    return list
+      .filter(
+        (c) =>
+          c.name.toLowerCase().includes(q) ||
+          String(c.phone || '').includes(q)
+      )
+      .slice(0, 60);
+  }, [customers, customerKhataSearch, customerDueMap]);
+  const selectedCustomerKhataObj = (customers || []).find((c) => c && c.id === selectedCustomerKhataId);
   const activeStaffForKhata = useMemo(
     () =>
       (staff || [])
@@ -2369,6 +2436,13 @@ export default function POSTerminalScreen({
       setSelectedStaffKhataId('');
       setStaffKhataNote('');
       setStaffKhataSearch('');
+      setSelectedSupplierKhataId('');
+      setSupplierKhataNote('');
+      setSupplierKhataSearch('');
+      setSelectedCustomerKhataId('');
+      setCustomerKhataNote('');
+      setCustomerKhataSearch('');
+      setQuickAddCustOpen(false);
       setActiveTakeawayPendingId(null);
       setActiveDeliverySessionId(null);
       setTakeawayCustomerName('');
@@ -3680,6 +3754,13 @@ export default function POSTerminalScreen({
     setSelectedStaffKhataId('');
     setStaffKhataNote('');
     setStaffKhataSearch('');
+      setSelectedSupplierKhataId('');
+      setSupplierKhataNote('');
+      setSupplierKhataSearch('');
+      setSelectedCustomerKhataId('');
+      setCustomerKhataNote('');
+      setCustomerKhataSearch('');
+      setQuickAddCustOpen(false);
     setCheckoutModalVisible(true);
   };
 
@@ -3762,6 +3843,32 @@ export default function POSTerminalScreen({
       const msg = 'Please select a Hotel Staff Member before saving a Staff Khata bill.';
       if (Platform.OS === 'web') window.alert(msg);
       else Alert.alert('Select Staff Member', msg);
+      return;
+    }
+
+    const hasSupplierKhataPayment =
+      payments.some((p) => p.type === 'supplier_khata' && (Number(p.amount) || 0) > 0) ||
+      (isSupplierKhataCheckout && total <= 0);
+    const chosenKhataSupplier = hasSupplierKhataPayment
+      ? (suppliers || []).find((s) => s && s.id === selectedSupplierKhataId)
+      : undefined;
+    if (hasSupplierKhataPayment && !chosenKhataSupplier) {
+      const msg = 'Please select a Supplier before settling a Supplier Khata (Contra) bill.';
+      if (Platform.OS === 'web') window.alert(msg);
+      else Alert.alert('Select Supplier', msg);
+      return;
+    }
+
+    const hasCustomerKhataPayment =
+      payments.some((p) => p.type === 'customer_khata' && (Number(p.amount) || 0) > 0) ||
+      (isCustomerKhataCheckout && total <= 0);
+    const chosenKhataCustomer = hasCustomerKhataPayment
+      ? (customers || []).find((c) => c && c.id === selectedCustomerKhataId)
+      : undefined;
+    if (hasCustomerKhataPayment && !chosenKhataCustomer) {
+      const msg = 'Please select or quick-add a Customer before settling a Customer Khata bill.';
+      if (Platform.OS === 'web') window.alert(msg);
+      else Alert.alert('Select Customer', msg);
       return;
     }
 
@@ -3936,6 +4043,21 @@ export default function POSTerminalScreen({
             staffAccountNote: staffKhataNote.trim() || undefined,
           }
           : {}),
+        ...(chosenKhataSupplier
+          ? {
+            supplierAccountId: chosenKhataSupplier.id,
+            supplierAccountName: chosenKhataSupplier.name,
+            supplierAccountNote: supplierKhataNote.trim() || undefined,
+          }
+          : {}),
+        ...(chosenKhataCustomer
+          ? {
+            customerKhataId: chosenKhataCustomer.id,
+            customerKhataName: chosenKhataCustomer.name,
+            customerKhataPhone: chosenKhataCustomer.phone || undefined,
+            customerKhataNote: customerKhataNote.trim() || undefined,
+          }
+          : {}),
         notes: resolvedInvoiceNotes,
       });
 
@@ -3980,6 +4102,65 @@ export default function POSTerminalScreen({
             linkedInvoiceId: invoice.id,
             itemsSummary: itemLine,
             skipAutoExpense: true,
+          });
+        }
+      }
+
+      if (chosenKhataSupplier) {
+        const supContraAmt = invoicePayments
+          .filter((p) => p.type === 'supplier_khata')
+          .reduce((sum, p) => sum + Number(p.amount || 0), 0);
+        if (supContraAmt > 0) {
+          const itemLine = resolvedInvoiceItems
+            .map((it) => `${it.qty}x ${it.name}`)
+            .join(', ')
+            .slice(0, 160);
+          const invRefNo = invoice.dailyInvoiceNumber || invoice.id;
+          recordSupplierPayment(
+            {
+              supplierId: chosenKhataSupplier.id,
+              supplierName: chosenKhataSupplier.name,
+              amount: Math.round(supContraAmt),
+              method: 'pos_contra',
+              reference: invRefNo,
+              sourceInvoiceId: invoice.id,
+              itemsSummary: itemLine,
+              notes: [
+                `POS Food Bill Contra (${invRefNo})`,
+                resolvedInvoiceTableName,
+                supplierKhataNote.trim(),
+              ]
+                .filter(Boolean)
+                .join(' • '),
+              paidBy: cashierName,
+            },
+            { autoRecordExpense: false }
+          );
+        }
+      }
+
+      if (chosenKhataCustomer) {
+        const custKhataAmt = invoicePayments
+          .filter((p) => p.type === 'customer_khata')
+          .reduce((sum, p) => sum + Number(p.amount || 0), 0);
+        if (custKhataAmt > 0) {
+          const itemLine = resolvedInvoiceItems
+            .map((it) => `${it.qty}x ${it.name}`)
+            .join(', ')
+            .slice(0, 160);
+          const invRefNo = invoice.dailyInvoiceNumber || invoice.id;
+          recordCustomerKhataEntry({
+            customerId: chosenKhataCustomer.id,
+            customerName: chosenKhataCustomer.name,
+            customerPhone: chosenKhataCustomer.phone || undefined,
+            entryType: 'pos_bill',
+            amount: Math.round(custKhataAmt),
+            method: 'adjustment',
+            sourceInvoiceId: invoice.id,
+            voucherRef: invRefNo,
+            itemsSummary: itemLine,
+            note: [customerKhataNote.trim(), resolvedInvoiceTableName].filter(Boolean).join(' • ') || `POS Bill ${invRefNo}`,
+            recordedBy: cashierName,
           });
         }
       }
@@ -4108,6 +4289,13 @@ export default function POSTerminalScreen({
       setSelectedStaffKhataId('');
       setStaffKhataNote('');
       setStaffKhataSearch('');
+      setSelectedSupplierKhataId('');
+      setSupplierKhataNote('');
+      setSupplierKhataSearch('');
+      setSelectedCustomerKhataId('');
+      setCustomerKhataNote('');
+      setCustomerKhataSearch('');
+      setQuickAddCustOpen(false);
       setActiveTakeawayPendingId(null);
       setActiveDeliverySessionId(null);
       setTakeawayCustomerName('');
@@ -4167,7 +4355,7 @@ export default function POSTerminalScreen({
     const newP = payments.map((p) => ({ ...p }));
     if (field === 'type') {
       newP[idx].type = value as any;
-      if (value === 'staff_khata' && newP.length === 1) {
+      if ((value === 'staff_khata' || value === 'supplier_khata' || value === 'customer_khata') && newP.length === 1) {
         newP[idx].amount = Math.round(total);
       }
     } else {
@@ -7900,20 +8088,22 @@ export default function POSTerminalScreen({
                 </View>
 
                 {/* Payment Lines */}
-                {payments.map((p, idx) => (
+                {payments.map((p, idx) => {
+                  const isKhataLine = p.type === 'staff_khata' || p.type === 'supplier_khata' || p.type === 'customer_khata';
+                  return (
                   <View key={idx} style={styles.paymentLineCard}>
                     <View style={styles.paymentMethodTabs}>
-                      {(['cash', 'card', 'online', 'staff_khata'] as const).map((method) => {
-                        const active = p.type === method;
+                      {(['cash', 'card', 'online', 'khata'] as const).map((method) => {
+                        const active = method === 'khata' ? isKhataLine : p.type === method;
                         return (
                           <TouchableOpacity
                             key={method}
                             style={[
                               styles.payMethodTab,
                               active && styles.payMethodTabActive,
-                              method === 'staff_khata' && active && { backgroundColor: '#B45309', borderColor: '#B45309' },
+                              method === 'khata' && active && { backgroundColor: '#B45309', borderColor: '#B45309' },
                             ]}
-                            onPress={() => updatePayment(idx, 'type', method)}
+                            onPress={() => updatePayment(idx, 'type', method === 'khata' ? activeKhataSubTab : method)}
                           >
                             <Ionicons
                               name={
@@ -7923,19 +8113,19 @@ export default function POSTerminalScreen({
                                     ? 'card-outline'
                                     : method === 'online'
                                       ? 'phone-portrait-outline'
-                                      : 'person-add-outline'
+                                      : 'book-outline'
                               }
                               size={14}
-                              color={active ? '#FFFFFF' : method === 'staff_khata' ? '#B45309' : '#475569'}
+                              color={active ? '#FFFFFF' : method === 'khata' ? '#B45309' : '#475569'}
                             />
                             <Text
                               style={[
                                 styles.payMethodTabText,
-                                method === 'staff_khata' && !active && { color: '#B45309' },
+                                method === 'khata' && !active && { color: '#B45309' },
                                 active && { color: '#FFFFFF' },
                               ]}
                             >
-                              {method === 'staff_khata' ? 'STAFF KHATA' : method.toUpperCase()}
+                              {method === 'khata' ? 'KHATA / CREDIT' : method.toUpperCase()}
                             </Text>
                           </TouchableOpacity>
                         );
@@ -7944,7 +8134,7 @@ export default function POSTerminalScreen({
 
                     <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 10 }}>
                       <Text style={{ fontSize: 13, fontWeight: '700', color: '#475569' }}>
-                        {p.type === 'staff_khata' ? 'Khata Debit Rs.' : 'Tendered Rs.'}
+                        {isKhataLine ? 'Khata Amount Rs.' : 'Tendered Rs.'}
                       </Text>
                       <TextInput
                         style={[styles.textInputField, { flex: 1, fontSize: 18, fontWeight: '900' }]}
@@ -7962,11 +8152,71 @@ export default function POSTerminalScreen({
                       )}
                     </View>
                   </View>
-                ))}
+                  );
+                })}
 
-                {/* Direct Staff Khata Picker + On-Spot Discount (No Password) */}
-                {isStaffKhataCheckout && (
+                {/* Unified Khata / Credit Selector (Staff | Supplier Contra | Customer Udhaar) */}
+                {isAnyKhataCheckout && (
                   <View style={styles.referenceCheckoutCard}>
+                    {/* 3-Way Khata Type Switcher */}
+                    <View style={{ flexDirection: 'row', gap: 6, marginBottom: 10 }}>
+                      {(
+                        [
+                          { k: 'staff_khata', label: 'Staff Khata', icon: 'person-outline' },
+                          { k: 'supplier_khata', label: 'Supplier Khata', icon: 'business-outline' },
+                          { k: 'customer_khata', label: 'Customer Khata', icon: 'people-outline' },
+                        ] as const
+                      ).map((tab) => {
+                        const sel = activeKhataSubTab === tab.k;
+                        return (
+                          <TouchableOpacity
+                            key={tab.k}
+                            onPress={() => {
+                              setPayments((prev) => {
+                                const idx = prev.findIndex(
+                                  (x) => x.type === 'staff_khata' || x.type === 'supplier_khata' || x.type === 'customer_khata'
+                                );
+                                if (idx < 0) return prev;
+                                return prev.map((x, i) => (i === idx ? { ...x, type: tab.k } : x));
+                              });
+                            }}
+                            style={{
+                              flex: 1,
+                              flexDirection: 'row',
+                              alignItems: 'center',
+                              justifyContent: 'center',
+                              gap: 4,
+                              paddingVertical: 7,
+                              paddingHorizontal: 6,
+                              borderRadius: 8,
+                              backgroundColor: sel ? '#52141C' : '#FFFFFF',
+                              borderWidth: 1,
+                              borderColor: sel ? '#52141C' : '#F59E0B',
+                            }}
+                          >
+                            <Ionicons name={tab.icon} size={13} color={sel ? '#F3D179' : '#92400E'} />
+                            <Text style={{ fontSize: 11, fontWeight: '900', color: sel ? '#F3D179' : '#78350F' }} numberOfLines={1}>
+                              {tab.label}
+                            </Text>
+                          </TouchableOpacity>
+                        );
+                      })}
+                    </View>
+
+                    {/* Drawer Cash = Rs. 0 Reassurance Banner */}
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, backgroundColor: '#FEF3C7', paddingHorizontal: 10, paddingVertical: 5, borderRadius: 7, marginBottom: 8 }}>
+                      <Ionicons name="shield-checkmark-outline" size={14} color="#92400E" />
+                      <Text style={{ fontSize: 11, fontWeight: '800', color: '#78350F', flex: 1 }}>
+                        {isSupplierKhataCheckout
+                          ? 'Drawer Cash: Rs. 0 • Auto-deducts from Supplier Payable with exact INV# reference'
+                          : isCustomerKhataCheckout
+                            ? 'Drawer Cash: Rs. 0 • Posts to Customer Khata Ledger (Receivable)'
+                            : 'Drawer Cash: Rs. 0 • Debits Staff Khata Ledger directly'}
+                      </Text>
+                    </View>
+
+                    {isStaffKhataCheckout && (
+                      <>
                     <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 }}>
                       <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
                         <Ionicons name="person-circle" size={16} color="#B45309" />
@@ -8064,6 +8314,195 @@ export default function POSTerminalScreen({
                     <Text style={{ fontSize: 10.5, fontWeight: '600', color: '#92400E', marginTop: 6 }}>
                       • Included in Sales • Directly Debited to Employee Khata • Excluded from Cash Drawer
                     </Text>
+                      </>
+                    )}
+
+                    {/* Supplier Khata (Contra Food Adjustment) */}
+                    {isSupplierKhataCheckout && (
+                      <>
+                        <TextInput
+                          style={[styles.textInputField, { fontSize: 12.5, paddingVertical: 6, backgroundColor: '#FFFFFF', marginBottom: 8 }]}
+                          placeholder="Search supplier name, contact, or category..."
+                          placeholderTextColor="#94A3B8"
+                          value={supplierKhataSearch}
+                          onChangeText={setSupplierKhataSearch}
+                        />
+                        <ScrollView style={{ maxHeight: 155, marginBottom: 8 }} nestedScrollEnabled>
+                          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+                            {filteredSuppliersForKhata.map((sup) => {
+                              const selected = selectedSupplierKhataId === sup.id;
+                              const bal = Math.round(Number(sup.currentBalance || 0));
+                              return (
+                                <TouchableOpacity
+                                  key={sup.id}
+                                  style={[styles.refHeadChip, selected && styles.refHeadChipActive]}
+                                  onPress={() => setSelectedSupplierKhataId(sup.id)}
+                                  activeOpacity={0.8}
+                                >
+                                  <Ionicons
+                                    name={selected ? 'checkmark-circle' : 'business-outline'}
+                                    size={13}
+                                    color={selected ? '#F3D179' : '#92400E'}
+                                  />
+                                  <View>
+                                    <Text style={[styles.refHeadChipName, selected && { color: '#FFFFFF' }]}>
+                                      {sup.name}
+                                    </Text>
+                                    <Text style={[styles.refHeadChipSub, selected && { color: '#FDE68A' }]}>
+                                      Payable: Rs. {bal.toLocaleString()}
+                                    </Text>
+                                  </View>
+                                </TouchableOpacity>
+                              );
+                            })}
+                          </View>
+                        </ScrollView>
+                        {selectedSupplierKhataObj && (() => {
+                          const curBal = Math.round(Number(selectedSupplierKhataObj.currentBalance || 0));
+                          const supPayAmt = Math.round(
+                            payments
+                              .filter((x) => x.type === 'supplier_khata')
+                              .reduce((s, x) => s + Number(x.amount || 0), 0)
+                          );
+                          const nextBal = curBal - supPayAmt;
+                          return (
+                            <View style={{ backgroundColor: '#ECFDF5', borderRadius: 8, padding: 8, borderWidth: 1, borderColor: '#6EE7B7', marginBottom: 8 }}>
+                              <Text style={{ fontSize: 11.5, fontWeight: '900', color: '#065F46' }}>
+                                Contra Preview: Rs. {curBal.toLocaleString()} − Rs. {supPayAmt.toLocaleString()} → New Payable: Rs. {nextBal.toLocaleString()}
+                              </Text>
+                            </View>
+                          );
+                        })()}
+                        <TextInput
+                          style={[styles.textInputField, { fontSize: 12.5, paddingVertical: 7, backgroundColor: '#FFFFFF' }]}
+                          placeholder="Optional note (e.g. Supplier family dinner contra)..."
+                          placeholderTextColor="#94A3B8"
+                          value={supplierKhataNote}
+                          onChangeText={setSupplierKhataNote}
+                        />
+                      </>
+                    )}
+
+                    {/* Customer Khata (Udhaar / Receivable) */}
+                    {isCustomerKhataCheckout && (
+                      <>
+                        <View style={{ flexDirection: 'row', gap: 6, marginBottom: 8 }}>
+                          <TextInput
+                            style={[styles.textInputField, { flex: 1, fontSize: 12.5, paddingVertical: 6, backgroundColor: '#FFFFFF' }]}
+                            placeholder="Search customer name or phone..."
+                            placeholderTextColor="#94A3B8"
+                            value={customerKhataSearch}
+                            onChangeText={setCustomerKhataSearch}
+                          />
+                          <TouchableOpacity
+                            onPress={() => setQuickAddCustOpen((v) => !v)}
+                            style={{ paddingHorizontal: 10, borderRadius: 8, backgroundColor: '#52141C', justifyContent: 'center', alignItems: 'center' }}
+                          >
+                            <Text style={{ fontSize: 11, fontWeight: '800', color: '#F3D179' }}>
+                              {quickAddCustOpen ? 'Close' : '+ New'}
+                            </Text>
+                          </TouchableOpacity>
+                        </View>
+                        {quickAddCustOpen && (
+                          <View style={{ backgroundColor: '#FFFFFF', borderRadius: 8, padding: 8, borderWidth: 1, borderColor: '#F59E0B', marginBottom: 8, gap: 6 }}>
+                            <View style={{ flexDirection: 'row', gap: 6 }}>
+                              <TextInput
+                                style={[styles.textInputField, { flex: 1, fontSize: 12, paddingVertical: 5 }]}
+                                placeholder="Customer Name *"
+                                value={quickAddCustName}
+                                onChangeText={setQuickAddCustName}
+                              />
+                              <TextInput
+                                style={[styles.textInputField, { flex: 1, fontSize: 12, paddingVertical: 5 }]}
+                                placeholder="Phone (03XX-...)"
+                                value={quickAddCustPhone}
+                                onChangeText={setQuickAddCustPhone}
+                              />
+                            </View>
+                            <TouchableOpacity
+                              onPress={() => {
+                                const nm = quickAddCustName.trim();
+                                const ph = quickAddCustPhone.trim();
+                                if (!nm) return;
+                                addCustomer({
+                                  name: nm,
+                                  phone: ph,
+                                });
+                                const created = useRestaurantStore
+                                  .getState()
+                                  .customers.find(
+                                    (c) =>
+                                      c &&
+                                      c.name.trim().toLowerCase() === nm.toLowerCase() &&
+                                      (!ph || String(c.phone || '').trim() === ph)
+                                  );
+                                if (created?.id) {
+                                  setSelectedCustomerKhataId(created.id);
+                                }
+                                setQuickAddCustName('');
+                                setQuickAddCustPhone('');
+                                setQuickAddCustOpen(false);
+                              }}
+                              style={{ backgroundColor: '#047857', paddingVertical: 6, borderRadius: 7, alignItems: 'center' }}
+                            >
+                              <Text style={{ fontSize: 11.5, fontWeight: '800', color: '#FFFFFF' }}>Save & Select Customer</Text>
+                            </TouchableOpacity>
+                          </View>
+                        )}
+                        <ScrollView style={{ maxHeight: 150, marginBottom: 8 }} nestedScrollEnabled>
+                          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+                            {filteredCustomersForKhata.map((cust) => {
+                              const selected = selectedCustomerKhataId === cust.id;
+                              const due = Math.round(customerDueMap.get(cust.id) || 0);
+                              return (
+                                <TouchableOpacity
+                                  key={cust.id}
+                                  style={[styles.refHeadChip, selected && styles.refHeadChipActive]}
+                                  onPress={() => setSelectedCustomerKhataId(cust.id)}
+                                  activeOpacity={0.8}
+                                >
+                                  <Ionicons
+                                    name={selected ? 'checkmark-circle' : 'person-outline'}
+                                    size={13}
+                                    color={selected ? '#F3D179' : '#92400E'}
+                                  />
+                                  <View>
+                                    <Text style={[styles.refHeadChipName, selected && { color: '#FFFFFF' }]}>
+                                      {cust.name}
+                                    </Text>
+                                    <Text style={[styles.refHeadChipSub, selected && { color: '#FDE68A' }]}>
+                                      {cust.phone || 'No phone'}{due > 0 ? ` • Due: Rs. ${due.toLocaleString()}` : ''}
+                                    </Text>
+                                  </View>
+                                </TouchableOpacity>
+                              );
+                            })}
+                          </View>
+                        </ScrollView>
+                        {selectedCustomerKhataObj && (() => {
+                          const curDue = Math.round(customerDueMap.get(selectedCustomerKhataObj.id) || 0);
+                          const addDue = Math.round(
+                            payments
+                              .filter((x) => x.type === 'customer_khata')
+                              .reduce((s, x) => s + Number(x.amount || 0), 0)
+                          );
+                          return (
+                            <View style={{ backgroundColor: '#EFF6FF', borderRadius: 8, padding: 8, borderWidth: 1, borderColor: '#93C5FD', marginBottom: 8 }}>
+                              <Text style={{ fontSize: 11.5, fontWeight: '900', color: '#1E40AF' }}>
+                                Customer Khata Preview: Current Due Rs. {curDue.toLocaleString()} + Rs. {addDue.toLocaleString()} → New Due: Rs. {(curDue + addDue).toLocaleString()}
+                              </Text>
+                            </View>
+                          );
+                        })()}
+                        <TextInput
+                          style={[styles.textInputField, { fontSize: 12.5, paddingVertical: 7, backgroundColor: '#FFFFFF' }]}
+                          placeholder="Optional note (e.g. Monthly corporate account, VIP guest)..."
+                          placeholderTextColor="#94A3B8"
+                          value={customerKhataNote}
+                          onChangeText={setCustomerKhataNote}
+                        />
+                      </>
+                    )}
                   </View>
                 )}
 
@@ -8083,7 +8522,7 @@ export default function POSTerminalScreen({
                   )}
 
                 {/* Quick Cash Denominations */}
-                {!isStaffKhataCheckout && (
+                {!isAnyKhataCheckout && (
                   <View style={styles.quickCashRow}>
                     <TouchableOpacity style={styles.quickCashPill} onPress={handleSetFullPayment}>
                       <Text style={styles.quickCashText}>Exact ({Math.round(total)})</Text>
@@ -8106,7 +8545,7 @@ export default function POSTerminalScreen({
                     styles.changeDueBanner,
                     remaining > 0
                       ? { backgroundColor: '#FEF2F2', borderColor: '#FCA5A5' }
-                      : isStaffKhataCheckout
+                      : isAnyKhataCheckout
                         ? { backgroundColor: '#FFFBEB', borderColor: '#F59E0B' }
                         : { backgroundColor: '#ECFDF5', borderColor: '#A7F3D0' },
                   ]}
@@ -8115,25 +8554,29 @@ export default function POSTerminalScreen({
                     style={{
                       fontSize: 13,
                       fontWeight: '800',
-                      color: remaining > 0 ? '#DC2626' : isStaffKhataCheckout ? '#92400E' : '#065F46',
+                      color: remaining > 0 ? '#DC2626' : isAnyKhataCheckout ? '#92400E' : '#065F46',
                     }}
                   >
                     {remaining > 0
                       ? 'REMAINING BALANCE DUE'
-                      : isStaffKhataCheckout
-                        ? `STAFF KHATA (${selectedStaffKhataObj?.name || 'SELECT STAFF'})`
-                        : 'CHANGE TO RETURN'}
+                      : isSupplierKhataCheckout
+                        ? `SUPPLIER CONTRA (${selectedSupplierKhataObj?.name || 'SELECT SUPPLIER'})`
+                        : isCustomerKhataCheckout
+                          ? `CUSTOMER KHATA (${selectedCustomerKhataObj?.name || 'SELECT CUSTOMER'})`
+                          : isStaffKhataCheckout
+                            ? `STAFF KHATA (${selectedStaffKhataObj?.name || 'SELECT STAFF'})`
+                            : 'CHANGE TO RETURN'}
                   </Text>
                   <Text
                     style={{
                       fontSize: 20,
                       fontWeight: '900',
-                      color: remaining > 0 ? '#DC2626' : isStaffKhataCheckout ? '#B45309' : '#059669',
+                      color: remaining > 0 ? '#DC2626' : isAnyKhataCheckout ? '#B45309' : '#059669',
                     }}
                   >
                     {remaining > 0
                       ? `Rs. ${Math.round(remaining).toLocaleString()}`
-                      : isStaffKhataCheckout
+                      : isAnyKhataCheckout
                         ? 'KHATA'
                         : `Rs. ${Math.round(changeDue).toLocaleString()}`}
                   </Text>
@@ -8154,15 +8597,22 @@ export default function POSTerminalScreen({
                 <TouchableOpacity
                   style={[
                     styles.confirmSettleBtn,
-                    (remaining > 0.01 || (isStaffKhataCheckout && !selectedStaffKhataId)) && { opacity: 0.55 },
+                    (remaining > 0.01 ||
+                      (isStaffKhataCheckout && !selectedStaffKhataId) ||
+                      (isSupplierKhataCheckout && !selectedSupplierKhataId) ||
+                      (isCustomerKhataCheckout && !selectedCustomerKhataId)) && { opacity: 0.55 },
                   ]}
                   onPress={handleFinalizeOrder}
                 >
-                  <Ionicons name={isStaffKhataCheckout ? 'person-circle' : 'checkmark-circle'} size={20} color="#24050A" />
+                  <Ionicons name={isAnyKhataCheckout ? 'book' : 'checkmark-circle'} size={20} color="#24050A" />
                   <Text style={styles.confirmSettleBtnText}>
-                    {isStaffKhataCheckout
-                      ? 'ADD TO STAFF KHATA & PRINT (ENTER)'
-                      : 'CONFIRM & PRINT RECEIPT (ENTER)'}
+                    {isSupplierKhataCheckout
+                      ? 'ADJUST SUPPLIER KHATA & PRINT (ENTER)'
+                      : isCustomerKhataCheckout
+                        ? 'POST TO CUSTOMER KHATA & PRINT (ENTER)'
+                        : isStaffKhataCheckout
+                          ? 'ADD TO STAFF KHATA & PRINT (ENTER)'
+                          : 'CONFIRM & PRINT RECEIPT (ENTER)'}
                   </Text>
                 </TouchableOpacity>
               </View>

@@ -121,6 +121,7 @@ export default function AccountsScreen({ backRoute = '/admin/dashboard' }: { bac
   const localSuppliers = useOpsStore((s) => s.suppliers) || [];
   const localPurchaseOrders = useOpsStore((s) => s.purchaseOrders) || [];
   const localSupplierPayments = useOpsStore((s) => s.supplierPayments) || [];
+  const localCustomerLedgerEntries = useOpsStore((s) => s.customerLedgerEntries) || [];
   const localInventory = useOpsStore((s) => s.inventory) || [];
   const localAssets = useOpsStore((s) => s.assets) || [];
   const localDamageRecords = useOpsStore((s) => s.damageRecords) || [];
@@ -177,6 +178,7 @@ export default function AccountsScreen({ backRoute = '/admin/dashboard' }: { bac
         suppliers: localSuppliers,
         purchaseOrders: localPurchaseOrders,
         supplierPayments: localSupplierPayments,
+        customerLedgerEntries: localCustomerLedgerEntries,
         salaryPayments: localSalaryPayments,
         staffLedgerEntries: localStaffLedgerEntries,
         staff: localStaff,
@@ -199,6 +201,7 @@ export default function AccountsScreen({ backRoute = '/admin/dashboard' }: { bac
       suppliers: mergeByIdPreferLocal(serverFullData.suppliers || [], localSuppliers),
       purchaseOrders: mergeByIdPreferLocal(serverFullData.purchaseOrders || [], localPurchaseOrders),
       supplierPayments: mergeByIdPreferLocal(serverFullData.supplierPayments || [], localSupplierPayments),
+      customerLedgerEntries: mergeByIdPreferLocal(serverFullData.customerLedgerEntries || [], localCustomerLedgerEntries),
       salaryPayments: mergeByIdPreferLocal(serverFullData.salaryPayments || [], localSalaryPayments),
       staffLedgerEntries: mergeByIdPreferLocal(serverFullData.staffLedgerEntries || [], localStaffLedgerEntries),
       staff: mergeByIdPreferLocal(serverFullData.staff || [], localStaff),
@@ -221,6 +224,7 @@ export default function AccountsScreen({ backRoute = '/admin/dashboard' }: { bac
     localSuppliers,
     localPurchaseOrders,
     localSupplierPayments,
+    localCustomerLedgerEntries,
     localSalaryPayments,
     localStaffLedgerEntries,
     localStaff,

@@ -893,7 +893,7 @@ export function computeCashierWiseShiftReport(
         pSum += amt;
         if (p.type === 'card') invCard += amt;
         else if (p.type === 'online') invOnline += amt;
-        else if (p.type === 'reference' || p.type === 'staff_khata') invReference += amt;
+        else if (p.type === 'reference' || p.type === 'staff_khata' || p.type === 'supplier_khata' || p.type === 'customer_khata') invReference += amt;
         else invCash += amt;
       }
       if (Math.abs(pSum - invNet) > 0.5 && inv.payments.length === 1) {
@@ -904,7 +904,7 @@ export function computeCashierWiseShiftReport(
         } else if (singleType === 'online') {
           row.onlineSales += invNet;
           row.restaurantOnlineSales = (row.restaurantOnlineSales || 0) + invNet;
-        } else if (singleType === 'reference' || singleType === 'staff_khata') {
+        } else if (singleType === 'reference' || singleType === 'staff_khata' || singleType === 'supplier_khata' || singleType === 'customer_khata') {
           row.referenceSales += invNet;
           row.restaurantReferenceSales = (row.restaurantReferenceSales || 0) + invNet;
         } else {
@@ -921,7 +921,7 @@ export function computeCashierWiseShiftReport(
         row.restaurantOnlineSales = (row.restaurantOnlineSales || 0) + invOnline;
         row.restaurantReferenceSales = (row.restaurantReferenceSales || 0) + invReference;
       }
-    } else if (inv.referenceHeadId || inv.staffAccountId) {
+    } else if (inv.referenceHeadId || inv.staffAccountId || inv.supplierAccountId || inv.customerKhataId) {
       row.referenceSales += invNet;
       row.restaurantReferenceSales = (row.restaurantReferenceSales || 0) + invNet;
     } else {
@@ -1255,10 +1255,10 @@ export function buildFullShiftDetailedReport(params: {
         if (p.type === 'cash') cashSales += amt;
         else if (p.type === 'card') cardSales += amt;
         else if (p.type === 'online') onlineSales += amt;
-        else if (p.type === 'reference' || p.type === 'staff_khata') referenceSales += amt;
+        else if (p.type === 'reference' || p.type === 'staff_khata' || p.type === 'supplier_khata' || p.type === 'customer_khata') referenceSales += amt;
         else cashSales += amt;
       }
-    } else if (inv.referenceHeadId || inv.staffAccountId) {
+    } else if (inv.referenceHeadId || inv.staffAccountId || inv.supplierAccountId || inv.customerKhataId) {
       referenceSales += Number(inv.total || 0);
     } else {
       cashSales += Number(inv.total || 0);
@@ -2025,10 +2025,10 @@ export function computeShiftSlipSummary(
         const amt = Number(p?.amount || 0);
         if (p.type === 'card') cardSales += amt;
         else if (p.type === 'online') onlineSales += amt;
-        else if (p.type === 'reference' || p.type === 'staff_khata') referenceSales += amt;
+        else if (p.type === 'reference' || p.type === 'staff_khata' || p.type === 'supplier_khata' || p.type === 'customer_khata') referenceSales += amt;
         else cashSales += amt;
       }
-    } else if (inv.referenceHeadId || inv.staffAccountId) {
+    } else if (inv.referenceHeadId || inv.staffAccountId || inv.supplierAccountId || inv.customerKhataId) {
       referenceSales += invNet;
     } else {
       cashSales += invNet;

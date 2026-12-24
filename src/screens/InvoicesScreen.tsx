@@ -41,6 +41,7 @@ import { useCloudSummaryStore } from '../store/cloudSummaryStore';
 import { useRoleStore, useRolePermissions } from '../store/roleStore';
 import { useSettingsStore } from '../store/settingsStore';
 import { useShiftStore, type CashierTipEntry } from '../store/shiftStore';
+import { useOpsStore } from '../store/opsStore';
 import { findActiveStaffMember } from '../utils/orderTakerScope';
 import {
   collectPendingBills,
@@ -236,7 +237,7 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
   const [selectedShiftId, setSelectedShiftId] = useState<string>('');
   const [floorFilter, setFloorFilter] = useState<string>('all');
   const [orderTypeFilter, setOrderTypeFilter] = useState<'all' | 'dine-in' | 'takeaway' | 'delivery'>('all');
-  const [paymentFilter, setPaymentFilter] = useState<'all' | 'cash' | 'card' | 'online' | 'staff_khata'>('all');
+  const [paymentFilter, setPaymentFilter] = useState<'all' | 'cash' | 'card' | 'online' | 'staff_khata' | 'supplier_khata' | 'customer_khata'>('all');
   const [statusFilter, setStatusFilter] = useState<'all' | 'pending' | 'staff_khata' | 'settled' | 'voided' | 'refunded'>(
     routeParams?.tab === 'pending'
       ? 'pending'
@@ -990,13 +991,13 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
           } else if (p.type === 'online') {
             onlineTotal += pAmt;
             digitalTotal += pAmt;
-          } else if (p.type === 'reference' || p.type === 'staff_khata') {
+          } else if (p.type === 'reference' || p.type === 'staff_khata' || p.type === 'supplier_khata' || p.type === 'customer_khata') {
             referenceTotal += pAmt;
           } else {
             digitalTotal += pAmt;
           }
         });
-      } else if (inv.referenceHeadId || inv.staffAccountId) {
+      } else if (inv.referenceHeadId || inv.staffAccountId || inv.supplierAccountId || inv.customerKhataId) {
         referenceTotal += inv.total || 0;
       } else {
         cashTotal += inv.total || 0;
@@ -1257,6 +1258,11 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
       userRole === 'admin' ? 'Admin' : 'Manager',
       closedShiftOverride
     );
+    // Auto-reverse any linked Supplier Contra or Customer Khata ledger entries so balances stay 100% accurate
+    try {
+      useOpsStore.getState().reverseSupplierContraForInvoice(invoiceToVoid.id);
+      useOpsStore.getState().reverseCustomerKhataForInvoice(invoiceToVoid.id);
+    } catch {}
     broadcastImmediately();
 
     setVoidModalVisible(false);
@@ -1944,9 +1950,13 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
                       ? 'Cash Total'
                       : paymentFilter === 'staff_khata'
                         ? 'Staff Khata Total'
-                        : isDedicatedCashier
-                          ? 'My Revenue'
-                          : 'Total Revenue'}
+                        : paymentFilter === 'supplier_khata'
+                          ? 'Supplier Khata Total'
+                          : paymentFilter === 'customer_khata'
+                            ? 'Customer Khata Total'
+                            : isDedicatedCashier
+                              ? 'My Revenue'
+                              : 'Total Revenue'}
               </Text>
             </View>
             <Text style={[styles.kpiValue, { color: '#047857' }, isSmallMobile && { fontSize: 16 }]}>
@@ -1958,7 +1968,7 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
                         ? displayMetrics.cardTotal
                         : paymentFilter === 'cash'
                           ? displayMetrics.cashTotal
-                          : paymentFilter === 'staff_khata'
+                          : paymentFilter === 'staff_khata' || paymentFilter === 'supplier_khata' || paymentFilter === 'customer_khata'
                             ? displayMetrics.referenceTotal
                             : displayMetrics.totalSales
                   ).toLocaleString()}`
@@ -3009,6 +3019,8 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
                   { label: 'Card', value: 'card' },
                   { label: 'Online', value: 'online' },
                   { label: 'Staff Khata', value: 'staff_khata' },
+                  { label: 'Supplier Khata', value: 'supplier_khata' },
+                  { label: 'Customer Khata', value: 'customer_khata' },
                 ]}
                 value={paymentFilter}
                 onSelect={(val) => setPaymentFilter(val as any)}

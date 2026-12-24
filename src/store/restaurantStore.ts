@@ -468,7 +468,7 @@ export type ReferenceHead = {
 };
 
 export type Payment = {
-  type: 'cash' | 'card' | 'online' | 'reference' | 'staff_khata';
+  type: 'cash' | 'card' | 'online' | 'reference' | 'staff_khata' | 'supplier_khata' | 'customer_khata';
   amount: number;
   tendered?: number;
   change?: number;
@@ -530,6 +530,15 @@ export type Invoice = {
   staffAccountName?: string;
   staffAccountRole?: string;
   staffAccountNote?: string;
+  // Supplier Khata / Contra Food Adjustment (deducted from Supplier Payable, zero Drawer Cash impact)
+  supplierAccountId?: string;
+  supplierAccountName?: string;
+  supplierAccountNote?: string;
+  // Customer Khata / Udhaar Receivable (added to Customer Ledger Due, zero Drawer Cash impact)
+  customerKhataId?: string;
+  customerKhataName?: string;
+  customerKhataPhone?: string;
+  customerKhataNote?: string;
   // Reference / Owner / Management Account billing (legacy archival — pending until Admin marks paid)
   referenceHeadId?: string;
   referenceHeadName?: string;

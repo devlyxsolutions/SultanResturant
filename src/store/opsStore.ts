@@ -575,8 +575,10 @@ export type SupplierPayment = {
   supplierId: string;
   supplierName: string;
   purchaseOrderId?: string;
+  sourceInvoiceId?: string;
+  itemsSummary?: string;
   amount: number;
-  method: 'cash' | 'online' | 'cheque';
+  method: 'cash' | 'online' | 'cheque' | 'pos_contra';
   reference?: string;
   notes?: string;
   paidBy?: string;
@@ -586,6 +588,25 @@ export type SupplierPayment = {
   chequeDate?: string;
   receivedByContact?: string;
   sourceAccount?: string;
+};
+
+export type CustomerKhataEntryType = 'pos_bill' | 'payment_received' | 'opening_due' | 'adjustment';
+
+export type CustomerKhataEntry = {
+  id: string;
+  customerId: string;
+  customerName: string;
+  customerPhone?: string;
+  entryType: CustomerKhataEntryType;
+  amount: number;
+  method?: 'cash' | 'online' | 'card' | 'adjustment';
+  sourceInvoiceId?: string;
+  voucherRef?: string;
+  itemsSummary?: string;
+  note?: string;
+  recordedBy: string;
+  at: number;
+  updatedAt?: number;
 };
 
 // ---------- Store ----------
@@ -758,6 +779,7 @@ export type OpsData = {
   suppliers: Supplier[];
   purchaseOrders: PurchaseOrder[];
   supplierPayments: SupplierPayment[];
+  customerLedgerEntries: CustomerKhataEntry[];
   assets: Asset[];
   damageRecords: DamageRecord[];
   journalEntries: JournalEntry[];
@@ -785,6 +807,7 @@ export const OPS_SYNC_KEYS: (keyof OpsData)[] = [
   'suppliers',
   'purchaseOrders',
   'supplierPayments',
+  'customerLedgerEntries',
   'assets',
   'damageRecords',
   'journalEntries',
@@ -943,6 +966,10 @@ type OpsState = OpsData & {
     options?: { autoRecordExpense?: boolean }
   ) => void;
   deleteSupplierPayment: (id: string) => void;
+  reverseSupplierContraForInvoice: (invoiceId: string) => void;
+  recordCustomerKhataEntry: (entry: Omit<CustomerKhataEntry, 'id' | 'at' | 'updatedAt'> & { at?: number }) => CustomerKhataEntry;
+  deleteCustomerKhataEntry: (id: string) => void;
+  reverseCustomerKhataForInvoice: (invoiceId: string) => void;
 
   // Assets & Capital Purchases
   addAsset: (
@@ -1094,6 +1121,7 @@ export const useOpsStore = create<OpsState>()(
       suppliers: INITIAL_SUPPLIERS,
       purchaseOrders: INITIAL_PURCHASE_ORDERS,
       supplierPayments: INITIAL_SUPPLIER_PAYMENTS,
+      customerLedgerEntries: [],
       assets: INITIAL_ASSETS,
       damageRecords: INITIAL_DAMAGES,
       journalEntries: [],
@@ -2683,7 +2711,8 @@ export const useOpsStore = create<OpsState>()(
       },
 
       recordSupplierPayment: (paymentData, options = {}) => {
-        const { autoRecordExpense = true } = options;
+        const isPosContra = paymentData.method === 'pos_contra';
+        const { autoRecordExpense = !isPosContra } = options;
         const now = Date.now();
         const payment: SupplierPayment = {
           ...paymentData,
@@ -2692,6 +2721,16 @@ export const useOpsStore = create<OpsState>()(
         };
 
         set((state) => {
+          // Idempotency guard: never double-post the same POS invoice contra to supplier ledger
+          if (
+            payment.sourceInvoiceId &&
+            state.supplierPayments.some(
+              (p) => p && p.sourceInvoiceId === payment.sourceInvoiceId && p.supplierId === payment.supplierId
+            )
+          ) {
+            return state;
+          }
+
           // 1. Deduct balance from supplier (preserve exact negative credit if advance payment exceeds current payable)
           const updatedSuppliers = state.suppliers.map((s) =>
             s.id === payment.supplierId
@@ -2721,9 +2760,9 @@ export const useOpsStore = create<OpsState>()(
             });
           }
 
-          // 3. Record to expenses if requested
+          // 3. Record to expenses ONLY for actual cash/bank payouts (NEVER for POS food contra!)
           let nextExpenses = state.expenses;
-          if (autoRecordExpense && payment.amount > 0) {
+          if (autoRecordExpense && !isPosContra && payment.amount > 0) {
             const supplier = state.suppliers.find((s) => s.id === payment.supplierId);
             nextExpenses = [
               {
@@ -2748,6 +2787,68 @@ export const useOpsStore = create<OpsState>()(
           };
         });
         notifySync();
+      },
+
+      reverseSupplierContraForInvoice: (invoiceId) => {
+        if (!invoiceId) return;
+        const matches = get().supplierPayments.filter(
+          (p) => p && p.method === 'pos_contra' && p.sourceInvoiceId === invoiceId
+        );
+        matches.forEach((p) => {
+          get().deleteSupplierPayment(p.id);
+        });
+      },
+
+      recordCustomerKhataEntry: (entryData) => {
+        const now = Date.now();
+        const created: CustomerKhataEntry = {
+          ...entryData,
+          id: uid('ckh'),
+          amount: Math.max(0, Math.round(Number(entryData.amount || 0))),
+          at: Number(entryData.at || now),
+          updatedAt: now,
+        };
+        set((state) => {
+          const list = state.customerLedgerEntries || [];
+          // Idempotency guard for POS bills linked by sourceInvoiceId
+          if (
+            created.sourceInvoiceId &&
+            created.entryType === 'pos_bill' &&
+            list.some(
+              (e) =>
+                e &&
+                e.entryType === 'pos_bill' &&
+                e.sourceInvoiceId === created.sourceInvoiceId &&
+                e.customerId === created.customerId
+            )
+          ) {
+            return state;
+          }
+          return {
+            customerLedgerEntries: [created, ...list],
+          };
+        });
+        notifySync();
+        return created;
+      },
+
+      deleteCustomerKhataEntry: (id) => {
+        if (!id) return;
+        set((state) => ({
+          customerLedgerEntries: (state.customerLedgerEntries || []).filter((e) => e && e.id !== id),
+          deletedRecordIds: Array.from(new Set([...(state.deletedRecordIds || []), id])).slice(-1500),
+        }));
+        notifySync();
+      },
+
+      reverseCustomerKhataForInvoice: (invoiceId) => {
+        if (!invoiceId) return;
+        const matches = (get().customerLedgerEntries || []).filter(
+          (e) => e && e.entryType === 'pos_bill' && e.sourceInvoiceId === invoiceId
+        );
+        matches.forEach((e) => {
+          get().deleteCustomerKhataEntry(e.id);
+        });
       },
 
       deleteSupplierPayment: (id) => {
@@ -3293,6 +3394,13 @@ export const useOpsStore = create<OpsState>()(
           if (Array.isArray(remote.supplierPayments)) {
             next.supplierPayments = mergeLedgerById(state.supplierPayments, remote.supplierPayments, (x) => Number(x.paidAt || 0));
           }
+          if (Array.isArray(remote.customerLedgerEntries)) {
+            next.customerLedgerEntries = mergeLedgerById(
+              state.customerLedgerEntries || [],
+              remote.customerLedgerEntries,
+              (x) => Number(x.updatedAt || x.at || 0)
+            ).sort((a, b) => Number(b.at || 0) - Number(a.at || 0));
+          }
           if (Array.isArray(remote.assets)) {
             next.assets = mergeLedgerById(state.assets, remote.assets, (x) => Number(x.updatedAt || x.createdAt || 0));
           }
@@ -3327,6 +3435,7 @@ export const useOpsStore = create<OpsState>()(
             'suppliers',
             'purchaseOrders',
             'supplierPayments',
+            'customerLedgerEntries',
             'expenses',
             'assets',
             'damageRecords',
@@ -3445,6 +3554,7 @@ export function getOpsSyncState(): OpsData {
     suppliers: s.suppliers,
     purchaseOrders: s.purchaseOrders,
     supplierPayments: s.supplierPayments,
+    customerLedgerEntries: s.customerLedgerEntries || [],
     assets: s.assets,
     damageRecords: s.damageRecords,
     journalEntries: s.journalEntries || [],

@@ -26,6 +26,10 @@ import { printInvoiceReceipt } from '../../components/Invoice';
 import PaginationControl from '../../components/PaginationControl';
 import { usePagination } from '../../hooks/usePagination';
 import { useRolePermissions } from '../../store/roleStore';
+import { useOpsStore, type CustomerKhataEntry } from '../../store/opsStore';
+import { useAuthStore } from '../../store/authStore';
+import { broadcastImmediately } from '../../services/syncService';
+import { printHtmlDocument } from '../../utils/shiftReportHelpers';
 
 /**
  * Normalizes phone numbers to standard international format (e.g. 03001234567 -> 923001234567)
@@ -57,6 +61,15 @@ export default function AdminCustomers() {
   const addCustomer = useRestaurantStore((state) => state.addCustomer);
   const updateCustomer = useRestaurantStore((state) => state.updateCustomer);
   const deleteCustomer = useRestaurantStore((state) => state.deleteCustomer);
+  const user = useAuthStore((s) => s.user);
+  const customerLedgerEntries = useOpsStore((s) => s.customerLedgerEntries) || [];
+  const recordCustomerKhataEntry = useOpsStore((s) => s.recordCustomerKhataEntry);
+  const deleteCustomerKhataEntry = useOpsStore((s) => s.deleteCustomerKhataEntry);
+
+  // Customer Khata Jama Form State
+  const [khataJamaAmount, setKhataJamaAmount] = useState('');
+  const [khataJamaMethod, setKhataJamaMethod] = useState<'cash' | 'online'>('cash');
+  const [khataJamaNote, setKhataJamaNote] = useState('');
 
   // Search & Filter States
   const [searchQuery, setSearchQuery] = useState('');
@@ -65,7 +78,72 @@ export default function AdminCustomers() {
 
   // Customer 360 Dossier Modal
   const [dossierCustomer, setDossierCustomer] = useState<Customer | null>(null);
-  const [dossierTab, setDossierTab] = useState<'orders' | 'feedback' | 'notes'>('orders');
+  const [dossierTab, setDossierTab] = useState<'orders' | 'khata' | 'feedback' | 'notes'>('orders');
+
+  const dossierKhataRows = useMemo(() => {
+    if (!dossierCustomer) return { entries: [] as (CustomerKhataEntry & { runningBal: number })[], totalDue: 0, totalBilled: 0, totalRecovered: 0 };
+    const raw = (customerLedgerEntries || [])
+      .filter((e) => e && e.customerId === dossierCustomer.id)
+      .slice()
+      .sort((a, b) => Number(a.at || 0) - Number(b.at || 0));
+    let bal = 0;
+    let totalBilled = 0;
+    let totalRecovered = 0;
+    const withBal = raw.map((e) => {
+      const amt = Math.max(0, Number(e.amount || 0));
+      if (e.entryType === 'payment_received') {
+        bal -= amt;
+        totalRecovered += amt;
+      } else {
+        bal += amt;
+        totalBilled += amt;
+      }
+      return { ...e, runningBal: bal };
+    });
+    return { entries: withBal.reverse(), totalDue: bal, totalBilled, totalRecovered };
+  }, [dossierCustomer, customerLedgerEntries]);
+
+  const handleRecordCustomerJama = () => {
+    if (!dossierCustomer) return;
+    const amt = Math.round(parseFloat(khataJamaAmount) || 0);
+    if (amt <= 0) {
+      if (Platform.OS === 'web') window.alert('Please enter a valid received amount.');
+      else Alert.alert('Invalid Amount', 'Please enter a valid received amount.');
+      return;
+    }
+    recordCustomerKhataEntry({
+      customerId: dossierCustomer.id,
+      customerName: dossierCustomer.name,
+      customerPhone: dossierCustomer.phone || undefined,
+      entryType: 'payment_received',
+      amount: amt,
+      method: khataJamaMethod,
+      note: khataJamaNote.trim() || `Khata Jama (${khataJamaMethod.toUpperCase()})`,
+      recordedBy: user?.name || 'Admin',
+    });
+    broadcastImmediately();
+    setKhataJamaAmount('');
+    setKhataJamaNote('');
+  };
+
+  const handlePrintCustomerKhata = () => {
+    if (!dossierCustomer) return;
+    const rowsHtml = dossierKhataRows.entries
+      .map((e) => {
+        const isPay = e.entryType === 'payment_received';
+        return `<tr>
+          <td>${new Date(e.at).toLocaleDateString('en-PK', { day: '2-digit', month: 'short', year: 'numeric' })}</td>
+          <td>${e.voucherRef || (isPay ? 'JAMA' : 'BILL')}</td>
+          <td>${isPay ? 'Payment Received (Jama)' : 'POS Food Bill'}${e.itemsSummary ? `<br/><small>${e.itemsSummary}</small>` : ''}${e.note ? `<br/><small>${e.note}</small>` : ''}</td>
+          <td style="text-align:right;color:#B91C1C;">${!isPay ? `Rs. ${e.amount.toLocaleString()}` : '—'}</td>
+          <td style="text-align:right;color:#047857;">${isPay ? `Rs. ${e.amount.toLocaleString()}` : '—'}</td>
+          <td style="text-align:right;font-weight:800;">Rs. ${e.runningBal.toLocaleString()}</td>
+        </tr>`;
+      })
+      .join('');
+    const html = `<html><head><title>Customer Khata - ${dossierCustomer.name}</title><style>body{font-family:Arial,sans-serif;padding:20px;color:#1E293B;}h2{color:#52141C;margin:0 0 4px;}table{width:100%;border-collapse:collapse;margin-top:14px;font-size:12px;}th{background:#52141C;color:#F3D179;padding:8px;text-align:left;}td{padding:7px 8px;border-bottom:1px solid #E2E8F0;}</style></head><body><h2>SULTAN RESTAURANT — CUSTOMER KHATA STATEMENT</h2><div><strong>${dossierCustomer.name}</strong> (${dossierCustomer.phone || 'No phone'}) • Current Due: <strong>Rs. ${dossierKhataRows.totalDue.toLocaleString()}</strong></div><table><thead><tr><th>Date</th><th>Ref</th><th>Particulars</th><th style="text-align:right;">Bill (+)</th><th style="text-align:right;">Jama (-)</th><th style="text-align:right;">Balance</th></tr></thead><tbody>${rowsHtml}</tbody></table></body></html>`;
+    printHtmlDocument(html, `Customer Khata - ${dossierCustomer.name}`);
+  };
 
   // WhatsApp Messaging Modal
   const [whatsappModalVisible, setWhatsappModalVisible] = useState(false);
@@ -1097,6 +1175,16 @@ export default function AdminCustomers() {
                   </TouchableOpacity>
 
                   <TouchableOpacity
+                    style={[styles.dossierTab, dossierTab === 'khata' && styles.dossierTabActive]}
+                    onPress={() => setDossierTab('khata')}
+                  >
+                    <Ionicons name="book-outline" size={15} color={dossierTab === 'khata' ? '#52141C' : '#64748B'} style={{ marginRight: 6 }} />
+                    <Text style={[styles.dossierTabText, dossierTab === 'khata' && styles.dossierTabTextActive]}>
+                      Khata ({dossierKhataRows.totalDue > 0 ? `Due Rs. ${dossierKhataRows.totalDue.toLocaleString()}` : dossierKhataRows.entries.length})
+                    </Text>
+                  </TouchableOpacity>
+
+                  <TouchableOpacity
                     style={[styles.dossierTab, dossierTab === 'feedback' && styles.dossierTabActive]}
                     onPress={() => setDossierTab('feedback')}
                   >
@@ -1163,6 +1251,134 @@ export default function AdminCustomers() {
                             </View>
                           </View>
                         ))
+                      )}
+                    </View>
+                  )}
+
+                  {dossierTab === 'khata' && (
+                    <View style={{ gap: 12 }}>
+                      <View style={{ flexDirection: 'row', gap: 8, flexWrap: 'wrap' }}>
+                        <View style={{ flex: 1, minWidth: 120, backgroundColor: '#FEF2F2', padding: 10, borderRadius: 10, borderWidth: 1, borderColor: '#FECACA' }}>
+                          <Text style={{ fontSize: 10, fontWeight: '800', color: '#991B1B' }}>REMAINING DUE</Text>
+                          <Text style={{ fontSize: 17, fontWeight: '900', color: '#B91C1C', marginTop: 2 }}>
+                            Rs. {dossierKhataRows.totalDue.toLocaleString()}
+                          </Text>
+                        </View>
+                        <View style={{ flex: 1, minWidth: 120, backgroundColor: '#FFFBEB', padding: 10, borderRadius: 10, borderWidth: 1, borderColor: '#FDE68A' }}>
+                          <Text style={{ fontSize: 10, fontWeight: '800', color: '#92400E' }}>TOTAL KHATA BILLS</Text>
+                          <Text style={{ fontSize: 16, fontWeight: '900', color: '#B45309', marginTop: 2 }}>
+                            Rs. {dossierKhataRows.totalBilled.toLocaleString()}
+                          </Text>
+                        </View>
+                        <View style={{ flex: 1, minWidth: 120, backgroundColor: '#ECFDF5', padding: 10, borderRadius: 10, borderWidth: 1, borderColor: '#A7F3D0' }}>
+                          <Text style={{ fontSize: 10, fontWeight: '800', color: '#065F46' }}>TOTAL JAMA (PAID)</Text>
+                          <Text style={{ fontSize: 16, fontWeight: '900', color: '#047857', marginTop: 2 }}>
+                            Rs. {dossierKhataRows.totalRecovered.toLocaleString()}
+                          </Text>
+                        </View>
+                      </View>
+
+                      {/* Receive Payment (Jama) Form */}
+                      <View style={{ backgroundColor: '#FFFBF2', padding: 12, borderRadius: 10, borderWidth: 1, borderColor: '#F59E0B', gap: 8 }}>
+                        <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+                          <Text style={{ fontSize: 12, fontWeight: '900', color: '#52141C' }}>Receive Khata Payment (Jama)</Text>
+                          <TouchableOpacity
+                            onPress={handlePrintCustomerKhata}
+                            style={{ flexDirection: 'row', alignItems: 'center', gap: 4, backgroundColor: '#52141C', paddingHorizontal: 10, paddingVertical: 5, borderRadius: 7 }}
+                          >
+                            <Ionicons name="print-outline" size={13} color="#F3D179" />
+                            <Text style={{ fontSize: 11, fontWeight: '800', color: '#F3D179' }}>Print Statement</Text>
+                          </TouchableOpacity>
+                        </View>
+                        <View style={{ flexDirection: 'row', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+                          <TextInput
+                            style={{ flex: 1, minWidth: 110, backgroundColor: '#FFFFFF', borderWidth: 1, borderColor: '#CBD5E1', borderRadius: 8, paddingHorizontal: 10, paddingVertical: 7, fontSize: 14, fontWeight: '900' }}
+                            keyboardType="numeric"
+                            placeholder="Amount Rs."
+                            value={khataJamaAmount}
+                            onChangeText={(t) => setKhataJamaAmount(t.replace(/[^0-9]/g, ''))}
+                          />
+                          <View style={{ flexDirection: 'row', gap: 4 }}>
+                            {(['cash', 'online'] as const).map((m) => (
+                              <TouchableOpacity
+                                key={m}
+                                onPress={() => setKhataJamaMethod(m)}
+                                style={{ paddingHorizontal: 10, paddingVertical: 7, borderRadius: 8, backgroundColor: khataJamaMethod === m ? '#52141C' : '#FFFFFF', borderWidth: 1, borderColor: '#CBD5E1' }}
+                              >
+                                <Text style={{ fontSize: 11, fontWeight: '800', color: khataJamaMethod === m ? '#F3D179' : '#475569' }}>
+                                  {m.toUpperCase()}
+                                </Text>
+                              </TouchableOpacity>
+                            ))}
+                          </View>
+                          <TextInput
+                            style={{ flex: 1.4, minWidth: 140, backgroundColor: '#FFFFFF', borderWidth: 1, borderColor: '#CBD5E1', borderRadius: 8, paddingHorizontal: 10, paddingVertical: 7, fontSize: 12 }}
+                            placeholder="Remarks (optional)"
+                            value={khataJamaNote}
+                            onChangeText={setKhataJamaNote}
+                          />
+                          <TouchableOpacity
+                            onPress={handleRecordCustomerJama}
+                            style={{ backgroundColor: '#047857', paddingHorizontal: 14, paddingVertical: 8, borderRadius: 8 }}
+                          >
+                            <Text style={{ fontSize: 12, fontWeight: '900', color: '#FFFFFF' }}>Save Jama</Text>
+                          </TouchableOpacity>
+                        </View>
+                      </View>
+
+                      {dossierKhataRows.entries.length === 0 ? (
+                        <Text style={styles.tabEmptyText}>No Customer Khata entries recorded yet.</Text>
+                      ) : (
+                        dossierKhataRows.entries.map((entry) => {
+                          const isPay = entry.entryType === 'payment_received';
+                          return (
+                            <View
+                              key={entry.id}
+                              style={{
+                                flexDirection: 'row',
+                                alignItems: 'center',
+                                justifyContent: 'space-between',
+                                padding: 10,
+                                borderRadius: 10,
+                                backgroundColor: '#FFFFFF',
+                                borderWidth: 1,
+                                borderColor: isPay ? '#A7F3D0' : '#FDE68A',
+                              }}
+                            >
+                              <View style={{ flex: 1 }}>
+                                <Text style={{ fontSize: 12, fontWeight: '900', color: isPay ? '#047857' : '#92400E' }}>
+                                  {isPay ? `JAMA (${String(entry.method || 'cash').toUpperCase()})` : `POS BILL • ${entry.voucherRef || 'INV'}`} • {new Date(entry.at).toLocaleDateString('en-PK', { day: '2-digit', month: 'short', year: 'numeric' })}
+                                </Text>
+                                {entry.itemsSummary ? (
+                                  <Text style={{ fontSize: 11, color: '#334155', marginTop: 2 }} numberOfLines={2}>{entry.itemsSummary}</Text>
+                                ) : null}
+                                {entry.note ? (
+                                  <Text style={{ fontSize: 10.5, color: '#64748B', marginTop: 1 }}>{entry.note}</Text>
+                                ) : null}
+                              </View>
+                              <View style={{ alignItems: 'flex-end', marginLeft: 10 }}>
+                                <Text style={{ fontSize: 13.5, fontWeight: '900', color: isPay ? '#047857' : '#B91C1C' }}>
+                                  {isPay ? `-Rs. ${entry.amount.toLocaleString()}` : `+Rs. ${entry.amount.toLocaleString()}`}
+                                </Text>
+                                <Text style={{ fontSize: 10, fontWeight: '700', color: '#64748B' }}>
+                                  Bal: Rs. {entry.runningBal.toLocaleString()}
+                                </Text>
+                              </View>
+                              {isPay && (
+                                <TouchableOpacity
+                                  onPress={() => {
+                                    if (Platform.OS === 'web' && !window.confirm('Delete this Jama entry?')) return;
+                                    deleteCustomerKhataEntry(entry.id);
+                                    broadcastImmediately();
+                                  }}
+                                  style={{ padding: 6, marginLeft: 4 }}
+                                >
+                                  <Ionicons name="trash-outline" size={15} color="#EF4444" />
+                                </TouchableOpacity>
+                              )}
+                            </View>
+                          );
+                        })
                       )}
                     </View>
                   )}

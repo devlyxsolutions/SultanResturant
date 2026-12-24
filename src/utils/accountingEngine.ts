@@ -43,6 +43,7 @@ export interface AccountingSnapshotInput {
   suppliers?: Supplier[];
   purchaseOrders?: PurchaseOrder[];
   supplierPayments?: SupplierPayment[];
+  customerLedgerEntries?: import('../store/opsStore').CustomerKhataEntry[];
   salaryPayments?: SalaryPayment[];
   staffLedgerEntries?: StaffLedgerEntry[];
   staff?: StaffMember[];
@@ -138,6 +139,7 @@ export function computeAccountingSnapshot(input: AccountingSnapshotInput): Accou
   const suppliers = input.suppliers || [];
   const purchaseOrders = input.purchaseOrders || [];
   const supplierPayments = input.supplierPayments || [];
+  const customerLedgerEntries = input.customerLedgerEntries || [];
   const salaryPayments = input.salaryPayments || [];
   const staffLedgerEntries = input.staffLedgerEntries || [];
   const staff = input.staff || [];
@@ -236,7 +238,7 @@ export function computeAccountingSnapshot(input: AccountingSnapshotInput): Accou
           const amt = Number(p?.amount || 0);
           if (amt <= 0) continue;
           const pt = String(p?.type || 'cash').toLowerCase();
-          if (pt === 'reference' || pt === 'staff_khata') continue;
+          if (pt === 'reference' || pt === 'staff_khata' || pt === 'supplier_khata' || pt === 'customer_khata') continue;
           if (pt === 'cash') {
             cashSalesInflow += amt;
             pushLedger({
@@ -596,6 +598,8 @@ export function computeAccountingSnapshot(input: AccountingSnapshotInput): Accou
   let unlinkedSupDigitalOut = 0;
   for (const sp of supplierPayments) {
     if (!sp || !inWindow(Number(sp.paidAt || 0))) continue;
+    // POS Food Contra reduces Supplier Payable directly via Food Revenue — ZERO Cash/Bank outflow!
+    if (sp.method === 'pos_contra') continue;
     if (sp.id && linkedSupplierPaymentIds.has(sp.id)) continue; // Avoid double counting!
     if (
       sp.purchaseOrderId &&
@@ -631,6 +635,40 @@ export function computeAccountingSnapshot(input: AccountingSnapshotInput): Accou
         description: `Bank/Cheque Vendor Payment: ${sp.supplierName}`,
         voucherRef: sp.reference || sp.id,
         by: sp.paidBy,
+      });
+    }
+  }
+
+  // 7B. Customer Khata Recoveries (Jama payments received in Cash or Online/Bank)
+  for (const ck of customerLedgerEntries) {
+    if (!ck || ck.entryType !== 'payment_received' || !inWindow(Number(ck.at || 0))) continue;
+    const amt = Math.max(0, Number(ck.amount || 0));
+    if (amt <= 0) continue;
+    if (ck.method === 'cash') {
+      cashSalesInflow += amt;
+      pushLedger({
+        id: `ck_c_${ck.id}`,
+        at: ck.at,
+        accountCode: '1010',
+        direction: 'in',
+        amount: amt,
+        category: 'Customer Khata Recovery',
+        description: `Khata Jama: ${ck.customerName}${ck.note ? ` — ${ck.note}` : ''}`,
+        voucherRef: ck.voucherRef || ck.id,
+        by: ck.recordedBy,
+      });
+    } else {
+      digitalSalesInflow += amt;
+      pushLedger({
+        id: `ck_d_${ck.id}`,
+        at: ck.at,
+        accountCode: '1020',
+        direction: 'in',
+        amount: amt,
+        category: 'Customer Khata Recovery',
+        description: `Online Khata Jama: ${ck.customerName}${ck.note ? ` — ${ck.note}` : ''}`,
+        voucherRef: ck.voucherRef || ck.id,
+        by: ck.recordedBy,
       });
     }
   }
