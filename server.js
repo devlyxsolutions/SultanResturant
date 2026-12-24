@@ -11498,6 +11498,10 @@ async function handleRequest(req, res) {
       });
       pushStateToLanPeers();
       res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+      res.end(JSON.stringify({
+        success: true,
+        serverReceived: true,
+        orderSeq,
         dailyInvoiceNumber: `INV-${orderSeq}`,
         ticket: finalTicket,
         table: updatedTableRecord || undefined,
@@ -17444,7 +17448,7 @@ function buildCloudArchiveSummary() {
         else if (p?.type === 'reference' || p?.type === 'staff_khata' || p?.type === 'supplier_khata' || p?.type === 'customer_khata') referenceTotal += pa;
         else digitalTotal += pa;
       }
-    } else if (inv.referenceHeadId || inv.staffAccountId) {
+    } else if (inv.referenceHeadId || inv.staffAccountId || inv.supplierAccountId || inv.customerKhataId) {
       referenceTotal += amt;
     } else {
       cashTotal += amt;
@@ -17611,7 +17615,7 @@ function summarizeInvoicePayments(invs) {
         else if (p?.type === 'online') online += amt;
         else if (p?.type === 'reference' || p?.type === 'staff_khata' || p?.type === 'supplier_khata' || p?.type === 'customer_khata') reference += amt;
       }
-    } else if (inv.referenceHeadId || inv.staffAccountId) {
+    } else if (inv.referenceHeadId || inv.staffAccountId || inv.supplierAccountId || inv.customerKhataId) {
       reference += tot;
     } else {
       cash += tot;
@@ -17790,7 +17794,7 @@ function buildOwnerLiveSummary(nowTs = Date.now()) {
           else if (p?.type === 'online') row.onlineSales += a;
           else if (p?.type === 'reference' || p?.type === 'staff_khata' || p?.type === 'supplier_khata' || p?.type === 'customer_khata') row.referenceSales += a;
         }
-      } else if (inv.referenceHeadId || inv.staffAccountId) row.referenceSales += Number(inv.total || 0);
+      } else if (inv.referenceHeadId || inv.staffAccountId || inv.supplierAccountId || inv.customerKhataId) row.referenceSales += Number(inv.total || 0);
       else row.cashSales += Number(inv.total || 0);
     }
     for (const pt of shiftPlayList) {
