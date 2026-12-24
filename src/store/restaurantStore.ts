@@ -4694,6 +4694,13 @@ export const useRestaurantStore = create<RestaurantState>()(
             },
           ].slice(-25);
 
+          const hasNextStaffKhata = Array.isArray(nextPayments) && nextPayments.some((p) => p?.type === 'staff_khata' && Number(p?.amount || 0) > 0);
+          const hasNextSupplierKhata = Array.isArray(nextPayments) && nextPayments.some((p) => p?.type === 'supplier_khata' && Number(p?.amount || 0) > 0);
+          const hasNextCustomerKhata = Array.isArray(nextPayments) && nextPayments.some((p) => p?.type === 'customer_khata' && Number(p?.amount || 0) > 0);
+          const clearedStaffKhata = Boolean((existing.staffAccountId || existing.staffAccountName) && patch.payments !== undefined && !hasNextStaffKhata);
+          const clearedSupplierKhata = Boolean((existing.supplierAccountId || existing.supplierAccountName) && patch.payments !== undefined && !hasNextSupplierKhata);
+          const clearedCustomerKhata = Boolean((existing.customerKhataId || existing.customerKhataName) && patch.payments !== undefined && !hasNextCustomerKhata);
+
           const nextInv: Invoice = {
             ...existing,
             items: nextItems,
@@ -4715,10 +4722,20 @@ export const useRestaurantStore = create<RestaurantState>()(
             ...(patch.status !== undefined ? { status: patch.status } : {}),
             ...(patch.isUnpaidBill !== undefined ? { isUnpaidBill: patch.isUnpaidBill } : {}),
             ...(patch.timeSettled !== undefined ? { timeSettled: patch.timeSettled } : {}),
-            ...(patch.staffAccountId !== undefined ? { staffAccountId: patch.staffAccountId || undefined } : {}),
-            ...(patch.staffAccountName !== undefined ? { staffAccountName: patch.staffAccountName || undefined } : {}),
-            ...(patch.staffAccountRole !== undefined ? { staffAccountRole: patch.staffAccountRole || undefined } : {}),
-            ...(patch.staffAccountNote !== undefined ? { staffAccountNote: patch.staffAccountNote || undefined } : {}),
+            ...(clearedStaffKhata
+              ? { staffAccountId: '', staffAccountName: '', staffAccountRole: '', staffAccountNote: '' }
+              : {
+                  ...(patch.staffAccountId !== undefined ? { staffAccountId: patch.staffAccountId || undefined } : {}),
+                  ...(patch.staffAccountName !== undefined ? { staffAccountName: patch.staffAccountName || undefined } : {}),
+                  ...(patch.staffAccountRole !== undefined ? { staffAccountRole: patch.staffAccountRole || undefined } : {}),
+                  ...(patch.staffAccountNote !== undefined ? { staffAccountNote: patch.staffAccountNote || undefined } : {}),
+                }),
+            ...(clearedSupplierKhata
+              ? { supplierAccountId: '', supplierAccountName: '', supplierAccountNote: '' }
+              : {}),
+            ...(clearedCustomerKhata
+              ? { customerKhataId: '', customerKhataName: '', customerKhataPhone: '', customerKhataNote: '' }
+              : {}),
             updatedAt: now,
             editedAt: now,
             editedBy: editorName,
@@ -4735,11 +4752,31 @@ export const useRestaurantStore = create<RestaurantState>()(
             editHistory: nextHistory,
           };
 
+          // Auto-clean linked Staff Khata purchase ledger entry when payment is edited away from Staff Khata (e.g. to Cash/Card/Online)
+          let nextStaffLedger = state.staffLedgerEntries || [];
+          if (clearedStaffKhata) {
+            const orphanIds = nextStaffLedger
+              .filter((e) => e && e.linkedInvoiceId === existing.id && e.entryType === 'staff_purchase')
+              .map((e) => e.id);
+            if (orphanIds.length > 0) {
+              const orphanSet = new Set(orphanIds);
+              nextStaffLedger = nextStaffLedger.filter((e) => !e || !orphanSet.has(e.id));
+              try {
+                // eslint-disable-next-line @typescript-eslint/no-require-imports
+                const { useOpsStore } = require('./opsStore');
+                useOpsStore.getState()?.markRecordsDeleted?.(orphanIds);
+              } catch { }
+            }
+          }
+
           updatedResult = nextInv;
           const nextInvoices = state.invoices.slice();
           nextInvoices[idx] = nextInv;
           notifySync();
-          return { invoices: nextInvoices };
+          return {
+            invoices: nextInvoices,
+            ...(clearedStaffKhata ? { staffLedgerEntries: nextStaffLedger } : {}),
+          };
         });
         return updatedResult;
       },

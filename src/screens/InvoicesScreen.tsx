@@ -1703,6 +1703,15 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
       );
 
       if (updated) {
+        // If payment was edited away from Supplier Contra or Customer Khata, auto-reverse linked ledger entries too
+        try {
+          if (!nextPayments.some((p) => p?.type === 'supplier_khata')) {
+            useOpsStore.getState().reverseSupplierContraForInvoice(editingInvoice.id);
+          }
+          if (!nextPayments.some((p) => p?.type === 'customer_khata')) {
+            useOpsStore.getState().reverseCustomerKhataForInvoice(editingInvoice.id);
+          }
+        } catch {}
         // Lightweight 2KB atomic push guarantees invoice edits sync immediately to ALL terminals (Tanveer/Sharjeel/Admin)
         // even during busy traffic when a 5MB full-state WS/HTTP sync could be delayed or aborted!
         const pushEditedInvoiceAtomic = async () => {
