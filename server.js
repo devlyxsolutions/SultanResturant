@@ -18050,7 +18050,13 @@ function buildOwnerLiveSummary(nowTs = Date.now()) {
       ordersCount: shiftStats.ordersCount,
       cashExpenses: Math.round(shiftExp.cash),
       totalExpenses: Math.round(shiftExp.total),
-      expectedCash: Math.round(shiftFloat + shiftStats.cashSales - shiftExp.cash),
+      cashTipsTotal: Math.round((Array.isArray(openShift.cashierTips) ? openShift.cashierTips : []).reduce((s, t) => s + (t && t.method === 'cash' ? Math.max(0, Math.round(Number(t.amount || 0))) : 0), 0)),
+      expectedCash: Math.round(
+        shiftFloat +
+        shiftStats.cashSales -
+        shiftExp.cash -
+        (Array.isArray(openShift.cashierTips) ? openShift.cashierTips : []).reduce((s, t) => s + (t && t.method === 'cash' ? Math.max(0, Math.round(Number(t.amount || 0))) : 0), 0)
+      ),
       drawers: Array.from(cashierStatsMap.values()).map((r) => ({
         ...r,
         cashSales: Math.round(r.cashSales),

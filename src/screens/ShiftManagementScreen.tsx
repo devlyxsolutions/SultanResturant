@@ -2210,6 +2210,14 @@ export default function ShiftManagementScreen() {
                                     </Text>
                                   </View>
                                 )}
+                                {(row.cashTips || 0) > 0 && (
+                                  <View style={{ flex: 1, minWidth: 100, backgroundColor: '#FEF3C7', borderRadius: 8, padding: 8, borderWidth: 1, borderColor: '#F59E0B' }}>
+                                    <Text style={{ fontSize: 10, color: '#92400E', fontWeight: '700' }}>Tip Cash (Deducted)</Text>
+                                    <Text style={{ fontSize: 13.5, fontWeight: '900', color: '#B45309', marginTop: 2 }}>
+                                      -Rs. {(row.cashTips || 0).toLocaleString()}
+                                    </Text>
+                                  </View>
+                                )}
                                 <View style={{ flex: 1, minWidth: 110, backgroundColor: '#FDF2F4', borderRadius: 8, padding: 8, borderWidth: 1, borderColor: '#FBCFE8' }}>
                                   <Text style={{ fontSize: 10, color: '#831843', fontWeight: '700' }}>Expected Cash</Text>
                                   <Text style={{ fontSize: 13.5, fontWeight: '900', color: '#52171B', marginTop: 2 }}>

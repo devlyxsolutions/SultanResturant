@@ -62,14 +62,20 @@ export function getShiftCashTipsTotal(
   cashierName?: string
 ): number {
   const tips = Array.isArray(shift?.cashierTips) ? shift!.cashierTips : [];
-  const norm = (v?: string) => String(v || '').trim().toLowerCase();
-  const cId = norm(cashierId);
-  const cName = norm(cashierName);
+  const normId = (v?: string) => String(v || '').trim().toLowerCase();
+  const normName = (v?: string) =>
+    String(v || '')
+      .replace(/\s*\([^)]*\)\s*/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .toLowerCase();
+  const cId = normId(cashierId);
+  const cName = normName(cashierName);
   return tips.reduce((sum, t) => {
     if (!t || t.method !== 'cash') return sum;
     if (cId || cName) {
-      const tId = norm(t.cashierId);
-      const tName = norm(t.cashierName);
+      const tId = normId(t.cashierId);
+      const tName = normName(t.cashierName);
       const match = (cId && tId && cId === tId) || (cName && tName && cName === tName);
       if (!match) return sum;
     }
@@ -733,16 +739,69 @@ export const useShiftStore = create<ShiftState>()(
           note: params.note?.trim() || undefined,
           createdAt: now,
         };
+        const normTipName = (v?: string) =>
+          String(v || '')
+            .replace(/\s*\([^)]*\)\s*/g, ' ')
+            .replace(/\s+/g, ' ')
+            .trim()
+            .toLowerCase();
+        const tipCid = String(newTip.cashierId || '').trim().toLowerCase();
+        const tipCname = normTipName(newTip.cashierName);
+
         set((state) => ({
-          shifts: state.shifts.map((s) =>
-            s.id === shiftId
-              ? {
-                  ...s,
-                  cashierTips: [newTip, ...(Array.isArray(s.cashierTips) ? s.cashierTips : [])],
-                  updatedAt: Math.max(now, Number(s.updatedAt || 0) + 1),
-                }
-              : s
-          ),
+          shifts: state.shifts.map((s) => {
+            if (s.id !== shiftId) return s;
+            const nextTips = [newTip, ...(Array.isArray(s.cashierTips) ? s.cashierTips : [])];
+            const nextDrawers = Array.isArray(s.cashierDrawers)
+              ? s.cashierDrawers.map((d) => {
+                  if (!d || d.status !== 'closed' || typeof d.expectedCashInDrawer !== 'number') return d;
+                  const dId = String(d.cashierId || '').trim().toLowerCase();
+                  const dName = normTipName(d.cashierName);
+                  const matches = (tipCid && dId && tipCid === dId) || (tipCname && dName && tipCname === dName);
+                  if (!matches) return d;
+                  const nextExp = d.expectedCashInDrawer - amt;
+                  const nextVar = typeof d.actualCountedCash === 'number' ? d.actualCountedCash - nextExp : d.cashVariance;
+                  return {
+                    ...d,
+                    cashPayouts: Number(d.cashPayouts || 0) + amt,
+                    expectedCashInDrawer: nextExp,
+                    cashVariance: nextVar,
+                    varianceType:
+                      typeof nextVar === 'number'
+                        ? nextVar === 0
+                          ? ('balanced' as const)
+                          : nextVar > 0
+                            ? ('overage' as const)
+                            : ('shortage' as const)
+                        : d.varianceType,
+                    updatedAt: now,
+                  };
+                })
+              : s.cashierDrawers;
+
+            let nextExpected = s.expectedCashInDrawer;
+            let nextPayouts = s.cashPayouts;
+            let nextVariance = s.cashVariance;
+            let nextVarType = s.varianceType;
+            if (s.status !== 'open' && typeof s.expectedCashInDrawer === 'number') {
+              nextExpected = s.expectedCashInDrawer - amt;
+              nextPayouts = Number(s.cashPayouts || 0) + amt;
+              if (typeof s.actualCountedCash === 'number') {
+                nextVariance = s.actualCountedCash - nextExpected;
+                nextVarType = nextVariance === 0 ? 'balanced' : nextVariance > 0 ? 'overage' : 'shortage';
+              }
+            }
+            return {
+              ...s,
+              cashierTips: nextTips,
+              cashierDrawers: nextDrawers,
+              cashPayouts: nextPayouts,
+              expectedCashInDrawer: nextExpected,
+              cashVariance: nextVariance,
+              varianceType: nextVarType,
+              updatedAt: Math.max(now, Number(s.updatedAt || 0) + 1),
+            };
+          }),
         }));
         return newTip;
       },
@@ -750,16 +809,73 @@ export const useShiftStore = create<ShiftState>()(
       deleteShiftTip: (shiftId, tipId) => {
         if (!shiftId || !tipId) return;
         const now = Date.now();
+        const normTipName = (v?: string) =>
+          String(v || '')
+            .replace(/\s*\([^)]*\)\s*/g, ' ')
+            .replace(/\s+/g, ' ')
+            .trim()
+            .toLowerCase();
         set((state) => ({
-          shifts: state.shifts.map((s) =>
-            s.id === shiftId
-              ? {
-                  ...s,
-                  cashierTips: (Array.isArray(s.cashierTips) ? s.cashierTips : []).filter((t) => t && t.id !== tipId),
-                  updatedAt: Math.max(now, Number(s.updatedAt || 0) + 1),
-                }
-              : s
-          ),
+          shifts: state.shifts.map((s) => {
+            if (s.id !== shiftId) return s;
+            const prevTips = Array.isArray(s.cashierTips) ? s.cashierTips : [];
+            const removed = prevTips.find((t) => t && t.id === tipId);
+            const nextTips = prevTips.filter((t) => t && t.id !== tipId);
+            const removedAmt = removed && removed.method === 'cash' ? Math.max(0, Math.round(Number(removed.amount || 0))) : 0;
+            const rCid = String(removed?.cashierId || '').trim().toLowerCase();
+            const rCname = normTipName(removed?.cashierName);
+
+            const nextDrawers =
+              removedAmt > 0 && Array.isArray(s.cashierDrawers)
+                ? s.cashierDrawers.map((d) => {
+                    if (!d || d.status !== 'closed' || typeof d.expectedCashInDrawer !== 'number') return d;
+                    const dId = String(d.cashierId || '').trim().toLowerCase();
+                    const dName = normTipName(d.cashierName);
+                    const matches = (rCid && dId && rCid === dId) || (rCname && dName && rCname === dName);
+                    if (!matches) return d;
+                    const nextExp = d.expectedCashInDrawer + removedAmt;
+                    const nextVar = typeof d.actualCountedCash === 'number' ? d.actualCountedCash - nextExp : d.cashVariance;
+                    return {
+                      ...d,
+                      cashPayouts: Math.max(0, Number(d.cashPayouts || 0) - removedAmt),
+                      expectedCashInDrawer: nextExp,
+                      cashVariance: nextVar,
+                      varianceType:
+                        typeof nextVar === 'number'
+                          ? nextVar === 0
+                            ? ('balanced' as const)
+                            : nextVar > 0
+                              ? ('overage' as const)
+                              : ('shortage' as const)
+                          : d.varianceType,
+                      updatedAt: now,
+                    };
+                  })
+                : s.cashierDrawers;
+
+            let nextExpected = s.expectedCashInDrawer;
+            let nextPayouts = s.cashPayouts;
+            let nextVariance = s.cashVariance;
+            let nextVarType = s.varianceType;
+            if (removedAmt > 0 && s.status !== 'open' && typeof s.expectedCashInDrawer === 'number') {
+              nextExpected = s.expectedCashInDrawer + removedAmt;
+              nextPayouts = Math.max(0, Number(s.cashPayouts || 0) - removedAmt);
+              if (typeof s.actualCountedCash === 'number') {
+                nextVariance = s.actualCountedCash - nextExpected;
+                nextVarType = nextVariance === 0 ? 'balanced' : nextVariance > 0 ? 'overage' : 'shortage';
+              }
+            }
+            return {
+              ...s,
+              cashierTips: nextTips,
+              cashierDrawers: nextDrawers,
+              cashPayouts: nextPayouts,
+              expectedCashInDrawer: nextExpected,
+              cashVariance: nextVariance,
+              varianceType: nextVarType,
+              updatedAt: Math.max(now, Number(s.updatedAt || 0) + 1),
+            };
+          }),
         }));
       },
 
