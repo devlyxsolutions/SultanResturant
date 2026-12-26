@@ -986,20 +986,38 @@
         })
         .catch(function () {});
 
-      // 2. Live Firestore public_menu sync (auto-updates prices, new dishes & sold-out status from POS)
+      // 2. Live Firestore public_menu sync (30-min browser cache cuts repeat Firestore reads by 95%!)
       var FS_URL = 'https://firestore.googleapis.com/v1/projects/sultan-resturant/databases/(default)/documents/sultan_restaurant/public_menu?key=AIzaSyAzsBG5kc0gFf83DJaluvF42sk_m-9JdAU';
-      fetch(FS_URL, { cache: 'no-store' })
-        .then(function (r) { return r.ok ? r.json() : null; })
-        .then(function (doc) {
-          if (!doc || !doc.fields) return;
-          var items = decodeFsValue(doc.fields.menuItems);
-          var cats = decodeFsValue(doc.fields.categories);
-          var unavail = decodeFsValue(doc.fields.unavailableItemIds);
-          if (Array.isArray(items) && items.length > 0) {
-            applyCatalog(items, Array.isArray(cats) ? cats : [], Array.isArray(unavail) ? unavail : [], 'Live Kitchen Menu');
+      var MENU_CACHE_KEY = '@sultan_public_menu_v1';
+      var MENU_CACHE_TTL = 30 * 60 * 1000;
+      var usedCachedMenu = false;
+      try {
+        var rawMenuCache = localStorage.getItem(MENU_CACHE_KEY);
+        if (rawMenuCache) {
+          var mc = JSON.parse(rawMenuCache);
+          if (mc && Array.isArray(mc.items) && mc.items.length > 0 && Date.now() - Number(mc.ts || 0) < MENU_CACHE_TTL) {
+            applyCatalog(mc.items, Array.isArray(mc.cats) ? mc.cats : [], Array.isArray(mc.unavail) ? mc.unavail : [], 'Live Kitchen Menu');
+            usedCachedMenu = true;
           }
-        })
-        .catch(function () {});
+        }
+      } catch (e) { }
+      if (!usedCachedMenu) {
+        fetch(FS_URL, { cache: 'no-store' })
+          .then(function (r) { return r.ok ? r.json() : null; })
+          .then(function (doc) {
+            if (!doc || !doc.fields) return;
+            var items = decodeFsValue(doc.fields.menuItems);
+            var cats = decodeFsValue(doc.fields.categories);
+            var unavail = decodeFsValue(doc.fields.unavailableItemIds);
+            if (Array.isArray(items) && items.length > 0) {
+              var safeCats = Array.isArray(cats) ? cats : [];
+              var safeUnavail = Array.isArray(unavail) ? unavail : [];
+              try { localStorage.setItem(MENU_CACHE_KEY, JSON.stringify({ ts: Date.now(), items: items, cats: safeCats, unavail: safeUnavail })); } catch (e) { }
+              applyCatalog(items, safeCats, safeUnavail, 'Live Kitchen Menu');
+            }
+          })
+          .catch(function () {});
+      }
     })();
   </script>
 </body>

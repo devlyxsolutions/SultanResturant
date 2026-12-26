@@ -914,11 +914,19 @@ export const useShiftStore = create<ShiftState>()(
                   prev.status === 'open' &&
                   rem.status !== 'open' &&
                   !String(rem.closedBy || '').trim();
+                // Authoritative Server Close Lock (clock-skew proof): if Master Server explicitly closed a shift,
+                // a stale client cache from days/weeks ago can NEVER keep it open!
+                const isAuthoritativeServerClose =
+                  prev.status === 'open' &&
+                  rem.status !== 'open' &&
+                  Boolean(String(rem.closedBy || '').trim());
                 const chosen = isUnattributedAutoClose
                   ? prev
-                  : getShiftVerTs(rem) >= getShiftVerTs(prev)
+                  : isAuthoritativeServerClose
                     ? rem
-                    : prev;
+                    : getShiftVerTs(rem) >= getShiftVerTs(prev)
+                      ? rem
+                      : prev;
                 const mergedTipsMap = new Map<string, CashierTipEntry>();
                 for (const t of [...(prev.cashierTips || []), ...(rem.cashierTips || [])]) {
                   if (t && t.id) mergedTipsMap.set(t.id, t);
@@ -943,6 +951,17 @@ export const useShiftStore = create<ShiftState>()(
             updatedActiveId = null;
           }
 
+          // When Master Server advances to a different shift (or closes the previously cached shift),
+          // purge stale local POS draft & held bills so old-shift data can never flash or linger on screen!
+          if (state.activeShiftId && state.activeShiftId !== updatedActiveId) {
+            try {
+              if (typeof window !== 'undefined' && window.localStorage) {
+                window.localStorage.removeItem('@sultan_pos_draft_v1');
+                window.localStorage.removeItem('@sultan_pos_held_bills_v1');
+              }
+            } catch { }
+          }
+
           return {
             shifts: updatedShifts,
             activeShiftId: updatedActiveId,
@@ -960,10 +979,28 @@ export const useShiftStore = create<ShiftState>()(
         const cleanedShifts = alreadyPurged
           ? (Array.isArray(p?.shifts) ? p.shifts : []).filter((s) => !isLegacyDummyShift(s))
           : [];
-        const activeId =
-          alreadyPurged && p?.activeShiftId && cleanedShifts.some((s) => s.id === p.activeShiftId && s.status === 'open')
-            ? p.activeShiftId
-            : null;
+        const matchedActive =
+          alreadyPurged && p?.activeShiftId
+            ? cleanedShifts.find((s) => s.id === p.activeShiftId && s.status === 'open')
+            : undefined;
+        // Stale Browser Cache Guard (24h): if a browser was last opened days/weeks ago (e.g. 13 Dec cache opened on 26 Dec),
+        // NEVER hydrate that ancient shift as active on startup — wait for Master Server's live shift instead!
+        const STALE_SHIFT_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+        const isStaleCachedShift = Boolean(
+          matchedActive &&
+          Number(matchedActive.openedAt || 0) > 0 &&
+          Date.now() - Number(matchedActive.openedAt || 0) > STALE_SHIFT_MAX_AGE_MS
+        );
+        if (isStaleCachedShift) {
+          try {
+            if (typeof window !== 'undefined' && window.localStorage) {
+              window.localStorage.removeItem('@sultan_pos_draft_v1');
+              window.localStorage.removeItem('@sultan_pos_held_bills_v1');
+              window.localStorage.removeItem('@sultan_pos_kot_outbox_v1');
+            }
+          } catch { }
+        }
+        const activeId = matchedActive && !isStaleCachedShift ? matchedActive.id : null;
         return {
           ...currentState,
           ...p,

@@ -6,6 +6,12 @@
   <title>Digital Menu | Sultan Restaurant</title>
   <meta name="description" content="Explore the Royal Digital Menu of Sultan Restaurant — Signature Platters, BBQ, Karahi, Handi, Mandi, Biryani, Turkish Cuisine, Pizza, Desserts & Fresh Mocktails." />
   <meta name="theme-color" content="#120306" />
+  <meta property="og:type" content="website" />
+  <meta property="og:title" content="Digital Menu | Sultan Restaurant" />
+  <meta property="og:description" content="Explore live kitchen prices, portions &amp; dishes at Sultan Restaurant — BBQ, Karahi, Mandi, Platters, Pizza, Smoothies &amp; more." />
+  <meta property="og:image" content="https://sultanrestaurant.com.pk/site/logo.png" />
+  <meta property="og:url" content="https://sultanrestaurant.com.pk/digital-menu" />
+  <meta name="twitter:card" content="summary_large_image" />
   <link rel="icon" href="/site/logo.png" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -199,12 +205,18 @@
     .dish-name { font-family: "Cinzel", serif; font-size: 16px; font-weight: 700; color: var(--cream); line-height: 1.3; }
     .dish-price { font-size: 15.5px; font-weight: 900; color: var(--gold-soft); white-space: nowrap; }
     .dish-desc { font-size: 13px; color: var(--text-soft); line-height: 1.5; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
-    .variants-row { display: flex; flex-wrap: wrap; gap: 6px; margin-top: auto; padding-top: 6px; }
-    .var-chip {
-      font-size: 11.5px; font-weight: 700; padding: 4px 9px; border-radius: 8px;
-      background: rgba(213,169,67,.1); border: 1px solid rgba(213,169,67,.3); color: var(--gold-soft);
+    .variants-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: auto; padding-top: 4px; }
+    .var-summary-pill {
+      display: inline-flex; align-items: center; gap: 5px;
+      font-size: 11px; font-weight: 700; padding: 4px 10px; border-radius: 999px;
+      background: rgba(213,169,67,.11); border: 1px solid rgba(213,169,67,.34); color: var(--gold-soft);
+      max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
     }
-    .var-chip b { color: #fff; font-weight: 800; margin-left: 4px; }
+    .var-summary-pill .vdot { width: 5px; height: 5px; border-radius: 50%; background: var(--gold); flex-shrink: 0; }
+    .var-chip {
+      font-size: 11px; font-weight: 700; padding: 3px 8px; border-radius: 999px;
+      background: rgba(213,169,67,.09); border: 1px solid rgba(213,169,67,.28); color: var(--gold-soft);
+    }
 
     /* Compact List View */
     .dish-list { display: grid; gap: 12px; grid-template-columns: repeat(auto-fill, minmax(360px, 1fr)); }
@@ -274,16 +286,110 @@
     .bottom-banner p { color: var(--text-soft); font-size: 13.5px; text-align: left; margin-top: 2px; }
     .bottom-actions { display: flex; gap: 10px; flex-wrap: wrap; }
 
-    footer { background: #0B0103; border-top: 1px solid rgba(213,169,67,.22); padding: 26px 0; text-align: center; font-size: 12.5px; color: var(--muted); }
+    /* Card & List Quick-Add + Estimator Bar */
+    .dish-footer {
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+      margin-top: 8px; padding-top: 8px; border-top: 1px dashed rgba(213,169,67,.18);
+    }
+    .dish-hint { font-size: 10.5px; color: var(--muted); }
+    .add-est-btn {
+      padding: 5px 11px; border-radius: 999px; font-size: 11px; font-weight: 800; cursor: pointer;
+      border: 1px solid rgba(213,169,67,.55); background: rgba(213,169,67,.14); color: var(--gold-soft);
+      transition: .15s; white-space: nowrap;
+    }
+    .add-est-btn:hover { background: var(--gold); color: #190407; }
+    .add-est-btn.in-est { background: linear-gradient(135deg, var(--gold), var(--gold-soft)); color: #190407; border-color: transparent; }
+    .add-est-btn:disabled { opacity: .45; cursor: not-allowed; }
+    .modal-price-row .row-actions { display: flex; align-items: center; gap: 10px; }
+    .qty-stepper {
+      display: inline-flex; align-items: center; gap: 6px;
+      background: rgba(18,3,6,.7); border: 1px solid rgba(213,169,67,.4); border-radius: 999px; padding: 2px 6px;
+    }
+    .qty-btn {
+      width: 24px; height: 24px; border-radius: 50%; border: none; cursor: pointer;
+      background: rgba(213,169,67,.22); color: var(--gold-soft); font-weight: 900; font-size: 14px; line-height: 1;
+      display: grid; place-items: center;
+    }
+    .qty-btn:hover { background: var(--gold); color: #190407; }
+    .qty-val { font-size: 12.5px; font-weight: 800; color: var(--cream); min-width: 16px; text-align: center; }
+
+    /* Floating Estimator Bar & Top Button */
+    .est-bar {
+      position: fixed; left: 50%; bottom: 16px; transform: translateX(-50%); z-index: 80;
+      width: min(680px, calc(100% - 24px));
+      padding: 11px 16px; border-radius: 16px;
+      background: linear-gradient(135deg, rgba(40,8,13,.96), rgba(18,3,6,.98));
+      border: 1.5px solid rgba(213,169,67,.75);
+      box-shadow: 0 18px 46px rgba(0,0,0,.75);
+      display: none; align-items: center; justify-content: space-between; gap: 12px;
+      backdrop-filter: blur(10px);
+    }
+    .est-bar.show { display: flex; }
+    .est-bar-info { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+    .est-bar-title { font-size: 12px; color: var(--text-soft); font-weight: 600; }
+    .est-bar-total { font-size: 16px; color: var(--gold-soft); font-weight: 900; }
+    .est-bar-btn {
+      padding: 9px 16px; border-radius: 11px; border: none; cursor: pointer;
+      background: linear-gradient(135deg, var(--gold), var(--gold-soft)); color: #190407;
+      font-size: 12.5px; font-weight: 900; white-space: nowrap;
+    }
+    .top-btn {
+      position: fixed; right: 16px; bottom: 84px; z-index: 75;
+      width: 42px; height: 42px; border-radius: 50%;
+      border: 1.5px solid rgba(213,169,67,.65); background: rgba(18,3,6,.9); color: var(--gold-soft);
+      font-size: 17px; font-weight: 900; cursor: pointer; box-shadow: 0 10px 24px rgba(0,0,0,.55);
+      display: none; place-items: center; transition: .18s;
+    }
+    .top-btn.show { display: grid; }
+    .top-btn:hover { background: var(--gold); color: #190407; }
+
+    /* Estimator Drawer Modal */
+    .est-list { margin-top: 14px; display: grid; gap: 9px; max-height: 46vh; overflow-y: auto; padding-right: 2px; }
+    .est-item {
+      display: flex; align-items: center; justify-content: space-between; gap: 10px;
+      padding: 10px 12px; border-radius: 12px;
+      background: rgba(255,255,255,.04); border: 1px solid rgba(213,169,67,.25);
+    }
+    .est-item-name { font-size: 13.5px; font-weight: 700; color: var(--cream); }
+    .est-item-sub { font-size: 11.5px; color: var(--gold-soft); margin-top: 2px; }
+    .est-summary {
+      margin-top: 14px; padding: 12px 14px; border-radius: 12px;
+      background: rgba(213,169,67,.1); border: 1px solid rgba(213,169,67,.4);
+      display: flex; justify-content: space-between; align-items: center;
+    }
+    .est-summary span { font-size: 13px; color: var(--text-soft); font-weight: 700; }
+    .est-summary b { font-size: 19px; color: var(--gold-soft); font-weight: 900; }
+    .est-note { font-size: 12px; color: var(--muted); margin-top: 10px; line-height: 1.5; }
+    .est-actions { margin-top: 14px; display: flex; gap: 10px; flex-wrap: wrap; }
+    .wa-btn {
+      flex: 1; min-width: 190px; padding: 11px 16px; border-radius: 11px; border: none; cursor: pointer;
+      background: #16A34A; color: #FFFFFF; font-size: 13px; font-weight: 800;
+      display: inline-flex; align-items: center; justify-content: center; gap: 7px; text-decoration: none;
+    }
+    .wa-btn:hover { background: #15803D; }
+    .clear-est-btn {
+      padding: 11px 14px; border-radius: 11px; border: 1px solid rgba(248,113,113,.4);
+      background: rgba(220,38,38,.12); color: #FCA5A5; font-size: 12.5px; font-weight: 800; cursor: pointer;
+    }
+    .action-pill {
+      display: inline-flex; align-items: center; gap: 6px; padding: 9px 14px; border-radius: 10px;
+      border: 1px solid rgba(213,169,67,.42); background: rgba(213,169,67,.1);
+      color: var(--gold-soft); font-size: 12.5px; font-weight: 700; text-decoration: none;
+    }
+    .action-pill:hover { background: rgba(213,169,67,.22); }
+
+    footer { background: #0B0103; border-top: 1px solid rgba(213,169,67,.22); padding: 26px 0 88px; text-align: center; font-size: 12.5px; color: var(--muted); }
 
     @media (max-width: 640px) {
       .nav { height: 60px; }
       .controls-bar { top: 60px; }
       .brand small { display: none; }
       .dish-grid { grid-template-columns: repeat(2, 1fr); gap: 12px; }
-      .dish-body { padding: 10px 11px 12px; }
+      .dish-body { padding: 10px 11px 12px; gap: 6px; }
+      .dish-title-row { flex-direction: column; gap: 3px; }
       .dish-name { font-size: 13.5px; }
       .dish-price { font-size: 13px; }
+      .var-summary-pill { font-size: 10px; padding: 3px 8px; }
       .dish-list { grid-template-columns: 1fr; }
       .bottom-banner { justify-content: center; text-align: center; }
       .bottom-banner h3, .bottom-banner p { text-align: center; }
@@ -313,6 +419,7 @@
       <div class="menu-meta-pills">
         <span class="meta-pill"><span class="live-dot"></span><span id="liveStatus">Live Kitchen Prices</span></span>
         <span class="meta-pill" id="dishStats">Loading dishes...</span>
+        <span class="meta-pill">Tap <b>+ Add</b> to Estimate Bill</span>
       </div>
     </div>
   </section>
@@ -346,8 +453,10 @@
         <p>Switch to our online ordering portal for delivery, takeaway, or dine-in table orders.</p> -->
       </div>
       <div class="bottom-actions">
+        <a class="action-pill" href="tel:+92543692111">📞 Call 0543 692111</a>
+        <a class="action-pill" href="https://wa.me/923271881111" target="_blank" rel="noopener">💬 WhatsApp</a>
+        <a class="action-pill" href="https://maps.app.goo.gl/yzSt6t7TuCG8ucy48?g_st=aw" target="_blank" rel="noopener">📍 Google Maps</a>
         <a class="back-btn" href="/">← Back to Website</a>
-        <!-- <a class="btn-order" href="/menu">🛵 Go to Order Online →</a> -->
       </div>
     </div>
   </main>
@@ -356,7 +465,7 @@
     <div class="wrap">© <span id="yr"></span> Sultan Restaurant. Prices are in Pakistani Rupees (Rs.).</div>
   </footer>
 
-  <!-- Dish Detail Lightbox Modal (View Only) -->
+  <!-- Dish Detail Lightbox Modal -->
   <div id="dishModal" class="modal-bg" role="dialog" aria-modal="true">
     <div class="modal-card">
       <button id="closeModal" class="modal-close" aria-label="Close">×</button>
@@ -366,6 +475,37 @@
         <h3 class="modal-title" id="modalTitle"></h3>
         <p class="modal-desc" id="modalDesc"></p>
         <div class="modal-prices" id="modalPrices"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Floating Back-to-Top & Bill Estimator Bar -->
+  <button id="topBtn" class="top-btn" type="button" aria-label="Back to top">↑</button>
+  <div id="estBar" class="est-bar">
+    <div class="est-bar-info">
+      <span class="est-bar-title" id="estBarCount">0 items in My Order List</span>
+      <span class="est-bar-total" id="estBarTotal">Est. Rs. 0</span>
+    </div>
+    <button id="openEstBtn" class="est-bar-btn" type="button">View Order List →</button>
+  </div>
+
+  <!-- My Order List / Bill Estimator Modal -->
+  <div id="estModal" class="modal-bg" role="dialog" aria-modal="true">
+    <div class="modal-card">
+      <button id="closeEstModal" class="modal-close" aria-label="Close">×</button>
+      <div class="modal-body">
+        <div class="modal-cat">MY ORDER LIST • BILL ESTIMATOR</div>
+        <h3 class="modal-title">Your Selected Dishes</h3>
+        <div class="est-list" id="estList"></div>
+        <div class="est-summary">
+          <span>Estimated Total (PKR)</span>
+          <b id="estModalTotal">Rs. 0</b>
+        </div>
+        <p class="est-note">Show this list to your waiter at the table for quick dine-in ordering, or send it directly on WhatsApp.</p>
+        <div class="est-actions">
+          <a id="waOrderBtn" class="wa-btn" href="https://wa.me/923271881111" target="_blank" rel="noopener">💬 Send on WhatsApp (0327 1881111)</a>
+          <button id="clearEstBtn" class="clear-est-btn" type="button">Clear List</button>
+        </div>
       </div>
     </div>
   </div>
@@ -381,6 +521,8 @@
         activeCategory: 'ALL',
         search: '',
         viewMode: 'cards',
+        estimate: {},
+        openDishId: null,
       };
 
       var els = {
@@ -399,6 +541,17 @@
         modalTitle: document.getElementById('modalTitle'),
         modalDesc: document.getElementById('modalDesc'),
         modalPrices: document.getElementById('modalPrices'),
+        topBtn: document.getElementById('topBtn'),
+        estBar: document.getElementById('estBar'),
+        estBarCount: document.getElementById('estBarCount'),
+        estBarTotal: document.getElementById('estBarTotal'),
+        openEstBtn: document.getElementById('openEstBtn'),
+        estModal: document.getElementById('estModal'),
+        closeEstModal: document.getElementById('closeEstModal'),
+        estList: document.getElementById('estList'),
+        estModalTotal: document.getElementById('estModalTotal'),
+        waOrderBtn: document.getElementById('waOrderBtn'),
+        clearEstBtn: document.getElementById('clearEstBtn'),
       };
 
       function esc(s) {
@@ -440,7 +593,7 @@
 
       function applyCatalog(rawItems, rawCats, unavailableIds, sourceLabel) {
         var cleanItems = (rawItems || []).filter(function (m) {
-          return m && m.name && m.available !== false;
+          return m && m.name && m.available !== false && m.isAvailable !== false;
         });
         if (!cleanItems.length) return;
 
@@ -479,11 +632,13 @@
       function getFilteredItems() {
         var q = state.search.trim().toLowerCase();
         return state.items.filter(function (item) {
-          if (state.activeCategory !== 'ALL') {
+          if (state.activeCategory === '__SPECIALS__') {
+            if (!item.badge) return false;
+          } else if (state.activeCategory !== 'ALL') {
             if (String(item.category || '').trim().toLowerCase() !== state.activeCategory.toLowerCase()) return false;
           }
           if (q) {
-            var hay = (item.name + ' ' + (item.category || '') + ' ' + (item.description || '') + ' ' + (item.region || '')).toLowerCase();
+            var hay = (item.name + ' ' + (item.category || '') + ' ' + (item.description || '') + ' ' + (item.region || '') + ' ' + (item.badge || '')).toLowerCase();
             if (hay.indexOf(q) === -1) return false;
           }
           return true;
@@ -492,16 +647,94 @@
 
       function renderCategories() {
         var counts = {};
+        var specialsCount = 0;
         state.items.forEach(function (m) {
           var k = String(m.category || '').trim().toLowerCase();
           counts[k] = (counts[k] || 0) + 1;
+          if (m.badge) specialsCount++;
         });
         var html = '<button type="button" class="cat-pill ' + (state.activeCategory === 'ALL' ? 'active' : '') + '" data-cat="ALL">All Dishes<span>' + state.items.length + '</span></button>';
+        if (specialsCount > 0) {
+          html += '<button type="button" class="cat-pill ' + (state.activeCategory === '__SPECIALS__' ? 'active' : '') + '" data-cat="__SPECIALS__">✨ Chef Specials<span>' + specialsCount + '</span></button>';
+        }
         state.categories.forEach(function (c) {
           var isAct = state.activeCategory.toLowerCase() === c.toLowerCase();
           html += '<button type="button" class="cat-pill ' + (isAct ? 'active' : '') + '" data-cat="' + esc(c) + '">' + esc(c) + '<span>' + (counts[c.toLowerCase()] || 0) + '</span></button>';
         });
         els.catStrip.innerHTML = html;
+        var activeBtn = els.catStrip.querySelector('.cat-pill.active');
+        if (activeBtn && activeBtn.scrollIntoView) {
+          activeBtn.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' });
+        }
+      }
+
+      function estKey(itemId, varName) {
+        return String(itemId) + '::' + String(varName || '');
+      }
+
+      function getItemEstQty(itemId) {
+        var total = 0;
+        Object.keys(state.estimate).forEach(function (k) {
+          if (k.indexOf(String(itemId) + '::') === 0) total += state.estimate[k].qty;
+        });
+        return total;
+      }
+
+      function adjustEstimate(itemId, varName, delta) {
+        var item = state.items.find(function (x) { return String(x.id) === String(itemId); });
+        if (!item) return;
+        var k = estKey(item.id, varName);
+        var price = Number(item.price || 0);
+        if (varName && Array.isArray(item.variants)) {
+          var found = item.variants.find(function (v) { return String(v.name) === String(varName); });
+          if (found) price = Number(found.price || 0);
+        }
+        var cur = state.estimate[k];
+        var nextQty = (cur ? cur.qty : 0) + delta;
+        if (nextQty <= 0) {
+          delete state.estimate[k];
+        } else {
+          state.estimate[k] = { id: item.id, name: item.name, varName: varName || '', price: price, qty: nextQty };
+        }
+        updateEstimatorUI();
+      }
+
+      function updateEstimatorUI() {
+        var entries = Object.keys(state.estimate).map(function (k) { return state.estimate[k]; });
+        var count = 0;
+        var total = 0;
+        entries.forEach(function (e) { count += e.qty; total += e.price * e.qty; });
+        els.estBarCount.textContent = count + (count === 1 ? ' dish in My Order List' : ' dishes in My Order List');
+        els.estBarTotal.textContent = 'Est. ' + fmtRs(total);
+        els.estBar.classList.toggle('show', count > 0);
+        els.estModalTotal.textContent = fmtRs(total);
+
+        if (!entries.length) {
+          els.estList.innerHTML = '<div class="empty" style="padding:28px 16px"><p>Your order list is empty. Tap <b>+ Add</b> on any dish to estimate your bill.</p></div>';
+        } else {
+          els.estList.innerHTML = entries.map(function (e) {
+            return (
+              '<div class="est-item">' +
+                '<div>' +
+                  '<div class="est-item-name">' + esc(e.name) + (e.varName ? ' (' + esc(e.varName) + ')' : '') + '</div>' +
+                  '<div class="est-item-sub">' + fmtRs(e.price) + ' × ' + e.qty + ' = <b>' + fmtRs(e.price * e.qty) + '</b></div>' +
+                '</div>' +
+                '<div class="qty-stepper">' +
+                  '<button type="button" class="qty-btn" data-est-id="' + esc(e.id) + '" data-est-var="' + esc(e.varName) + '" data-delta="-1">−</button>' +
+                  '<span class="qty-val">' + e.qty + '</span>' +
+                  '<button type="button" class="qty-btn" data-est-id="' + esc(e.id) + '" data-est-var="' + esc(e.varName) + '" data-delta="1">+</button>' +
+                '</div>' +
+              '</div>'
+            );
+          }).join('');
+        }
+
+        var waLines = ['Assalam-o-Alaikum Sultan Restaurant, I would like to order:'];
+        entries.forEach(function (e, idx) {
+          waLines.push((idx + 1) + '. ' + e.name + (e.varName ? ' (' + e.varName + ')' : '') + ' x' + e.qty + ' - ' + fmtRs(e.price * e.qty));
+        });
+        waLines.push('Estimated Total: ' + fmtRs(total));
+        els.waOrderBtn.href = 'https://wa.me/923271881111?text=' + encodeURIComponent(waLines.join('\n'));
       }
 
       function renderPriceLabel(item) {
@@ -512,15 +745,22 @@
         return fmtRs(item.price);
       }
 
+      function buildVariantSummaryHtml(item) {
+        if (!Array.isArray(item.variants) || item.variants.length === 0) return '';
+        var vLen = item.variants.length;
+        var names = item.variants.map(function (v) { return String(v.name || '').trim(); }).filter(Boolean);
+        var label = vLen <= 3
+          ? (vLen + ' Options: ' + names.join(' • '))
+          : (vLen + ' Options Available • Tap to select');
+        return '<div class="variants-row"><span class="var-summary-pill"><span class="vdot"></span>' + esc(label) + '</span></div>';
+      }
+
       function renderDishCard(item) {
         var img = resolveImg(item);
         var soldOut = !!state.unavailable[item.id];
-        var variantsHtml = '';
-        if (Array.isArray(item.variants) && item.variants.length > 0) {
-          variantsHtml = '<div class="variants-row">' + item.variants.map(function (v) {
-            return '<span class="var-chip">' + esc(v.name) + '<b>' + fmtRs(v.price) + '</b></span>';
-          }).join('') + '</div>';
-        }
+        var hasVariants = Array.isArray(item.variants) && item.variants.length > 0;
+        var inQty = getItemEstQty(item.id);
+        var variantsHtml = buildVariantSummaryHtml(item);
         return (
           '<article class="dish-card' + (soldOut ? ' sold-out' : '') + '" data-id="' + esc(item.id) + '">' +
             '<div class="dish-thumb' + (img ? '' : ' no-img') + '">' +
@@ -537,6 +777,12 @@
               '</div>' +
               (item.description ? '<p class="dish-desc">' + esc(item.description) + '</p>' : '') +
               variantsHtml +
+              '<div class="dish-footer">' +
+                '<span class="dish-hint">' + (hasVariants ? 'Tap for options' : 'Tap to view') + '</span>' +
+                '<button type="button" class="add-est-btn' + (inQty ? ' in-est' : '') + '" data-quick-add="' + esc(item.id) + '"' + (soldOut ? ' disabled' : '') + '>' +
+                  (inQty ? ('✓ Added (' + inQty + ')') : '+ Add') +
+                '</button>' +
+              '</div>' +
             '</div>' +
           '</article>'
         );
@@ -545,12 +791,8 @@
       function renderDishListRow(item) {
         var img = resolveImg(item);
         var soldOut = !!state.unavailable[item.id];
-        var variantsHtml = '';
-        if (Array.isArray(item.variants) && item.variants.length > 0) {
-          variantsHtml = '<div class="variants-row" style="padding-top:5px">' + item.variants.map(function (v) {
-            return '<span class="var-chip">' + esc(v.name) + '<b>' + fmtRs(v.price) + '</b></span>';
-          }).join('') + '</div>';
-        }
+        var inQty = getItemEstQty(item.id);
+        var variantsHtml = buildVariantSummaryHtml(item);
         return (
           '<article class="list-row' + (soldOut ? ' sold-out' : '') + '" data-id="' + esc(item.id) + '">' +
             '<div class="list-img"><img loading="lazy" src="' + esc(img || '/site/logo.png') + '" alt="' + esc(item.name) + '" onerror="this.src=\'/site/logo.png\';" /></div>' +
@@ -559,7 +801,12 @@
               (item.description ? '<p class="dish-desc">' + esc(item.description) + '</p>' : '') +
               variantsHtml +
             '</div>' +
-            '<div class="list-price-col"><div class="dish-price">' + renderPriceLabel(item) + '</div></div>' +
+            '<div class="list-price-col">' +
+              '<div class="dish-price">' + renderPriceLabel(item) + '</div>' +
+              '<button type="button" style="margin-top:6px" class="add-est-btn' + (inQty ? ' in-est' : '') + '" data-quick-add="' + esc(item.id) + '"' + (soldOut ? ' disabled' : '') + '>' +
+                (inQty ? ('✓ (' + inQty + ')') : '+ Add') +
+              '</button>' +
+            '</div>' +
           '</article>'
         );
       }
@@ -600,9 +847,30 @@
         els.menuRoot.innerHTML = html;
       }
 
+      function renderModalPrices(item) {
+        var soldOut = !!state.unavailable[item.id];
+        var rows = (Array.isArray(item.variants) && item.variants.length > 0)
+          ? item.variants.map(function (v) { return { name: v.name, price: v.price, varName: v.name }; })
+          : [{ name: 'Standard Serving', price: item.price, varName: '' }];
+        els.modalPrices.innerHTML = rows.map(function (r) {
+          var q = (state.estimate[estKey(item.id, r.varName)] || {}).qty || 0;
+          var ctrl = soldOut
+            ? '<span style="font-size:11px;color:#FCA5A5;font-weight:700">Unavailable</span>'
+            : (q > 0
+              ? '<div class="qty-stepper">' +
+                  '<button type="button" class="qty-btn" data-est-id="' + esc(item.id) + '" data-est-var="' + esc(r.varName) + '" data-delta="-1">−</button>' +
+                  '<span class="qty-val">' + q + '</span>' +
+                  '<button type="button" class="qty-btn" data-est-id="' + esc(item.id) + '" data-est-var="' + esc(r.varName) + '" data-delta="1">+</button>' +
+                '</div>'
+              : '<button type="button" class="add-est-btn" data-est-id="' + esc(item.id) + '" data-est-var="' + esc(r.varName) + '" data-delta="1">+ Add</button>');
+          return '<div class="modal-price-row"><span>' + esc(r.name) + '</span><div class="row-actions"><b>' + fmtRs(r.price) + '</b>' + ctrl + '</div></div>';
+        }).join('');
+      }
+
       function openDishModal(id) {
         var item = state.items.find(function (x) { return String(x.id) === String(id); });
         if (!item) return;
+        state.openDishId = item.id;
         var img = resolveImg(item);
         els.modalPhoto.innerHTML = img
           ? '<img src="' + esc(img) + '" alt="' + esc(item.name) + '" onerror="this.src=\'/site/logo.png\';" />'
@@ -610,13 +878,7 @@
         els.modalCat.textContent = [item.category, item.region, item.badge].filter(Boolean).join(' • ');
         els.modalTitle.textContent = item.name;
         els.modalDesc.textContent = item.description || 'Prepared fresh to order in the Sultan Royal Kitchen.';
-        if (Array.isArray(item.variants) && item.variants.length > 0) {
-          els.modalPrices.innerHTML = item.variants.map(function (v) {
-            return '<div class="modal-price-row"><span>' + esc(v.name) + '</span><b>' + fmtRs(v.price) + '</b></div>';
-          }).join('');
-        } else {
-          els.modalPrices.innerHTML = '<div class="modal-price-row"><span>Standard Serving</span><b>' + fmtRs(item.price) + '</b></div>';
-        }
+        renderModalPrices(item);
         els.modal.classList.add('open');
       }
 
@@ -630,8 +892,57 @@
       });
 
       els.menuRoot.addEventListener('click', function (e) {
+        var qBtn = e.target.closest('[data-quick-add]');
+        if (qBtn) {
+          e.stopPropagation();
+          var qid = qBtn.getAttribute('data-quick-add');
+          var item = state.items.find(function (x) { return String(x.id) === String(qid); });
+          if (!item || state.unavailable[item.id]) return;
+          if (Array.isArray(item.variants) && item.variants.length > 0) {
+            openDishModal(qid);
+          } else {
+            adjustEstimate(qid, '', 1);
+            renderAll();
+          }
+          return;
+        }
         var card = e.target.closest('[data-id]');
         if (card) openDishModal(card.getAttribute('data-id'));
+      });
+
+      function handleEstButtonClick(e) {
+        var btn = e.target.closest('[data-est-id]');
+        if (!btn) return;
+        var id = btn.getAttribute('data-est-id');
+        var vName = btn.getAttribute('data-est-var') || '';
+        var delta = Number(btn.getAttribute('data-delta') || 0);
+        adjustEstimate(id, vName, delta);
+        if (state.openDishId && String(state.openDishId) === String(id)) {
+          var openItem = state.items.find(function (x) { return String(x.id) === String(id); });
+          if (openItem) renderModalPrices(openItem);
+        }
+        renderAll();
+      }
+      els.modalPrices.addEventListener('click', handleEstButtonClick);
+      els.estList.addEventListener('click', handleEstButtonClick);
+
+      els.openEstBtn.addEventListener('click', function () {
+        updateEstimatorUI();
+        els.estModal.classList.add('open');
+      });
+      els.closeEstModal.addEventListener('click', function () { els.estModal.classList.remove('open'); });
+      els.estModal.addEventListener('click', function (e) { if (e.target === els.estModal) els.estModal.classList.remove('open'); });
+      els.clearEstBtn.addEventListener('click', function () {
+        state.estimate = {};
+        updateEstimatorUI();
+        renderAll();
+      });
+
+      window.addEventListener('scroll', function () {
+        els.topBtn.classList.toggle('show', window.scrollY > 400);
+      }, { passive: true });
+      els.topBtn.addEventListener('click', function () {
+        window.scrollTo({ top: 0, behavior: 'smooth' });
       });
 
       els.searchInput.addEventListener('input', function () {
@@ -661,9 +972,9 @@
         renderAll();
       });
 
-      els.closeModal.addEventListener('click', function () { els.modal.classList.remove('open'); });
-      els.modal.addEventListener('click', function (e) { if (e.target === els.modal) els.modal.classList.remove('open'); });
-      document.addEventListener('keydown', function (e) { if (e.key === 'Escape') els.modal.classList.remove('open'); });
+      els.closeModal.addEventListener('click', function () { els.modal.classList.remove('open'); state.openDishId = null; });
+      els.modal.addEventListener('click', function (e) { if (e.target === els.modal) { els.modal.classList.remove('open'); state.openDishId = null; } });
+      document.addEventListener('keydown', function (e) { if (e.key === 'Escape') { els.modal.classList.remove('open'); els.estModal.classList.remove('open'); state.openDishId = null; } });
 
       // 1. Instant static catalog load (<100ms)
       fetch('/site/menu-data.json')
@@ -675,20 +986,38 @@
         })
         .catch(function () {});
 
-      // 2. Live Firestore public_menu sync (auto-updates prices, new dishes & sold-out status from POS)
+      // 2. Live Firestore public_menu sync (30-min browser cache cuts repeat Firestore reads by 95%!)
       var FS_URL = 'https://firestore.googleapis.com/v1/projects/sultan-resturant/databases/(default)/documents/sultan_restaurant/public_menu?key=AIzaSyAzsBG5kc0gFf83DJaluvF42sk_m-9JdAU';
-      fetch(FS_URL, { cache: 'no-store' })
-        .then(function (r) { return r.ok ? r.json() : null; })
-        .then(function (doc) {
-          if (!doc || !doc.fields) return;
-          var items = decodeFsValue(doc.fields.menuItems);
-          var cats = decodeFsValue(doc.fields.categories);
-          var unavail = decodeFsValue(doc.fields.unavailableItemIds);
-          if (Array.isArray(items) && items.length > 0) {
-            applyCatalog(items, Array.isArray(cats) ? cats : [], Array.isArray(unavail) ? unavail : [], 'Live Kitchen Menu');
+      var MENU_CACHE_KEY = '@sultan_public_menu_v1';
+      var MENU_CACHE_TTL = 30 * 60 * 1000;
+      var usedCachedMenu = false;
+      try {
+        var rawMenuCache = localStorage.getItem(MENU_CACHE_KEY);
+        if (rawMenuCache) {
+          var mc = JSON.parse(rawMenuCache);
+          if (mc && Array.isArray(mc.items) && mc.items.length > 0 && Date.now() - Number(mc.ts || 0) < MENU_CACHE_TTL) {
+            applyCatalog(mc.items, Array.isArray(mc.cats) ? mc.cats : [], Array.isArray(mc.unavail) ? mc.unavail : [], 'Live Kitchen Menu');
+            usedCachedMenu = true;
           }
-        })
-        .catch(function () {});
+        }
+      } catch (e) { }
+      if (!usedCachedMenu) {
+        fetch(FS_URL, { cache: 'no-store' })
+          .then(function (r) { return r.ok ? r.json() : null; })
+          .then(function (doc) {
+            if (!doc || !doc.fields) return;
+            var items = decodeFsValue(doc.fields.menuItems);
+            var cats = decodeFsValue(doc.fields.categories);
+            var unavail = decodeFsValue(doc.fields.unavailableItemIds);
+            if (Array.isArray(items) && items.length > 0) {
+              var safeCats = Array.isArray(cats) ? cats : [];
+              var safeUnavail = Array.isArray(unavail) ? unavail : [];
+              try { localStorage.setItem(MENU_CACHE_KEY, JSON.stringify({ ts: Date.now(), items: items, cats: safeCats, unavail: safeUnavail })); } catch (e) { }
+              applyCatalog(items, safeCats, safeUnavail, 'Live Kitchen Menu');
+            }
+          })
+          .catch(function () {});
+      }
     })();
   </script>
 </body>

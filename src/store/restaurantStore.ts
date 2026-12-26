@@ -58,6 +58,8 @@ export type Table = {
   splitBillCount?: number;
   occupiedSince?: number;
   lastSettledAt?: number;
+  /** Original client-side payment timestamp of the latest settled bill (protects new offline orders after delayed settle sync). */
+  lastSettledInvoiceClientTs?: number;
   ordersUpdatedAt?: number;
   reservationId?: string;
   /** If set, an Order Taker has collected payment from the guest and it is pending handover/receipt by the Cashier. */
@@ -7309,6 +7311,56 @@ export const useRestaurantStore = create<RestaurantState>()(
           // Guarantee zones strictly match the configured floors, eliminating any ghost zones
           const validFloorNames = (state.floors || INITIAL_FLOORS).map((f) => f.name);
           state.zones = validFloorNames;
+
+          // Stale Browser Cache Guard (24h): if a browser was left closed for days/weeks (e.g. 13 Dec cache opened on 26 Dec),
+          // NEVER flash ancient occupied/billed tables, unsettled KOTs, or pending takeaways on startup before Master Server syncs!
+          const STALE_CACHE_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+          const nowRehydrate = Date.now();
+          if (Array.isArray(state.tables)) {
+            state.tables = state.tables.map((t) => {
+              if (!t || (t.status !== 'occupied' && t.status !== 'billed')) return t;
+              const latestTblTs = Math.max(
+                Number(t.ordersUpdatedAt || 0),
+                Number(t.billedAt || 0),
+                Number(t.occupiedSince || 0)
+              );
+              if (latestTblTs > 0 && nowRehydrate - latestTblTs > STALE_CACHE_MAX_AGE_MS) {
+                return {
+                  ...t,
+                  status: 'available',
+                  billTotal: 0,
+                  orders: [],
+                  isPaid: false,
+                  server: undefined,
+                  serverId: undefined,
+                  lastInvoiceId: undefined,
+                  occupiedSince: undefined,
+                  billedAt: undefined,
+                  tempBillPrintedTotal: undefined,
+                  tempBillPrintedAt: undefined,
+                  tempBillPrintedBy: undefined,
+                  tempBillPrintCount: undefined,
+                  extraCharge: undefined,
+                  extraChargeReason: undefined,
+                };
+              }
+              return t;
+            });
+          }
+          if (Array.isArray(state.tickets)) {
+            state.tickets = state.tickets.filter((tk) => {
+              if (!tk || tk.isSettled) return true;
+              const tkTs = Number(tk.timePlaced || 0);
+              return !(tkTs > 0 && nowRehydrate - tkTs > STALE_CACHE_MAX_AGE_MS);
+            });
+          }
+          if (Array.isArray(state.pendingTakeaways)) {
+            state.pendingTakeaways = state.pendingTakeaways.filter((pt) => {
+              if (!pt || pt.status === 'settled' || pt.status === 'cancelled') return true;
+              const ptTs = Number(pt.updatedAt || pt.createdAt || 0);
+              return !(ptTs > 0 && nowRehydrate - ptTs > STALE_CACHE_MAX_AGE_MS);
+            });
+          }
 
           // Purge stale or already-available bill paid alerts on rehydration
           if (state.lastBillPaidAlert) {

@@ -10983,9 +10983,20 @@ async function handleRequest(req, res) {
         if (!skipRawTicketAsDuplicateOrSettled && isRealTable && (rawPlacedTs > 0 || body?.prevTableSettledAt !== undefined)) {
           const tblRec = (Array.isArray(serverState.tables) ? serverState.tables : []).find((t) => t && t.id === rawTblId);
           const tblSettledAt = Number(tblRec?.lastSettledAt || 0);
+          const tblSettledClientTs = Number(tblRec?.lastSettledInvoiceClientTs || 0);
           const prevBaseline = body?.prevTableSettledAt !== undefined ? Number(body.prevTableSettledAt || 0) : -1;
-          const settledSinceEnqueue = prevBaseline > 0 && tblSettledAt > prevBaseline;
+          // If the table's latest settled bill was paid offline BEFORE this new KOT was punched,
+          // this KOT belongs to the NEW customer sitting — NEVER drop it as alreadySettled!
+          const isNewerThanDelayedOfflineSettle =
+            tblSettledClientTs > 0 &&
+            rawPlacedTs > 0 &&
+            rawPlacedTs > tblSettledClientTs + 5000;
+          const settledSinceEnqueue =
+            prevBaseline > 0 &&
+            tblSettledAt > prevBaseline &&
+            !isNewerThanDelayedOfflineSettle;
           const alreadySettledFallback =
+            !isNewerThanDelayedOfflineSettle &&
             prevBaseline <= 0 &&
             (
               (tblSettledAt - serverEstimatedPlacedTs > 5000) ||
@@ -11019,8 +11030,8 @@ async function handleRequest(req, res) {
           }
         }
 
-        // (c) Expire stale outbox retries older than 15 minutes so an old browser tab cache can never ambush the kitchen!
-        if (!skipRawTicketAsDuplicateOrSettled && clientRequestId && trueAgeMs > 15 * 60 * 1000) {
+        // (c) Expire stale outbox retries older than 45 minutes so a 20-30 min router outage NEVER drops offline orders!
+        if (!skipRawTicketAsDuplicateOrSettled && clientRequestId && trueAgeMs > 45 * 60 * 1000) {
           if (!rawMinusTicket) {
             recordProcessedKotClientRequestId(clientRequestId);
             res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
@@ -13116,11 +13127,25 @@ function normalizeServerInvoicePaymentsToTotal(payments, invoiceTotal) {
           });
         }
       } else if (tableId) {
-        if (serverState.invoiceSequenceState?.pendingByTableId?.[tableId]) {
-          delete serverState.invoiceSequenceState.pendingByTableId[tableId];
+        const invoiceClientSettledTs = Number(invoice?.timeSettled || invoice?.timePlaced || body.settleBeforeMs || now);
+        const isDelayedOfflineSettle = invoiceClientSettledTs > 0 && (now - invoiceClientSettledTs) > 15000;
+        const rawCutoff = Number(body.settleBeforeMs || now) + 2000;
+        const cutoff = isDelayedOfflineSettle ? Math.min(rawCutoff, invoiceClientSettledTs + 5000) : rawCutoff;
+        const existingTargetTbl = Array.isArray(serverState.tables) ? serverState.tables.find((t) => t && t.id === tableId) : null;
+        const targetHasNewerSitting = Boolean(
+          isDelayedOfflineSettle &&
+          existingTargetTbl &&
+          (existingTargetTbl.status === 'occupied' || existingTargetTbl.status === 'billed') &&
+          Number(existingTargetTbl.occupiedSince || 0) > invoiceClientSettledTs + 10000 &&
+          Array.isArray(existingTargetTbl.orders) &&
+          existingTargetTbl.orders.length > 0
+        );
+        if (!targetHasNewerSitting) {
+          if (serverState.invoiceSequenceState?.pendingByTableId?.[tableId]) {
+            delete serverState.invoiceSequenceState.pendingByTableId[tableId];
+          }
+          recentPendingAllocations.delete(tableId);
         }
-        recentPendingAllocations.delete(tableId);
-        const cutoff = Number(body.settleBeforeMs || now) + 2000;
         if (Array.isArray(serverState.tickets)) {
           serverState.tickets = serverState.tickets.map((tk) => {
             if (!tk || tk.isSettled) return tk;
@@ -13134,6 +13159,19 @@ function normalizeServerInvoicePaymentsToTotal(payments, invoiceTotal) {
           serverState.tables = serverState.tables.map((t) => {
             if (!t) return t;
             if (t.id === tableId || t.mergedInto === tableId) {
+              const thisHasNewerSitting = Boolean(
+                isDelayedOfflineSettle &&
+                (t.status === 'occupied' || t.status === 'billed') &&
+                Number(t.occupiedSince || 0) > invoiceClientSettledTs + 10000 &&
+                Array.isArray(t.orders) &&
+                t.orders.length > 0
+              );
+              if (thisHasNewerSitting) {
+                return {
+                  ...t,
+                  lastSettledInvoiceClientTs: Math.max(Number(t.lastSettledInvoiceClientTs || 0), invoiceClientSettledTs),
+                };
+              }
               const safeSettledTs = Math.max(
                 now,
                 Number(t.lastSettledAt || 0) + 1,
@@ -13161,6 +13199,7 @@ function normalizeServerInvoicePaymentsToTotal(payments, invoiceTotal) {
                 splitBillCount: undefined,
                 ordersUpdatedAt: undefined,
                 lastSettledAt: safeSettledTs,
+                lastSettledInvoiceClientTs: invoiceClientSettledTs,
                 mergedInto: undefined,
                 reservationId: undefined,
                 waiterPaymentCollection: null,
@@ -17257,8 +17296,8 @@ const FIRESTORE_PUSH_INTERVAL = 2 * 60 * 1000; // 2-minute normal live batch int
 let firestorePollInterval = 5 * 60 * 1000; // 5-minute poll interval (~288 reads/day max, <0.6% of free quota!)
 let firestoreBackoffUntil = 0;
 const MAX_DAILY_FIRESTORE_WRITES = 360; // Hard safety budget (< 2% of Spark 20,000/day free quota!)
-const MAX_DAILY_OWNER_LIVE_WRITES = 900; // Ultra-light ~6KB Owner Live Stream budget (<= 4.5% of free quota)
-const OWNER_LIVE_PUSH_INTERVAL = 10000; // 10-second debounce (5x fewer writes, still near-real-time!)
+const MAX_DAILY_OWNER_LIVE_WRITES = 350; // Cuts Owner App onSnapshot Firestore reads by ~3x while staying live!
+const OWNER_LIVE_PUSH_INTERVAL = 30000; // 30-second debounce (3x fewer reads across all open phones/tabs!)
 let ownerLiveDailyWritesDay = new Date().toISOString().slice(0, 10);
 let ownerLiveDailyWritesCount = 0;
 let lastOwnerLivePushTime = 0;
@@ -17271,8 +17310,8 @@ let lastCloudSummaryPushTime = 0;
 let cloudSummaryPushTimer = null;
 let cloudSummaryDailyWritesDay = new Date().toISOString().slice(0, 10);
 let cloudSummaryDailyWritesCount = 0;
-const MAX_DAILY_CLOUD_SUMMARY_WRITES = 400; // Hard cap for cloud_summary doc (< 2% of free quota)
-const CLOUD_SUMMARY_PUSH_INTERVAL = 60000; // 60s debounce for dedicated tamper-proof cloud_summary doc
+const MAX_DAILY_CLOUD_SUMMARY_WRITES = 180; // Cuts Admin Cloud Live onSnapshot Firestore reads by ~3x!
+const CLOUD_SUMMARY_PUSH_INTERVAL = 180000; // 3-minute debounce for dedicated tamper-proof cloud_summary doc
 const pushedArchiveChunkHashes = new Map();
 let isSyncingInvoiceArchives = false;
 let lastInvoiceArchiveSyncAt = 0;

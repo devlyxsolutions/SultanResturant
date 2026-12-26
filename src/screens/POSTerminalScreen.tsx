@@ -1273,11 +1273,19 @@ export default function POSTerminalScreen({
       loadedSittingRef.current = { tableId: selectedTableId, occupiedSince: Number(liveSelTbl.occupiedSince) };
     }
 
-    const { combinedItems } = computeTableBaseline(selectedTableId);
+    const { tableTickets, combinedItems } = computeTableBaseline(selectedTableId);
     if (buildCartSignature(combinedItems) === buildCartSignature(loadedCart)) return;
 
     if (buildCartSignature(cart) === buildCartSignature(loadedCart)) {
       setCart(combinedItems);
+      setLoadedCart(JSON.parse(JSON.stringify(combinedItems)));
+      return;
+    }
+
+    // Guard against pre-KOT Temp Bill self-doubling: if no KOT has been sent yet and
+    // the table's stored orders already match the cashier's local cart, sync loadedCart
+    // without additively re-merging the same items back onto `cart`.
+    if (tableTickets.length === 0 && buildCartSignature(combinedItems) === buildCartSignature(cart)) {
       setLoadedCart(JSON.parse(JSON.stringify(combinedItems)));
       return;
     }
@@ -2712,15 +2720,18 @@ export default function POSTerminalScreen({
       loadedCart.forEach(addToBaseMap);
     }
     // Build explicit loaded-baseline map strictly from `loadedCart` (what cashier actually loaded & saw):
-    // `minusKotItems` MUST ONLY come from explicit reductions below `loadedCart`, NEVER from unseen remote floor KOTs!
+    // `minusKotItems` MUST ONLY come from explicit reductions below `loadedCart` AFTER a prior KOT was sent,
+    // NEVER from unseen remote floor KOTs or pre-KOT Temp Bills!
     const loadedOnlyMap = new Map<string, { item: OrderItem; qty: number; normName: string }>();
-    loadedCart.forEach((lc) => {
-      const normName = normalizeCartItemName(lc.name);
-      const key = findCanonicalKey(loadedOnlyMap, lc.id, normName);
-      const prev = loadedOnlyMap.get(key);
-      if (prev) prev.qty += lc.qty;
-      else loadedOnlyMap.set(key, { item: lc, qty: lc.qty, normName });
-    });
+    if (hasPriorSentOrder) {
+      loadedCart.forEach((lc) => {
+        const normName = normalizeCartItemName(lc.name);
+        const key = findCanonicalKey(loadedOnlyMap, lc.id, normName);
+        const prev = loadedOnlyMap.get(key);
+        if (prev) prev.qty += lc.qty;
+        else loadedOnlyMap.set(key, { item: lc, qty: lc.qty, normName });
+      });
+    }
 
     const matchedBaseKeys = new Set<string>();
     const matchedLoadedKeys = new Set<string>();
@@ -2776,12 +2787,12 @@ export default function POSTerminalScreen({
       if (!raw) return [];
       const arr = JSON.parse(raw);
       if (!Array.isArray(arr)) return [];
-      // 12-minute max TTL + drop empty/malformed jobs (no ticket & no minusTicket) so "Syncing KOT..." NEVER gets stuck!
+      // 45-minute max TTL (survives 20-30 min router outages) + drop empty/malformed jobs so "Syncing KOT..." NEVER gets stuck!
       const fresh = arr.filter((x) => {
         if (!x || !x.clientRequestId) return false;
         if (!x.ticket && !x.minusTicket) return false;
         const jobTs = Number(x.createdAt || x.ticket?.timePlaced || 0);
-        return jobTs > 0 && Date.now() - jobTs < 12 * 60 * 1000;
+        return jobTs > 0 && Date.now() - jobTs < 45 * 60 * 1000;
       });
       if (fresh.length !== arr.length) {
         try {
@@ -2894,6 +2905,12 @@ export default function POSTerminalScreen({
             liveTables.some((tbl) => {
               if (!tbl || tbl.id !== jTblId) return false;
               const tblSettled = Number(tbl.lastSettledAt || 0);
+              const tblSettledClientTs = Number(tbl.lastSettledInvoiceClientTs || 0);
+              // If the table's latest settled bill was actually paid offline BEFORE this new KOT was punched,
+              // this queued KOT belongs to the NEW customer sitting — NEVER drop it on router reconnect!
+              if (tblSettledClientTs > 0 && jPlacedTs > 0 && jPlacedTs > tblSettledClientTs + 5000) {
+                return false;
+              }
               if (job.prevTableSettledAt !== undefined) {
                 return tblSettled > Number(job.prevTableSettledAt || 0);
               }
@@ -4660,6 +4677,9 @@ export default function POSTerminalScreen({
         extraChargeVal,
         resolvedExtraReason
       );
+      // Sync loadedCart baseline immediately so the live-table sync useEffect does not
+      // treat this Temp Bill write as a remote Order Taker Add-On and double cart quantities.
+      setLoadedCart(JSON.parse(JSON.stringify(cart)));
       postPosAtomicEndpoint('/api/pos/mark-billed', {
         tableId: selectedTableId,
         invoiceId: unpaidInvoice.id,
