@@ -13,6 +13,7 @@ import { useSettingsStore } from '../store/settingsStore';
 import { useShiftStore } from '../store/shiftStore';
 import { usePlaylandStore } from '../store/playlandStore';
 import { useCloudSummaryStore } from '../store/cloudSummaryStore';
+import { useAuthStore } from '../store/authStore';
 import {
   fetchPublicMenuFromCloud,
   isCustomerPortalRoute,
@@ -1979,16 +1980,33 @@ export async function initSyncService() {
   }
 
   if (!IS_CLOUD_FIREBASE_DISABLED && isFirebaseConfigured) {
-    initFirebaseSync();
-    // Cloud/remote admin terminals listen in real time for customer 4G/5G QR orders from Firestore
-    if (!isCustomerPortalRoute()) {
-      startCloudOrdersListener(() => {
-        broadcastImmediately();
+    let cloudFirebaseStarted = false;
+    const startCloudFirebaseNow = () => {
+      if (cloudFirebaseStarted) return;
+      cloudFirebaseStarted = true;
+      initFirebaseSync();
+      // Only attach cloud orders listener & menu publish on native/LAN-master hubs, NOT on public cloud web tabs
+      if (!isCustomerPortalRoute() && !isPublicCloudHost()) {
+        startCloudOrdersListener(() => {
+          broadcastImmediately();
+        });
+        setTimeout(() => {
+          publishPublicMenuToCloud(true);
+        }, 2000);
+      }
+    };
+
+    // Public Cloud Web (sultanrestaurant.com.pk): NEVER execute Firebase reads/writes before staff login!
+    // Prevents bots, crawlers, and unauthenticated /login or /portal visits from burning Firestore 50K daily reads.
+    if (isPublicCloudHost() && !IS_MASTER_ADMIN_APP && !useAuthStore.getState().isAuthenticated) {
+      const unsubAuth = useAuthStore.subscribe((authState) => {
+        if (authState.isAuthenticated) {
+          try { unsubAuth(); } catch { }
+          startCloudFirebaseNow();
+        }
       });
-      // Publish live menu & table snapshot to Cloud Firestore so QR scans always see up-to-date menu
-      setTimeout(() => {
-        publishPublicMenuToCloud(true);
-      }, 2000);
+    } else {
+      startCloudFirebaseNow();
     }
   }
 
