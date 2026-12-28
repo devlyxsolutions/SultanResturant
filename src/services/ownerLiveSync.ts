@@ -1,6 +1,7 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { doc, getDoc, onSnapshot, type Unsubscribe } from 'firebase/firestore';
 import { useEffect, useState } from 'react';
+import { AppState, type NativeEventSubscription } from 'react-native';
 import { firebaseConfig, getFirestoreDb, isFirebaseConfigured } from './firebase';
 import type { OwnerLiveAuthDescriptor } from '../utils/ownerAccountGuard';
 import { getActiveServerHttpUrl } from './syncService';
@@ -71,6 +72,12 @@ export interface OwnerShiftRow {
   ordersCount: number;
 }
 
+export interface OwnerRecentBillItem {
+  name: string;
+  qty: number;
+  price: number;
+}
+
 export interface OwnerRecentBill {
   id: string;
   dailyInvoiceNumber: string;
@@ -78,11 +85,14 @@ export interface OwnerRecentBill {
   orderType: string;
   cashier: string;
   server: string;
+  subTotal?: number;
   total: number;
   discount: number;
+  extraCharge?: number;
   paymentMethod: string;
   timeSettled: number;
   itemsCount: number;
+  items?: OwnerRecentBillItem[];
   hasFraudFlag?: boolean;
 }
 
@@ -175,16 +185,38 @@ export interface OwnerLiveSummary {
 }
 
 export type OwnerSyncStatus = 'live' | 'syncing' | 'offline';
+export type OwnerConnectionMode = 'lan' | 'cloud' | 'offline';
 
 const OWNER_CACHE_KEY = '@sultan_owner_live_cache_v1';
+const DEFAULT_RESTAURANT_LAN_BASE = 'http://192.168.1.10:5050';
 const FIRESTORE_OWNER_LIVE_REST_URL = `https://firestore.googleapis.com/v1/projects/${firebaseConfig.projectId}/databases/(default)/documents/sultan_restaurant/owner_live?key=${firebaseConfig.apiKey}`;
 
 let currentSummary: OwnerLiveSummary | null = null;
 let currentStatus: OwnerSyncStatus = 'syncing';
+let currentConnectionMode: OwnerConnectionMode = 'offline';
 let lastSyncedAtMs = 0;
 let lastErrorMsg: string | null = null;
+let isQuotaExceeded = false;
 let unsubFirestore: Unsubscribe | null = null;
+let lanPollTimer: ReturnType<typeof setInterval> | null = null;
+let lanRecheckTimer: ReturnType<typeof setInterval> | null = null;
+let appStateSub: NativeEventSubscription | null = null;
+let consecutiveLanFailures = 0;
 let started = false;
+
+function isFirestoreQuotaError(err: any, httpStatus?: number): boolean {
+  if (httpStatus === 429) return true;
+  const code = String(err?.code || '').toLowerCase();
+  const msg = String(err?.message || '').toLowerCase();
+  return (
+    code.includes('resource-exhausted') ||
+    code.includes('quota') ||
+    msg.includes('resource_exhausted') ||
+    msg.includes('resource-exhausted') ||
+    msg.includes('quota exceeded') ||
+    msg.includes('429')
+  );
+}
 
 const listeners = new Set<() => void>();
 function emitChange() {
@@ -214,24 +246,134 @@ function decodeFirestoreRestValue(val: any): any {
   return val;
 }
 
-function acceptSummary(summary: OwnerLiveSummary) {
+function acceptSummary(summary: OwnerLiveSummary, source: 'lan' | 'cloud' = 'cloud') {
   if (!summary || typeof summary !== 'object') return;
-  if (currentSummary && Number(summary.updatedAt || 0) < Number(currentSummary.updatedAt || 0)) {
+  // Allow LAN to always update cleanly; for Cloud ignore strictly older snapshots
+  if (
+    source === 'cloud' &&
+    currentSummary &&
+    Number(summary.updatedAt || 0) < Number(currentSummary.updatedAt || 0)
+  ) {
     return;
   }
   currentSummary = summary;
   currentStatus = 'live';
+  currentConnectionMode = source;
   lastSyncedAtMs = Date.now();
   lastErrorMsg = null;
+  isQuotaExceeded = false;
   emitChange();
   AsyncStorage.setItem(OWNER_CACHE_KEY, JSON.stringify(summary)).catch(() => { });
 }
 
-export async function refreshOwnerLiveNow(): Promise<boolean> {
-  currentStatus = currentSummary ? currentStatus : 'syncing';
-  emitChange();
+function getCandidateLanBases(): string[] {
+  const candidates: string[] = [];
+  try {
+    const active = String(getActiveServerHttpUrl() || '').trim().replace(/\/+$/, '');
+    if (active && /^https?:\/\/(192\.168\.|10\.|172\.(1[6-9]|2\d|3[01])\.|localhost|127\.0\.0\.1)/i.test(active)) {
+      candidates.push(active);
+    }
+  } catch { }
+  if (!candidates.includes(DEFAULT_RESTAURANT_LAN_BASE)) {
+    candidates.push(DEFAULT_RESTAURANT_LAN_BASE);
+  }
+  return candidates;
+}
 
-  // 1. Try Firestore SDK direct read (~6 KB doc)
+function detachCloudFirestoreListener(): void {
+  if (unsubFirestore) {
+    try {
+      unsubFirestore();
+    } catch { }
+    unsubFirestore = null;
+  }
+}
+
+function ensureCloudFirestoreListener(): void {
+  if (currentConnectionMode === 'lan') return; // Zero Firebase reads while Inside Restaurant!
+  const db = getFirestoreDb();
+  if (!db || unsubFirestore) return;
+  try {
+    unsubFirestore = onSnapshot(
+      doc(db, 'sultan_restaurant', 'owner_live'),
+      (docSnap) => {
+        if (currentConnectionMode === 'lan') return;
+        if (!docSnap.exists()) return;
+        const data = docSnap.data();
+        if (data?.summary) {
+          acceptSummary(data.summary as OwnerLiveSummary, 'cloud');
+        }
+      },
+      (err) => {
+        if (currentConnectionMode === 'lan') return;
+        if (isFirestoreQuotaError(err)) isQuotaExceeded = true;
+        lastErrorMsg = err?.message || 'Realtime listener reconnecting';
+        emitChange();
+      }
+    );
+  } catch { }
+}
+
+function stopLanPolling(): void {
+  if (lanPollTimer) {
+    clearInterval(lanPollTimer);
+    lanPollTimer = null;
+  }
+}
+
+function startLanPolling(): void {
+  if (lanPollTimer) return;
+  lanPollTimer = setInterval(() => {
+    void (async () => {
+      const ok = await tryFetchFromRestaurantLan(1200);
+      if (ok) {
+        consecutiveLanFailures = 0;
+        return;
+      }
+      consecutiveLanFailures += 1;
+      // Owner stepped outside restaurant Wi-Fi -> seamlessly switch to Cloud Firestore!
+      if (consecutiveLanFailures >= 2) {
+        stopLanPolling();
+        currentConnectionMode = 'cloud';
+        emitChange();
+        ensureCloudFirestoreListener();
+        void refreshFromCloudOnly();
+      }
+    })();
+  }, 10000);
+}
+
+/**
+ * Ultra-fast restaurant LAN probe (800ms timeout).
+ * If Owner's phone is connected to restaurant Wi-Fi, fetches directly from Master Server
+ * (zero Firebase reads, works even during Cloud quota maintenance!).
+ */
+async function tryFetchFromRestaurantLan(timeoutMs = 800): Promise<boolean> {
+  const bases = getCandidateLanBases();
+  for (const base of bases) {
+    try {
+      const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+      const res = await fetch(`${base}/api/owner/live-summary?t=${Date.now()}`, {
+        ...(controller ? { signal: controller.signal } : {}),
+      });
+      if (timer) clearTimeout(timer);
+      if (res.ok) {
+        const json = await res.json();
+        if (json && json.todayMetrics) {
+          consecutiveLanFailures = 0;
+          detachCloudFirestoreListener(); // Pause Cloud listener -> 0 Firestore reads inside restaurant!
+          acceptSummary(json as OwnerLiveSummary, 'lan');
+          startLanPolling();
+          return true;
+        }
+      }
+    } catch { }
+  }
+  return false;
+}
+
+async function refreshFromCloudOnly(): Promise<boolean> {
   if (isFirebaseConfigured) {
     const db = getFirestoreDb();
     if (db) {
@@ -240,16 +382,17 @@ export async function refreshOwnerLiveNow(): Promise<boolean> {
         if (snap.exists()) {
           const data = snap.data();
           if (data?.summary) {
-            acceptSummary(data.summary as OwnerLiveSummary);
+            acceptSummary(data.summary as OwnerLiveSummary, 'cloud');
             return true;
           }
         }
       } catch (e: any) {
+        if (isFirestoreQuotaError(e)) isQuotaExceeded = true;
         lastErrorMsg = e?.message || 'Cloud read error';
       }
     }
 
-    // 2. Firestore REST API direct fallback (works even if WebChannel blocked on mobile carrier)
+    // Firestore REST API direct fallback (works even if WebChannel blocked on mobile carrier)
     try {
       const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
       const timer = controller ? setTimeout(() => controller.abort(), 5000) : null;
@@ -257,24 +400,44 @@ export async function refreshOwnerLiveNow(): Promise<boolean> {
         ...(controller ? { signal: controller.signal } : {}),
       });
       if (timer) clearTimeout(timer);
-      if (res.ok) {
+      if (res.status === 429) {
+        isQuotaExceeded = true;
+        currentConnectionMode = 'cloud';
+        lastErrorMsg = 'Backend update in progress';
+      } else if (res.ok) {
         const json = await res.json();
         const decoded = json?.fields?.summary ? decodeFirestoreRestValue(json.fields.summary) : null;
         if (decoded) {
-          acceptSummary(decoded as OwnerLiveSummary);
+          acceptSummary(decoded as OwnerLiveSummary, 'cloud');
           return true;
         }
       }
     } catch (e: any) {
+      if (isFirestoreQuotaError(e)) isQuotaExceeded = true;
       lastErrorMsg = e?.message || 'Network offline';
     }
   }
 
   if (!currentSummary) {
     currentStatus = 'offline';
+    if (!isQuotaExceeded) currentConnectionMode = 'offline';
   }
   emitChange();
   return false;
+}
+
+export async function refreshOwnerLiveNow(): Promise<boolean> {
+  currentStatus = currentSummary ? currentStatus : 'syncing';
+  emitChange();
+
+  // 1. Inside Restaurant check first (800ms fast LAN probe -> 0 Firebase reads!)
+  const lanOk = await tryFetchFromRestaurantLan(800);
+  if (lanOk) return true;
+
+  // 2. Outside Restaurant -> automatically switch to Cloud Firestore
+  stopLanPolling();
+  ensureCloudFirestoreListener();
+  return refreshFromCloudOnly();
 }
 
 /**
@@ -341,38 +504,41 @@ export async function initOwnerLiveSync(): Promise<void> {
     }
   } catch { }
 
-  // Immediate REST + SDK fetch
+  // Smart LAN-first bootstrap -> automatically falls back to Cloud Firestore if outside restaurant
   void refreshOwnerLiveNow();
 
-  // Real-time Cloud Firestore streaming WebSocket listener (~6 KB doc)
-  const db = getFirestoreDb();
-  if (db && !unsubFirestore) {
-    try {
-      unsubFirestore = onSnapshot(
-        doc(db, 'sultan_restaurant', 'owner_live'),
-        (docSnap) => {
-          if (!docSnap.exists()) return;
-          const data = docSnap.data();
-          if (data?.summary) {
-            acceptSummary(data.summary as OwnerLiveSummary);
-          }
-        },
-        (err) => {
-          lastErrorMsg = err?.message || 'Realtime listener reconnecting';
-          emitChange();
-        }
-      );
-    } catch { }
+  // Periodic 30s LAN re-check when outside restaurant (auto-switches to Inside Restaurant on arrival!)
+  if (!lanRecheckTimer) {
+    lanRecheckTimer = setInterval(() => {
+      if (currentConnectionMode !== 'lan') {
+        void tryFetchFromRestaurantLan(800);
+      }
+    }, 30000);
+  }
+
+  // Re-probe LAN/Cloud immediately whenever Owner brings app back to foreground
+  if (!appStateSub && typeof AppState?.addEventListener === 'function') {
+    appStateSub = AppState.addEventListener('change', (nextState) => {
+      if (nextState === 'active') {
+        void refreshOwnerLiveNow();
+      }
+    });
   }
 }
 
 export function stopOwnerLiveSync(): void {
   started = false;
-  if (unsubFirestore) {
+  detachCloudFirestoreListener();
+  stopLanPolling();
+  if (lanRecheckTimer) {
+    clearInterval(lanRecheckTimer);
+    lanRecheckTimer = null;
+  }
+  if (appStateSub) {
     try {
-      unsubFirestore();
+      appStateSub.remove();
     } catch { }
-    unsubFirestore = null;
+    appStateSub = null;
   }
 }
 
@@ -395,8 +561,10 @@ export function useOwnerLiveSync() {
   return {
     summary: currentSummary,
     status: currentStatus,
+    connectionMode: currentConnectionMode,
     lastSyncedAt: lastSyncedAtMs,
     error: lastErrorMsg,
+    quotaExceeded: isQuotaExceeded,
     refreshNow: refreshOwnerLiveNow,
   };
 }

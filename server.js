@@ -17934,11 +17934,20 @@ function buildOwnerLiveSummary(nowTs = Date.now()) {
       orderType: i.orderType || 'dine-in',
       cashier: String(i.cashier || '').split('(')[0].trim(),
       server: String(i.server || '').split('(')[0].trim(),
+      subTotal: Math.round(Number(i.subTotal || i.total || 0)),
       total: Math.round(Number(i.total || 0)),
       discount: Math.round(Number(i.discount || 0)),
+      extraCharge: Math.round(Number(i.extraCharge || 0)),
       paymentMethod: payTypes,
       timeSettled: Number(i.timeSettled || i.timePlaced || 0),
       itemsCount: Array.isArray(i.items) ? i.items.reduce((s, x) => s + Number(x?.qty || 1), 0) : 0,
+      items: Array.isArray(i.items)
+        ? i.items.slice(0, 40).map((it) => ({
+            name: String(it?.name || 'Item').trim(),
+            qty: Number(it?.qty || 1),
+            price: Math.round(Number(it?.price || 0)),
+          }))
+        : [],
       hasFraudFlag: Array.isArray(i.fraudFlags) && i.fraudFlags.some((f) => f !== 'REFERENCE_BILL'),
     };
   });

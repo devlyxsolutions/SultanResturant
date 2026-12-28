@@ -11,18 +11,19 @@ import {
   TouchableOpacity,
   View,
 } from 'react-native';
-import { useOwnerLiveSync } from '../../services/ownerLiveSync';
+import { type OwnerRecentBill, useOwnerLiveSync } from '../../services/ownerLiveSync';
 
 const fmtRs = (n?: number | null) => `Rs. ${Math.round(Number(n || 0)).toLocaleString()}`;
 const fmtTime = (ts?: number | null) =>
   ts ? new Date(ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '--';
 
 export default function OwnerDashboardScreen() {
-  const { summary, status, refreshNow } = useOwnerLiveSync();
+  const { summary, status, connectionMode, refreshNow } = useOwnerLiveSync();
   const [refreshing, setRefreshing] = useState(false);
   const [showAllRunning, setShowAllRunning] = useState(false);
   const [topDishesModalOpen, setTopDishesModalOpen] = useState(false);
   const [topDishesSearch, setTopDishesSearch] = useState('');
+  const [selectedBill, setSelectedBill] = useState<OwnerRecentBill | null>(null);
 
   const onRefresh = async () => {
     setRefreshing(true);
@@ -88,30 +89,52 @@ export default function OwnerDashboardScreen() {
             <Ionicons name="restaurant" size={12} color="#F3D179" />
             <Text style={styles.stripText}>{running.count} Active Tables</Text>
           </View>
+          <View style={styles.stripItem}>
+            <Ionicons
+              name={connectionMode === 'lan' ? 'wifi' : 'cloud-outline'}
+              size={12}
+              color={connectionMode === 'lan' ? '#86EFAC' : '#F3D179'}
+            />
+            <Text style={[styles.stripText, { color: connectionMode === 'lan' ? '#86EFAC' : '#FDE68A' }]}>
+              {connectionMode === 'lan' ? 'Direct Local Server' : 'Cloud Live Stream'}
+            </Text>
+          </View>
         </View>
       </View>
 
       {/* 4 Payment Channel Tiles */}
       <View style={styles.grid2}>
         <View style={[styles.kpiCard, { borderLeftColor: '#0F766E' }]}>
-          <Text style={styles.kpiLabel}>CASH SALES</Text>
+          <View style={styles.kpiHeaderRow}>
+            <Text style={styles.kpiLabel}>CASH SALES</Text>
+            <Ionicons name="cash-outline" size={15} color="#0F766E" />
+          </View>
           <Text style={[styles.kpiValue, { color: '#0F766E' }]}>{fmtRs(today.cashSales)}</Text>
           <Text style={styles.kpiSub}>
             Expected Drawer: {fmtRs(shift?.expectedCash)}
           </Text>
         </View>
         <View style={[styles.kpiCard, { borderLeftColor: '#1D4ED8' }]}>
-          <Text style={styles.kpiLabel}>CARD POS</Text>
+          <View style={styles.kpiHeaderRow}>
+            <Text style={styles.kpiLabel}>CARD POS</Text>
+            <Ionicons name="card-outline" size={15} color="#1D4ED8" />
+          </View>
           <Text style={[styles.kpiValue, { color: '#1D4ED8' }]}>{fmtRs(today.cardSales)}</Text>
           <Text style={styles.kpiSub}>Bank Card Settlements</Text>
         </View>
         <View style={[styles.kpiCard, { borderLeftColor: '#7C3AED' }]}>
-          <Text style={styles.kpiLabel}>ONLINE / BANK</Text>
+          <View style={styles.kpiHeaderRow}>
+            <Text style={styles.kpiLabel}>ONLINE / BANK</Text>
+            <Ionicons name="phone-portrait-outline" size={15} color="#7C3AED" />
+          </View>
           <Text style={[styles.kpiValue, { color: '#7C3AED' }]}>{fmtRs(today.onlineSales)}</Text>
           <Text style={styles.kpiSub}>Transfers / JazzCash / EP</Text>
         </View>
         <View style={[styles.kpiCard, { borderLeftColor: '#B45309' }]}>
-          <Text style={styles.kpiLabel}>RUNNING FLOOR BILLS</Text>
+          <View style={styles.kpiHeaderRow}>
+            <Text style={styles.kpiLabel}>RUNNING FLOOR BILLS</Text>
+            <Ionicons name="hourglass-outline" size={15} color="#B45309" />
+          </View>
           <Text style={[styles.kpiValue, { color: '#B45309' }]}>{fmtRs(running.pendingTotal)}</Text>
           <Text style={styles.kpiSub}>{running.count} Open / Billed Tables</Text>
         </View>
@@ -333,24 +356,55 @@ export default function OwnerDashboardScreen() {
         </View>
       </Modal>
 
-      {/* Latest Settled Bills Live Ticker */}
+      {/* Latest Settled Bills Live Ticker (Tap any order to inspect items) */}
       <View style={styles.sectionCard}>
         <View style={styles.sectionHeader}>
           <View style={styles.sectionTitleRow}>
             <Ionicons name="receipt-outline" size={18} color="#52141C" />
-            <Text style={styles.sectionTitle}>Recent Settled Bills (Live)</Text>
+            <Text style={styles.sectionTitle}>Recent Settled Orders</Text>
           </View>
-          <Text style={styles.sectionSub}>Last {summary.recentBills.length}</Text>
+          <Text style={styles.sectionSub}>Tap order for items • Last {summary.recentBills.length}</Text>
         </View>
-        {summary.recentBills.slice(0, 12).map((b) => (
-          <View key={b.id} style={styles.rowItem}>
+        {summary.recentBills.slice(0, 15).map((b) => (
+          <TouchableOpacity
+            key={b.id}
+            activeOpacity={0.7}
+            onPress={() => setSelectedBill(b)}
+            style={styles.rowItem}
+          >
             <View style={styles.rowLeft}>
               <View style={styles.rowTitleWrap}>
                 <Text style={styles.rowTitle}>
                   {b.dailyInvoiceNumber} • {b.tableName}
                 </Text>
-                <View style={[styles.tagPill, { backgroundColor: '#F3F4F6' }]}>
-                  <Text style={[styles.tagText, { color: '#374151' }]}>{b.paymentMethod}</Text>
+                <View
+                  style={[
+                    styles.tagPill,
+                    {
+                      backgroundColor:
+                        b.paymentMethod.includes('ONLINE')
+                          ? '#EDE9FE'
+                          : b.paymentMethod.includes('CARD')
+                            ? '#DBEAFE'
+                            : '#ECFDF5',
+                    },
+                  ]}
+                >
+                  <Text
+                    style={[
+                      styles.tagText,
+                      {
+                        color:
+                          b.paymentMethod.includes('ONLINE')
+                            ? '#6D28D9'
+                            : b.paymentMethod.includes('CARD')
+                              ? '#1D4ED8'
+                              : '#047857',
+                      },
+                    ]}
+                  >
+                    {b.paymentMethod}
+                  </Text>
                 </View>
                 {b.hasFraudFlag ? (
                   <View style={[styles.tagPill, { backgroundColor: '#FEE2E2' }]}>
@@ -363,10 +417,125 @@ export default function OwnerDashboardScreen() {
                 {b.discount > 0 ? ` • Disc ${fmtRs(b.discount)}` : ''}
               </Text>
             </View>
-            <Text style={styles.rowAmount}>{fmtRs(b.total)}</Text>
-          </View>
+            <View style={styles.billRightWrap}>
+              <Text style={styles.rowAmount}>{fmtRs(b.total)}</Text>
+              <Ionicons name="chevron-forward" size={16} color="#9CA3AF" />
+            </View>
+          </TouchableOpacity>
         ))}
       </View>
+
+      {/* Modal: Order Receipt Item Details */}
+      <Modal
+        visible={Boolean(selectedBill)}
+        transparent
+        animationType="slide"
+        onRequestClose={() => setSelectedBill(null)}
+      >
+        <View style={styles.modalBackdrop}>
+          <View style={styles.modalSheet}>
+            {selectedBill ? (
+              <>
+                <View style={styles.modalHeader}>
+                  <View style={{ flex: 1 }}>
+                    <View style={styles.rowTitleWrap}>
+                      <Text style={styles.modalTitle}>{selectedBill.dailyInvoiceNumber}</Text>
+                      <View style={[styles.tagPill, { backgroundColor: '#FEF3C7' }]}>
+                        <Text style={[styles.tagText, { color: '#92400E' }]}>
+                          {selectedBill.paymentMethod}
+                        </Text>
+                      </View>
+                    </View>
+                    <Text style={styles.modalSub}>
+                      {selectedBill.tableName} • Settled {fmtTime(selectedBill.timeSettled)}
+                    </Text>
+                  </View>
+                  <TouchableOpacity
+                    onPress={() => setSelectedBill(null)}
+                    style={styles.modalCloseBtn}
+                    accessibilityLabel="Close order details"
+                  >
+                    <Ionicons name="close" size={20} color="#4B5563" />
+                  </TouchableOpacity>
+                </View>
+
+                <View style={styles.billMetaBar}>
+                  <View style={styles.billMetaChip}>
+                    <Ionicons name="person-outline" size={13} color="#52141C" />
+                    <Text style={styles.billMetaText}>
+                      Cashier: {selectedBill.cashier || 'POS'}
+                    </Text>
+                  </View>
+                  <View style={styles.billMetaChip}>
+                    <Ionicons name="restaurant-outline" size={13} color="#52141C" />
+                    <Text style={styles.billMetaText}>
+                      Server: {selectedBill.server || 'Staff'}
+                    </Text>
+                  </View>
+                </View>
+
+                <ScrollView style={styles.billItemsScroll}>
+                  <Text style={styles.billSectionLabel}>
+                    ORDERED ITEMS ({selectedBill.itemsCount})
+                  </Text>
+                  {Array.isArray(selectedBill.items) && selectedBill.items.length > 0 ? (
+                    selectedBill.items.map((it, idx) => (
+                      <View key={`${it.name}_${idx}`} style={styles.billItemRow}>
+                        <View style={styles.billQtyBadge}>
+                          <Text style={styles.billQtyText}>{it.qty}x</Text>
+                        </View>
+                        <View style={{ flex: 1 }}>
+                          <Text style={styles.billItemName}>{it.name}</Text>
+                          <Text style={styles.billItemUnit}>@ {fmtRs(it.price)} each</Text>
+                        </View>
+                        <Text style={styles.billItemLineTotal}>
+                          {fmtRs(it.price * it.qty)}
+                        </Text>
+                      </View>
+                    ))
+                  ) : (
+                    <View style={styles.billEmptyItemsBox}>
+                      <Ionicons name="receipt-outline" size={24} color="#9CA3AF" />
+                      <Text style={styles.billEmptyItemsText}>
+                        Itemized breakdown will appear for newly synced bills once the server updates.
+                      </Text>
+                    </View>
+                  )}
+                </ScrollView>
+
+                <View style={styles.billSummaryFooter}>
+                  <View style={styles.billSummaryRow}>
+                    <Text style={styles.billSummaryLabel}>Subtotal</Text>
+                    <Text style={styles.billSummaryVal}>
+                      {fmtRs(selectedBill.subTotal ?? selectedBill.total + selectedBill.discount)}
+                    </Text>
+                  </View>
+                  {selectedBill.discount > 0 ? (
+                    <View style={styles.billSummaryRow}>
+                      <Text style={[styles.billSummaryLabel, { color: '#B91C1C' }]}>Discount</Text>
+                      <Text style={[styles.billSummaryVal, { color: '#B91C1C' }]}>
+                        - {fmtRs(selectedBill.discount)}
+                      </Text>
+                    </View>
+                  ) : null}
+                  {Number(selectedBill.extraCharge || 0) > 0 ? (
+                    <View style={styles.billSummaryRow}>
+                      <Text style={styles.billSummaryLabel}>Extra Charge</Text>
+                      <Text style={styles.billSummaryVal}>
+                        + {fmtRs(selectedBill.extraCharge)}
+                      </Text>
+                    </View>
+                  ) : null}
+                  <View style={[styles.billSummaryRow, styles.billGrandTotalRow]}>
+                    <Text style={styles.billGrandTotalLabel}>Net Paid Total</Text>
+                    <Text style={styles.billGrandTotalVal}>{fmtRs(selectedBill.total)}</Text>
+                  </View>
+                </View>
+              </>
+            ) : null}
+          </View>
+        </View>
+      </Modal>
     </ScrollView>
   );
 }
@@ -493,6 +662,16 @@ const styles = StyleSheet.create({
     borderLeftWidth: 4,
     borderWidth: 1,
     borderColor: '#E5E7EB',
+    shadowColor: '#000',
+    shadowOpacity: 0.04,
+    shadowRadius: 6,
+    shadowOffset: { width: 0, height: 2 },
+    elevation: 2,
+  },
+  kpiHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
   },
   kpiLabel: {
     fontSize: 10,
@@ -611,5 +790,177 @@ const styles = StyleSheet.create({
     color: '#52141C',
     fontSize: 12,
     fontWeight: '700',
+  },
+  billRightWrap: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+  },
+  modalBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(15, 23, 42, 0.58)',
+    justifyContent: 'flex-end',
+  },
+  modalSheet: {
+    backgroundColor: '#FFFFFF',
+    borderTopLeftRadius: 24,
+    borderTopRightRadius: 24,
+    maxHeight: '86%',
+    overflow: 'hidden',
+  },
+  modalHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 18,
+    paddingVertical: 15,
+    backgroundColor: '#FDF8F3',
+    borderBottomWidth: 1,
+    borderBottomColor: '#E8DDD0',
+  },
+  modalTitle: {
+    fontSize: 17,
+    fontWeight: '900',
+    color: '#24050A',
+  },
+  modalSub: {
+    fontSize: 12,
+    color: '#6B7280',
+    marginTop: 3,
+    fontWeight: '600',
+  },
+  modalCloseBtn: {
+    width: 34,
+    height: 34,
+    borderRadius: 17,
+    backgroundColor: '#F3F4F6',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  billMetaBar: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 10,
+    paddingHorizontal: 18,
+    paddingVertical: 10,
+    backgroundColor: '#FFFFFF',
+    borderBottomWidth: 1,
+    borderBottomColor: '#F3F4F6',
+  },
+  billMetaChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: '#F9FAFB',
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 999,
+    borderWidth: 1,
+    borderColor: '#E5E7EB',
+  },
+  billMetaText: {
+    fontSize: 11.5,
+    fontWeight: '700',
+    color: '#374151',
+  },
+  billItemsScroll: {
+    paddingHorizontal: 18,
+    paddingTop: 12,
+    maxHeight: 340,
+  },
+  billSectionLabel: {
+    fontSize: 10.5,
+    fontWeight: '800',
+    color: '#6B7280',
+    letterSpacing: 0.7,
+    marginBottom: 8,
+  },
+  billItemRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingVertical: 9,
+    borderBottomWidth: 1,
+    borderBottomColor: '#F3F4F6',
+  },
+  billQtyBadge: {
+    minWidth: 32,
+    paddingHorizontal: 7,
+    paddingVertical: 4,
+    borderRadius: 8,
+    backgroundColor: '#FDF2F2',
+    borderWidth: 1,
+    borderColor: '#FECACA',
+    alignItems: 'center',
+  },
+  billQtyText: {
+    fontSize: 12,
+    fontWeight: '900',
+    color: '#52141C',
+  },
+  billItemName: {
+    fontSize: 13.5,
+    fontWeight: '700',
+    color: '#111827',
+  },
+  billItemUnit: {
+    fontSize: 11,
+    color: '#6B7280',
+    marginTop: 1,
+  },
+  billItemLineTotal: {
+    fontSize: 13.5,
+    fontWeight: '800',
+    color: '#111827',
+  },
+  billEmptyItemsBox: {
+    alignItems: 'center',
+    paddingVertical: 24,
+    gap: 8,
+  },
+  billEmptyItemsText: {
+    fontSize: 12.5,
+    color: '#6B7280',
+    textAlign: 'center',
+    paddingHorizontal: 16,
+  },
+  billSummaryFooter: {
+    paddingHorizontal: 18,
+    paddingVertical: 14,
+    backgroundColor: '#F9FAFB',
+    borderTopWidth: 1,
+    borderTopColor: '#E5E7EB',
+    gap: 6,
+  },
+  billSummaryRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+  },
+  billSummaryLabel: {
+    fontSize: 12.5,
+    fontWeight: '600',
+    color: '#4B5563',
+  },
+  billSummaryVal: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: '#111827',
+  },
+  billGrandTotalRow: {
+    marginTop: 4,
+    paddingTop: 8,
+    borderTopWidth: 1,
+    borderTopColor: '#D1D5DB',
+  },
+  billGrandTotalLabel: {
+    fontSize: 14.5,
+    fontWeight: '900',
+    color: '#24050A',
+  },
+  billGrandTotalVal: {
+    fontSize: 17,
+    fontWeight: '900',
+    color: '#0F766E',
   },
 });

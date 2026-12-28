@@ -14,6 +14,9 @@ export default ({ config }: ConfigContext): ExpoConfig => {
     return true;
   });
   plugins.push('./plugins/withShortCxxPath');
+  if (isOwner) {
+    plugins.push('./plugins/withOwnerCleartextLan');
+  }
 
   const projectId = config.extra?.eas?.projectId;
 
