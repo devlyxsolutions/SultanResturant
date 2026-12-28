@@ -206,6 +206,8 @@ export interface FullShiftDetailedReport {
   grossSubTotal: number;
   totalDiscounts: number;
   totalTax: number;
+  praTaxTotal: number;
+  praTaxBillsCount: number;
   totalServiceCharge: number;
   totalExtraCharge: number;
   netRevenue: number;
@@ -1224,6 +1226,8 @@ export function buildFullShiftDetailedReport(params: {
   let grossSubTotal = 0;
   let totalDiscounts = 0;
   let totalTax = 0;
+  let praTaxTotal = 0;
+  let praTaxBillsCount = 0;
   let totalServiceCharge = 0;
   let totalExtraCharge = 0;
   let cashSales = 0;
@@ -1246,6 +1250,11 @@ export function buildFullShiftDetailedReport(params: {
     grossSubTotal += Number(inv.subTotal || 0);
     totalDiscounts += Number(inv.discount || 0);
     totalTax += Number(inv.tax || 0);
+    const invPraTax = Number(inv.praTax || (Array.isArray(inv.payments) && inv.payments.some((p) => p?.type === 'card') ? inv.tax || 0 : 0));
+    if (invPraTax > 0) {
+      praTaxTotal += invPraTax;
+      praTaxBillsCount += 1;
+    }
     totalServiceCharge += Number(inv.serviceCharge || 0);
     totalExtraCharge += Number(inv.extraCharge || 0);
 
@@ -1364,6 +1373,8 @@ export function buildFullShiftDetailedReport(params: {
     grossSubTotal,
     totalDiscounts,
     totalTax,
+    praTaxTotal,
+    praTaxBillsCount,
     totalServiceCharge,
     totalExtraCharge,
     netRevenue: cashSales + cardSales + onlineSales + referenceSales,

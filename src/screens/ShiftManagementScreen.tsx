@@ -374,6 +374,8 @@ export default function ShiftManagementScreen() {
     let cardSales = 0;
     let onlineSales = 0;
     let referenceSales = 0;
+    let praTaxTotal = 0;
+    let praTaxBillsCount = 0;
     let playlandSales = 0;
     let playlandCashSales = 0;
     let totalNetSales = 0;
@@ -381,6 +383,14 @@ export default function ShiftManagementScreen() {
     shiftInvoices.forEach((inv) => {
       const invNet = Number(inv.total || 0);
       totalNetSales += invNet;
+      const invPra = Number(
+        inv.praTax ||
+        (Array.isArray(inv.payments) && inv.payments.some((p) => p?.type === 'card') ? inv.tax || 0 : 0)
+      );
+      if (invPra > 0) {
+        praTaxTotal += invPra;
+        praTaxBillsCount += 1;
+      }
       if (inv.payments && inv.payments.length > 0) {
         let pSum = 0;
         let invCash = 0;
@@ -442,6 +452,8 @@ export default function ShiftManagementScreen() {
       cardSales,
       onlineSales,
       referenceSales,
+      praTaxTotal,
+      praTaxBillsCount,
       playlandSales,
       playlandCashSales,
       playlandTicketsCount: shiftPlayland.length,
@@ -1667,6 +1679,20 @@ export default function ShiftManagementScreen() {
                     </Text>
                     <Text style={styles.metricLabel}>Card & Digital (آن لائن)</Text>
                   </View>
+
+                  {!isCashierPrivacy && (
+                    <View style={[styles.metricTile, { borderColor: '#BFDBFE', backgroundColor: '#F8FAFF' }]}>
+                      <View style={[styles.metricIconWrap, { backgroundColor: '#DBEAFE' }]}>
+                        <Ionicons name="document-text" size={18} color="#1D4ED8" />
+                      </View>
+                      <Text style={[styles.metricValue, { color: '#1E40AF' }]}>
+                        Rs. {Math.round(shiftFinancials.praTaxTotal || 0).toLocaleString()}
+                      </Text>
+                      <Text style={styles.metricLabel}>
+                        PRA Tax ({shiftFinancials.praTaxBillsCount || 0} Card bill{(shiftFinancials.praTaxBillsCount || 0) === 1 ? '' : 's'})
+                      </Text>
+                    </View>
+                  )}
 
                   {!isCashierPrivacy && (shiftFinancials.playlandSales || 0) > 0 && (
                     <View style={styles.metricTile}>
@@ -4660,6 +4686,14 @@ export default function ShiftManagementScreen() {
                           bg: '#EFF6FF',
                           border: '#BFDBFE',
                           color: '#1D4ED8',
+                        },
+                        {
+                          label: 'PRA Tax (Card)',
+                          val: `Rs. ${Math.round(fullShiftReport.praTaxTotal || 0).toLocaleString()}`,
+                          sub: `${fullShiftReport.praTaxBillsCount || 0} card bill(s) taxed`,
+                          bg: '#EEF2FF',
+                          border: '#C7D2FE',
+                          color: '#3730A3',
                         },
                         {
                           label: 'Discounts / Returns',

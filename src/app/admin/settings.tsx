@@ -3004,6 +3004,56 @@ export default function AdminSettingsScreen() {
             </View>
 
             <View style={styles.divider} />
+            {/* Dedicated Card Payment PRA Tax Settings (Master Admin) */}
+            <View
+              style={{
+                backgroundColor: '#EFF6FF',
+                borderWidth: 1,
+                borderColor: '#BFDBFE',
+                borderRadius: 12,
+                padding: 12,
+                marginBottom: 12,
+              }}
+            >
+              <Text style={{ fontSize: 13, fontWeight: '900', color: '#1E3A8A', marginBottom: 4 }}>
+                💳 Card Payment PRA Tax (Card Only)
+              </Text>
+              <Text style={{ fontSize: 11.5, color: '#1E40AF', marginBottom: 10 }}>
+                Automatically adds PRA Tax strictly when Cashier selects Card payment (0% on Cash, Online & Khata).
+              </Text>
+              <View style={[styles.grid, isCompact && styles.gridCol]}>
+                <View style={styles.fieldBox}>
+                  <Text style={styles.label}>Card Tax Name</Text>
+                  <TextInput
+                    style={styles.input}
+                    value={draft.cardPraTaxLabel ?? 'PRA Tax'}
+                    onChangeText={(t) => updateDraft({ cardPraTaxLabel: t })}
+                    placeholder="PRA Tax"
+                  />
+                </View>
+                <View style={styles.fieldBox}>
+                  <Text style={styles.label}>Card PRA Tax Rate (%)</Text>
+                  <TextInput
+                    style={styles.input}
+                    keyboardType="numeric"
+                    value={String(draft.cardPraTaxRatePercent ?? 8)}
+                    onChangeText={(t) => {
+                      const cleaned = t.replace(/[^0-9.]/g, '');
+                      const num = cleaned === '' ? 0 : parseFloat(cleaned);
+                      updateDraft({ cardPraTaxRatePercent: Number.isFinite(num) ? Math.min(100, Math.max(0, num)) : 0 });
+                    }}
+                    placeholder="8"
+                  />
+                </View>
+              </View>
+              {renderToggleRow(
+                `Enable ${draft.cardPraTaxLabel || 'PRA Tax'} on Card Payments (${draft.cardPraTaxRatePercent ?? 8}%)`,
+                'Apply configured PRA Tax percentage strictly on Card payment amounts at POS checkout',
+                draft.cardPraTaxEnabled !== false,
+                (v) => applySettingPatchImmediate({ cardPraTaxEnabled: v })
+              )}
+            </View>
+
             {renderToggleRow(
               'Enable Sales Tax (GST)',
               'Automatically apply configured tax rate on POS & table bills',

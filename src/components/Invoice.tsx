@@ -245,8 +245,8 @@ export async function printInvoiceReceipt(invoice: Invoice, precomputedQrCode?: 
   const rawNtn = (sysSettings.ntnOrTaxId || '').trim();
   const brandNtn = rawNtn === '8943120-4' ? '' : rawNtn;
   const brandFooter = cleanTextForSlip((sysSettings.footerMessage || 'Thank you for dining with Sultan!').trim()) || 'Thank you for dining with Sultan!';
-  const taxLabel = sysSettings.taxLabel || 'GST Tax';
-  const taxRate = sysSettings.taxEnabled ? sysSettings.taxRatePercent : 0;
+  const taxLabel = invoice.praTaxLabel || (invoice.praTax ? (sysSettings.cardPraTaxLabel || 'PRA Tax') : (sysSettings.taxLabel || 'GST Tax'));
+  const taxRate = invoice.praTaxRate ?? (invoice.praTax ? (sysSettings.cardPraTaxRatePercent ?? 8) : (sysSettings.taxEnabled ? sysSettings.taxRatePercent : 0));
   const currency = sysSettings.currencySymbol || 'Rs.';
   const showFeedbackQr =
     !isUnpaidBill &&
@@ -319,8 +319,8 @@ export async function printInvoiceReceipt(invoice: Invoice, precomputedQrCode?: 
       const reasonTxt = invoice.extraChargeReason ? ` (${invoice.extraChargeReason})` : '';
       text += `Extra${reasonTxt}: + ${currency} ${(invoice.extraCharge || 0).toLocaleString()}\n`;
     }
-    if (sysSettings.taxEnabled && (invoice.tax || 0) > 0) {
-      text += `${taxLabel} (${taxRate}%): ${currency} ${(invoice.tax || 0).toLocaleString()}\n`;
+    if ((invoice.tax || 0) > 0) {
+      text += `${taxLabel}${taxRate > 0 ? ` (${taxRate}%)` : ''}: ${currency} ${(invoice.tax || 0).toLocaleString()}\n`;
     }
     if ((invoice.serviceCharge || 0) > 0) {
       text += `Service Charge: ${currency} ${(invoice.serviceCharge || 0).toLocaleString()}\n`;
@@ -760,9 +760,9 @@ export async function printInvoiceReceipt(invoice: Invoice, precomputedQrCode?: 
             <span style="font-weight: 800;">+ ${currency} ${(invoice.extraCharge || 0).toLocaleString()}</span>
           </div>
         ` : ''}
-        ${sysSettings.taxEnabled && (invoice.tax || 0) > 0 ? `
+        ${(invoice.tax || 0) > 0 ? `
           <div class="summary-row">
-            <span>${taxLabel} (${taxRate}%):</span>
+            <span>${taxLabel}${taxRate > 0 ? ` (${taxRate}%)` : ''}:</span>
             <span style="font-weight: 800;">${currency} ${(invoice.tax || 0).toLocaleString()}</span>
           </div>
         ` : ''}
@@ -893,8 +893,8 @@ export default function InvoiceComponent({ invoice, onClose }: InvoiceProps) {
   const rawNtn = (sysSettings.ntnOrTaxId || '').trim();
   const brandNtn = rawNtn === '8943120-4' ? '' : rawNtn;
   const brandFooter = (sysSettings.footerMessage || 'Thank you for dining with Sultan!').trim();
-  const taxLabel = sysSettings.taxLabel || 'GST Tax';
-  const taxRate = sysSettings.taxEnabled ? sysSettings.taxRatePercent : 0;
+  const taxLabel = invoice.praTaxLabel || (invoice.praTax ? (sysSettings.cardPraTaxLabel || 'PRA Tax') : (sysSettings.taxLabel || 'GST Tax'));
+  const taxRate = invoice.praTaxRate ?? (invoice.praTax ? (sysSettings.cardPraTaxRatePercent ?? 8) : (sysSettings.taxEnabled ? sysSettings.taxRatePercent : 0));
   const currency = sysSettings.currencySymbol || 'Rs.';
 
   const onlineFeedbackUrl = useRestaurantStore((state) => state.onlineFeedbackUrl);
@@ -1088,9 +1088,9 @@ export default function InvoiceComponent({ invoice, onClose }: InvoiceProps) {
             <Text style={styles.summaryVal}>+ {currency} {(invoice.extraCharge || 0).toLocaleString()}</Text>
           </View>
         )}
-        {sysSettings.taxEnabled && (invoice.tax || 0) > 0 && (
+        {(invoice.tax || 0) > 0 && (
           <View style={styles.summaryRow}>
-            <Text style={styles.summaryKey}>{taxLabel} ({taxRate}%):</Text>
+            <Text style={styles.summaryKey}>{taxLabel}{taxRate > 0 ? ` (${taxRate}%)` : ''}:</Text>
             <Text style={styles.summaryVal}>{currency} {(invoice.tax || 0).toLocaleString()}</Text>
           </View>
         )}

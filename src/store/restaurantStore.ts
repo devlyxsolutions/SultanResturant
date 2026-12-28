@@ -353,6 +353,10 @@ export type PendingTakeawayOrder = {
   extraCharge?: number;
   extraChargeReason?: string;
   tax: number;
+  /** Card-only PRA Tax portion included in `tax` & `total` (e.g. 8% on Card payment). */
+  praTax?: number;
+  praTaxRate?: number;
+  praTaxLabel?: string;
   serviceCharge?: number;
   total: number;
   notes?: string;
@@ -500,6 +504,10 @@ export type Invoice = {
   discountEventId?: string;
   discountEventTitle?: string;
   tax: number;
+  /** Card-only PRA Tax portion included in `tax` & `total` (e.g. 8% on Card payment). */
+  praTax?: number;
+  praTaxRate?: number;
+  praTaxLabel?: string;
   serviceCharge?: number;
   extraCharge?: number;
   extraChargeReason?: string;

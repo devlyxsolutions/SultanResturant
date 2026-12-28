@@ -1717,13 +1717,34 @@ export default function POSTerminalScreen({
     const nextBase = systemSettings.roundTotals ? Math.round(nextRaw) : nextRaw;
     const nextTot = Math.max(0, nextBase + roundOffAmount);
     if (checkoutModalVisible) {
-      setPayments((prev) => (prev.length === 1 ? [{ ...prev[0], amount: Math.round(nextTot) }] : prev));
+      setPayments((prev) => {
+        if (prev.length !== 1) return prev;
+        const isSingleCard = prev[0].type === 'card';
+        const nextPra = isSingleCard && cardPraTaxRate > 0 ? Math.round(nextTot * cardPraTaxRate) : 0;
+        return [{ ...prev[0], amount: Math.round(nextTot + nextPra) }];
+      });
     }
   };
 
+  // Card-Only PRA Tax (applies strictly on the Card payment portion, 0% on Cash/Online/Khata)
+  const cardPraTaxRatePercent =
+    systemSettings.cardPraTaxEnabled !== false ? Math.max(0, Number(systemSettings.cardPraTaxRatePercent ?? 8)) : 0;
+  const cardPraTaxRate = cardPraTaxRatePercent / 100;
+  const cardPraTaxLabel = (systemSettings.cardPraTaxLabel || 'PRA Tax').trim() || 'PRA Tax';
+  const hasCardPayment = checkoutModalVisible && payments.some((p) => p.type === 'card');
+  const nonCardPaidSum = payments
+    .filter((p) => p.type !== 'card')
+    .reduce((sum, p) => sum + (Number(p.amount) || 0), 0);
+  const cardTaxBaseAmount = hasCardPayment ? Math.max(0, Math.min(total, total - nonCardPaidSum)) : 0;
+  const cardPraTaxAmount =
+    hasCardPayment && cardPraTaxRate > 0 && cardTaxBaseAmount > 0
+      ? Math.round(cardTaxBaseAmount * cardPraTaxRate)
+      : 0;
+  const checkoutPayableTotal = Math.round(total + cardPraTaxAmount);
+
   const totalPaid = payments.reduce((sum, p) => sum + (Number(p.amount) || 0), 0);
-  const remaining = Math.max(0, total - totalPaid);
-  const changeDue = Math.max(0, totalPaid - total);
+  const remaining = Math.max(0, checkoutPayableTotal - totalPaid);
+  const changeDue = Math.max(0, totalPaid - checkoutPayableTotal);
 
   const selectedCustomerObj = customers.find((c) => c.id === selectedCustomerId);
   const selectedTableObj = tables.find((t) => t.id === selectedTableId);
@@ -3841,7 +3862,7 @@ export default function POSTerminalScreen({
   const handleFinalizeOrder = () => {
     if (!requirePosPerm('posCanSettleBill', 'settle bills and collect payment')) return;
     const totalCollected = payments.reduce((sum, p) => sum + (Number(p.amount) || 0), 0);
-    const remainingToCollect = total - totalCollected;
+    const remainingToCollect = checkoutPayableTotal - totalCollected;
 
     if (remainingToCollect > 0.01) {
       const msg = `Please collect full payment. Remaining due: Rs. ${remainingToCollect.toFixed(0)}`;
@@ -3938,9 +3959,9 @@ export default function POSTerminalScreen({
         ? formatStaffWithExactRole(selectedServer, 'Order Taker')
         : currentUserName;
       const cashierName = currentUserName;
-      const changeDueAmount = Math.max(0, totalCollected - total);
+      const changeDueAmount = Math.max(0, totalCollected - checkoutPayableTotal);
 
-      const invoicePayments = normalizeInvoicePaymentsToTotal(payments, total);
+      const invoicePayments = normalizeInvoicePaymentsToTotal(payments, checkoutPayableTotal);
 
       const settledPendingTwId =
         orderType === 'takeaway'
@@ -4046,9 +4067,16 @@ export default function POSTerminalScreen({
         extraCharge: extraChargeVal > 0 ? extraChargeVal : undefined,
         extraChargeReason: extraChargeVal > 0 ? (extraChargeReason.trim() || 'Extra Portion / Manual Charge') : undefined,
         roundOff: roundOffAmount !== 0 ? roundOffAmount : undefined,
-        tax,
+        tax: Math.round(tax + cardPraTaxAmount),
+        ...(cardPraTaxAmount > 0
+          ? {
+            praTax: cardPraTaxAmount,
+            praTaxRate: cardPraTaxRatePercent,
+            praTaxLabel: cardPraTaxLabel,
+          }
+          : {}),
         serviceCharge: serviceCharge > 0 ? serviceCharge : undefined,
-        total,
+        total: checkoutPayableTotal,
         payments: invoicePayments,
         tenderedAmount: totalCollected,
         changeReturned: changeDueAmount,
@@ -4372,8 +4400,20 @@ export default function POSTerminalScreen({
     const newP = payments.map((p) => ({ ...p }));
     if (field === 'type') {
       newP[idx].type = value as any;
-      if ((value === 'staff_khata' || value === 'supplier_khata' || value === 'customer_khata') && newP.length === 1) {
-        newP[idx].amount = Math.round(total);
+      if (newP.length === 1) {
+        if (value === 'card') {
+          const singleCardPra = cardPraTaxRate > 0 ? Math.round(total * cardPraTaxRate) : 0;
+          newP[0].amount = Math.round(total + singleCardPra);
+        } else {
+          newP[0].amount = Math.round(total);
+        }
+      } else if (value === 'card') {
+        const otherNonCard = newP
+          .filter((p, i) => i !== idx && p.type !== 'card')
+          .reduce((s, p) => s + (Number(p.amount) || 0), 0);
+        const remBase = Math.max(0, total - otherNonCard);
+        const splitCardPra = cardPraTaxRate > 0 ? Math.round(remBase * cardPraTaxRate) : 0;
+        newP[idx].amount = Math.round(remBase + splitCardPra);
       }
     } else {
       newP[idx].amount = parseFloat(value) || 0;
@@ -8079,10 +8119,29 @@ export default function POSTerminalScreen({
                         ? ` • Round Off ${roundOffAmount < 0 ? '-' : '+'}Rs. ${Math.abs(roundOffAmount).toLocaleString()}`
                         : ''}
                     </Text>
+                    {cardPraTaxAmount > 0 && (
+                      <View
+                        style={{
+                          marginTop: 5,
+                          alignSelf: 'flex-start',
+                          backgroundColor: 'rgba(59, 130, 246, 0.22)',
+                          borderWidth: 1,
+                          borderColor: 'rgba(147, 197, 253, 0.55)',
+                          paddingHorizontal: 8,
+                          paddingVertical: 3,
+                          borderRadius: 6,
+                        }}
+                      >
+                        <Text style={{ fontSize: 11, fontWeight: '800', color: '#DBEAFE' }}>
+                          💳 + {cardPraTaxLabel} ({cardPraTaxRatePercent}%): Rs. {cardPraTaxAmount.toLocaleString()}
+                          {nonCardPaidSum > 0 ? ` (on Card Rs. ${Math.round(cardTaxBaseAmount).toLocaleString()})` : ''}
+                        </Text>
+                      </View>
+                    )}
                   </View>
                   <View style={{ alignItems: 'flex-end', gap: 6 }}>
                     <Text style={styles.checkoutTotalValue}>
-                      Rs. {Math.round(total).toLocaleString()}
+                      Rs. {Math.round(checkoutPayableTotal).toLocaleString()}
                     </Text>
                     <View style={{ flexDirection: 'row', gap: 6 }}>
                       <TouchableOpacity
@@ -10064,7 +10123,14 @@ export default function POSTerminalScreen({
                     <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
                       <View>
                         <Text style={{ fontSize: 11, fontWeight: '700', color: '#64748B' }}>THIS SPLIT BILL</Text>
-                        <Text style={{ fontSize: 18, fontWeight: '900', color: '#059669' }}>Rs. {Math.round(partTotal).toLocaleString()}</Text>
+                        <Text style={{ fontSize: 18, fontWeight: '900', color: '#059669' }}>
+                          Rs. {Math.round(partTotal + (splitPayMethod === 'card' && cardPraTaxRate > 0 ? Math.round(partTotal * cardPraTaxRate) : 0)).toLocaleString()}
+                        </Text>
+                        {splitPayMethod === 'card' && cardPraTaxRate > 0 && partTotal > 0 && (
+                          <Text style={{ fontSize: 10.5, fontWeight: '800', color: '#1D4ED8' }}>
+                            Incl. {cardPraTaxLabel} ({cardPraTaxRatePercent}%): Rs. {Math.round(partTotal * cardPraTaxRate).toLocaleString()}
+                          </Text>
+                        )}
                       </View>
                       <View style={{ alignItems: 'flex-end' }}>
                         <Text style={{ fontSize: 11, fontWeight: '700', color: '#64748B' }}>STAYS ON TABLE</Text>
@@ -10110,6 +10176,8 @@ export default function POSTerminalScreen({
                         const nextPart = Number(selectedTableObj.splitBillCount || 0) + 1;
                         const cashierLabel = user?.name ? formatStaffWithExactRole(user.name, role === 'admin' ? 'Admin' : 'Cashier') : 'POS Cashier';
                         const orderCreatorLabel = selectedServer ? formatStaffWithExactRole(selectedServer, 'Order Taker') : cashierLabel;
+                        const splitCardPra = splitPayMethod === 'card' && cardPraTaxRate > 0 ? Math.round(partTotal * cardPraTaxRate) : 0;
+                        const finalSplitTotal = Math.round(partTotal + splitCardPra);
                         const splitInv = createInvoicePayload({
                           ownerKey: `${selectedTableObj.id}_split_${nextPart}`,
                           orderType: 'dine-in',
@@ -10124,11 +10192,18 @@ export default function POSTerminalScreen({
                           items: splitItems,
                           subTotal: partSub,
                           discount: 0,
-                          tax: partTax,
+                          tax: Math.round(partTax + splitCardPra),
+                          ...(splitCardPra > 0
+                            ? {
+                              praTax: splitCardPra,
+                              praTaxRate: cardPraTaxRatePercent,
+                              praTaxLabel: cardPraTaxLabel,
+                            }
+                            : {}),
                           serviceCharge: partSvc > 0 ? partSvc : undefined,
-                          total: partTotal,
-                          payments: [{ type: splitPayMethod, amount: Math.round(partTotal) }],
-                          tenderedAmount: Math.round(partTotal),
+                          total: finalSplitTotal,
+                          payments: [{ type: splitPayMethod, amount: finalSplitTotal }],
+                          tenderedAmount: finalSplitTotal,
                           changeReturned: 0,
                           notes: `Split Bill Part #${nextPart} (${splitPayMethod.toUpperCase()}) — Remaining ${remainItems.reduce((s, i) => s + i.qty, 0)} item(s) still open on ${selectedTableObj.name}`,
                         });

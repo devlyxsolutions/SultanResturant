@@ -18,6 +18,10 @@ export interface SystemSettings {
   taxEnabled: boolean;
   taxRatePercent: number;
   taxLabel: string;
+  // Card-only PRA Tax (applies strictly on Card payment portion)
+  cardPraTaxEnabled: boolean;
+  cardPraTaxRatePercent: number;
+  cardPraTaxLabel: string;
   serviceChargeEnabled: boolean;
   serviceChargePercent: number;
   deliveryFeeDefault: number;
@@ -154,6 +158,9 @@ export const DEFAULT_SYSTEM_SETTINGS: SystemSettings = {
   taxEnabled: false,
   taxRatePercent: 0,
   taxLabel: 'GST Tax',
+  cardPraTaxEnabled: true,
+  cardPraTaxRatePercent: 8,
+  cardPraTaxLabel: 'PRA Tax',
   serviceChargeEnabled: false,
   serviceChargePercent: 0,
   deliveryFeeDefault: 150,

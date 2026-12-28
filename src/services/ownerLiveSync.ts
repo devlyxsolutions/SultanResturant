@@ -299,6 +299,8 @@ function ensureCloudFirestoreListener(): void {
       (docSnap) => {
         if (currentConnectionMode === 'lan') return;
         if (!docSnap.exists()) return;
+        // CRITICAL: Never let stale Firestore SDK local cache mask an active HTTP 429 quota state!
+        if (docSnap.metadata?.fromCache) return;
         const data = docSnap.data();
         if (data?.summary) {
           acceptSummary(data.summary as OwnerLiveSummary, 'cloud');
@@ -375,24 +377,7 @@ async function tryFetchFromRestaurantLan(timeoutMs = 800): Promise<boolean> {
 
 async function refreshFromCloudOnly(): Promise<boolean> {
   if (isFirebaseConfigured) {
-    const db = getFirestoreDb();
-    if (db) {
-      try {
-        const snap = await getDoc(doc(db, 'sultan_restaurant', 'owner_live'));
-        if (snap.exists()) {
-          const data = snap.data();
-          if (data?.summary) {
-            acceptSummary(data.summary as OwnerLiveSummary, 'cloud');
-            return true;
-          }
-        }
-      } catch (e: any) {
-        if (isFirestoreQuotaError(e)) isQuotaExceeded = true;
-        lastErrorMsg = e?.message || 'Cloud read error';
-      }
-    }
-
-    // Firestore REST API direct fallback (works even if WebChannel blocked on mobile carrier)
+    // 1. Direct Firestore REST check FIRST (never fooled by Firestore SDK local cache — detects HTTP 429 with 100% accuracy!)
     try {
       const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
       const timer = controller ? setTimeout(() => controller.abort(), 5000) : null;
@@ -404,7 +389,10 @@ async function refreshFromCloudOnly(): Promise<boolean> {
         isQuotaExceeded = true;
         currentConnectionMode = 'cloud';
         lastErrorMsg = 'Backend update in progress';
-      } else if (res.ok) {
+        emitChange();
+        return false;
+      }
+      if (res.ok) {
         const json = await res.json();
         const decoded = json?.fields?.summary ? decodeFirestoreRestValue(json.fields.summary) : null;
         if (decoded) {
@@ -413,8 +401,35 @@ async function refreshFromCloudOnly(): Promise<boolean> {
         }
       }
     } catch (e: any) {
-      if (isFirestoreQuotaError(e)) isQuotaExceeded = true;
+      if (isFirestoreQuotaError(e)) {
+        isQuotaExceeded = true;
+        currentConnectionMode = 'cloud';
+        lastErrorMsg = 'Backend update in progress';
+        emitChange();
+        return false;
+      }
       lastErrorMsg = e?.message || 'Network offline';
+    }
+
+    // 2. Fallback to Firestore SDK only if REST did not return 429
+    const db = getFirestoreDb();
+    if (db) {
+      try {
+        const snap = await getDoc(doc(db, 'sultan_restaurant', 'owner_live'));
+        if (snap.exists() && !snap.metadata?.fromCache) {
+          const data = snap.data();
+          if (data?.summary) {
+            acceptSummary(data.summary as OwnerLiveSummary, 'cloud');
+            return true;
+          }
+        }
+      } catch (e: any) {
+        if (isFirestoreQuotaError(e)) {
+          isQuotaExceeded = true;
+          currentConnectionMode = 'cloud';
+        }
+        lastErrorMsg = e?.message || 'Cloud read error';
+      }
     }
   }
 

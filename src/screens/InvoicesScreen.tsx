@@ -4096,7 +4096,10 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
                           </View>
                         )}
                         <View style={styles.calcRow}>
-                          <Text style={styles.calcKey}>GST Tax (16%)</Text>
+                          <Text style={styles.calcKey}>
+                            {selectedInvoice.praTaxLabel || (selectedInvoice.praTax ? 'PRA Tax' : 'Tax')}
+                            {selectedInvoice.praTaxRate ? ` (${selectedInvoice.praTaxRate}%)` : ''}
+                          </Text>
                           <Text style={styles.calcVal}>Rs. {(selectedInvoice.tax || 0).toLocaleString()}</Text>
                         </View>
                         {Number(selectedInvoice.roundOff || 0) !== 0 && (
