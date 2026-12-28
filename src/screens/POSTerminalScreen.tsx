@@ -6592,64 +6592,167 @@ export default function POSTerminalScreen({
                       <Text style={styles.summaryVal}>Rs. {subTotal.toLocaleString()}</Text>
                     </View>
 
-                    <View style={styles.summaryLine}>
-                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                        <Text style={styles.summaryLabel}>Discount</Text>
-                        <TouchableOpacity
-                          style={styles.promoMiniBtn}
-                          onPress={() => {
-                            if (!requirePosPerm('canApplyCustomDiscount', 'apply custom discounts')) return;
-                            setCustomDiscountInput(discountAmount);
-                            setDiscountModalVisible(true);
+                    {/* Clean Unified 3-Button Adjustment Strip: Discount | Extra | Round Off */}
+                    <View
+                      style={{
+                        flexDirection: 'row',
+                        gap: 6,
+                        marginVertical: 4,
+                      }}
+                    >
+                      <TouchableOpacity
+                        activeOpacity={0.8}
+                        onPress={() => {
+                          if (!requirePosPerm('canApplyCustomDiscount', 'apply custom discounts')) return;
+                          setCustomDiscountInput(discountAmount);
+                          setDiscountModalVisible(true);
+                        }}
+                        style={{
+                          flex: 1,
+                          flexDirection: 'row',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          gap: 4,
+                          paddingVertical: 6,
+                          paddingHorizontal: 6,
+                          borderRadius: 8,
+                          backgroundColor: discountVal > 0 ? '#ECFDF5' : '#F8FAFC',
+                          borderWidth: 1,
+                          borderColor: discountVal > 0 ? '#10B981' : '#E2E8F0',
+                        }}
+                      >
+                        <Ionicons
+                          name="pricetag-outline"
+                          size={12}
+                          color={discountVal > 0 ? '#059669' : '#64748B'}
+                        />
+                        <Text
+                          numberOfLines={1}
+                          style={{
+                            fontSize: 11,
+                            fontWeight: '800',
+                            color: discountVal > 0 ? '#047857' : '#334155',
                           }}
                         >
-                          <Ionicons name="pricetag" size={10} color="#059669" />
-                          <Text style={styles.promoMiniBtnText}>
-                            {selectedEventCampaign
-                              ? selectedEventCampaign.title
-                              : discountVal > 0
-                                ? 'Edit'
-                                : '+ Add'}
-                          </Text>
-                        </TouchableOpacity>
-                      </View>
-                      <Text style={[styles.summaryVal, { color: '#059669' }]}>
-                        - Rs. {discountVal.toLocaleString()}
-                      </Text>
+                          {discountVal > 0 ? `-Rs.${Math.round(discountVal).toLocaleString()}` : 'Discount'}
+                        </Text>
+                      </TouchableOpacity>
+
+                      <TouchableOpacity
+                        activeOpacity={0.8}
+                        onPress={() => {
+                          setRoundOffExpanded(false);
+                          setExtraChargeExpanded((prev) => !prev);
+                        }}
+                        style={{
+                          flex: 1,
+                          flexDirection: 'row',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          gap: 4,
+                          paddingVertical: 6,
+                          paddingHorizontal: 6,
+                          borderRadius: 8,
+                          backgroundColor: extraChargeVal > 0 || extraChargeExpanded ? '#FFFBEB' : '#F8FAFC',
+                          borderWidth: 1,
+                          borderColor: extraChargeVal > 0 || extraChargeExpanded ? '#F59E0B' : '#E2E8F0',
+                        }}
+                      >
+                        <Ionicons
+                          name={extraChargeExpanded ? 'chevron-up' : 'add-circle-outline'}
+                          size={12}
+                          color={extraChargeVal > 0 || extraChargeExpanded ? '#B45309' : '#64748B'}
+                        />
+                        <Text
+                          numberOfLines={1}
+                          style={{
+                            fontSize: 11,
+                            fontWeight: '800',
+                            color: extraChargeVal > 0 || extraChargeExpanded ? '#B45309' : '#334155',
+                          }}
+                        >
+                          {extraChargeVal > 0 ? `+Rs.${Math.round(extraChargeVal).toLocaleString()}` : 'Extra'}
+                        </Text>
+                      </TouchableOpacity>
+
+                      <TouchableOpacity
+                        activeOpacity={0.8}
+                        onPress={() => {
+                          setExtraChargeExpanded(false);
+                          if (roundOffAmount === 0) {
+                            applyRoundOffMode('smart');
+                            setRoundOffExpanded(true);
+                          } else {
+                            setRoundOffExpanded((v) => !v);
+                          }
+                        }}
+                        style={{
+                          flex: 1,
+                          flexDirection: 'row',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          gap: 4,
+                          paddingVertical: 6,
+                          paddingHorizontal: 6,
+                          borderRadius: 8,
+                          backgroundColor: roundOffAmount !== 0 || roundOffExpanded ? '#52141C' : '#F8FAFC',
+                          borderWidth: 1,
+                          borderColor: roundOffAmount !== 0 || roundOffExpanded ? '#52141C' : '#E2E8F0',
+                        }}
+                      >
+                        <Ionicons
+                          name="swap-vertical-outline"
+                          size={12}
+                          color={roundOffAmount !== 0 || roundOffExpanded ? '#F3D179' : '#64748B'}
+                        />
+                        <Text
+                          numberOfLines={1}
+                          style={{
+                            fontSize: 11,
+                            fontWeight: '800',
+                            color: roundOffAmount !== 0 || roundOffExpanded ? '#FFFFFF' : '#334155',
+                          }}
+                        >
+                          {roundOffAmount !== 0
+                            ? `${roundOffAmount < 0 ? '-' : '+'}Rs.${Math.abs(roundOffAmount).toLocaleString()}`
+                            : 'Round Off'}
+                        </Text>
+                      </TouchableOpacity>
                     </View>
 
-                    {/* Fast Inline Manual Extra Charge + Reason (minimal touches, zero popup maze) */}
-                    <View style={styles.summaryLine}>
-                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flex: 1 }}>
-                        <Text style={styles.summaryLabel}>Extra</Text>
-                        <TouchableOpacity
-                          style={[styles.extraMiniBtn, extraChargeVal > 0 && { backgroundColor: '#FEF3C7', borderColor: '#F59E0B' }]}
-                          onPress={() => setExtraChargeExpanded((prev) => !prev)}
-                        >
-                          <Ionicons name={extraChargeExpanded ? 'chevron-up' : 'add-circle-outline'} size={11} color="#B45309" />
-                          <Text style={styles.extraMiniBtnText}>
-                            {extraChargeVal > 0
-                              ? (extraChargeReason.trim() ? `${extraChargeReason.trim().slice(0, 14)} • Edit` : 'Edit Reason')
-                              : '+ Add Extra'}
+                    {/* Active Adjustment Summary Lines (only shown when applied, keeping cart clean) */}
+                    {discountVal > 0 && (
+                      <View style={styles.summaryLine}>
+                        <Text style={[styles.summaryLabel, { color: '#059669' }]}>
+                          Discount{selectedEventCampaign ? ` (${selectedEventCampaign.title})` : ''}
+                        </Text>
+                        <Text style={[styles.summaryVal, { color: '#059669' }]}>
+                          - Rs. {discountVal.toLocaleString()}
+                        </Text>
+                      </View>
+                    )}
+
+                    {extraChargeVal > 0 && (
+                      <View style={styles.summaryLine}>
+                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5, flex: 1 }}>
+                          <Text style={[styles.summaryLabel, { color: '#B45309' }]} numberOfLines={1}>
+                            Extra{extraChargeReason.trim() ? ` (${extraChargeReason.trim()})` : ''}
                           </Text>
-                        </TouchableOpacity>
-                        {extraChargeVal > 0 && (
                           <TouchableOpacity
                             onPress={() => {
                               setExtraChargeAmount('0');
                               setExtraChargeReason('');
                               setExtraChargeExpanded(false);
                             }}
-                            style={{ paddingHorizontal: 4, paddingVertical: 2 }}
                           >
                             <Ionicons name="close-circle" size={14} color="#DC2626" />
                           </TouchableOpacity>
-                        )}
+                        </View>
+                        <Text style={[styles.summaryVal, { color: '#D97706' }]}>
+                          + Rs. {extraChargeVal.toLocaleString()}
+                        </Text>
                       </View>
-                      <Text style={[styles.summaryVal, extraChargeVal > 0 && { color: '#D97706' }]}>
-                        {extraChargeVal > 0 ? `+ Rs. ${extraChargeVal.toLocaleString()}` : 'Rs. 0'}
-                      </Text>
-                    </View>
+                    )}
 
                     {extraChargeExpanded && (
                       <View style={styles.extraInlinePanel}>
@@ -6734,63 +6837,30 @@ export default function POSTerminalScreen({
                       </View>
                     )}
 
-                    {/* Round Off Row + Quick Rounding Presets */}
-                    <View style={styles.summaryLine}>
-                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                        <Text style={styles.summaryLabel}>Round Off</Text>
-                        <TouchableOpacity
-                          style={[
-                            styles.roundOffBtn,
-                            roundOffAmount !== 0 && styles.roundOffBtnActive,
-                          ]}
-                          onPress={() => {
-                            if (roundOffAmount === 0) {
-                              applyRoundOffMode('smart');
-                              setRoundOffExpanded(true);
-                            } else {
-                              setRoundOffExpanded((v) => !v);
-                            }
-                          }}
-                          activeOpacity={0.8}
-                        >
-                          <Ionicons
-                            name="swap-vertical-outline"
-                            size={11}
-                            color={roundOffAmount !== 0 ? '#FFFFFF' : '#52141C'}
-                          />
-                          <Text
-                            style={[
-                              styles.roundOffBtnText,
-                              roundOffAmount !== 0 && { color: '#FFFFFF' },
-                            ]}
-                          >
-                            {roundOffAmount !== 0 ? 'Adjust' : 'Round Off'}
-                          </Text>
-                        </TouchableOpacity>
-                        {roundOffAmount !== 0 && (
+                    {roundOffAmount !== 0 && (
+                      <View style={styles.summaryLine}>
+                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>
+                          <Text style={styles.summaryLabel}>Round Off</Text>
                           <TouchableOpacity
-                            style={styles.roundOffClearMini}
                             onPress={() => {
                               applyRoundOffMode('clear');
                               setRoundOffExpanded(false);
                             }}
                           >
-                            <Ionicons name="close" size={11} color="#DC2626" />
+                            <Ionicons name="close-circle" size={14} color="#DC2626" />
                           </TouchableOpacity>
-                        )}
+                        </View>
+                        <Text
+                          style={[
+                            styles.summaryVal,
+                            roundOffAmount < 0 && { color: '#059669' },
+                            roundOffAmount > 0 && { color: '#B45309' },
+                          ]}
+                        >
+                          {`${roundOffAmount < 0 ? '- ' : '+ '}Rs. ${Math.abs(roundOffAmount).toLocaleString()}`}
+                        </Text>
                       </View>
-                      <Text
-                        style={[
-                          styles.summaryVal,
-                          roundOffAmount < 0 && { color: '#059669' },
-                          roundOffAmount > 0 && { color: '#B45309' },
-                        ]}
-                      >
-                        {roundOffAmount === 0
-                          ? 'Rs. 0'
-                          : `${roundOffAmount < 0 ? '- ' : '+ '}Rs. ${Math.abs(roundOffAmount).toLocaleString()}`}
-                      </Text>
-                    </View>
+                    )}
 
                     {roundOffExpanded && (
                       <View style={styles.roundOffChipsRow}>
