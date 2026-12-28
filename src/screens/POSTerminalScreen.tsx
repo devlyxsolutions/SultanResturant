@@ -6613,25 +6613,25 @@ export default function POSTerminalScreen({
                           alignItems: 'center',
                           justifyContent: 'center',
                           gap: 4,
-                          paddingVertical: 6,
+                          paddingVertical: 7,
                           paddingHorizontal: 6,
                           borderRadius: 8,
-                          backgroundColor: discountVal > 0 ? '#ECFDF5' : '#F8FAFC',
-                          borderWidth: 1,
-                          borderColor: discountVal > 0 ? '#10B981' : '#E2E8F0',
+                          backgroundColor: discountVal > 0 ? '#059669' : '#ECFDF5',
+                          borderWidth: 1.2,
+                          borderColor: discountVal > 0 ? '#047857' : '#10B981',
                         }}
                       >
                         <Ionicons
-                          name="pricetag-outline"
+                          name="pricetag"
                           size={12}
-                          color={discountVal > 0 ? '#059669' : '#64748B'}
+                          color={discountVal > 0 ? '#FFFFFF' : '#059669'}
                         />
                         <Text
                           numberOfLines={1}
                           style={{
                             fontSize: 11,
                             fontWeight: '800',
-                            color: discountVal > 0 ? '#047857' : '#334155',
+                            color: discountVal > 0 ? '#FFFFFF' : '#047857',
                           }}
                         >
                           {discountVal > 0 ? `-Rs.${Math.round(discountVal).toLocaleString()}` : 'Discount'}
@@ -6650,25 +6650,25 @@ export default function POSTerminalScreen({
                           alignItems: 'center',
                           justifyContent: 'center',
                           gap: 4,
-                          paddingVertical: 6,
+                          paddingVertical: 7,
                           paddingHorizontal: 6,
                           borderRadius: 8,
-                          backgroundColor: extraChargeVal > 0 || extraChargeExpanded ? '#FFFBEB' : '#F8FAFC',
-                          borderWidth: 1,
-                          borderColor: extraChargeVal > 0 || extraChargeExpanded ? '#F59E0B' : '#E2E8F0',
+                          backgroundColor: extraChargeVal > 0 || extraChargeExpanded ? '#D97706' : '#FFFBEB',
+                          borderWidth: 1.2,
+                          borderColor: extraChargeVal > 0 || extraChargeExpanded ? '#B45309' : '#F59E0B',
                         }}
                       >
                         <Ionicons
-                          name={extraChargeExpanded ? 'chevron-up' : 'add-circle-outline'}
+                          name={extraChargeExpanded ? 'chevron-up' : 'add-circle'}
                           size={12}
-                          color={extraChargeVal > 0 || extraChargeExpanded ? '#B45309' : '#64748B'}
+                          color={extraChargeVal > 0 || extraChargeExpanded ? '#FFFFFF' : '#D97706'}
                         />
                         <Text
                           numberOfLines={1}
                           style={{
                             fontSize: 11,
                             fontWeight: '800',
-                            color: extraChargeVal > 0 || extraChargeExpanded ? '#B45309' : '#334155',
+                            color: extraChargeVal > 0 || extraChargeExpanded ? '#FFFFFF' : '#B45309',
                           }}
                         >
                           {extraChargeVal > 0 ? `+Rs.${Math.round(extraChargeVal).toLocaleString()}` : 'Extra'}
@@ -6692,25 +6692,25 @@ export default function POSTerminalScreen({
                           alignItems: 'center',
                           justifyContent: 'center',
                           gap: 4,
-                          paddingVertical: 6,
+                          paddingVertical: 7,
                           paddingHorizontal: 6,
                           borderRadius: 8,
-                          backgroundColor: roundOffAmount !== 0 || roundOffExpanded ? '#52141C' : '#F8FAFC',
-                          borderWidth: 1,
-                          borderColor: roundOffAmount !== 0 || roundOffExpanded ? '#52141C' : '#E2E8F0',
+                          backgroundColor: roundOffAmount !== 0 || roundOffExpanded ? '#52141C' : '#FDF2F4',
+                          borderWidth: 1.2,
+                          borderColor: roundOffAmount !== 0 || roundOffExpanded ? '#52141C' : '#BE123C',
                         }}
                       >
                         <Ionicons
-                          name="swap-vertical-outline"
+                          name="swap-vertical"
                           size={12}
-                          color={roundOffAmount !== 0 || roundOffExpanded ? '#F3D179' : '#64748B'}
+                          color={roundOffAmount !== 0 || roundOffExpanded ? '#F3D179' : '#9F1239'}
                         />
                         <Text
                           numberOfLines={1}
                           style={{
                             fontSize: 11,
                             fontWeight: '800',
-                            color: roundOffAmount !== 0 || roundOffExpanded ? '#FFFFFF' : '#334155',
+                            color: roundOffAmount !== 0 || roundOffExpanded ? '#FFFFFF' : '#881337',
                           }}
                         >
                           {roundOffAmount !== 0
