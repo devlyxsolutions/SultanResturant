@@ -1369,6 +1369,12 @@ export default function POSTerminalScreen({
       setExtraChargeReason('');
     }
     setExtraChargeExpanded(false);
+    // Always reset per-invoice adjustments when switching tables so discounts/round-off NEVER leak from a previous invoice!
+    setSelectedEventCampaign(null);
+    setDiscountAmount('0');
+    setCustomDiscountInput('0');
+    setRoundOffAmount(0);
+    setRoundOffExpanded(false);
   };
 
   const handleClearSelectedTable = () => {
@@ -1406,6 +1412,9 @@ export default function POSTerminalScreen({
       setLoadedCart([]);
       setOrderNotes('');
       setSelectedTableId('');
+      setSelectedEventCampaign(null);
+      setDiscountAmount('0');
+      setCustomDiscountInput('0');
       setExtraChargeAmount('0');
       setExtraChargeReason('');
       setExtraChargeExpanded(false);
@@ -2117,6 +2126,13 @@ export default function POSTerminalScreen({
     if (type === 'dine-in' && !requirePosPerm('posCanDineIn', 'take Dine-In table orders')) return;
     if (type === 'takeaway' && !requirePosPerm('posCanTakeaway', 'process Takeaway counter orders')) return;
     if (type === 'delivery' && !requirePosPerm('posCanDelivery', 'create Delivery orders')) return;
+    if (type !== orderType) {
+      setSelectedEventCampaign(null);
+      setDiscountAmount('0');
+      setCustomDiscountInput('0');
+      setRoundOffAmount(0);
+      setRoundOffExpanded(false);
+    }
     setOrderType(type);
     setLoadedTicketId(null);
     if (type === 'dine-in') {
@@ -2457,6 +2473,7 @@ export default function POSTerminalScreen({
       setSelectedTableId('');
       setSelectedEventCampaign(null);
       setDiscountAmount('0');
+      setCustomDiscountInput('0');
       setExtraChargeAmount('0');
       setExtraChargeReason('');
       setExtraChargeExpanded(false);
@@ -3272,9 +3289,12 @@ export default function POSTerminalScreen({
     setOrderNotes('');
     setSelectedEventCampaign(null);
     setDiscountAmount('0');
+    setCustomDiscountInput('0');
     setExtraChargeAmount('0');
     setExtraChargeReason('');
     setExtraChargeExpanded(false);
+    setRoundOffAmount(0);
+    setRoundOffExpanded(false);
     setLoadedTicketId(null);
     setTakeawayPendingModalVisible(false);
     setMobileTab('menu');
@@ -3297,9 +3317,12 @@ export default function POSTerminalScreen({
     setLoadedCart(tw.hasKotSent ? JSON.parse(JSON.stringify(itemsCopy)) : []);
     setSelectedEventCampaign(null);
     setDiscountAmount(String(tw.discount || 0));
+    setCustomDiscountInput(String(tw.discount || 0));
     setExtraChargeAmount(String(tw.extraCharge || 0));
     setExtraChargeReason(tw.extraChargeReason || '');
     setExtraChargeExpanded(false);
+    setRoundOffAmount(0);
+    setRoundOffExpanded(false);
     setOrderNotes(tw.notes || '');
     setLoadedTicketId(tw.ticketIds?.[0] || null);
     setTakeawayPendingModalVisible(false);
@@ -3834,6 +3857,14 @@ export default function POSTerminalScreen({
       const itemsCopy = ticket.items.map((i) => ({ ...i }));
       setCart(itemsCopy);
       setLoadedCart(JSON.parse(JSON.stringify(itemsCopy)));
+      setSelectedEventCampaign(null);
+      setDiscountAmount('0');
+      setCustomDiscountInput('0');
+      setExtraChargeAmount('0');
+      setExtraChargeReason('');
+      setExtraChargeExpanded(false);
+      setRoundOffAmount(0);
+      setRoundOffExpanded(false);
     }
 
     if (ticket.notes) {
@@ -4326,6 +4357,7 @@ export default function POSTerminalScreen({
       setOrderNotes('');
       setSelectedEventCampaign(null);
       setDiscountAmount('0');
+      setCustomDiscountInput('0');
       setExtraChargeAmount('0');
       setExtraChargeReason('');
       setExtraChargeExpanded(false);
@@ -4490,9 +4522,12 @@ export default function POSTerminalScreen({
     setSelectedTableId('');
     setSelectedEventCampaign(null);
     setDiscountAmount('0');
+    setCustomDiscountInput('0');
     setExtraChargeAmount('0');
     setExtraChargeReason('');
     setExtraChargeExpanded(false);
+    setRoundOffAmount(0);
+    setRoundOffExpanded(false);
     setActiveTakeawayPendingId(null);
     setActiveDeliverySessionId(null);
     setTakeawayCustomerName('');
@@ -4902,9 +4937,14 @@ export default function POSTerminalScreen({
       setCart([]);
       setLoadedCart([]);
       setOrderNotes('');
+      setSelectedEventCampaign(null);
+      setDiscountAmount('0');
+      setCustomDiscountInput('0');
       setExtraChargeAmount('0');
       setExtraChargeReason('');
       setExtraChargeExpanded(false);
+      setRoundOffAmount(0);
+      setRoundOffExpanded(false);
       setSelectedTableId('');
     }
     const handoverSettlePromise = postPosSettleWithOutbox({
