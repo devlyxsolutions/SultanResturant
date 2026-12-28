@@ -78,6 +78,18 @@ export interface OwnerRecentBillItem {
   price: number;
 }
 
+export interface OwnerRunningTable {
+  name: string;
+  floor: string;
+  status: string;
+  server: string;
+  billTotal: number;
+  extraCharge?: number;
+  occupiedSince: number;
+  itemsCount?: number;
+  items?: OwnerRecentBillItem[];
+}
+
 export interface OwnerRecentBill {
   id: string;
   dailyInvoiceNumber: string;
@@ -136,14 +148,7 @@ export interface OwnerLiveSummary {
   runningTables: {
     count: number;
     pendingTotal: number;
-    items: Array<{
-      name: string;
-      floor: string;
-      status: string;
-      server: string;
-      billTotal: number;
-      occupiedSince: number;
-    }>;
+    items: OwnerRunningTable[];
   };
   todayMetrics: OwnerPeriodStats;
   yesterdayMetrics: OwnerPeriodStats;

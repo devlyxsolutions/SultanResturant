@@ -11,7 +11,11 @@ import {
   TouchableOpacity,
   View,
 } from 'react-native';
-import { type OwnerRecentBill, useOwnerLiveSync } from '../../services/ownerLiveSync';
+import {
+  type OwnerRecentBill,
+  type OwnerRunningTable,
+  useOwnerLiveSync,
+} from '../../services/ownerLiveSync';
 
 const fmtRs = (n?: number | null) => `Rs. ${Math.round(Number(n || 0)).toLocaleString()}`;
 const fmtTime = (ts?: number | null) =>
@@ -24,6 +28,7 @@ export default function OwnerDashboardScreen() {
   const [topDishesModalOpen, setTopDishesModalOpen] = useState(false);
   const [topDishesSearch, setTopDishesSearch] = useState('');
   const [selectedBill, setSelectedBill] = useState<OwnerRecentBill | null>(null);
+  const [selectedRunningTable, setSelectedRunningTable] = useState<OwnerRunningTable | null>(null);
 
   const onRefresh = async () => {
     setRefreshing(true);
@@ -174,36 +179,58 @@ export default function OwnerDashboardScreen() {
         </View>
       ) : null}
 
-      {/* Live Running Tables */}
+      {/* Live Running Tables (Tap any table to inspect running items) */}
       <View style={styles.sectionCard}>
         <View style={styles.sectionHeader}>
           <View style={styles.sectionTitleRow}>
             <Ionicons name="time-outline" size={18} color="#52141C" />
             <Text style={styles.sectionTitle}>Live Running Tables ({running.count})</Text>
           </View>
-          <Text style={[styles.sectionTotal, { color: '#B45309' }]}>{fmtRs(running.pendingTotal)}</Text>
+          <View style={{ alignItems: 'flex-end' }}>
+            <Text style={[styles.sectionTotal, { color: '#B45309' }]}>{fmtRs(running.pendingTotal)}</Text>
+            {running.count > 0 ? (
+              <Text style={{ fontSize: 10, color: '#6B7280', fontWeight: '600' }}>Tap table for items</Text>
+            ) : null}
+          </View>
         </View>
         {visibleRunning.length === 0 ? (
           <Text style={styles.emptyText}>No open tables right now.</Text>
         ) : (
-          visibleRunning.map((t, i) => (
-            <View key={`${t.name}_${i}`} style={styles.rowItem}>
-              <View style={styles.rowLeft}>
-                <View style={styles.rowTitleWrap}>
-                  <Text style={styles.rowTitle}>{t.name}</Text>
-                  <View style={[styles.tagPill, { backgroundColor: t.status === 'billed' ? '#FEF3C7' : '#FEE2E2' }]}>
-                    <Text style={[styles.tagText, { color: t.status === 'billed' ? '#92400E' : '#991B1B' }]}>
-                      {t.status === 'billed' ? 'BILL PRINTED' : 'OCCUPIED'}
-                    </Text>
+          visibleRunning.map((t, i) => {
+            const countVal =
+              typeof t.itemsCount === 'number'
+                ? t.itemsCount
+                : Array.isArray(t.items)
+                  ? t.items.reduce((s, it) => s + Number(it.qty || 1), 0)
+                  : 0;
+            return (
+              <TouchableOpacity
+                key={`${t.name}_${i}`}
+                activeOpacity={0.7}
+                onPress={() => setSelectedRunningTable(t)}
+                style={styles.rowItem}
+              >
+                <View style={styles.rowLeft}>
+                  <View style={styles.rowTitleWrap}>
+                    <Text style={styles.rowTitle}>{t.name}</Text>
+                    <View style={[styles.tagPill, { backgroundColor: t.status === 'billed' ? '#FEF3C7' : '#FEE2E2' }]}>
+                      <Text style={[styles.tagText, { color: t.status === 'billed' ? '#92400E' : '#991B1B' }]}>
+                        {t.status === 'billed' ? 'BILL PRINTED' : 'OCCUPIED'}
+                      </Text>
+                    </View>
                   </View>
+                  <Text style={styles.rowSub}>
+                    {t.floor || 'Floor'} • Waiter: {t.server || 'Staff'} • Since {fmtTime(t.occupiedSince)}
+                    {countVal > 0 ? ` • ${countVal} items` : ''}
+                  </Text>
                 </View>
-                <Text style={styles.rowSub}>
-                  {t.floor || 'Floor'} • Waiter: {t.server || 'Staff'} • Since {fmtTime(t.occupiedSince)}
-                </Text>
-              </View>
-              <Text style={styles.rowAmount}>{fmtRs(t.billTotal)}</Text>
-            </View>
-          ))
+                <View style={styles.billRightWrap}>
+                  <Text style={styles.rowAmount}>{fmtRs(t.billTotal)}</Text>
+                  <Ionicons name="chevron-forward" size={16} color="#9CA3AF" />
+                </View>
+              </TouchableOpacity>
+            );
+          })
         )}
         {running.items.length > 5 ? (
           <TouchableOpacity onPress={() => setShowAllRunning((v) => !v)} style={styles.moreBtn}>
@@ -213,6 +240,142 @@ export default function OwnerDashboardScreen() {
           </TouchableOpacity>
         ) : null}
       </View>
+
+      {/* Modal: Live Running Table Items */}
+      <Modal
+        visible={Boolean(selectedRunningTable)}
+        transparent
+        animationType="slide"
+        onRequestClose={() => setSelectedRunningTable(null)}
+      >
+        <View style={styles.modalBackdrop}>
+          <View style={styles.modalSheet}>
+            {selectedRunningTable ? (
+              <>
+                <View style={styles.modalHeader}>
+                  <View style={{ flex: 1 }}>
+                    <View style={styles.rowTitleWrap}>
+                      <Text style={styles.modalTitle}>{selectedRunningTable.name}</Text>
+                      <View
+                        style={[
+                          styles.tagPill,
+                          {
+                            backgroundColor:
+                              selectedRunningTable.status === 'billed' ? '#FEF3C7' : '#FEE2E2',
+                          },
+                        ]}
+                      >
+                        <Text
+                          style={[
+                            styles.tagText,
+                            {
+                              color:
+                                selectedRunningTable.status === 'billed' ? '#92400E' : '#991B1B',
+                            },
+                          ]}
+                        >
+                          {selectedRunningTable.status === 'billed' ? 'BILL PRINTED' : 'OCCUPIED'}
+                        </Text>
+                      </View>
+                    </View>
+                    <Text style={styles.modalSub}>
+                      {selectedRunningTable.floor || 'Floor'} • Occupied since{' '}
+                      {fmtTime(selectedRunningTable.occupiedSince)}
+                    </Text>
+                  </View>
+                  <TouchableOpacity
+                    onPress={() => setSelectedRunningTable(null)}
+                    style={styles.modalCloseBtn}
+                    accessibilityLabel="Close running table details"
+                  >
+                    <Ionicons name="close" size={20} color="#4B5563" />
+                  </TouchableOpacity>
+                </View>
+
+                <View style={styles.billMetaBar}>
+                  <View style={styles.billMetaChip}>
+                    <Ionicons name="restaurant-outline" size={13} color="#52141C" />
+                    <Text style={styles.billMetaText}>
+                      Waiter: {selectedRunningTable.server || 'Staff'}
+                    </Text>
+                  </View>
+                  <View style={styles.billMetaChip}>
+                    <Ionicons name="layers-outline" size={13} color="#52141C" />
+                    <Text style={styles.billMetaText}>
+                      {selectedRunningTable.floor || 'Main Floor'}
+                    </Text>
+                  </View>
+                </View>
+
+                <ScrollView style={styles.billItemsScroll}>
+                  <Text style={styles.billSectionLabel}>
+                    RUNNING ITEMS (
+                    {typeof selectedRunningTable.itemsCount === 'number'
+                      ? selectedRunningTable.itemsCount
+                      : Array.isArray(selectedRunningTable.items)
+                        ? selectedRunningTable.items.reduce((s, it) => s + Number(it.qty || 1), 0)
+                        : 0}
+                    )
+                  </Text>
+                  {Array.isArray(selectedRunningTable.items) && selectedRunningTable.items.length > 0 ? (
+                    selectedRunningTable.items.map((it, idx) => (
+                      <View key={`${it.name}_${idx}`} style={styles.billItemRow}>
+                        <View style={styles.billQtyBadge}>
+                          <Text style={styles.billQtyText}>{it.qty}x</Text>
+                        </View>
+                        <View style={{ flex: 1 }}>
+                          <Text style={styles.billItemName}>{it.name}</Text>
+                          <Text style={styles.billItemUnit}>@ {fmtRs(it.price)} each</Text>
+                        </View>
+                        <Text style={styles.billItemLineTotal}>
+                          {fmtRs(it.price * it.qty)}
+                        </Text>
+                      </View>
+                    ))
+                  ) : (
+                    <View style={styles.billEmptyItemsBox}>
+                      <Ionicons name="restaurant-outline" size={24} color="#9CA3AF" />
+                      <Text style={styles.billEmptyItemsText}>
+                        Running table items will appear as soon as the live server update is applied.
+                      </Text>
+                    </View>
+                  )}
+                </ScrollView>
+
+                <View style={styles.billSummaryFooter}>
+                  {Number(selectedRunningTable.extraCharge || 0) > 0 ? (
+                    <>
+                      <View style={styles.billSummaryRow}>
+                        <Text style={styles.billSummaryLabel}>Items Subtotal</Text>
+                        <Text style={styles.billSummaryVal}>
+                          {fmtRs(
+                            Math.max(
+                              0,
+                              selectedRunningTable.billTotal - Number(selectedRunningTable.extraCharge || 0)
+                            )
+                          )}
+                        </Text>
+                      </View>
+                      <View style={styles.billSummaryRow}>
+                        <Text style={styles.billSummaryLabel}>Extra Charge</Text>
+                        <Text style={styles.billSummaryVal}>
+                          + {fmtRs(selectedRunningTable.extraCharge)}
+                        </Text>
+                      </View>
+                    </>
+                  ) : null}
+                  <View style={[styles.billSummaryRow, styles.billGrandTotalRow]}>
+                    <Text style={styles.billGrandTotalLabel}>Current Running Total</Text>
+                    <Text style={styles.billGrandTotalVal}>
+                      {fmtRs(selectedRunningTable.billTotal)}
+                    </Text>
+                  </View>
+                </View>
+              </>
+            ) : null}
+          </View>
+        </View>
+      </Modal>
 
       {/* Top Selling Dishes Today */}
       {summary.topItemsToday.length > 0 ? (

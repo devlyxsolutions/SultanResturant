@@ -17862,14 +17862,26 @@ function buildOwnerLiveSummary(nowTs = Date.now()) {
 
   const runningTbls = tables
     .filter((t) => t && (t.status === 'occupied' || t.status === 'billed'))
-    .map((t) => ({
-      name: t.name,
-      floor: t.floor || t.zone || '',
-      status: t.status,
-      server: String(t.server || '').split('(')[0].trim(),
-      billTotal: Math.round(Number(t.billTotal || 0)),
-      occupiedSince: Number(t.occupiedSince || 0),
-    }))
+    .map((t) => {
+      const rawOrders = Array.isArray(t.orders) ? t.orders : [];
+      const compactItems = rawOrders.slice(0, 40).map((it) => ({
+        name: String(it?.name || 'Item').trim(),
+        qty: Number(it?.qty || 1),
+        price: Math.round(Number(it?.price || 0)),
+      }));
+      const itemsCount = rawOrders.reduce((s, x) => s + Number(x?.qty || 1), 0);
+      return {
+        name: t.name,
+        floor: t.floor || t.zone || '',
+        status: t.status,
+        server: String(t.server || '').split('(')[0].trim(),
+        billTotal: Math.round(Number(t.billTotal || 0)),
+        extraCharge: Math.round(Number(t.extraCharge || 0)),
+        occupiedSince: Number(t.occupiedSince || 0),
+        itemsCount,
+        items: compactItems,
+      };
+    })
     .sort((a, b) => b.billTotal - a.billTotal);
 
   const todayStats = summarizeInvoicePayments(todayInvs);
