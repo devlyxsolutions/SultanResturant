@@ -225,6 +225,30 @@ export function formatStaffWithExactRole(
 let lastPrintedInvoiceSig = '';
 let lastPrintedInvoiceAt = 0;
 
+function computePendingCardTaxPreview(
+  invoice: Invoice,
+  sysSettings: ReturnType<typeof useSettingsStore.getState>['settings']
+) {
+  const isUnpaidBill = Boolean(invoice.isUnpaidBill || invoice.status === 'unpaid');
+  const ratePct =
+    sysSettings.cardPraTaxEnabled !== false
+      ? Math.max(0, Number(sysSettings.cardPraTaxRatePercent ?? 8))
+      : 0;
+  const label = String(sysSettings.cardPraTaxLabel || 'PRA Tax').trim() || 'PRA Tax';
+  const baseCashTotal = Math.max(0, Math.round(Number(invoice.total || 0)));
+  const show =
+    isUnpaidBill &&
+    invoice.status !== 'voided' &&
+    !invoice.staffAccountId &&
+    !invoice.staffAccountName &&
+    !(Number(invoice.tax || 0) > 0) &&
+    ratePct > 0 &&
+    baseCashTotal > 0;
+  const cardTaxAmount = show ? Math.round((baseCashTotal * ratePct) / 100) : 0;
+  const cardGrandTotal = Math.round(baseCashTotal + cardTaxAmount);
+  return { show, ratePct, label, baseCashTotal, cardTaxAmount, cardGrandTotal };
+}
+
 export async function printInvoiceReceipt(invoice: Invoice, precomputedQrCode?: string) {
   const printSig = `${invoice.id}|${invoice.isUnpaidBill || invoice.status === 'unpaid' ? 'U' : 'P'}|${invoice.total}|${(invoice.items || []).length}`;
   const nowPrintTs = Date.now();
@@ -248,6 +272,7 @@ export async function printInvoiceReceipt(invoice: Invoice, precomputedQrCode?: 
   const taxLabel = invoice.praTaxLabel || (invoice.praTax ? (sysSettings.cardPraTaxLabel || 'PRA Tax') : (sysSettings.taxLabel || 'GST Tax'));
   const taxRate = invoice.praTaxRate ?? (invoice.praTax ? (sysSettings.cardPraTaxRatePercent ?? 8) : (sysSettings.taxEnabled ? sysSettings.taxRatePercent : 0));
   const currency = sysSettings.currencySymbol || 'Rs.';
+  const pendingCardPreview = computePendingCardTaxPreview(invoice, sysSettings);
   const showFeedbackQr =
     !isUnpaidBill &&
     sysSettings.showQrOnReceipt !== false &&
@@ -333,8 +358,14 @@ export async function printInvoiceReceipt(invoice: Invoice, precomputedQrCode?: 
       text += `Notes: ${[invoice.notes, invoice.packagingNotes].filter(Boolean).join(' | ')}\n`;
     }
     text += `================================\n`;
-    text += `NET PAYABLE: ${currency} ${(invoice.total || 0).toLocaleString()}\n`;
+    text += `${pendingCardPreview.show ? 'NET PAYABLE (CASH)' : 'NET PAYABLE'}: ${currency} ${(invoice.total || 0).toLocaleString()}\n`;
     text += `================================\n`;
+    if (pendingCardPreview.show) {
+      text += `IF PAID BY CARD:\n`;
+      text += `${pendingCardPreview.label} (${pendingCardPreview.ratePct}%): + ${currency} ${pendingCardPreview.cardTaxAmount.toLocaleString()}\n`;
+      text += `CARD PAYABLE: ${currency} ${pendingCardPreview.cardGrandTotal.toLocaleString()}\n`;
+      text += `--------------------------------\n`;
+    }
     if (invoice.staffAccountName || invoice.staffAccountId) {
       text += `STAFF KHATA: ${invoice.staffAccountName || invoice.staffAccountId}${invoice.staffAccountRole ? ` (${invoice.staffAccountRole})` : ''}\n`;
       if (invoice.staffAccountNote) text += `KHATA NOTE: ${invoice.staffAccountNote}\n`;
@@ -787,11 +818,27 @@ export async function printInvoiceReceipt(invoice: Invoice, precomputedQrCode?: 
         <div class="double-line"></div>
 
         <div class="grand-row">
-          <span>NET PAYABLE:</span>
-          <span>Rs. ${(invoice.total || 0).toLocaleString()}</span>
+          <span>${pendingCardPreview.show ? 'NET PAYABLE (CASH):' : 'NET PAYABLE:'}</span>
+          <span>${currency} ${(invoice.total || 0).toLocaleString()}</span>
         </div>
 
         <div class="double-line"></div>
+
+        ${pendingCardPreview.show ? `
+          <div style="border: 1.5px solid #000000; padding: 5px 6px; margin: 5px 0; color: #000000;">
+            <div style="text-align: center; font-size: 10.5px; font-weight: 900; letter-spacing: 0.4px; border-bottom: 1px dashed #000000; padding-bottom: 3px; margin-bottom: 4px;">
+              IF PAID BY CARD
+            </div>
+            <div class="summary-row" style="margin: 1.5px 0;">
+              <span>${pendingCardPreview.label} (${pendingCardPreview.ratePct}%):</span>
+              <span style="font-weight: 800;">+ ${currency} ${pendingCardPreview.cardTaxAmount.toLocaleString()}</span>
+            </div>
+            <div class="summary-row" style="margin: 3px 0 0 0; font-size: 12.5px; font-weight: 900; border-top: 1px solid #000000; padding-top: 3px;">
+              <span>CARD PAYABLE:</span>
+              <span>${currency} ${pendingCardPreview.cardGrandTotal.toLocaleString()}</span>
+            </div>
+          </div>
+        ` : ''}
 
         ${refAccountHtml}
         ${paymentsHtml ? `${paymentsHtml}<div class="dashed-line"></div>` : ''}
@@ -896,6 +943,7 @@ export default function InvoiceComponent({ invoice, onClose }: InvoiceProps) {
   const taxLabel = invoice.praTaxLabel || (invoice.praTax ? (sysSettings.cardPraTaxLabel || 'PRA Tax') : (sysSettings.taxLabel || 'GST Tax'));
   const taxRate = invoice.praTaxRate ?? (invoice.praTax ? (sysSettings.cardPraTaxRatePercent ?? 8) : (sysSettings.taxEnabled ? sysSettings.taxRatePercent : 0));
   const currency = sysSettings.currencySymbol || 'Rs.';
+  const pendingCardPreview = computePendingCardTaxPreview(invoice, sysSettings);
 
   const onlineFeedbackUrl = useRestaurantStore((state) => state.onlineFeedbackUrl);
   const setOnlineFeedbackUrl = useRestaurantStore((state) => state.setOnlineFeedbackUrl);
@@ -1120,11 +1168,66 @@ export default function InvoiceComponent({ invoice, onClose }: InvoiceProps) {
         <Text style={styles.dashedLine}>================================</Text>
 
         <View style={styles.grandRow}>
-          <Text style={styles.grandKey}>NET PAYABLE:</Text>
+          <Text style={styles.grandKey}>
+            {pendingCardPreview.show ? 'NET PAYABLE (CASH):' : 'NET PAYABLE:'}
+          </Text>
           <Text style={styles.grandVal}>{currency} {(invoice.total || 0).toLocaleString()}</Text>
         </View>
 
         <Text style={styles.dashedLine}>================================</Text>
+
+        {pendingCardPreview.show && (
+          <View
+            style={{
+              backgroundColor: '#EFF6FF',
+              borderWidth: 1.5,
+              borderColor: '#2563EB',
+              borderRadius: 6,
+              paddingVertical: 7,
+              paddingHorizontal: 9,
+              marginBottom: 8,
+            }}
+          >
+            <Text
+              style={{
+                fontSize: 11,
+                fontWeight: '900',
+                color: '#1E3A8A',
+                textAlign: 'center',
+                letterSpacing: 0.5,
+                marginBottom: 4,
+              }}
+            >
+              IF PAID BY CARD
+            </Text>
+            <View style={styles.summaryRow}>
+              <Text style={[styles.summaryKey, { color: '#1E40AF', fontWeight: '700' }]}>
+                {pendingCardPreview.label} ({pendingCardPreview.ratePct}%):
+              </Text>
+              <Text style={[styles.summaryVal, { color: '#1E40AF', fontWeight: '800' }]}>
+                + {currency} {pendingCardPreview.cardTaxAmount.toLocaleString()}
+              </Text>
+            </View>
+            <View
+              style={[
+                styles.summaryRow,
+                {
+                  borderTopWidth: 1,
+                  borderTopColor: '#93C5FD',
+                  marginTop: 4,
+                  paddingTop: 4,
+                },
+              ]}
+            >
+              <Text style={{ fontSize: 13.5, fontWeight: '900', color: '#0F172A' }}>
+                CARD PAYABLE:
+              </Text>
+              <Text style={{ fontSize: 14, fontWeight: '900', color: '#1D4ED8' }}>
+                {currency} {pendingCardPreview.cardGrandTotal.toLocaleString()}
+              </Text>
+            </View>
+          </View>
+        )}
 
         {(invoice.staffAccountName || invoice.staffAccountId) && (
           <View
