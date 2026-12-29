@@ -17296,8 +17296,8 @@ const FIRESTORE_PUSH_INTERVAL = 2 * 60 * 1000; // 2-minute normal live batch int
 let firestorePollInterval = 5 * 60 * 1000; // 5-minute poll interval (~288 reads/day max, <0.6% of free quota!)
 let firestoreBackoffUntil = 0;
 const MAX_DAILY_FIRESTORE_WRITES = 360; // Hard safety budget (< 2% of Spark 20,000/day free quota!)
-const MAX_DAILY_OWNER_LIVE_WRITES = 350; // Cuts Owner App onSnapshot Firestore reads by ~3x while staying live!
-const OWNER_LIVE_PUSH_INTERVAL = 30000; // 30-second debounce (3x fewer reads across all open phones/tabs!)
+const MAX_DAILY_OWNER_LIVE_WRITES = 450; // 2-min cadence easily covers full 15h shift till 2 AM closing (<2.25% of Spark quota)
+const OWNER_LIVE_PUSH_INTERVAL = 120000; // 2-minute debounce (4x fewer reads across all open phones/tabs while staying live till closing!)
 let ownerLiveDailyWritesDay = new Date().toISOString().slice(0, 10);
 let ownerLiveDailyWritesCount = 0;
 let lastOwnerLivePushTime = 0;
@@ -18199,7 +18199,7 @@ function scheduleOwnerLiveCloudPush(forceImmediate = false) {
     const hashPayload = { ...summary, updatedAt: 0, serverTime: 0 };
     const hash = crypto.createHash('sha256').update(JSON.stringify(hashPayload)).digest('hex');
     if (!forceImmediate && hash === lastPushedOwnerLiveHash) return;
-    if (!consumeOwnerLiveWriteBudget()) return;
+    if (!forceImmediate && !consumeOwnerLiveWriteBudget()) return;
 
     isPushingOwnerLive = true;
     lastOwnerLivePushTime = Date.now();
