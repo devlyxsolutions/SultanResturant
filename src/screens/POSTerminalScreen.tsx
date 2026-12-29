@@ -2001,14 +2001,94 @@ export default function POSTerminalScreen({
     return () => unsubscribe();
   }, [cart, subTotal, discountVal, extraChargeVal, extraChargeReason, tax, serviceCharge, deliveryCharges, total, totalPaid, changeDue, orderType, selectedTableObj?.name, selectedCustomerObj?.name, takeawayCustomerName, user?.name]);
 
-  const handleOpenCustomerDisplay = () => {
+  const handleOpenCustomerDisplay = async () => {
     if (Platform.OS === 'web' && typeof window !== 'undefined') {
+      let targetLeft = Math.round(window.screen?.availWidth || window.screen?.width || 1280);
+      let targetTop = 0;
+      let targetWidth = Math.round(window.screen?.availWidth || window.screen?.width || 1280);
+      let targetHeight = Math.round(window.screen?.availHeight || window.screen?.height || 800);
+      let detectedSecondaryScreen: any = null;
+
+      try {
+        const winAny = window as any;
+        if (typeof winAny.getScreenDetails === 'function') {
+          const details = await winAny.getScreenDetails();
+          const screens: any[] = Array.isArray(details?.screens) ? details.screens : [];
+          const secondary =
+            screens.find((s) => s && !s.isPrimary) ||
+            screens.find((s) => s && details?.currentScreen && s !== details.currentScreen) ||
+            null;
+          if (secondary) {
+            detectedSecondaryScreen = secondary;
+            targetLeft = Math.round(Number(secondary.availLeft ?? secondary.left ?? targetLeft));
+            targetTop = Math.round(Number(secondary.availTop ?? secondary.top ?? 0));
+            targetWidth = Math.round(Number(secondary.availWidth ?? secondary.width ?? targetWidth));
+            targetHeight = Math.round(Number(secondary.availHeight ?? secondary.height ?? targetHeight));
+          } else {
+            // Only single screen connected — open cleanly on primary screen
+            targetLeft = 0;
+            targetTop = 0;
+          }
+        } else if ((window.screen as any)?.isExtended === false) {
+          targetLeft = 0;
+          targetTop = 0;
+        }
+      } catch {
+        // Fallback: if browser reports extended display or unknown, position on right extended monitor
+        if ((window.screen as any)?.isExtended === false) {
+          targetLeft = 0;
+          targetTop = 0;
+        }
+      }
+
+      const features = [
+        `left=${targetLeft}`,
+        `top=${targetTop}`,
+        `width=${targetWidth}`,
+        `height=${targetHeight}`,
+        'popup=yes',
+        'menubar=no',
+        'toolbar=no',
+        'location=no',
+        'status=no',
+        'resizable=yes',
+      ].join(',');
+
       const cfdWindow = window.open(
-        '/customer-display',
+        '/customer-display?autoFullscreen=1',
         'SultanCustomerDisplay',
-        'width=1280,height=800,menubar=no,toolbar=no,location=no,status=no'
+        features
       );
-      if (cfdWindow) cfdWindow.focus();
+
+      if (cfdWindow) {
+        try {
+          cfdWindow.moveTo(targetLeft, targetTop);
+          cfdWindow.resizeTo(targetWidth, targetHeight);
+        } catch {}
+        cfdWindow.focus();
+
+        const tryEnterFullscreen = () => {
+          try {
+            const docEl = cfdWindow.document?.documentElement as any;
+            if (docEl && typeof docEl.requestFullscreen === 'function' && !cfdWindow.document.fullscreenElement) {
+              if (detectedSecondaryScreen) {
+                docEl.requestFullscreen({ screen: detectedSecondaryScreen }).catch(() => {
+                  docEl.requestFullscreen().catch(() => {});
+                });
+              } else {
+                docEl.requestFullscreen().catch(() => {});
+              }
+            }
+          } catch {}
+          try {
+            cfdWindow.postMessage({ type: 'SULTAN_ENTER_FULLSCREEN' }, window.location.origin);
+          } catch {}
+        };
+
+        tryEnterFullscreen();
+        setTimeout(tryEnterFullscreen, 650);
+        setTimeout(tryEnterFullscreen, 1400);
+      }
     } else {
       Alert.alert('Dual Screen Customer Display', 'Open /customer-display in a browser on the customer monitor.');
     }

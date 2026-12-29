@@ -30,6 +30,9 @@ export default function CentralUpdateHost() {
   const isPublicGuestPortal =
     isCustomerPortalRoute() ||
     Boolean(pathname && (pathname === '/menu' || pathname.startsWith('/menu/') || pathname === '/feedback' || pathname.startsWith('/feedback/')));
+  const isCustomerDisplayRoute = Boolean(
+    pathname && (pathname === '/customer-display' || pathname.startsWith('/customer-display/'))
+  );
   const initialWebHashRef = useRef<string | null>(null);
   const initialApkHashRef = useRef<string | null>(null);
   const [apkUpdateAvailable, setApkUpdateAvailable] = useState(false);
@@ -203,7 +206,7 @@ export default function CentralUpdateHost() {
     } catch { }
   };
 
-  if (isPublicGuestPortal) return null;
+  if (isPublicGuestPortal || isCustomerDisplayRoute) return null;
 
   const hasNewerServerVersion = !IS_MASTER_ADMIN_APP && serverVersion > INSTALLED_APK_VERSION;
   const canTapBadgeToUpdate = !IS_MASTER_ADMIN_APP && Platform.OS === 'android' && (apkUpdateAvailable || hasNewerServerVersion);

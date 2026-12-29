@@ -146,6 +146,46 @@ export default function CustomerDisplayScreen() {
     }
   };
 
+  // Sync fullscreen state & auto-enter fullscreen when opened from POS on projected 2nd screen
+  useEffect(() => {
+    if (Platform.OS !== 'web' || typeof window === 'undefined' || typeof document === 'undefined') return;
+    const onFsChange = () => {
+      setIsFullscreen(Boolean(document.fullscreenElement));
+    };
+    const requestFs = () => {
+      if (!document.fullscreenElement && typeof document.documentElement?.requestFullscreen === 'function') {
+        document.documentElement.requestFullscreen().then(() => setIsFullscreen(true)).catch(() => {});
+      }
+    };
+    const onMsg = (ev: MessageEvent) => {
+      if (ev?.data?.type === 'SULTAN_ENTER_FULLSCREEN') {
+        requestFs();
+      }
+    };
+    document.addEventListener('fullscreenchange', onFsChange);
+    window.addEventListener('message', onMsg);
+
+    const wantsAutoFs =
+      typeof window.location?.search === 'string' &&
+      window.location.search.includes('autoFullscreen=1');
+    let firstClickHandler: (() => void) | null = null;
+    if (wantsAutoFs) {
+      requestFs();
+      firstClickHandler = () => {
+        if (!document.fullscreenElement) requestFs();
+      };
+      window.addEventListener('pointerdown', firstClickHandler, { once: true });
+    }
+
+    return () => {
+      document.removeEventListener('fullscreenchange', onFsChange);
+      window.removeEventListener('message', onMsg);
+      if (firstClickHandler) {
+        window.removeEventListener('pointerdown', firstClickHandler);
+      }
+    };
+  }, []);
+
   const isPaid = state.status === 'paid';
   // Mirror POS ONLY when cart has items and not in paid celebration!
   // When cart is empty or after payment, show the Sultan logo animation screen!
@@ -813,6 +853,13 @@ export default function CustomerDisplayScreen() {
           </View>
         </View>
       )}
+
+      {/* Subtle Royal Footer Branding */}
+      <View pointerEvents="none" style={styles.brandingFooterBar}>
+        <Text style={styles.brandingFooterText}>
+          Designed and Powered by Nizaam Digital Solutions
+        </Text>
+      </View>
     </IslamicBackground>
   );
 }
@@ -824,6 +871,28 @@ const styles = StyleSheet.create({
   },
 
   // 1. Floating Time (Top-Right Only)
+  brandingFooterBar: {
+    position: 'absolute',
+    bottom: 8,
+    left: 0,
+    right: 0,
+    alignItems: 'center',
+    justifyContent: 'center',
+    zIndex: 90,
+  },
+  brandingFooterText: {
+    fontSize: 11.5,
+    fontWeight: '700',
+    letterSpacing: 0.7,
+    color: 'rgba(243, 209, 121, 0.82)',
+    backgroundColor: 'rgba(22, 2, 5, 0.65)',
+    paddingHorizontal: 14,
+    paddingVertical: 4,
+    borderRadius: 999,
+    borderWidth: 1,
+    borderColor: 'rgba(212, 175, 55, 0.25)',
+    overflow: 'hidden',
+  },
   floatingTopBar: {
     position: 'absolute',
     top: 16,
