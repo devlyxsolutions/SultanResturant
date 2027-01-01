@@ -1,4 +1,4 @@
-# ==============================================================================
+﻿# ==============================================================================
 # SULTAN RESTAURANT - DEDICATED STATION THERMAL PRINT AGENT (v3.0 Pure PS GUI)
 # 100% Pure Microsoft-signed Windows PowerShell WinForms Desktop App:
 # - Zero unsigned .exe files (Windows 11 Smart App Control safe)
@@ -1709,7 +1709,7 @@ try {
                     "&printer=" + [Uri]::EscapeDataString($activePrinter) +
                     "&printers=" + [Uri]::EscapeDataString($printersCsv) +
                     "&engine=" + [Uri]::EscapeDataString($engineTag) +
-                    "&agentVer=3.1" +
+                    "&agentVer=3.2" +
                     $helloFlag
 
                 $req = [System.Net.HttpWebRequest]::Create($pollUrl)
@@ -1718,7 +1718,7 @@ try {
                 $req.ReadWriteTimeout = 20000
                 $req.KeepAlive = $false
                 $req.Proxy = $null
-                $req.UserAgent = "SultanPrintAgent/3.1"
+                $req.UserAgent = "SultanPrintAgent/3.2"
 
                 $script:App.PollReq = $req
                 $script:App.PollStartedAt = [DateTime]::UtcNow
@@ -1732,6 +1732,53 @@ try {
             }
         }
     })
+
+    # =========================================================================
+    # LAYER 2 & 3: STARTUP SPOOLER AUTO-CLEAN + STRICT KOT-ONLY QUEUE WATCHDOG
+    # =========================================================================
+    $clearSpoolerOnBoot = {
+        try {
+            $bootPrinter = Resolve-TargetPrinter -ConfiguredName $script:App.ConfiguredPrinter -PrinterObjects $script:App.PrinterObjects
+            if ($bootPrinter) {
+                $staleJobs = @(Get-PrintJob -PrinterName $bootPrinter -ErrorAction SilentlyContinue)
+                if ($staleJobs.Count -gt 0) {
+                    $clearedCount = 0
+                    foreach ($sj in $staleJobs) {
+                        try {
+                            Remove-PrintJob -InputObject $sj -ErrorAction SilentlyContinue
+                            $clearedCount++
+                        } catch {}
+                    }
+                    Append-UiLog "[BOOT CLEAN] Cleared $clearedCount leftover print job(s) from '$bootPrinter' queue."
+                } else {
+                    Append-UiLog "[BOOT CLEAN] '$bootPrinter' queue is clean (0 leftover jobs)."
+                }
+            }
+        } catch {
+            Write-DebugLog "Boot spooler clean warning: $($_.Exception.Message)"
+        }
+    }
+    & $clearSpoolerOnBoot
+
+    $kotWatchdogTimer = New-Object System.Windows.Forms.Timer
+    $kotWatchdogTimer.Interval = 5000
+    $kotWatchdogTimer.Add_Tick({
+        try {
+            $watchPrinter = Resolve-TargetPrinter -ConfiguredName $script:App.ConfiguredPrinter -PrinterObjects $script:App.PrinterObjects
+            if (-not $watchPrinter) { return }
+            $jobs = @(Get-PrintJob -PrinterName $watchPrinter -ErrorAction SilentlyContinue)
+            foreach ($j in $jobs) {
+                $docName = if ($j.DocumentName) { [string]$j.DocumentName } else { "" }
+                if ($docName -notmatch '^(Sultan Station KOT|Sultan Test Print)') {
+                    try {
+                        Remove-PrintJob -InputObject $j -ErrorAction SilentlyContinue
+                        Append-UiLog "[KOT-ONLY GUARD] Cancelled non-KOT job '$docName' from '$watchPrinter' queue."
+                    } catch {}
+                }
+            }
+        } catch {}
+    })
+    $kotWatchdogTimer.Start()
 
     $pollTimer.Start()
 

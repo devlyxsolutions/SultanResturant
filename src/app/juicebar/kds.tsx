@@ -250,6 +250,42 @@ export default function KitchenDisplayScreen() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // KOT-Only Browser Print Guard: prevent Chrome from ever printing Juice Bar webpage screenshots to POS-80
+  useEffect(() => {
+    if (Platform.OS !== 'web' || typeof window === 'undefined' || typeof document === 'undefined') return;
+    const styleId = 'sultan-juice-kds-block-browser-print';
+    let styleEl = document.getElementById(styleId) as HTMLStyleElement | null;
+    if (!styleEl) {
+      styleEl = document.createElement('style');
+      styleEl.id = styleId;
+      styleEl.textContent = '@media print { html, body { display: none !important; visibility: hidden !important; } }';
+      document.head.appendChild(styleEl);
+    }
+    const origPrint = window.print;
+    try {
+      (window as any).print = () => {
+        console.warn('[Juice Bar KDS] Blocked browser window.print() — use Dedicated Thermal Print Agent.');
+      };
+    } catch {}
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && String(e.key || '').toLowerCase() === 'p') {
+        e.preventDefault();
+        e.stopPropagation();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown, true);
+      try {
+        (window as any).print = origPrint;
+      } catch {}
+      try {
+        const el = document.getElementById(styleId);
+        if (el) el.remove();
+      } catch {}
+    };
+  }, []);
+
   // Auto-clear last printed badge after 6 seconds
   useEffect(() => {
     if (!lastAutoPrintedTicket) return;
@@ -1546,32 +1582,26 @@ export default function KitchenDisplayScreen() {
             {printingTicket && <OrderSlip ticket={printingTicket} />}
             
             <TouchableOpacity style={styles.printBtnAction} onPress={async () => {
-                if (printingTicket) {
-                  try {
-                    const origin = typeof window !== 'undefined' ? window.location.origin : '';
-                    const res = await fetch(`${origin}/api/print/kot`, {
-                      method: 'POST',
-                      headers: { 'Content-Type': 'application/json' },
-                      body: JSON.stringify({ ticket: printingTicket, station: 'juice', forceReprint: true }),
-                    });
-                    if (res.ok) {
-                      const data = await res.json();
-                      if (data && data.success) {
-                        setLastAutoPrintedTicket(printingTicket.id);
-                        setPrintingTicket(null);
-                        return;
-                      }
-                      if (data && data.agentOffline) {
-                        setPrintingTicket(null);
-                        setShowPrinterModal(true);
-                        return;
-                      }
+                if (!printingTicket) return;
+                try {
+                  const origin = typeof window !== 'undefined' ? window.location.origin : '';
+                  const res = await fetch(`${origin}/api/print/kot`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ ticket: printingTicket, station: 'juice', forceReprint: true }),
+                  });
+                  if (res.ok) {
+                    const data = await res.json().catch(() => ({}));
+                    if (data && (data.success || data.queued)) {
+                      setLastAutoPrintedTicket(printingTicket.id);
+                      setPrintingTicket(null);
+                      return;
                     }
-                  } catch (_) {}
-                  printOrderSlip(printingTicket, { stationLabel: 'JUICE BAR KOT' });
-                } else if (typeof window !== 'undefined') {
-                  window.print();
-                }
+                  }
+                } catch (_) {}
+                // Never fall back to browser window.print() / iframe print on KDS — open Printer Status modal instead
+                setPrintingTicket(null);
+                setShowPrinterModal(true);
             }}>
               <Text style={styles.printBtnText}>Print Slip (Juice Bar Thermal)</Text>
             </TouchableOpacity>
