@@ -2339,6 +2339,11 @@ export default function AdminSettingsScreen() {
   const renderFloorCommandAccessCard = (targetRole?: CustomRole) => {
     const managerRole =
       targetRole ||
+      roles.find(
+        (r) =>
+          r.id === selectedRoleId &&
+          (r.id === 'role-manager' || r.id === 'role-floor-manager' || r.id === 'role-cashier')
+      ) ||
       roles.find((r) => r.id === 'role-manager') ||
       roles.find((r) => r.baseRole === 'manager') ||
       roles[0];
