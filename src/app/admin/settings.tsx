@@ -904,6 +904,10 @@ export default function AdminSettingsScreen() {
   const [selectedModuleCategory, setSelectedModuleCategory] = useState<string>('all');
   const [moduleStatusFilter, setModuleStatusFilter] = useState<'all' | 'core' | 'on' | 'off'>('all');
   const [collapsedModuleGroups, setCollapsedModuleGroups] = useState<Record<string, boolean>>({});
+  const [rolePermSearch, setRolePermSearch] = useState('');
+  const [rolePermFilter, setRolePermFilter] = useState<'all' | 'on' | 'off'>('all');
+  const [rolePermSection, setRolePermSection] = useState<'all' | 'visibility' | 'modules' | 'authority' | 'pos' | 'crud'>('all');
+  const [collapsedPermSections, setCollapsedPermSections] = useState<Record<string, boolean>>({});
 
   // Restore modal state
   const [restoreModalVisible, setRestoreModalVisible] = useState(false);
@@ -2252,79 +2256,226 @@ export default function AdminSettingsScreen() {
     options?: {
       lockedKeys?: (keyof RolePermissions)[];
       overrides?: Partial<RolePermissions>;
+      searchQuery?: string;
+      statusFilter?: 'all' | 'on' | 'off';
+      sectionKey?: string;
     }
-  ) => (
-    <View style={styles.permCategoryCard}>
-      <View style={styles.permCategoryHeader}>
-        <View style={styles.permCategoryIconWrap}>
-          <Ionicons name={icon} size={16} color="#52171B" />
-        </View>
-        <View style={{ flex: 1 }}>
-          <Text style={styles.permCategoryTitle}>{title}</Text>
-          <Text style={styles.rowSub}>{subtitle}</Text>
-        </View>
-      </View>
+  ) => {
+    const q = String(options?.searchQuery || '').trim().toLowerCase();
+    const sf = options?.statusFilter || 'all';
+    const filteredItems = items.filter((item) => {
+      const enabled = !!effectivePerms?.[item.key];
+      if (sf === 'on' && !enabled) return false;
+      if (sf === 'off' && enabled) return false;
+      if (q && !item.label.toLowerCase().includes(q) && !item.desc.toLowerCase().includes(q)) return false;
+      return true;
+    });
+    if (filteredItems.length === 0) return null;
 
-      <View style={styles.permGridWrap}>
-        {items.map((item) => {
-          const enabled = !!effectivePerms?.[item.key];
-          const isProtected = options?.lockedKeys?.includes(item.key) ?? false;
-          const isOverridden = options?.overrides?.[item.key] !== undefined;
-          return (
-            <TouchableOpacity
-              key={item.key}
-              style={[
-                styles.permItemCard,
-                isCompact && { width: '100%' },
-                enabled && styles.permItemCardActive,
-                isOverridden && styles.permItemCardOverridden,
-                isProtected && { opacity: 0.75 },
-              ]}
-              activeOpacity={0.75}
-              disabled={isProtected}
-              onPress={() => onToggle(item.key, !enabled)}
+    const enabledCount = items.filter((it) => !!effectivePerms?.[it.key]).length;
+    const pct = items.length > 0 ? Math.round((enabledCount / items.length) * 100) : 0;
+    const secKey = options?.sectionKey || title;
+    const isCollapsed = !q && sf === 'all' && Boolean(collapsedPermSections[secKey]);
+
+    return (
+      <View
+        style={[
+          styles.permCategoryCard,
+          { padding: 0, overflow: 'hidden', borderWidth: 1.2, borderColor: '#E7E2DC' },
+        ]}
+      >
+        <TouchableOpacity
+          activeOpacity={0.85}
+          onPress={() =>
+            setCollapsedPermSections((prev) => ({ ...prev, [secKey]: !prev[secKey] }))
+          }
+          style={{
+            flexDirection: 'row',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 10,
+            paddingHorizontal: 14,
+            paddingVertical: 11,
+            backgroundColor: '#FAF7F5',
+            borderBottomWidth: isCollapsed ? 0 : 1,
+            borderBottomColor: '#ECE6DF',
+          }}
+        >
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, flex: 1 }}>
+            <View
+              style={{
+                width: 34,
+                height: 34,
+                borderRadius: 10,
+                backgroundColor: '#52171B',
+                alignItems: 'center',
+                justifyContent: 'center',
+              }}
             >
-              <View style={styles.permItemIcon}>
-                <Ionicons
-                  name={item.icon}
-                  size={16}
-                  color={enabled ? '#52171B' : '#78716C'}
+              <Ionicons name={icon} size={16} color="#F3D179" />
+            </View>
+            <View style={{ flex: 1 }}>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                <Text style={[styles.permCategoryTitle, { fontSize: 14 }]}>{title}</Text>
+                <View
+                  style={{
+                    backgroundColor: enabledCount === items.length ? '#DCFCE7' : enabledCount > 0 ? '#FEF3C7' : '#F1F5F9',
+                    paddingHorizontal: 8,
+                    paddingVertical: 2,
+                    borderRadius: 999,
+                  }}
+                >
+                  <Text
+                    style={{
+                      fontSize: 10.5,
+                      fontWeight: '800',
+                      color: enabledCount === items.length ? '#166534' : enabledCount > 0 ? '#92400E' : '#475569',
+                    }}
+                  >
+                    {enabledCount} / {items.length} Active
+                  </Text>
+                </View>
+              </View>
+              <Text style={[styles.rowSub, { marginTop: 1 }]}>{subtitle}</Text>
+              <View
+                style={{
+                  height: 3.5,
+                  backgroundColor: '#E7E5E4',
+                  borderRadius: 99,
+                  marginTop: 5,
+                  overflow: 'hidden',
+                  maxWidth: 200,
+                }}
+              >
+                <View
+                  style={{
+                    width: `${pct}%`,
+                    height: '100%',
+                    backgroundColor: pct === 100 ? '#059669' : '#52171B',
+                    borderRadius: 99,
+                  }}
                 />
               </View>
-              <View style={{ flex: 1, paddingRight: 8 }}>
-                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-                  <Text style={styles.permItemTitle}>
-                    {item.label}
-                    {isProtected ? ' (Locked)' : ''}
-                  </Text>
-                  {isOverridden && (
-                    <View style={styles.overridePill}>
-                      <Text style={styles.overridePillText}>CUSTOM</Text>
+            </View>
+          </View>
+
+          <View
+            style={{
+              width: 28,
+              height: 28,
+              borderRadius: 8,
+              backgroundColor: '#FFFFFF',
+              borderWidth: 1,
+              borderColor: '#E7E5E4',
+              alignItems: 'center',
+              justifyContent: 'center',
+            }}
+          >
+            <Ionicons
+              name={isCollapsed ? 'chevron-down' : 'chevron-up'}
+              size={16}
+              color="#57534E"
+            />
+          </View>
+        </TouchableOpacity>
+
+        {!isCollapsed && (
+          <View style={[styles.permGridWrap, { padding: 12 }]}>
+            {filteredItems.map((item) => {
+              const enabled = !!effectivePerms?.[item.key];
+              const isProtected = options?.lockedKeys?.includes(item.key) ?? false;
+              const isOverridden = options?.overrides?.[item.key] !== undefined;
+              return (
+                <TouchableOpacity
+                  key={item.key}
+                  style={[
+                    styles.permItemCard,
+                    isCompact && { width: '100%' },
+                    {
+                      backgroundColor: enabled ? '#FFFFFF' : '#F8FAFC',
+                      borderColor: isOverridden ? '#F59E0B' : enabled ? '#A7F3D0' : '#E2E8F0',
+                      borderLeftWidth: enabled ? 3.5 : 1.2,
+                      borderLeftColor: isOverridden ? '#F59E0B' : enabled ? '#10B981' : '#E2E8F0',
+                    },
+                    isProtected && { opacity: 0.72 },
+                  ]}
+                  activeOpacity={0.8}
+                  disabled={isProtected}
+                  onPress={() => onToggle(item.key, !enabled)}
+                >
+                  <View
+                    style={[
+                      styles.permItemIcon,
+                      { backgroundColor: enabled ? '#ECFDF5' : '#F1F5F9' },
+                    ]}
+                  >
+                    <Ionicons
+                      name={item.icon}
+                      size={16}
+                      color={enabled ? '#047857' : '#94A3B8'}
+                    />
+                  </View>
+                  <View style={{ flex: 1, paddingRight: 8 }}>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                      <Text
+                        style={[
+                          styles.permItemTitle,
+                          { color: enabled ? '#111827' : '#64748B' },
+                        ]}
+                      >
+                        {item.label}
+                        {isProtected ? ' (Locked)' : ''}
+                      </Text>
+                      {isOverridden && (
+                        <View style={styles.overridePill}>
+                          <Text style={styles.overridePillText}>CUSTOM</Text>
+                        </View>
+                      )}
                     </View>
-                  )}
-                </View>
-                <Text style={styles.permItemDesc}>{item.desc}</Text>
-              </View>
-              <Switch
-                value={enabled}
-                disabled={isProtected}
-                onValueChange={(v) => onToggle(item.key, v)}
-                trackColor={{ false: '#D6D3D1', true: '#52171B' }}
-                thumbColor={enabled ? '#D4AF37' : '#F5F5F4'}
-              />
-            </TouchableOpacity>
-          );
-        })}
+                    <Text
+                      style={[
+                        styles.permItemDesc,
+                        { color: enabled ? '#57534E' : '#94A3B8' },
+                      ]}
+                    >
+                      {item.desc}
+                    </Text>
+                  </View>
+                  <View style={{ alignItems: 'center', gap: 3 }}>
+                    <Switch
+                      value={enabled}
+                      disabled={isProtected}
+                      onValueChange={(v) => onToggle(item.key, v)}
+                      trackColor={{ false: '#CBD5E1', true: '#059669' }}
+                      thumbColor={enabled ? '#FFFFFF' : '#F8FAFC'}
+                    />
+                    <Text
+                      style={{
+                        fontSize: 9.5,
+                        fontWeight: '900',
+                        color: enabled ? '#047857' : '#94A3B8',
+                        letterSpacing: 0.4,
+                      }}
+                    >
+                      {enabled ? 'ON' : 'OFF'}
+                    </Text>
+                  </View>
+                </TouchableOpacity>
+              );
+            })}
+          </View>
+        )}
       </View>
-    </View>
-  );
+    );
+  };
 
   const renderPermissionCategory = (
     title: string,
     subtitle: string,
     icon: keyof typeof Ionicons.glyphMap,
     items: PermItemMeta[],
-    role: CustomRole
+    role: CustomRole,
+    filterOpts?: { searchQuery?: string; statusFilter?: 'all' | 'on' | 'off'; sectionKey?: string }
   ) =>
     renderPermissionGrid(
       title,
@@ -2333,7 +2484,12 @@ export default function AdminSettingsScreen() {
       items,
       role.permissions,
       (key, v) => handleToggleRolePerm(role.id, key, v),
-      { lockedKeys: role.id === 'role-admin' ? ['canAccessStaff'] : [] }
+      {
+        lockedKeys: role.id === 'role-admin' ? ['canAccessStaff'] : [],
+        searchQuery: filterOpts?.searchQuery,
+        statusFilter: filterOpts?.statusFilter,
+        sectionKey: filterOpts?.sectionKey,
+      }
     );
 
   const renderFloorCommandAccessCard = (targetRole?: CustomRole) => {
@@ -4560,63 +4716,119 @@ export default function AdminSettingsScreen() {
                 </View>
               </View>
 
-              <ScrollView
-                horizontal
-                showsHorizontalScrollIndicator={false}
-                contentContainerStyle={styles.roleSelectorRow}
+              {/* Multi-Row Wrapped Role Selector Grid (All Roles Visible — Zero Horizontal Clipping!) */}
+              <View
+                style={{
+                  flexDirection: 'row',
+                  flexWrap: 'wrap',
+                  gap: 8,
+                  marginTop: 8,
+                }}
               >
                 {roles.map((role) => {
                   const isSelected = selectedRole?.id === role.id;
                   const enabledCount = countEnabledPerms(role.permissions);
+                  const rolePct =
+                    ALL_PERMISSION_KEYS.length > 0
+                      ? Math.round((enabledCount / ALL_PERMISSION_KEYS.length) * 100)
+                      : 0;
                   return (
                     <TouchableOpacity
                       key={role.id}
-                      style={[
-                        styles.roleSelectorCard,
-                        isSelected && styles.roleSelectorCardActive,
-                      ]}
+                      style={{
+                        minWidth: isCompact ? '47%' : 168,
+                        flexGrow: isCompact ? 1 : 0,
+                        backgroundColor: isSelected ? '#52171B' : '#FAF7F5',
+                        borderRadius: 12,
+                        paddingHorizontal: 12,
+                        paddingVertical: 10,
+                        borderWidth: 1.5,
+                        borderColor: isSelected ? '#D4AF37' : '#E7E2DC',
+                      }}
                       onPress={() => setSelectedRoleId(role.id)}
-                      activeOpacity={0.8}
+                      activeOpacity={0.85}
                     >
-                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                      <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flex: 1 }}>
+                          <View
+                            style={[
+                              styles.roleColorDot,
+                              { backgroundColor: role.badgeColor || '#D4AF37' },
+                            ]}
+                          />
+                          <Text
+                            numberOfLines={1}
+                            style={{
+                              fontSize: 13,
+                              fontWeight: '800',
+                              color: isSelected ? '#FFFFFF' : '#1C1917',
+                              flexShrink: 1,
+                            }}
+                          >
+                            {role.name}
+                          </Text>
+                        </View>
                         <View
-                          style={[
-                            styles.roleColorDot,
-                            { backgroundColor: role.badgeColor || '#52171B' },
-                          ]}
-                        />
-                        <Text
-                          style={[
-                            styles.roleSelectorName,
-                            isSelected && { color: '#140306' },
-                          ]}
+                          style={{
+                            paddingHorizontal: 6,
+                            paddingVertical: 1.5,
+                            borderRadius: 5,
+                            backgroundColor: isSelected
+                              ? 'rgba(243,209,121,0.22)'
+                              : role.isSystem
+                                ? '#E7E5E4'
+                                : '#FEF3C7',
+                          }}
                         >
-                          {role.name}
-                        </Text>
-                        <View
-                          style={[
-                            styles.roleKindBadge,
-                            role.isSystem ? styles.roleKindSystem : styles.roleKindCustom,
-                          ]}
-                        >
-                          <Text style={styles.roleKindText}>
+                          <Text
+                            style={{
+                              fontSize: 9,
+                              fontWeight: '900',
+                              color: isSelected ? '#F3D179' : role.isSystem ? '#57534E' : '#92400E',
+                            }}
+                          >
                             {role.isSystem ? 'SYSTEM' : 'CUSTOM'}
                           </Text>
                         </View>
                       </View>
-                      <Text style={styles.roleSelectorMeta}>
-                        {enabledCount} / {ALL_PERMISSION_KEYS.length} permissions enabled
+                      <Text
+                        style={{
+                          fontSize: 11,
+                          fontWeight: '700',
+                          color: isSelected ? 'rgba(255,255,255,0.82)' : '#78716C',
+                          marginTop: 5,
+                        }}
+                      >
+                        {enabledCount} / {ALL_PERMISSION_KEYS.length} enabled
                       </Text>
+                      <View
+                        style={{
+                          height: 3.5,
+                          backgroundColor: isSelected ? 'rgba(255,255,255,0.2)' : '#E7E5E4',
+                          borderRadius: 99,
+                          marginTop: 5,
+                          overflow: 'hidden',
+                        }}
+                      >
+                        <View
+                          style={{
+                            width: `${rolePct}%`,
+                            height: '100%',
+                            backgroundColor: isSelected ? '#F3D179' : '#059669',
+                            borderRadius: 99,
+                          }}
+                        />
+                      </View>
                     </TouchableOpacity>
                   );
                 })}
-              </ScrollView>
+              </View>
             </View>
 
             {selectedRole && renderFloorCommandAccessCard(selectedRole)}
 
             {selectedRole && (
-              <View style={styles.card}>
+              <View style={[styles.card, { gap: 12 }]}>
                 <View style={styles.roleBanner}>
                   <View style={{ flex: 1, minWidth: 220 }}>
                     <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
@@ -4627,7 +4839,7 @@ export default function AdminSettingsScreen() {
                         ]}
                       />
                       <Text style={styles.roleBannerTitle}>{selectedRole.name}</Text>
-                      {!!selectedRole.urduName && (
+                      {!!selectedRole.urduName && !selectedRole.urduName.includes('\uFFFD') && (
                         <Text style={styles.roleBannerUrdu}>({selectedRole.urduName})</Text>
                       )}
                       <View style={styles.rolePortalTag}>
@@ -4643,18 +4855,18 @@ export default function AdminSettingsScreen() {
 
                   <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
                     <TouchableOpacity
-                      style={styles.secondaryBtn}
+                      style={[styles.secondaryBtn, { backgroundColor: '#ECFDF5', borderColor: '#A7F3D0' }]}
                       onPress={() => handleBulkRolePerms(selectedRole, true)}
                     >
-                      <Ionicons name="checkmark-done-outline" size={15} color="#065F46" />
-                      <Text style={[styles.secondaryBtnText, { color: '#065F46' }]}>Grant All</Text>
+                      <Ionicons name="checkmark-done-outline" size={15} color="#047857" />
+                      <Text style={[styles.secondaryBtnText, { color: '#047857' }]}>Grant All</Text>
                     </TouchableOpacity>
                     <TouchableOpacity
-                      style={styles.secondaryBtn}
+                      style={[styles.secondaryBtn, { backgroundColor: '#FEF2F2', borderColor: '#FECACA' }]}
                       onPress={() => handleBulkRolePerms(selectedRole, false)}
                     >
-                      <Ionicons name="close-circle-outline" size={15} color="#B45309" />
-                      <Text style={[styles.secondaryBtnText, { color: '#B45309' }]}>Revoke All</Text>
+                      <Ionicons name="close-circle-outline" size={15} color="#B91C1C" />
+                      <Text style={[styles.secondaryBtnText, { color: '#B91C1C' }]}>Revoke All</Text>
                     </TouchableOpacity>
                     <TouchableOpacity
                       style={styles.secondaryBtn}
@@ -4688,46 +4900,162 @@ export default function AdminSettingsScreen() {
                   </View>
                 </View>
 
-                <View style={{ gap: 14, marginTop: 14 }}>
-                  {renderPermissionCategory(
-                    '1. Financial & Sensitive Data Visibility',
-                    'Control whether revenue totals, food cost margins, customer phone numbers, and report exports are visible',
-                    'eye-outline',
-                    VISIBILITY_PERMS,
-                    selectedRole
-                  )}
+                {/* Permission Search + Quick Filter + Section Jump Bar */}
+                <View style={{ gap: 8 }}>
+                  <View style={{ flexDirection: isCompact ? 'column' : 'row', gap: 8, alignItems: isCompact ? 'stretch' : 'center' }}>
+                    <View style={[styles.moduleSearchWrap, { flex: 1, marginTop: 0 }]}>
+                      <Ionicons name="search-outline" size={16} color="#78716C" />
+                      <TextInput
+                        style={styles.moduleSearchInput}
+                        value={rolePermSearch}
+                        onChangeText={setRolePermSearch}
+                        placeholder={`Search ${selectedRole.name} permissions (e.g. Discount, Void, Floor, Shift, POS)...`}
+                        placeholderTextColor="#A8A29E"
+                      />
+                      {Boolean(rolePermSearch.trim().length > 0) && (
+                        <TouchableOpacity onPress={() => setRolePermSearch('')}>
+                          <Ionicons name="close-circle" size={18} color="#78716C" />
+                        </TouchableOpacity>
+                      )}
+                    </View>
+                    <View style={{ flexDirection: 'row', gap: 6 }}>
+                      {(
+                        [
+                          { id: 'all', label: 'All' },
+                          { id: 'on', label: 'ON' },
+                          { id: 'off', label: 'OFF' },
+                        ] as const
+                      ).map((f) => {
+                        const active = rolePermFilter === f.id;
+                        return (
+                          <TouchableOpacity
+                            key={f.id}
+                            onPress={() => setRolePermFilter(f.id)}
+                            style={{
+                              paddingHorizontal: 11,
+                              paddingVertical: 7,
+                              borderRadius: 9,
+                              borderWidth: 1.2,
+                              borderColor: active ? '#52171B' : '#E2E8F0',
+                              backgroundColor: active ? '#52171B' : '#F8FAFC',
+                            }}
+                          >
+                            <Text
+                              style={{
+                                fontSize: 11.5,
+                                fontWeight: '800',
+                                color: active ? '#F3D179' : '#475569',
+                              }}
+                            >
+                              {f.label}
+                            </Text>
+                          </TouchableOpacity>
+                        );
+                      })}
+                    </View>
+                  </View>
 
-                  {renderPermissionCategory(
-                    '2. Module & Screen Access (Sidebar & Routes)',
-                    'Enable or restrict which screens and modules this role can open across the system',
-                    'apps-outline',
-                    MODULE_PERMS,
-                    selectedRole
-                  )}
+                  <ScrollView
+                    horizontal
+                    showsHorizontalScrollIndicator={false}
+                    contentContainerStyle={{ gap: 7, paddingVertical: 2 }}
+                  >
+                    {(
+                      [
+                        { id: 'all', label: 'All Sections (5)', icon: 'apps-outline' },
+                        { id: 'visibility', label: '1. Visibility', icon: 'eye-outline' },
+                        { id: 'modules', label: '2. Modules', icon: 'grid-outline' },
+                        { id: 'authority', label: '3. Authority', icon: 'flash-outline' },
+                        { id: 'pos', label: '4. POS Controls', icon: 'calculator-outline' },
+                        { id: 'crud', label: '5. CRUD Matrix', icon: 'shield-checkmark-outline' },
+                      ] as const
+                    ).map((sec) => {
+                      const active = rolePermSection === sec.id;
+                      return (
+                        <TouchableOpacity
+                          key={sec.id}
+                          onPress={() => setRolePermSection(sec.id)}
+                          style={{
+                            flexDirection: 'row',
+                            alignItems: 'center',
+                            gap: 5,
+                            paddingHorizontal: 11,
+                            paddingVertical: 6,
+                            borderRadius: 999,
+                            borderWidth: 1.2,
+                            borderColor: active ? '#52171B' : '#E7E5E4',
+                            backgroundColor: active ? '#52171B' : '#FFFFFF',
+                          }}
+                        >
+                          <Ionicons
+                            name={sec.icon}
+                            size={12.5}
+                            color={active ? '#F3D179' : '#52171B'}
+                          />
+                          <Text
+                            style={{
+                              fontSize: 11.5,
+                              fontWeight: '800',
+                              color: active ? '#FFFFFF' : '#292524',
+                            }}
+                          >
+                            {sec.label}
+                          </Text>
+                        </TouchableOpacity>
+                      );
+                    })}
+                  </ScrollView>
+                </View>
 
-                  {renderPermissionCategory(
-                    '3. Operational & Transaction Authority',
-                    'Critical actions including discounts, invoice voids, refunds, shift closing, and menu pricing',
-                    'flash-outline',
-                    AUTHORITY_PERMS,
-                    selectedRole
-                  )}
+                <View style={{ gap: 14 }}>
+                  {(rolePermSection === 'all' || rolePermSection === 'visibility') &&
+                    renderPermissionCategory(
+                      '1. Financial & Sensitive Data Visibility',
+                      'Control whether revenue totals, food cost margins, customer phone numbers, and report exports are visible',
+                      'eye-outline',
+                      VISIBILITY_PERMS,
+                      selectedRole,
+                      { searchQuery: rolePermSearch, statusFilter: rolePermFilter, sectionKey: 'role_vis' }
+                    )}
 
-                  {renderPermissionCategory(
-                    '4. POS Terminal Action Controls (Order Types, Billing, KOT & Tables)',
-                    'Granular control over Dine-In, Takeaway, Delivery, KOT dispatch, bill settlement, table release & split payments in POS',
-                    'calculator-outline',
-                    POS_TERMINAL_PERMS,
-                    selectedRole
-                  )}
+                  {(rolePermSection === 'all' || rolePermSection === 'modules') &&
+                    renderPermissionCategory(
+                      '2. Module & Screen Access (Sidebar & Routes)',
+                      'Enable or restrict which screens and modules this role can open across the system',
+                      'apps-outline',
+                      MODULE_PERMS,
+                      selectedRole,
+                      { searchQuery: rolePermSearch, statusFilter: rolePermFilter, sectionKey: 'role_mod' }
+                    )}
 
-                  {renderCrudControlMatrix(
-                    '5. Add, Edit & Delete (CRUD) Control Management',
-                    'Master locks plus module-by-module control over who can View, Create/Add, Edit/Update, or Delete records',
-                    selectedRole.permissions,
-                    (key, val) => handleToggleRolePerm(selectedRole.id, key, val),
-                    (preset) => handleApplyRoleCrudPreset(selectedRole, preset),
-                    (col, val) => handleBulkRoleCrudColumn(selectedRole, col, val),
+                  {(rolePermSection === 'all' || rolePermSection === 'authority') &&
+                    renderPermissionCategory(
+                      '3. Operational & Transaction Authority',
+                      'Critical actions including discounts, invoice voids, refunds, shift closing, and menu pricing',
+                      'flash-outline',
+                      AUTHORITY_PERMS,
+                      selectedRole,
+                      { searchQuery: rolePermSearch, statusFilter: rolePermFilter, sectionKey: 'role_auth' }
+                    )}
+
+                  {(rolePermSection === 'all' || rolePermSection === 'pos') &&
+                    renderPermissionCategory(
+                      '4. POS Terminal Action Controls (Order Types, Billing, KOT & Tables)',
+                      'Granular control over Dine-In, Takeaway, Delivery, KOT dispatch, bill settlement, table release & split payments in POS',
+                      'calculator-outline',
+                      POS_TERMINAL_PERMS,
+                      selectedRole,
+                      { searchQuery: rolePermSearch, statusFilter: rolePermFilter, sectionKey: 'role_pos' }
+                    )}
+
+                  {(rolePermSection === 'all' || rolePermSection === 'crud') &&
+                    renderCrudControlMatrix(
+                      '5. Add, Edit & Delete (CRUD) Control Management',
+                      'Master locks plus module-by-module control over who can View, Create/Add, Edit/Update, or Delete records',
+                      selectedRole.permissions,
+                      (key, val) => handleToggleRolePerm(selectedRole.id, key, val),
+                      (preset) => handleApplyRoleCrudPreset(selectedRole, preset),
+                      (col, val) => handleBulkRoleCrudColumn(selectedRole, col, val),
                     {
                       isAdminRole: selectedRole.id === 'role-admin',
                       adminRolePerms:
