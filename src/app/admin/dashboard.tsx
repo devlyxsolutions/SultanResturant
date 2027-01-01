@@ -875,20 +875,56 @@ export default function AdminDashboard() {
         `}</style>
       )}
 
-      {/* ================= 1. BAITHAK EXECUTIVE COMMAND HEADER ================= */}
-      <View style={[styles.headerCard, isMobile && styles.headerCardMobile]}>
-        <View style={styles.headerLeft}>
-          <View style={styles.titleRow}>
-            <View style={styles.headerLogoCapsule}>
-              <SultanLogo size="xs" variant="circle" />
-            </View>
-            <View style={{ flexShrink: 1 }}>
-              <Text style={styles.headerTitle}>Executive Operations Dashboard</Text>
-              <Text style={styles.headerSubtitle}>
-                {formattedDate} • {scopeTitle}
+      {/* ================= 1. COMPACT DASHBOARD CONTROL BAR ================= */}
+      <View
+        style={[
+          styles.headerCard,
+          isMobile && styles.headerCardMobile,
+          {
+            paddingVertical: 10,
+            paddingHorizontal: 14,
+            borderRadius: 14,
+            marginBottom: 12,
+          },
+        ]}
+      >
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, flexWrap: 'wrap', flex: 1 }}>
+          <View
+            style={{
+              flexDirection: 'row',
+              alignItems: 'center',
+              gap: 6,
+              backgroundColor: '#FAF7F5',
+              borderWidth: 1,
+              borderColor: '#E7E2DC',
+              paddingHorizontal: 10,
+              paddingVertical: 6,
+              borderRadius: 9,
+            }}
+          >
+            <Ionicons name="calendar-outline" size={14} color="#52141C" />
+            <Text style={{ fontSize: 12.5, fontWeight: '800', color: '#1C1917' }}>{formattedDate}</Text>
+          </View>
+          {activeShift && (
+            <View
+              style={{
+                flexDirection: 'row',
+                alignItems: 'center',
+                gap: 6,
+                backgroundColor: '#ECFDF5',
+                borderWidth: 1,
+                borderColor: '#A7F3D0',
+                paddingHorizontal: 10,
+                paddingVertical: 6,
+                borderRadius: 999,
+              }}
+            >
+              <View style={styles.shiftActivePulseDot} {...({ dataSet: { beacon: 'pulse' } } as any)} />
+              <Text style={{ fontSize: 11.5, fontWeight: '800', color: '#047857' }}>
+                Shift #{activeShift.id.slice(-4).toUpperCase()} • {activeShiftCashierReport.openDrawersCount} Open
               </Text>
             </View>
-          </View>
+          )}
         </View>
 
         {isMobile ? (
@@ -897,23 +933,21 @@ export default function AdminDashboard() {
             showsHorizontalScrollIndicator={false}
             contentContainerStyle={{ flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 4 }}
           >
-            {/* Live Sync / Refresh Button */}
             <TouchableOpacity
               style={[styles.refreshSyncBtn, isRefreshing && styles.refreshSyncBtnActive]}
               onPress={handleRefresh}
               activeOpacity={0.75}
               disabled={isRefreshing}
             >
-              <Ionicons 
-                name="sync-outline" 
-                size={15} 
-                color={BRAND.goldDark} 
+              <Ionicons
+                name="sync-outline"
+                size={15}
+                color={BRAND.goldDark}
                 {...(isRefreshing ? ({ dataSet: { spin: 'true' } } as any) : {})}
               />
               <Text style={styles.refreshSyncBtnText}>{isRefreshing ? 'Syncing...' : 'Sync'}</Text>
             </TouchableOpacity>
 
-            {/* Time Filter Pills */}
             <View style={styles.filterPillGroup}>
               {[
                 { id: 'active', label: 'Shift', hasDot: !!activeShift },
@@ -936,7 +970,6 @@ export default function AdminDashboard() {
               ))}
             </View>
 
-            {/* Quick Action POS Button */}
             {can('canAccessPOS') && (
               <TouchableOpacity
                 style={styles.actionPosBtn}
@@ -951,23 +984,21 @@ export default function AdminDashboard() {
           </ScrollView>
         ) : (
           <View style={styles.headerRight}>
-            {/* Live Sync / Refresh Button */}
             <TouchableOpacity
               style={[styles.refreshSyncBtn, isRefreshing && styles.refreshSyncBtnActive]}
               onPress={handleRefresh}
               activeOpacity={0.75}
               disabled={isRefreshing}
             >
-              <Ionicons 
-                name="sync-outline" 
-                size={15} 
-                color={BRAND.goldDark} 
+              <Ionicons
+                name="sync-outline"
+                size={15}
+                color={BRAND.goldDark}
                 {...(isRefreshing ? ({ dataSet: { spin: 'true' } } as any) : {})}
               />
-              <Text style={styles.refreshSyncBtnText}>{isRefreshing ? 'Syncing...' : 'Live Sync'}</Text>
+              <Text style={styles.refreshSyncBtnText}>{isRefreshing ? 'Syncing...' : 'Sync'}</Text>
             </TouchableOpacity>
 
-            {/* Time Filter Pills (Active Shift, Today, Lifetime) */}
             <View style={styles.filterPillGroup}>
               {[
                 { id: 'active', label: 'Active Shift', hasDot: !!activeShift },
@@ -990,7 +1021,6 @@ export default function AdminDashboard() {
               ))}
             </View>
 
-            {/* Quick Action POS Button */}
             {can('canAccessPOS') && (
               <TouchableOpacity
                 style={styles.actionPosBtn}
@@ -1006,56 +1036,385 @@ export default function AdminDashboard() {
         )}
       </View>
 
-      {/* ================= 1.1 ACTIVE SHIFT STATUS CAPSULE (CASHIER-WISE LIVE VIEW) ================= */}
-      {activeShift ? (
-        <View style={styles.shiftStatusCapsule}>
-          {/* Top Header Row: Shift Overview + Action Buttons */}
-          <View style={styles.shiftCapsuleTopRow}>
-            <View style={styles.shiftCapsuleLeft}>
-              <View style={styles.shiftLiveBadge}>
-                <View style={styles.pulseDot} {...({ dataSet: { beacon: 'pulse' } } as any)} />
-                <Text style={styles.shiftLiveText}>
-                  ACTIVE REGISTER SHIFT • {activeShiftCashierReport.rows.length || 1} CASHIER{(activeShiftCashierReport.rows.length || 1) > 1 ? 'S' : ''} ({activeShiftCashierReport.openDrawersCount} OPEN{activeShiftCashierReport.closedDrawersCount > 0 ? ` • ${activeShiftCashierReport.closedDrawersCount} CLOSED` : ''})
+      {/* ================= 2. CORE EXECUTIVE KPI CARDS (CLEAN 4-COLUMN LIGHT DESIGN) ================= */}
+      <View style={[styles.kpiGrid, { gap: 12, marginBottom: 14 }]}>
+        {/* KPI 1: Net Revenue (Paid) */}
+        <View
+          style={{
+            flex: 1,
+            minWidth: isMobile ? '100%' : isTablet ? '47%' : 250,
+            backgroundColor: '#FFFFFF',
+            borderRadius: 14,
+            borderWidth: 1.2,
+            borderColor: '#E7E2DC',
+            borderTopWidth: 4,
+            borderTopColor: '#52141C',
+            padding: 15,
+            justifyContent: 'space-between',
+            gap: 10,
+          }}
+          {...({ dataSet: { card: 'interactive', stagger: '1' } } as any)}
+        >
+          <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 7, flexWrap: 'wrap' }}>
+              <Text style={{ fontSize: 11, fontWeight: '900', color: '#52141C', letterSpacing: 0.6 }}>
+                NET REVENUE (PAID)
+              </Text>
+              <View style={{ backgroundColor: '#FEF3C7', paddingHorizontal: 7, paddingVertical: 2, borderRadius: 999 }}>
+                <Text style={{ fontSize: 9.5, fontWeight: '900', color: '#92400E' }}>SETTLED</Text>
+              </View>
+            </View>
+            <View style={{ width: 32, height: 32, borderRadius: 9, backgroundColor: '#FDF2F4', alignItems: 'center', justifyContent: 'center' }}>
+              <Ionicons name="wallet-outline" size={17} color="#52141C" />
+            </View>
+          </View>
+
+          {isRefreshing ? (
+            <View style={[styles.skeletonValueDark, { backgroundColor: '#E2E8F0' }]} {...({ dataSet: { skeleton: 'box' } } as any)} />
+          ) : canViewRevenue ? (
+            <Text style={{ fontSize: 26, fontWeight: '900', color: '#111827', letterSpacing: -0.5 }}>
+              Rs. {todaysSales.toLocaleString()}
+            </Text>
+          ) : (
+            <Text style={{ fontSize: 22, fontWeight: '900', color: '#94A3B8', letterSpacing: 2 }}>••••••</Text>
+          )}
+
+          <View style={{ gap: 6 }}>
+            <View style={{ backgroundColor: '#FAF7F5', borderRadius: 9, padding: 8, borderWidth: 1, borderColor: '#ECE6DF' }}>
+              <View style={{ flexDirection: 'row', justifyContent: 'space-between', marginBottom: 4 }}>
+                <Text style={{ fontSize: 10, fontWeight: '800', color: '#52141C' }}>
+                  RESTAURANT ({todaysInvoices.length} bills)
+                </Text>
+                <Text style={{ fontSize: 11, fontWeight: '900', color: '#111827' }}>
+                  {canViewRevenue ? `Rs. ${Math.round(paymentMetrics.restaurant.total).toLocaleString()}` : '••••'}
                 </Text>
               </View>
-              <Text style={styles.shiftCapsuleHeading}>
-                Shift #{activeShift.id.slice(-4).toUpperCase()} • Cashiers:{' '}
-                <Text style={{ color: BRAND.gold }}>
-                  {activeShiftCashierReport.rows.length > 0
-                    ? activeShiftCashierReport.rows.map(r => r.cashierName).join(', ')
-                    : activeShift.cashierName}
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+                <Text style={{ fontSize: 10.5, fontWeight: '700', color: '#047857' }}>
+                  Cash: {canViewRevenue ? `Rs. ${Math.round(paymentMetrics.restaurant.cash).toLocaleString()}` : '••'}
                 </Text>
+                <Text style={{ fontSize: 10.5, fontWeight: '700', color: '#1D4ED8' }}>
+                  Card: {canViewRevenue ? `Rs. ${Math.round(paymentMetrics.restaurant.card).toLocaleString()}` : '••'}
+                </Text>
+                <Text style={{ fontSize: 10.5, fontWeight: '700', color: '#6D28D9' }}>
+                  Online: {canViewRevenue ? `Rs. ${Math.round(paymentMetrics.restaurant.online).toLocaleString()}` : '••'}
+                </Text>
+                {paymentMetrics.restaurant.reference > 0 && (
+                  <Text style={{ fontSize: 10.5, fontWeight: '700', color: '#B45309' }}>
+                    Ref: {canViewRevenue ? `Rs. ${Math.round(paymentMetrics.restaurant.reference).toLocaleString()}` : '••'}
+                  </Text>
+                )}
+              </View>
+            </View>
+
+            <View style={{ backgroundColor: '#F5F3FF', borderRadius: 9, paddingHorizontal: 8, paddingVertical: 6, borderWidth: 1, borderColor: '#DDD6FE', flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
+              <Text style={{ fontSize: 10, fontWeight: '800', color: '#6D28D9' }}>
+                PLAYLAND ({todaysPlaylandTickets.length} tkt)
               </Text>
-              <Text style={styles.shiftCapsuleDetails}>
-                Started at {new Date(activeShift.openedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
-                {' • '}Total Float: {canViewRevenue ? `Rs. ${Math.round(activeShiftCashierReport.totalOpeningFloat || activeShift.openingFloat || 0).toLocaleString()}` : '••••••'}
-                {' • '}Total Sales: {canViewRevenue ? `Rs. ${Math.round(activeShiftCashierReport.totalSales || 0).toLocaleString()}` : '••••••'} ({activeShiftCashierReport.totalOrders} bills)
-                {' • '}Expected Cash: {canViewRevenue ? `Rs. ${Math.round((activeShiftCashierReport.totalOpeningFloat || 0) + (activeShiftCashierReport.totalCashSales || 0)).toLocaleString()}` : '••••••'}
+              <Text style={{ fontSize: 11, fontWeight: '900', color: '#4C1D95' }}>
+                {canViewRevenue ? `Rs. ${Math.round(paymentMetrics.playland.total).toLocaleString()}` : '••••'}
               </Text>
             </View>
-            <View style={styles.shiftCapsuleActions}>
-              <TouchableOpacity 
-                style={styles.shiftActionBtn} 
+          </View>
+
+          <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingTop: 8, borderTopWidth: 1, borderTopColor: '#F1ECE6' }}>
+            <Text style={{ fontSize: 11, color: '#78716C', fontWeight: '600' }}>
+              {todaysInvoices.length} settled bills
+            </Text>
+            <TouchableOpacity onPress={() => router.push('/admin/invoices')}>
+              <Text style={{ fontSize: 11.5, fontWeight: '800', color: '#52141C' }}>View Invoices →</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+
+        {/* KPI 2: Order Traffic & Channels */}
+        <View
+          style={{
+            flex: 1,
+            minWidth: isMobile ? '100%' : isTablet ? '47%' : 250,
+            backgroundColor: '#FFFFFF',
+            borderRadius: 14,
+            borderWidth: 1.2,
+            borderColor: '#E7E2DC',
+            borderTopWidth: 4,
+            borderTopColor: '#D97706',
+            padding: 15,
+            justifyContent: 'space-between',
+            gap: 10,
+          }}
+          {...({ dataSet: { card: 'interactive', stagger: '2' } } as any)}
+        >
+          <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 7, flexWrap: 'wrap' }}>
+              <Text style={{ fontSize: 11, fontWeight: '900', color: '#B45309', letterSpacing: 0.6 }}>
+                ORDERS &amp; CHANNELS
+              </Text>
+              <View style={{ backgroundColor: '#FFFBEB', borderWidth: 1, borderColor: '#FDE68A', paddingHorizontal: 7, paddingVertical: 2, borderRadius: 999 }}>
+                <Text style={{ fontSize: 9.5, fontWeight: '900', color: '#B45309' }}>
+                  {canViewRevenue ? `AOV: Rs. ${aov.toLocaleString()}` : 'AOV: ••••'}
+                </Text>
+              </View>
+            </View>
+            <View style={{ width: 32, height: 32, borderRadius: 9, backgroundColor: '#FFFBEB', alignItems: 'center', justifyContent: 'center' }}>
+              <Ionicons name="cart-outline" size={17} color="#D97706" />
+            </View>
+          </View>
+
+          {isRefreshing ? (
+            <View style={[styles.skeletonValueDark, { backgroundColor: '#E2E8F0' }]} {...({ dataSet: { skeleton: 'box' } } as any)} />
+          ) : (
+            <Text style={{ fontSize: 26, fontWeight: '900', color: '#111827' }}>
+              {todaysInvoices.length}{' '}
+              <Text style={{ fontSize: 15, fontWeight: '700', color: '#78716C' }}>Orders</Text>
+            </Text>
+          )}
+
+          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5, backgroundColor: '#FFFBEB', borderWidth: 1, borderColor: '#FDE68A', paddingHorizontal: 9, paddingVertical: 5, borderRadius: 8 }}>
+              <Ionicons name="restaurant-outline" size={12} color="#B45309" />
+              <Text style={{ fontSize: 11, fontWeight: '800', color: '#92400E' }}>
+                Dine-in: {channelMetrics.dineIn.count} ({channelMetrics.dineIn.pct}%)
+              </Text>
+            </View>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5, backgroundColor: '#F8FAFC', borderWidth: 1, borderColor: '#E2E8F0', paddingHorizontal: 9, paddingVertical: 5, borderRadius: 8 }}>
+              <Ionicons name="bag-handle-outline" size={12} color="#475569" />
+              <Text style={{ fontSize: 11, fontWeight: '800', color: '#334155' }}>
+                Takeaway: {channelMetrics.takeaway.count} ({channelMetrics.takeaway.pct}%)
+              </Text>
+            </View>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5, backgroundColor: '#F8FAFC', borderWidth: 1, borderColor: '#E2E8F0', paddingHorizontal: 9, paddingVertical: 5, borderRadius: 8 }}>
+              <Ionicons name="bicycle-outline" size={12} color="#475569" />
+              <Text style={{ fontSize: 11, fontWeight: '800', color: '#334155' }}>
+                Delivery: {channelMetrics.delivery.count} ({channelMetrics.delivery.pct}%)
+              </Text>
+            </View>
+          </View>
+
+          <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingTop: 8, borderTopWidth: 1, borderTopColor: '#F1ECE6' }}>
+            <Text style={{ fontSize: 11, color: '#78716C', fontWeight: '600' }}>
+              {canViewRevenue ? `Avg Rs. ${aov.toLocaleString()} / bill` : 'Avg hidden'}
+            </Text>
+            <TouchableOpacity onPress={() => router.push('/admin/pos')}>
+              <Text style={{ fontSize: 11.5, fontWeight: '800', color: '#B45309' }}>Open POS →</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+
+        {/* KPI 3: Live Seating Occupancy */}
+        <View
+          style={{
+            flex: 1,
+            minWidth: isMobile ? '100%' : isTablet ? '47%' : 250,
+            backgroundColor: '#FFFFFF',
+            borderRadius: 14,
+            borderWidth: 1.2,
+            borderColor: '#E7E2DC',
+            borderTopWidth: 4,
+            borderTopColor: '#059669',
+            padding: 15,
+            justifyContent: 'space-between',
+            gap: 10,
+          }}
+          {...({ dataSet: { card: 'interactive', stagger: '3' } } as any)}
+        >
+          <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 7, flexWrap: 'wrap' }}>
+              <Text style={{ fontSize: 11, fontWeight: '900', color: '#047857', letterSpacing: 0.6 }}>
+                LIVE SEATING
+              </Text>
+              <View style={{ backgroundColor: '#ECFDF5', borderWidth: 1, borderColor: '#A7F3D0', paddingHorizontal: 7, paddingVertical: 2, borderRadius: 999 }}>
+                <Text style={{ fontSize: 9.5, fontWeight: '900', color: '#047857' }}>
+                  {occupancyRate}% OCCUPIED
+                </Text>
+              </View>
+            </View>
+            <View style={{ width: 32, height: 32, borderRadius: 9, backgroundColor: '#ECFDF5', alignItems: 'center', justifyContent: 'center' }}>
+              <Ionicons name="grid-outline" size={17} color="#059669" />
+            </View>
+          </View>
+
+          {isRefreshing ? (
+            <View style={[styles.skeletonValueDark, { backgroundColor: '#E2E8F0' }]} {...({ dataSet: { skeleton: 'box' } } as any)} />
+          ) : (
+            <View>
+              <Text style={{ fontSize: 26, fontWeight: '900', color: '#111827' }}>
+                {occupiedTables} / {tables.length}{' '}
+                <Text style={{ fontSize: 15, fontWeight: '700', color: '#78716C' }}>Tables</Text>
+              </Text>
+              <View style={{ height: 5, backgroundColor: '#E7E5E4', borderRadius: 99, marginTop: 8, overflow: 'hidden' }}>
+                <View style={{ width: `${Math.min(100, occupancyRate)}%`, height: '100%', backgroundColor: '#059669', borderRadius: 99 }} />
+              </View>
+            </View>
+          )}
+
+          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+            <View style={{ backgroundColor: '#ECFDF5', borderWidth: 1, borderColor: '#A7F3D0', paddingHorizontal: 9, paddingVertical: 5, borderRadius: 8 }}>
+              <Text style={{ fontSize: 11, fontWeight: '800', color: '#047857' }}>{freeTables} Available</Text>
+            </View>
+            <View style={{ backgroundColor: '#FFFBEB', borderWidth: 1, borderColor: '#FDE68A', paddingHorizontal: 9, paddingVertical: 5, borderRadius: 8 }}>
+              <Text style={{ fontSize: 11, fontWeight: '800', color: '#B45309' }}>{occupiedTables} Active</Text>
+            </View>
+            <View style={{ backgroundColor: '#F8FAFC', borderWidth: 1, borderColor: '#E2E8F0', paddingHorizontal: 9, paddingVertical: 5, borderRadius: 8 }}>
+              <Text style={{ fontSize: 11, fontWeight: '800', color: '#475569' }}>
+                {tables.reduce((sum, t) => sum + (t.seats || 4), 0)} Seats
+              </Text>
+            </View>
+          </View>
+
+          <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingTop: 8, borderTopWidth: 1, borderTopColor: '#F1ECE6' }}>
+            <Text style={{ fontSize: 11, color: '#78716C', fontWeight: '600' }}>
+              {freeTables} vacant ready
+            </Text>
+            <TouchableOpacity onPress={() => router.push('/admin/tables')}>
+              <Text style={{ fontSize: 11.5, fontWeight: '800', color: '#047857' }}>Floor Layout →</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+
+        {/* KPI 4: Kitchen KDS Velocity */}
+        <View
+          style={{
+            flex: 1,
+            minWidth: isMobile ? '100%' : isTablet ? '47%' : 250,
+            backgroundColor: '#FFFFFF',
+            borderRadius: 14,
+            borderWidth: 1.2,
+            borderColor: '#E7E2DC',
+            borderTopWidth: 4,
+            borderTopColor: '#7C3AED',
+            padding: 15,
+            justifyContent: 'space-between',
+            gap: 10,
+          }}
+          {...({ dataSet: { card: 'interactive', stagger: '4' } } as any)}
+        >
+          <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 7, flexWrap: 'wrap' }}>
+              <Text style={{ fontSize: 11, fontWeight: '900', color: '#6D28D9', letterSpacing: 0.6 }}>
+                KITCHEN KDS
+              </Text>
+              <View
+                style={{
+                  backgroundColor: activeOrders > 3 ? '#FEF2F2' : '#F5F3FF',
+                  borderWidth: 1,
+                  borderColor: activeOrders > 3 ? '#FECACA' : '#DDD6FE',
+                  paddingHorizontal: 7,
+                  paddingVertical: 2,
+                  borderRadius: 999,
+                }}
+              >
+                <Text style={{ fontSize: 9.5, fontWeight: '900', color: activeOrders > 3 ? '#B91C1C' : '#6D28D9' }}>
+                  {activeOrders > 3 ? 'RUSH LOAD' : 'OPTIMAL FLOW'}
+                </Text>
+              </View>
+            </View>
+            <View style={{ width: 32, height: 32, borderRadius: 9, backgroundColor: '#F5F3FF', alignItems: 'center', justifyContent: 'center' }}>
+              <Ionicons name="flame-outline" size={17} color="#7C3AED" />
+            </View>
+          </View>
+
+          {isRefreshing ? (
+            <View style={[styles.skeletonValueDark, { backgroundColor: '#E2E8F0' }]} {...({ dataSet: { skeleton: 'box' } } as any)} />
+          ) : (
+            <Text style={{ fontSize: 26, fontWeight: '900', color: '#111827' }}>
+              {activeOrders}{' '}
+              <Text style={{ fontSize: 15, fontWeight: '700', color: '#78716C' }}>Active Tickets</Text>
+            </Text>
+          )}
+
+          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+            <View style={{ backgroundColor: '#F5F3FF', borderWidth: 1, borderColor: '#DDD6FE', paddingHorizontal: 9, paddingVertical: 5, borderRadius: 8 }}>
+              <Text style={{ fontSize: 11, fontWeight: '800', color: '#6D28D9' }}>{activeOrders} In Prep</Text>
+            </View>
+            <View style={{ backgroundColor: '#ECFDF5', borderWidth: 1, borderColor: '#A7F3D0', paddingHorizontal: 9, paddingVertical: 5, borderRadius: 8 }}>
+              <Text style={{ fontSize: 11, fontWeight: '800', color: '#047857' }}>
+                {activeOrders > 0 ? 'Live Queue' : 'Kitchen Idle'}
+              </Text>
+            </View>
+            <View style={{ backgroundColor: '#F8FAFC', borderWidth: 1, borderColor: '#E2E8F0', paddingHorizontal: 9, paddingVertical: 5, borderRadius: 8 }}>
+              <Text style={{ fontSize: 11, fontWeight: '800', color: '#475569' }}>{customers.length} Diners CRM</Text>
+            </View>
+          </View>
+
+          <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingTop: 8, borderTopWidth: 1, borderTopColor: '#F1ECE6' }}>
+            <Text style={{ fontSize: 11, color: '#78716C', fontWeight: '600' }}>
+              {activeOrders > 3 ? 'High queue load' : 'Within prep targets'}
+            </Text>
+            <TouchableOpacity onPress={() => router.push('/kitchen/kds')}>
+              <Text style={{ fontSize: 11.5, fontWeight: '800', color: '#6D28D9' }}>Open KDS →</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+      </View>
+
+      {/* ================= 2.1 ACTIVE REGISTER SHIFT & CASHIER DRAWERS (CLEAN LIGHT-CARD DESIGN) ================= */}
+      {activeShift ? (
+        <View
+          style={{
+            backgroundColor: '#FFFFFF',
+            borderRadius: 14,
+            borderWidth: 1.2,
+            borderColor: '#E7E2DC',
+            overflow: 'hidden',
+            marginBottom: 14,
+          }}
+        >
+          {/* Compact Royal Accent Header */}
+          <View
+            style={{
+              backgroundColor: '#24050A',
+              paddingHorizontal: 16,
+              paddingVertical: 12,
+              flexDirection: 'row',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              flexWrap: 'wrap',
+              gap: 10,
+            }}
+          >
+            <View style={{ flex: 1, minWidth: 240 }}>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                <View style={styles.pulseDot} {...({ dataSet: { beacon: 'pulse' } } as any)} />
+                <Text style={{ fontSize: 14, fontWeight: '900', color: '#FFFFFF' }}>
+                  Active Shift #{activeShift.id.slice(-4).toUpperCase()}
+                </Text>
+                <View style={{ backgroundColor: 'rgba(16,185,129,0.2)', borderWidth: 1, borderColor: 'rgba(110,231,183,0.4)', paddingHorizontal: 8, paddingVertical: 2, borderRadius: 999 }}>
+                  <Text style={{ fontSize: 10, fontWeight: '800', color: '#6EE7B7' }}>
+                    {activeShiftCashierReport.openDrawersCount} OPEN{activeShiftCashierReport.closedDrawersCount > 0 ? ` • ${activeShiftCashierReport.closedDrawersCount} CLOSED` : ''}
+                  </Text>
+                </View>
+              </View>
+              <Text style={{ fontSize: 11.5, color: 'rgba(255,255,255,0.78)', marginTop: 4, fontWeight: '600' }}>
+                Started {new Date(activeShift.openedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                {' • '}Float: {canViewRevenue ? `Rs. ${Math.round(activeShiftCashierReport.totalOpeningFloat || activeShift.openingFloat || 0).toLocaleString()}` : '••••'}
+                {' • '}Sales: {canViewRevenue ? `Rs. ${Math.round(activeShiftCashierReport.totalSales || 0).toLocaleString()}` : '••••'} ({activeShiftCashierReport.totalOrders} bills)
+                {' • '}Expected Cash: <Text style={{ color: '#F3D179', fontWeight: '800' }}>{canViewRevenue ? `Rs. ${Math.round((activeShiftCashierReport.totalOpeningFloat || 0) + (activeShiftCashierReport.totalCashSales || 0)).toLocaleString()}` : '••••'}</Text>
+              </Text>
+            </View>
+
+            <View style={{ flexDirection: 'row', gap: 8, flexWrap: 'wrap' }}>
+              <TouchableOpacity
+                style={styles.shiftActionBtn}
                 onPress={() => router.push('/admin/shift')}
                 activeOpacity={0.75}
               >
-                <Ionicons name="cash-outline" size={15} color="#D4AF37" />
+                <Ionicons name="cash-outline" size={14} color="#F3D179" />
                 <Text style={styles.shiftActionBtnText}>Register Drawer</Text>
               </TouchableOpacity>
-              <TouchableOpacity 
-                style={[styles.shiftActionBtn, styles.shiftActionBtnGold]} 
+              <TouchableOpacity
+                style={[styles.shiftActionBtn, styles.shiftActionBtnGold]}
                 onPress={() => router.push('/admin/reports')}
                 activeOpacity={0.75}
               >
-                <Ionicons name="document-text-outline" size={15} color="#24050A" />
+                <Ionicons name="document-text-outline" size={14} color="#24050A" />
                 <Text style={[styles.shiftActionBtnText, { color: '#24050A', fontWeight: '800' }]}>Z-Report</Text>
               </TouchableOpacity>
             </View>
           </View>
 
-          {/* Cashier-Wise Live Breakdown Cards */}
+          {/* Clean Light Cashier Cards Grid */}
           {activeShiftCashierReport.rows.length > 0 && (
-            <View style={styles.shiftCashiersGrid}>
+            <View style={{ padding: 14, flexDirection: 'row', flexWrap: 'wrap', gap: 12 }}>
               {activeShiftCashierReport.rows.map((row) => {
                 const isClosed = row.drawerStatus === 'closed';
                 const hasVar = typeof row.cashVariance === 'number';
@@ -1063,157 +1422,102 @@ export default function AdminDashboard() {
                 return (
                   <TouchableOpacity
                     key={row.cashierKey}
-                    style={[
-                      styles.shiftCashierMiniCard,
-                      isClosed && styles.shiftCashierMiniCardClosed,
-                    ]}
+                    style={{
+                      flex: 1,
+                      minWidth: isMobile ? '100%' : 320,
+                      backgroundColor: '#FAF7F5',
+                      borderRadius: 12,
+                      padding: 12,
+                      borderWidth: 1.2,
+                      borderColor: isClosed ? '#FDE68A' : '#E7E2DC',
+                      gap: 10,
+                    }}
                     onPress={() => router.push('/admin/shift')}
-                    activeOpacity={0.82}
+                    activeOpacity={0.85}
                   >
-                    <View style={styles.shiftCashierCardHead}>
-                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flex: 1 }}>
-                        <View
-                          style={[
-                            styles.shiftCashierDot,
-                            { backgroundColor: isClosed ? '#F59E0B' : '#10B981' },
-                          ]}
-                        />
-                        <Text style={styles.shiftCashierName} numberOfLines={1}>
-                          {row.cashierName}
+                    <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                      <View style={{ flex: 1 }}>
+                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 7 }}>
+                          <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: isClosed ? '#F59E0B' : '#10B981' }} />
+                          <Text style={{ fontSize: 14.5, fontWeight: '800', color: '#1C1917' }} numberOfLines={1}>
+                            {row.cashierName}
+                          </Text>
+                        </View>
+                        <Text style={{ fontSize: 11, color: '#78716C', marginTop: 2 }} numberOfLines={1}>
+                          {row.assignedFloors.length > 0 ? row.assignedFloors.join(', ') : 'All Floors'}
+                          {row.openedAt ? ` • ${new Date(row.openedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : ''}
+                          {` • ${row.restaurantOrdersCount ?? row.ordersCount} Rest.`}
+                          {(row.playlandTicketsCount || 0) > 0 ? ` • ${row.playlandTicketsCount} Playland` : ''}
                         </Text>
                       </View>
                       <View
-                        style={[
-                          styles.shiftCashierStatusPill,
-                          {
-                            backgroundColor: isClosed ? 'rgba(245, 158, 11, 0.22)' : 'rgba(16, 185, 129, 0.22)',
-                            borderColor: isClosed ? 'rgba(245, 158, 11, 0.55)' : 'rgba(16, 185, 129, 0.55)',
-                          },
-                        ]}
+                        style={{
+                          paddingHorizontal: 8,
+                          paddingVertical: 3,
+                          borderRadius: 999,
+                          backgroundColor: isClosed ? '#FEF3C7' : '#ECFDF5',
+                          borderWidth: 1,
+                          borderColor: isClosed ? '#FCD34D' : '#A7F3D0',
+                        }}
                       >
-                        <Text
-                          style={[
-                            styles.shiftCashierStatusText,
-                            { color: isClosed ? '#FDE68A' : '#6EE7B7' },
-                          ]}
-                        >
+                        <Text style={{ fontSize: 10, fontWeight: '900', color: isClosed ? '#92400E' : '#047857' }}>
                           {isClosed ? 'CLOSED' : 'OPEN'}
                         </Text>
                       </View>
                     </View>
 
-                    <Text style={styles.shiftCashierMeta} numberOfLines={1}>
-                      {row.assignedFloors.length > 0 ? row.assignedFloors.join(', ') : 'All Floors'}
-                      {row.openedAt
-                        ? ` • ${new Date(row.openedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`
-                        : ''}
-                      {` • ${row.restaurantOrdersCount ?? row.ordersCount} Rest.`}
-                      {` • ${row.playlandTicketsCount || 0} Playland`}
-                    </Text>
-
-                    <View style={styles.shiftCashierStatsRow}>
-                      <View style={styles.shiftCashierStatBox}>
-                        <Text style={styles.shiftCashierStatLbl}>FLOAT</Text>
-                        <Text style={styles.shiftCashierStatVal}>
+                    {/* 4 Crisp White Stat Boxes */}
+                    <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+                      <View style={{ flex: 1, minWidth: 95, backgroundColor: '#FFFFFF', borderRadius: 8, padding: 8, borderWidth: 1, borderColor: '#ECE6DF' }}>
+                        <Text style={{ fontSize: 9.5, fontWeight: '800', color: '#78716C' }}>FLOAT</Text>
+                        <Text style={{ fontSize: 13, fontWeight: '900', color: '#1C1917', marginTop: 2 }}>
                           {canViewRevenue ? `Rs. ${Math.round(row.openingFloat).toLocaleString()}` : '••••'}
                         </Text>
                       </View>
-                      <View style={styles.shiftCashierStatBox}>
-                        <Text style={styles.shiftCashierStatLbl}>TOTAL CASH</Text>
-                        <Text style={[styles.shiftCashierStatVal, { color: '#6EE7B7' }]}>
+                      <View style={{ flex: 1, minWidth: 95, backgroundColor: '#FFFFFF', borderRadius: 8, padding: 8, borderWidth: 1, borderColor: '#ECE6DF' }}>
+                        <Text style={{ fontSize: 9.5, fontWeight: '800', color: '#047857' }}>CASH SALES</Text>
+                        <Text style={{ fontSize: 13, fontWeight: '900', color: '#047857', marginTop: 2 }}>
                           {canViewRevenue ? `Rs. ${Math.round(row.cashSales).toLocaleString()}` : '••••'}
                         </Text>
                       </View>
-                      <View style={styles.shiftCashierStatBox}>
-                        <Text style={styles.shiftCashierStatLbl}>CARD/ONL</Text>
-                        <Text style={[styles.shiftCashierStatVal, { color: '#93C5FD' }]}>
+                      <View style={{ flex: 1, minWidth: 95, backgroundColor: '#FFFFFF', borderRadius: 8, padding: 8, borderWidth: 1, borderColor: '#ECE6DF' }}>
+                        <Text style={{ fontSize: 9.5, fontWeight: '800', color: '#1D4ED8' }}>CARD / ONL</Text>
+                        <Text style={{ fontSize: 13, fontWeight: '900', color: '#1D4ED8', marginTop: 2 }}>
                           {canViewRevenue ? `Rs. ${Math.round(cardOnline).toLocaleString()}` : '••••'}
                         </Text>
                       </View>
-                      <View style={styles.shiftCashierStatBox}>
-                        <Text style={styles.shiftCashierStatLbl}>EXPECTED CASH</Text>
-                        <Text style={[styles.shiftCashierStatVal, { color: BRAND.goldLight }]}>
+                      <View style={{ flex: 1, minWidth: 105, backgroundColor: '#FFFBEB', borderRadius: 8, padding: 8, borderWidth: 1, borderColor: '#FDE68A' }}>
+                        <Text style={{ fontSize: 9.5, fontWeight: '800', color: '#92400E' }}>EXPECTED CASH</Text>
+                        <Text style={{ fontSize: 13, fontWeight: '900', color: '#78350F', marginTop: 2 }}>
                           {canViewRevenue ? `Rs. ${Math.round(row.expectedCash).toLocaleString()}` : '••••'}
-                        </Text>
-                        <Text style={{ fontSize: 8, fontWeight: '700', color: 'rgba(243, 209, 121, 0.72)', marginTop: 1 }}>
-                          Float + Cash
                         </Text>
                       </View>
                     </View>
 
+                    {/* Clean Compact Restaurant & Playland Breakdown */}
                     {canViewRevenue && (
-                      <View style={{ marginTop: 8, gap: 5 }}>
-                        <View style={{ paddingHorizontal: 8, paddingVertical: 5, borderRadius: 7, backgroundColor: 'rgba(16, 185, 129, 0.10)', borderWidth: 1, borderColor: 'rgba(110, 231, 183, 0.25)' }}>
-                          <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 3 }}>
-                            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>
-                              <Ionicons name="restaurant-outline" size={11} color="#6EE7B7" />
-                              <Text style={{ fontSize: 10, fontWeight: '900', color: '#A7F3D0', letterSpacing: 0.4 }}>
-                                RESTAURANT ({row.restaurantOrdersCount ?? row.ordersCount} bills)
-                              </Text>
-                            </View>
-                            <Text style={{ fontSize: 10.5, fontWeight: '900', color: '#FFFFFF' }}>
-                              Rs. {Math.round(row.restaurantSales ?? 0).toLocaleString()}
-                            </Text>
-                          </View>
-                          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
-                            <Text style={{ fontSize: 10, fontWeight: '700', color: '#6EE7B7' }}>
-                              Cash: Rs. {Math.round(row.restaurantCashSales ?? (row.cashSales - (row.playlandCashSales || 0))).toLocaleString()}
-                            </Text>
-                            <Text style={{ fontSize: 10, fontWeight: '700', color: '#93C5FD' }}>
-                              Card: Rs. {Math.round(row.restaurantCardSales ?? (row.cardSales - (row.playlandCardSales || 0))).toLocaleString()}
-                            </Text>
-                            <Text style={{ fontSize: 10, fontWeight: '700', color: '#C4B5FD' }}>
-                              Online: Rs. {Math.round(row.restaurantOnlineSales ?? (row.onlineSales - (row.playlandOnlineSales || 0))).toLocaleString()}
-                            </Text>
-                            {(row.restaurantReferenceSales || 0) > 0 && (
-                              <Text style={{ fontSize: 10, fontWeight: '700', color: '#FDE68A' }}>
-                                Ref: Rs. {Math.round(row.restaurantReferenceSales || 0).toLocaleString()}
-                              </Text>
-                            )}
-                          </View>
-                        </View>
-
-                        <View style={{ paddingHorizontal: 8, paddingVertical: 5, borderRadius: 7, backgroundColor: (row.playlandSales || 0) > 0 ? 'rgba(139, 92, 246, 0.18)' : 'rgba(139, 92, 246, 0.08)', borderWidth: 1, borderColor: (row.playlandSales || 0) > 0 ? 'rgba(196, 181, 253, 0.45)' : 'rgba(167, 139, 250, 0.22)' }}>
-                          <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 3 }}>
-                            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>
-                              <Ionicons name="happy-outline" size={11} color="#DDD6FE" />
-                              <Text style={{ fontSize: 10, fontWeight: '900', color: '#DDD6FE', letterSpacing: 0.4 }}>
-                                PLAYLAND ({row.playlandTicketsCount || 0} tkt)
-                              </Text>
-                            </View>
-                            <Text style={{ fontSize: 10.5, fontWeight: '900', color: '#FFFFFF' }}>
-                              Rs. {Math.round(row.playlandSales || 0).toLocaleString()}
-                            </Text>
-                          </View>
-                          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
-                            <Text style={{ fontSize: 10, fontWeight: '700', color: '#6EE7B7' }}>
-                              Cash: Rs. {Math.round(row.playlandCashSales || 0).toLocaleString()}
-                            </Text>
-                            <Text style={{ fontSize: 10, fontWeight: '700', color: '#93C5FD' }}>
-                              Card: Rs. {Math.round(row.playlandCardSales || 0).toLocaleString()}
-                            </Text>
-                            <Text style={{ fontSize: 10, fontWeight: '700', color: '#C4B5FD' }}>
-                              Online: Rs. {Math.round(row.playlandOnlineSales || 0).toLocaleString()}
-                            </Text>
-                            {(row.playlandReferenceSales || 0) > 0 && (
-                              <Text style={{ fontSize: 10, fontWeight: '700', color: '#FDE68A' }}>
-                                Ref: Rs. {Math.round(row.playlandReferenceSales || 0).toLocaleString()}
-                              </Text>
-                            )}
-                          </View>
-                        </View>
+                      <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 10, paddingTop: 6, borderTopWidth: 1, borderTopColor: '#ECE6DF' }}>
+                        <Text style={{ fontSize: 11, fontWeight: '700', color: '#44403C' }}>
+                          Rest: <Text style={{ fontWeight: '900', color: '#111827' }}>Rs. {Math.round(row.restaurantSales ?? 0).toLocaleString()}</Text>
+                          {' '}({Math.round(row.restaurantCashSales ?? (row.cashSales - (row.playlandCashSales || 0))).toLocaleString()} Cash • {Math.round(row.restaurantCardSales ?? (row.cardSales - (row.playlandCardSales || 0))).toLocaleString()} Card • {Math.round(row.restaurantOnlineSales ?? (row.onlineSales - (row.playlandOnlineSales || 0))).toLocaleString()} Onl)
+                        </Text>
+                        {(row.playlandSales || 0) > 0 && (
+                          <Text style={{ fontSize: 11, fontWeight: '800', color: '#6D28D9' }}>
+                            Playland ({row.playlandTicketsCount || 0}): Rs. {Math.round(row.playlandSales || 0).toLocaleString()}
+                          </Text>
+                        )}
                       </View>
                     )}
 
                     {(row.referenceSales > 0 || typeof row.actualCountedCash === 'number') && (
-                      <View style={styles.shiftCashierFooterRow}>
+                      <View style={{ flexDirection: 'row', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
                         {row.referenceSales > 0 && (
-                          <Text style={{ fontSize: 10.5, fontWeight: '800', color: '#FDE68A' }}>
+                          <Text style={{ fontSize: 11, fontWeight: '800', color: '#B45309' }}>
                             Ref: {canViewRevenue ? `Rs. ${Math.round(row.referenceSales).toLocaleString()}` : '••••'}
                           </Text>
                         )}
                         {typeof row.actualCountedCash === 'number' && (
-                          <Text style={{ fontSize: 10.5, fontWeight: '800', color: '#E2E8F0' }}>
+                          <Text style={{ fontSize: 11, fontWeight: '800', color: '#334155' }}>
                             Counted: {canViewRevenue ? `Rs. ${Math.round(row.actualCountedCash).toLocaleString()}` : '••••'}
                             {canViewRevenue && hasVar
                               ? row.cashVariance === 0
@@ -1230,7 +1534,7 @@ export default function AdminDashboard() {
                     {canViewRevenue && hasAnyDenominationCount(row.denominations) && (
                       <DenominationBreakdownPills
                         denominations={row.denominations}
-                        theme="dark"
+                        theme="light"
                         compact
                         title="Submitted Currency Notes"
                       />
@@ -1249,7 +1553,7 @@ export default function AdminDashboard() {
               No active register shift is open. Open a cashier shift to record cash floats, manage drawer settlements, and generate Z-reports.
             </Text>
           </View>
-          <TouchableOpacity 
+          <TouchableOpacity
             style={styles.shiftAlertBtn}
             onPress={() => router.push('/admin/shift')}
             activeOpacity={0.75}
@@ -1259,7 +1563,7 @@ export default function AdminDashboard() {
         </View>
       )}
 
-      {/* ================= 1.2 LOW STOCK INVENTORY ALERT (BAITHAK) ================= */}
+      {/* ================= 2.2 LOW STOCK INVENTORY ALERT (COMPACT STRIP) ================= */}
       {lowStockItems.length > 0 && (
         <View style={styles.inventoryAlertBanner}>
           <View style={styles.inventoryAlertLeft}>
@@ -1270,8 +1574,8 @@ export default function AdminDashboard() {
               <Text style={{ fontWeight: '800', color: '#991B1B' }}>INVENTORY REORDER WARNING:</Text> {lowStockItems.length} item{lowStockItems.length > 1 ? 's' : ''} below minimum stock threshold ({lowStockItems.slice(0, 3).map(i => i.name).join(', ')}{lowStockItems.length > 3 ? ` +${lowStockItems.length - 3} more` : ''})
             </Text>
           </View>
-          <TouchableOpacity 
-            style={styles.inventoryAlertLink} 
+          <TouchableOpacity
+            style={styles.inventoryAlertLink}
             onPress={() => router.push('/admin/inventory')}
             activeOpacity={0.75}
           >
@@ -1279,303 +1583,6 @@ export default function AdminDashboard() {
           </TouchableOpacity>
         </View>
       )}
-
-      {/* ================= 2. CORE OPERATIONAL DATA BOXES (BAITHAK JEWEL GRADIENTS) ================= */}
-      <View style={styles.kpiGrid}>
-        {/* KPI 1: Net Revenue (Royal Maroon) */}
-        <View 
-          style={[
-            styles.kpiJewelCard, 
-            styles.kpiJewelMaroon,
-            isMobile ? styles.kpiCardFull : isTablet ? styles.kpiCardHalf : styles.kpiCardHalf
-          ]}
-          {...({ dataSet: { card: 'interactive', stagger: '1' } } as any)}
-        >
-          {/* Watermark Icon */}
-          <View style={styles.watermarkIconBox} pointerEvents="none">
-            <Ionicons name="cash" size={110} color="rgba(255, 255, 255, 0.05)" />
-          </View>
-
-          <View style={styles.kpiTopRow}>
-            <View style={styles.kpiTitleGroup}>
-              <Text style={styles.kpiJewelLabel}>NET REVENUE (PAID)</Text>
-              <View style={styles.jewelPillGold}>
-                <Text style={styles.jewelPillGoldText}>SETTLED</Text>
-              </View>
-            </View>
-            <View style={[styles.kpiIconBoxJewel, { backgroundColor: 'rgba(212, 175, 55, 0.18)' }]}>
-              <Ionicons name="wallet-outline" size={20} color="#F3D179" />
-            </View>
-          </View>
-
-          {isRefreshing ? (
-            <View style={styles.skeletonValueDark} {...({ dataSet: { skeleton: 'box' } } as any)} />
-          ) : canViewRevenue ? (
-            <Text style={styles.kpiMainValueJewel}>Rs. {todaysSales.toLocaleString()}</Text>
-          ) : (
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginVertical: 4 }}>
-              <Text style={[styles.kpiMainValueJewel, { letterSpacing: 2, color: 'rgba(255,255,255,0.4)' }]}>••••••</Text>
-              <View style={{ backgroundColor: 'rgba(239, 68, 68, 0.25)', paddingHorizontal: 6, paddingVertical: 2, borderRadius: 4 }}>
-                <Text style={{ fontSize: 9, fontWeight: '800', color: '#FCA5A5' }}>RESTRICTED</Text>
-              </View>
-            </View>
-          )}
-
-          {/* Separated Restaurant vs Playland Payment Breakdown (Zero Confusion) */}
-          <View style={{ gap: 6, marginTop: 6 }}>
-            <View style={{ paddingHorizontal: 9, paddingVertical: 6, borderRadius: 8, backgroundColor: 'rgba(255, 255, 255, 0.07)', borderWidth: 1, borderColor: 'rgba(243, 209, 121, 0.22)' }}>
-              <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 4 }}>
-                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>
-                  <Ionicons name="restaurant-outline" size={12} color="#F3D179" />
-                  <Text style={{ fontSize: 10.5, fontWeight: '900', color: '#FDE68A', letterSpacing: 0.4 }}>
-                    RESTAURANT ({todaysInvoices.length} bills)
-                  </Text>
-                </View>
-                <Text style={{ fontSize: 11.5, fontWeight: '900', color: '#FFFFFF' }}>
-                  {canViewRevenue ? `Rs. ${Math.round(paymentMetrics.restaurant.total).toLocaleString()}` : '••••••'}
-                </Text>
-              </View>
-              <View style={styles.frostedChipRow}>
-                <View style={styles.frostedChip}>
-                  <Ionicons name="cash-outline" size={11} color="#6EE7B7" />
-                  <Text style={styles.frostedChipText}>Cash: {canViewRevenue ? `Rs. ${Math.round(paymentMetrics.restaurant.cash).toLocaleString()}` : '••••'}</Text>
-                </View>
-                <View style={styles.frostedChip}>
-                  <Ionicons name="card-outline" size={11} color="#93C5FD" />
-                  <Text style={styles.frostedChipText}>Card: {canViewRevenue ? `Rs. ${Math.round(paymentMetrics.restaurant.card).toLocaleString()}` : '••••'}</Text>
-                </View>
-                <View style={styles.frostedChip}>
-                  <Ionicons name="globe-outline" size={11} color="#C4B5FD" />
-                  <Text style={styles.frostedChipText}>Online: {canViewRevenue ? `Rs. ${Math.round(paymentMetrics.restaurant.online).toLocaleString()}` : '••••'}</Text>
-                </View>
-                {paymentMetrics.restaurant.reference > 0 && (
-                  <View style={styles.frostedChip}>
-                    <Ionicons name="ribbon-outline" size={11} color="#FDE68A" />
-                    <Text style={styles.frostedChipText}>Ref: {canViewRevenue ? `Rs. ${Math.round(paymentMetrics.restaurant.reference).toLocaleString()}` : '••••'}</Text>
-                  </View>
-                )}
-              </View>
-            </View>
-
-            <View style={{ paddingHorizontal: 9, paddingVertical: 6, borderRadius: 8, backgroundColor: 'rgba(139, 92, 246, 0.18)', borderWidth: 1, borderColor: 'rgba(196, 181, 253, 0.35)' }}>
-              <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 4 }}>
-                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>
-                  <Ionicons name="happy-outline" size={12} color="#DDD6FE" />
-                  <Text style={{ fontSize: 10.5, fontWeight: '900', color: '#EDE9FE', letterSpacing: 0.4 }}>
-                    PLAYLAND ({todaysPlaylandTickets.length} tkt)
-                  </Text>
-                </View>
-                <Text style={{ fontSize: 11.5, fontWeight: '900', color: '#FFFFFF' }}>
-                  {canViewRevenue ? `Rs. ${Math.round(paymentMetrics.playland.total).toLocaleString()}` : '••••••'}
-                </Text>
-              </View>
-              <View style={styles.frostedChipRow}>
-                <View style={styles.frostedChip}>
-                  <Ionicons name="cash-outline" size={11} color="#6EE7B7" />
-                  <Text style={styles.frostedChipText}>Cash: {canViewRevenue ? `Rs. ${Math.round(paymentMetrics.playland.cash).toLocaleString()}` : '••••'}</Text>
-                </View>
-                <View style={styles.frostedChip}>
-                  <Ionicons name="card-outline" size={11} color="#93C5FD" />
-                  <Text style={styles.frostedChipText}>Card: {canViewRevenue ? `Rs. ${Math.round(paymentMetrics.playland.card).toLocaleString()}` : '••••'}</Text>
-                </View>
-                <View style={styles.frostedChip}>
-                  <Ionicons name="globe-outline" size={11} color="#C4B5FD" />
-                  <Text style={styles.frostedChipText}>Online: {canViewRevenue ? `Rs. ${Math.round(paymentMetrics.playland.online).toLocaleString()}` : '••••'}</Text>
-                </View>
-                {paymentMetrics.playland.reference > 0 && (
-                  <View style={styles.frostedChip}>
-                    <Ionicons name="ribbon-outline" size={11} color="#FDE68A" />
-                    <Text style={styles.frostedChipText}>Ref: {canViewRevenue ? `Rs. ${Math.round(paymentMetrics.playland.reference).toLocaleString()}` : '••••'}</Text>
-                  </View>
-                )}
-              </View>
-            </View>
-          </View>
-
-          <View style={styles.kpiFooterJewel}>
-            <Text style={styles.kpiSubtextJewel}>
-              {canViewRevenue ? `${todaysInvoices.length} settled tickets • ${scopeTitle}` : 'Revenue masked by role policy'}
-            </Text>
-            <TouchableOpacity onPress={() => router.push('/admin/invoices')}>
-              <Text style={styles.kpiLinkGold}>View Invoices →</Text>
-            </TouchableOpacity>
-          </View>
-        </View>
-
-        {/* KPI 2: Order Volume & Channels (Deep Amber) */}
-        <View 
-          style={[
-            styles.kpiJewelCard, 
-            styles.kpiJewelAmber,
-            isMobile ? styles.kpiCardFull : isTablet ? styles.kpiCardHalf : styles.kpiCardHalf
-          ]}
-          {...({ dataSet: { card: 'interactive', stagger: '2' } } as any)}
-        >
-          {/* Watermark Icon */}
-          <View style={styles.watermarkIconBox} pointerEvents="none">
-            <Ionicons name="receipt" size={110} color="rgba(255, 255, 255, 0.05)" />
-          </View>
-
-          <View style={styles.kpiTopRow}>
-            <View style={styles.kpiTitleGroup}>
-              <Text style={styles.kpiJewelLabel}>ORDER TRAFFIC & CHANNELS</Text>
-              <View style={styles.jewelPillAmber}>
-                <Text style={styles.jewelPillAmberText}>{canViewRevenue ? `AOV: Rs. ${aov.toLocaleString()}` : 'AOV: ••••••'}</Text>
-              </View>
-            </View>
-            <View style={[styles.kpiIconBoxJewel, { backgroundColor: 'rgba(245, 158, 11, 0.2)' }]}>
-              <Ionicons name="cart-outline" size={20} color="#FBBF24" />
-            </View>
-          </View>
-
-          {isRefreshing ? (
-            <View style={styles.skeletonValueDark} {...({ dataSet: { skeleton: 'box' } } as any)} />
-          ) : (
-            <Text style={styles.kpiMainValueJewel}>{todaysInvoices.length} <Text style={{ fontSize: 18, fontWeight: '600', color: '#FCD34D' }}>Orders</Text></Text>
-          )}
-
-          {/* Frosted Chips: Dine-in / Takeaway / Delivery */}
-          <View style={styles.frostedChipRow}>
-            <View style={styles.frostedChip}>
-              <Ionicons name="restaurant-outline" size={11} color="#FBBF24" />
-              <Text style={styles.frostedChipText}>Dine-in: {channelMetrics.dineIn.count} ({channelMetrics.dineIn.pct}%)</Text>
-            </View>
-            <View style={styles.frostedChip}>
-              <Ionicons name="bag-handle-outline" size={11} color="#FCD34D" />
-              <Text style={styles.frostedChipText}>Takeaway: {channelMetrics.takeaway.count} ({channelMetrics.takeaway.pct}%)</Text>
-            </View>
-            <View style={styles.frostedChip}>
-              <Ionicons name="bicycle-outline" size={11} color="#FDE68A" />
-              <Text style={styles.frostedChipText}>Delivery: {channelMetrics.delivery.count} ({channelMetrics.delivery.pct}%)</Text>
-            </View>
-          </View>
-
-          <View style={styles.kpiFooterJewel}>
-            <Text style={styles.kpiSubtextJewel}>{canViewRevenue ? `Average check Rs. ${aov.toLocaleString()} per table` : 'Average check hidden by role policy'}</Text>
-            <TouchableOpacity onPress={() => router.push('/admin/pos')}>
-              <Text style={styles.kpiLinkGold}>Open POS Terminal →</Text>
-            </TouchableOpacity>
-          </View>
-        </View>
-
-        {/* KPI 3: Floor Seating & Live Occupancy (Deep Emerald/Teal) */}
-        <View 
-          style={[
-            styles.kpiJewelCard, 
-            styles.kpiJewelTeal,
-            isMobile ? styles.kpiCardFull : isTablet ? styles.kpiCardHalf : styles.kpiCardHalf
-          ]}
-          {...({ dataSet: { card: 'interactive', stagger: '3' } } as any)}
-        >
-          {/* Watermark Icon */}
-          <View style={styles.watermarkIconBox} pointerEvents="none">
-            <Ionicons name="restaurant" size={110} color="rgba(255, 255, 255, 0.05)" />
-          </View>
-
-          <View style={styles.kpiTopRow}>
-            <View style={styles.kpiTitleGroup}>
-              <Text style={styles.kpiJewelLabel}>LIVE SEATING OCCUPANCY</Text>
-              <View style={styles.jewelPillTeal}>
-                <Text style={styles.jewelPillTealText}>{occupancyRate}% OCCUPIED</Text>
-              </View>
-            </View>
-            <View style={[styles.kpiIconBoxJewel, { backgroundColor: 'rgba(16, 185, 129, 0.2)' }]}>
-              <Ionicons name="grid-outline" size={20} color="#34D399" />
-            </View>
-          </View>
-
-          {isRefreshing ? (
-            <View style={styles.skeletonValueDark} {...({ dataSet: { skeleton: 'box' } } as any)} />
-          ) : (
-            <Text style={styles.kpiMainValueJewel}>
-              {occupiedTables} / {tables.length} <Text style={{ fontSize: 18, fontWeight: '600', color: '#6EE7B7' }}>Tables</Text>
-            </Text>
-          )}
-
-          {/* Frosted Chips: Available / Occupied / Capacity */}
-          <View style={styles.frostedChipRow}>
-            <View style={styles.frostedChip}>
-              <Ionicons name="checkmark-circle-outline" size={11} color="#6EE7B7" />
-              <Text style={styles.frostedChipText}>{freeTables} Available</Text>
-            </View>
-            <View style={styles.frostedChip}>
-              <Ionicons name="time-outline" size={11} color="#FBBF24" />
-              <Text style={styles.frostedChipText}>{occupiedTables} In-Service</Text>
-            </View>
-            <View style={styles.frostedChip}>
-              <Ionicons name="people-outline" size={11} color="#93C5FD" />
-              <Text style={styles.frostedChipText}>{tables.reduce((sum, t) => sum + (t.seats || 4), 0)} Seats Total</Text>
-            </View>
-          </View>
-
-          <View style={styles.kpiFooterJewel}>
-            <Text style={styles.kpiSubtextJewel}>{freeTables} vacant tables ready for guests</Text>
-            <TouchableOpacity onPress={() => router.push('/admin/tables')}>
-              <Text style={styles.kpiLinkGold}>Live Floor Layout →</Text>
-            </TouchableOpacity>
-          </View>
-        </View>
-
-        {/* KPI 4: Kitchen KDS Velocity & Prep Queue (Amethyst Purple) */}
-        <View 
-          style={[
-            styles.kpiJewelCard, 
-            styles.kpiJewelAmethyst,
-            isMobile ? styles.kpiCardFull : isTablet ? styles.kpiCardHalf : styles.kpiCardHalf
-          ]}
-          {...({ dataSet: { card: 'interactive', stagger: '4' } } as any)}
-        >
-          {/* Watermark Icon */}
-          <View style={styles.watermarkIconBox} pointerEvents="none">
-            <Ionicons name="flame" size={110} color="rgba(255, 255, 255, 0.05)" />
-          </View>
-
-          <View style={styles.kpiTopRow}>
-            <View style={styles.kpiTitleGroup}>
-              <Text style={styles.kpiJewelLabel}>KITCHEN KDS & VELOCITY</Text>
-              <View style={styles.jewelPillPurple}>
-                <Text style={styles.jewelPillPurpleText}>{activeOrders > 3 ? 'RUSH LOAD' : 'OPTIMAL FLOW'}</Text>
-              </View>
-            </View>
-            <View style={[styles.kpiIconBoxJewel, { backgroundColor: 'rgba(168, 85, 247, 0.2)' }]}>
-              <Ionicons name="flame-outline" size={20} color="#C084FC" />
-            </View>
-          </View>
-
-          {isRefreshing ? (
-            <View style={styles.skeletonValueDark} {...({ dataSet: { skeleton: 'box' } } as any)} />
-          ) : (
-            <Text style={styles.kpiMainValueJewel}>
-              {activeOrders} <Text style={{ fontSize: 18, fontWeight: '600', color: '#D8B4FE' }}>Active Tickets</Text>
-            </Text>
-          )}
-
-          {/* Frosted Chips: Prep Queue / Speed / CRM Diners */}
-          <View style={styles.frostedChipRow}>
-            <View style={styles.frostedChip}>
-              <Ionicons name="timer-outline" size={11} color="#C084FC" />
-              <Text style={styles.frostedChipText}>{activeOrders} Orders In Prep</Text>
-            </View>
-            <View style={styles.frostedChip}>
-              <Ionicons name="speedometer-outline" size={11} color="#A7F3D0" />
-              <Text style={styles.frostedChipText}>{activeOrders > 0 ? 'Live Kitchen Queue' : 'Kitchen Idle'}</Text>
-            </View>
-            <View style={styles.frostedChip}>
-              <Ionicons name="people-outline" size={11} color="#F3D179" />
-              <Text style={styles.frostedChipText}>{customers.length} Diners CRM</Text>
-            </View>
-          </View>
-
-          <View style={styles.kpiFooterJewel}>
-            <Text style={styles.kpiSubtextJewel}>
-              {activeOrders > 3 ? 'High kitchen queue pressure' : 'Kitchen operating within velocity targets'}
-            </Text>
-            <TouchableOpacity onPress={() => router.push('/kitchen/kds')}>
-              <Text style={styles.kpiLinkGold}>Open KDS Screen →</Text>
-            </TouchableOpacity>
-          </View>
-        </View>
-      </View>
 
       {/* ================= 3. DETAILED VISUAL ANALYTICS & CHARTS ================= */}
       <View style={styles.chartsRow}>

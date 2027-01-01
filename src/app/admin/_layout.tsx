@@ -380,27 +380,6 @@ export default function AdminLayout() {
               </TouchableOpacity>
 
               <View style={styles.topBarDivider} />
-
-              {/* Sultan Brand Title (Clean, elegant text without redundant duplicate logo) */}
-              {width >= 1040 && (
-                <>
-                  <View style={styles.topBrandTitleCapsule}>
-                    <Ionicons name="sparkles" size={12} color="#D4AF37" style={{ marginRight: 6 }} />
-                    <Text style={styles.topBrandName}>SULTAN RESTAURANT</Text>
-                  </View>
-                  <View style={styles.topBarDivider} />
-                </>
-              )}
-
-              {width >= 860 && (
-                <>
-                  <View style={styles.breadcrumbBadge}>
-                    <Ionicons name="shield-checkmark" size={13} color="#D4AF37" />
-                    <Text style={styles.breadcrumbAdmin}>{width < 960 ? 'ADMIN' : 'EXECUTIVE ADMIN'}</Text>
-                  </View>
-                  <Text style={styles.breadcrumbDivider}>/</Text>
-                </>
-              )}
               <Text style={styles.topBarScreenTitle} numberOfLines={1}>{screenTitle}</Text>
             </View>
 
