@@ -1561,7 +1561,7 @@ try {
 
                             $alreadyPrintedJob = $script:App.PrintedTicketKeys.Contains($jobDedupKey) -or (-not $isManualReprint -and $script:App.PrintedTicketKeys.Contains($dedupKey))
                             if ($alreadyPrintedJob) {
-                                Append-UiLog "Skipped duplicate delivery #$ticketId ($tableName) — already printed on this station (re-sending ACK)."
+                                Append-UiLog "Skipped duplicate delivery #$ticketId ($tableName) - already printed on this station (re-sending ACK)."
                                 $printRes = [PSCustomObject]@{ Success = $true; Engine = "DEDUP_ACK"; Error = "" }
                             } else {
                                 # Paper-Out / Offline Pre-Check (prevents Windows Spooler from buffering duplicate slips during paper-out!)
