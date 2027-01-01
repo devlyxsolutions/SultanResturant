@@ -1668,16 +1668,28 @@ export default function ShiftManagementScreen() {
                     <Text style={styles.metricLabel}>Cash Sales (نقد)</Text>
                   </View>
 
-                  <View style={styles.metricTile}>
-                    <View style={[styles.metricIconWrap, { backgroundColor: '#EFF6FF' }]}>
+                  <View style={[styles.metricTile, { borderColor: '#BFDBFE', backgroundColor: '#F8FAFF' }]}>
+                    <View style={[styles.metricIconWrap, { backgroundColor: '#DBEAFE' }]}>
                       <Ionicons name="card" size={18} color="#2563EB" />
                     </View>
-                    <Text style={styles.metricValue}>
+                    <Text style={[styles.metricValue, { color: '#1D4ED8' }]}>
                       {isCashierPrivacy
                         ? '••••••••'
-                        : `Rs. ${(shiftFinancials.cardSales + shiftFinancials.onlineSales).toLocaleString()}`}
+                        : `Rs. ${Math.round(shiftFinancials.cardSales || 0).toLocaleString()}`}
                     </Text>
-                    <Text style={styles.metricLabel}>Card & Digital (آن لائن)</Text>
+                    <Text style={styles.metricLabel}>Card POS (کارڈ)</Text>
+                  </View>
+
+                  <View style={[styles.metricTile, { borderColor: '#DDD6FE', backgroundColor: '#FAF7FF' }]}>
+                    <View style={[styles.metricIconWrap, { backgroundColor: '#EDE9FE' }]}>
+                      <Ionicons name="globe-outline" size={18} color="#7C3AED" />
+                    </View>
+                    <Text style={[styles.metricValue, { color: '#6D28D9' }]}>
+                      {isCashierPrivacy
+                        ? '••••••••'
+                        : `Rs. ${Math.round(shiftFinancials.onlineSales || 0).toLocaleString()}`}
+                    </Text>
+                    <Text style={styles.metricLabel}>Online / Bank (آن لائن)</Text>
                   </View>
 
                   {!isCashierPrivacy && (
@@ -2222,10 +2234,16 @@ export default function ShiftManagementScreen() {
                                     Rs. {row.cashSales.toLocaleString()}
                                   </Text>
                                 </View>
-                                <View style={{ flex: 1, minWidth: 100, backgroundColor: '#EFF6FF', borderRadius: 8, padding: 8, borderWidth: 1, borderColor: '#BFDBFE' }}>
-                                  <Text style={{ fontSize: 10, color: '#1E40AF', fontWeight: '700' }}>Card / Online</Text>
+                                <View style={{ flex: 1, minWidth: 95, backgroundColor: '#EFF6FF', borderRadius: 8, padding: 8, borderWidth: 1, borderColor: '#BFDBFE' }}>
+                                  <Text style={{ fontSize: 10, color: '#1E40AF', fontWeight: '700' }}>Card POS</Text>
                                   <Text style={{ fontSize: 13.5, fontWeight: '900', color: '#1D4ED8', marginTop: 2 }}>
-                                    Rs. {(row.cardSales + row.onlineSales).toLocaleString()}
+                                    Rs. {Math.round(row.cardSales || 0).toLocaleString()}
+                                  </Text>
+                                </View>
+                                <View style={{ flex: 1, minWidth: 95, backgroundColor: '#F5F3FF', borderRadius: 8, padding: 8, borderWidth: 1, borderColor: '#DDD6FE' }}>
+                                  <Text style={{ fontSize: 10, color: '#5B21B6', fontWeight: '700' }}>Online / Bank</Text>
+                                  <Text style={{ fontSize: 13.5, fontWeight: '900', color: '#6D28D9', marginTop: 2 }}>
+                                    Rs. {Math.round(row.onlineSales || 0).toLocaleString()}
                                   </Text>
                                 </View>
                                 {(row.referenceSales || 0) > 0 && (
@@ -3447,7 +3465,10 @@ export default function ShiftManagementScreen() {
                                       Cash: <Text style={{ fontWeight: '800' }}>Rs. {cr.cashSales.toLocaleString()}</Text>
                                     </Text>
                                     <Text style={{ fontSize: 11, color: '#1D4ED8' }}>
-                                      Card/Onl: <Text style={{ fontWeight: '800' }}>Rs. {(cr.cardSales + cr.onlineSales).toLocaleString()}</Text>
+                                      Card: <Text style={{ fontWeight: '800' }}>Rs. {Math.round(cr.cardSales || 0).toLocaleString()}</Text>
+                                    </Text>
+                                    <Text style={{ fontSize: 11, color: '#6D28D9' }}>
+                                      Online: <Text style={{ fontWeight: '800' }}>Rs. {Math.round(cr.onlineSales || 0).toLocaleString()}</Text>
                                     </Text>
                                     <Text style={{ fontSize: 11, color: '#52171B' }}>
                                       Exp: <Text style={{ fontWeight: '900' }}>Rs. {cr.expectedCash.toLocaleString()}</Text>
@@ -3924,7 +3945,7 @@ export default function ShiftManagementScreen() {
                       </View>
                       {(r.cardSales + r.onlineSales) > 0 && (
                         <Text style={{ fontSize: 10.5, color: '#1D4ED8' }}>
-                          Card/Online: Rs. {(r.cardSales + r.onlineSales).toLocaleString()} • Total: Rs. {r.totalSales.toLocaleString()}
+                          Card: Rs. {Math.round(r.cardSales || 0).toLocaleString()} • Online: Rs. {Math.round(r.onlineSales || 0).toLocaleString()} • Total: Rs. {r.totalSales.toLocaleString()}
                         </Text>
                       )}
                       {hasAnyDenominationCount(r.denominations) && (
@@ -4879,7 +4900,10 @@ export default function ShiftManagementScreen() {
                                 Cash: <Text style={{ fontWeight: '800' }}>Rs. {Math.round(r.cashSales).toLocaleString()}</Text>
                               </Text>
                               <Text style={{ fontSize: 11.5, color: '#1D4ED8' }}>
-                                Card/Online: <Text style={{ fontWeight: '800' }}>Rs. {Math.round(r.cardSales + r.onlineSales).toLocaleString()}</Text>
+                                Card: <Text style={{ fontWeight: '800' }}>Rs. {Math.round(r.cardSales || 0).toLocaleString()}</Text>
+                              </Text>
+                              <Text style={{ fontSize: 11.5, color: '#6D28D9' }}>
+                                Online: <Text style={{ fontWeight: '800' }}>Rs. {Math.round(r.onlineSales || 0).toLocaleString()}</Text>
                               </Text>
                               <Text style={{ fontSize: 11.5, color: '#52171B' }}>
                                 Expected Cash: <Text style={{ fontWeight: '900' }}>Rs. {Math.round(r.expectedCash).toLocaleString()}</Text>

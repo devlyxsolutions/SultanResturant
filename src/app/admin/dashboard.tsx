@@ -1038,17 +1038,17 @@ export default function AdminDashboard() {
 
       {/* ================= 2. CORE EXECUTIVE KPI CARDS (CLEAN 4-COLUMN LIGHT DESIGN) ================= */}
       <View style={[styles.kpiGrid, { gap: 12, marginBottom: 14 }]}>
-        {/* KPI 1: Net Revenue (Paid) */}
+        {/* KPI 1: Net Revenue (Paid) — Prominent Royal Maroon */}
         <View
           style={{
             flex: 1,
             minWidth: isMobile ? '100%' : isTablet ? '47%' : 250,
-            backgroundColor: '#FFFFFF',
+            backgroundColor: '#FFF7F8',
             borderRadius: 14,
-            borderWidth: 1.2,
-            borderColor: '#E7E2DC',
-            borderTopWidth: 4,
-            borderTopColor: '#52141C',
+            borderWidth: 1.5,
+            borderColor: '#E8B8C0',
+            borderTopWidth: 5,
+            borderTopColor: '#6B1D27',
             padding: 15,
             justifyContent: 'space-between',
             gap: 10,
@@ -1057,22 +1057,22 @@ export default function AdminDashboard() {
         >
           <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 7, flexWrap: 'wrap' }}>
-              <Text style={{ fontSize: 11, fontWeight: '900', color: '#52141C', letterSpacing: 0.6 }}>
+              <Text style={{ fontSize: 11.5, fontWeight: '900', color: '#52141C', letterSpacing: 0.6 }}>
                 NET REVENUE (PAID)
               </Text>
-              <View style={{ backgroundColor: '#FEF3C7', paddingHorizontal: 7, paddingVertical: 2, borderRadius: 999 }}>
-                <Text style={{ fontSize: 9.5, fontWeight: '900', color: '#92400E' }}>SETTLED</Text>
+              <View style={{ backgroundColor: '#52141C', paddingHorizontal: 7, paddingVertical: 2, borderRadius: 999 }}>
+                <Text style={{ fontSize: 9.5, fontWeight: '900', color: '#F3D179' }}>SETTLED</Text>
               </View>
             </View>
-            <View style={{ width: 32, height: 32, borderRadius: 9, backgroundColor: '#FDF2F4', alignItems: 'center', justifyContent: 'center' }}>
-              <Ionicons name="wallet-outline" size={17} color="#52141C" />
+            <View style={{ width: 34, height: 34, borderRadius: 10, backgroundColor: '#52141C', alignItems: 'center', justifyContent: 'center' }}>
+              <Ionicons name="wallet-outline" size={18} color="#F3D179" />
             </View>
           </View>
 
           {isRefreshing ? (
             <View style={[styles.skeletonValueDark, { backgroundColor: '#E2E8F0' }]} {...({ dataSet: { skeleton: 'box' } } as any)} />
           ) : canViewRevenue ? (
-            <Text style={{ fontSize: 26, fontWeight: '900', color: '#111827', letterSpacing: -0.5 }}>
+            <Text style={{ fontSize: 27, fontWeight: '900', color: '#52141C', letterSpacing: -0.5 }}>
               Rs. {todaysSales.toLocaleString()}
             </Text>
           ) : (
@@ -1127,16 +1127,16 @@ export default function AdminDashboard() {
           </View>
         </View>
 
-        {/* KPI 2: Order Traffic & Channels */}
+        {/* KPI 2: Order Traffic & Channels — Prominent Warm Amber */}
         <View
           style={{
             flex: 1,
             minWidth: isMobile ? '100%' : isTablet ? '47%' : 250,
-            backgroundColor: '#FFFFFF',
+            backgroundColor: '#FFFBF2',
             borderRadius: 14,
-            borderWidth: 1.2,
-            borderColor: '#E7E2DC',
-            borderTopWidth: 4,
+            borderWidth: 1.5,
+            borderColor: '#FCD34D',
+            borderTopWidth: 5,
             borderTopColor: '#D97706',
             padding: 15,
             justifyContent: 'space-between',
@@ -1146,26 +1146,26 @@ export default function AdminDashboard() {
         >
           <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 7, flexWrap: 'wrap' }}>
-              <Text style={{ fontSize: 11, fontWeight: '900', color: '#B45309', letterSpacing: 0.6 }}>
+              <Text style={{ fontSize: 11.5, fontWeight: '900', color: '#92400E', letterSpacing: 0.6 }}>
                 ORDERS &amp; CHANNELS
               </Text>
-              <View style={{ backgroundColor: '#FFFBEB', borderWidth: 1, borderColor: '#FDE68A', paddingHorizontal: 7, paddingVertical: 2, borderRadius: 999 }}>
-                <Text style={{ fontSize: 9.5, fontWeight: '900', color: '#B45309' }}>
+              <View style={{ backgroundColor: '#D97706', paddingHorizontal: 7, paddingVertical: 2, borderRadius: 999 }}>
+                <Text style={{ fontSize: 9.5, fontWeight: '900', color: '#FFFFFF' }}>
                   {canViewRevenue ? `AOV: Rs. ${aov.toLocaleString()}` : 'AOV: ••••'}
                 </Text>
               </View>
             </View>
-            <View style={{ width: 32, height: 32, borderRadius: 9, backgroundColor: '#FFFBEB', alignItems: 'center', justifyContent: 'center' }}>
-              <Ionicons name="cart-outline" size={17} color="#D97706" />
+            <View style={{ width: 34, height: 34, borderRadius: 10, backgroundColor: '#D97706', alignItems: 'center', justifyContent: 'center' }}>
+              <Ionicons name="cart-outline" size={18} color="#FFFFFF" />
             </View>
           </View>
 
           {isRefreshing ? (
             <View style={[styles.skeletonValueDark, { backgroundColor: '#E2E8F0' }]} {...({ dataSet: { skeleton: 'box' } } as any)} />
           ) : (
-            <Text style={{ fontSize: 26, fontWeight: '900', color: '#111827' }}>
+            <Text style={{ fontSize: 27, fontWeight: '900', color: '#92400E' }}>
               {todaysInvoices.length}{' '}
-              <Text style={{ fontSize: 15, fontWeight: '700', color: '#78716C' }}>Orders</Text>
+              <Text style={{ fontSize: 15, fontWeight: '700', color: '#B45309' }}>Orders</Text>
             </Text>
           )}
 
@@ -1200,16 +1200,16 @@ export default function AdminDashboard() {
           </View>
         </View>
 
-        {/* KPI 3: Live Seating Occupancy */}
+        {/* KPI 3: Live Seating Occupancy — Prominent Emerald Green */}
         <View
           style={{
             flex: 1,
             minWidth: isMobile ? '100%' : isTablet ? '47%' : 250,
-            backgroundColor: '#FFFFFF',
+            backgroundColor: '#F2FCF7',
             borderRadius: 14,
-            borderWidth: 1.2,
-            borderColor: '#E7E2DC',
-            borderTopWidth: 4,
+            borderWidth: 1.5,
+            borderColor: '#6EE7B7',
+            borderTopWidth: 5,
             borderTopColor: '#059669',
             padding: 15,
             justifyContent: 'space-between',
@@ -1219,17 +1219,17 @@ export default function AdminDashboard() {
         >
           <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 7, flexWrap: 'wrap' }}>
-              <Text style={{ fontSize: 11, fontWeight: '900', color: '#047857', letterSpacing: 0.6 }}>
+              <Text style={{ fontSize: 11.5, fontWeight: '900', color: '#065F46', letterSpacing: 0.6 }}>
                 LIVE SEATING
               </Text>
-              <View style={{ backgroundColor: '#ECFDF5', borderWidth: 1, borderColor: '#A7F3D0', paddingHorizontal: 7, paddingVertical: 2, borderRadius: 999 }}>
-                <Text style={{ fontSize: 9.5, fontWeight: '900', color: '#047857' }}>
+              <View style={{ backgroundColor: '#059669', paddingHorizontal: 7, paddingVertical: 2, borderRadius: 999 }}>
+                <Text style={{ fontSize: 9.5, fontWeight: '900', color: '#FFFFFF' }}>
                   {occupancyRate}% OCCUPIED
                 </Text>
               </View>
             </View>
-            <View style={{ width: 32, height: 32, borderRadius: 9, backgroundColor: '#ECFDF5', alignItems: 'center', justifyContent: 'center' }}>
-              <Ionicons name="grid-outline" size={17} color="#059669" />
+            <View style={{ width: 34, height: 34, borderRadius: 10, backgroundColor: '#059669', alignItems: 'center', justifyContent: 'center' }}>
+              <Ionicons name="grid-outline" size={18} color="#FFFFFF" />
             </View>
           </View>
 
@@ -1237,11 +1237,11 @@ export default function AdminDashboard() {
             <View style={[styles.skeletonValueDark, { backgroundColor: '#E2E8F0' }]} {...({ dataSet: { skeleton: 'box' } } as any)} />
           ) : (
             <View>
-              <Text style={{ fontSize: 26, fontWeight: '900', color: '#111827' }}>
+              <Text style={{ fontSize: 27, fontWeight: '900', color: '#065F46' }}>
                 {occupiedTables} / {tables.length}{' '}
-                <Text style={{ fontSize: 15, fontWeight: '700', color: '#78716C' }}>Tables</Text>
+                <Text style={{ fontSize: 15, fontWeight: '700', color: '#047857' }}>Tables</Text>
               </Text>
-              <View style={{ height: 5, backgroundColor: '#E7E5E4', borderRadius: 99, marginTop: 8, overflow: 'hidden' }}>
+              <View style={{ height: 5, backgroundColor: '#D1FAE5', borderRadius: 99, marginTop: 8, overflow: 'hidden' }}>
                 <View style={{ width: `${Math.min(100, occupancyRate)}%`, height: '100%', backgroundColor: '#059669', borderRadius: 99 }} />
               </View>
             </View>
@@ -1271,16 +1271,16 @@ export default function AdminDashboard() {
           </View>
         </View>
 
-        {/* KPI 4: Kitchen KDS Velocity */}
+        {/* KPI 4: Kitchen KDS Velocity — Prominent Royal Violet */}
         <View
           style={{
             flex: 1,
             minWidth: isMobile ? '100%' : isTablet ? '47%' : 250,
-            backgroundColor: '#FFFFFF',
+            backgroundColor: '#F8F5FF',
             borderRadius: 14,
-            borderWidth: 1.2,
-            borderColor: '#E7E2DC',
-            borderTopWidth: 4,
+            borderWidth: 1.5,
+            borderColor: '#C4B5FD',
+            borderTopWidth: 5,
             borderTopColor: '#7C3AED',
             padding: 15,
             justifyContent: 'space-between',
@@ -1290,35 +1290,33 @@ export default function AdminDashboard() {
         >
           <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 7, flexWrap: 'wrap' }}>
-              <Text style={{ fontSize: 11, fontWeight: '900', color: '#6D28D9', letterSpacing: 0.6 }}>
+              <Text style={{ fontSize: 11.5, fontWeight: '900', color: '#5B21B6', letterSpacing: 0.6 }}>
                 KITCHEN KDS
               </Text>
               <View
                 style={{
-                  backgroundColor: activeOrders > 3 ? '#FEF2F2' : '#F5F3FF',
-                  borderWidth: 1,
-                  borderColor: activeOrders > 3 ? '#FECACA' : '#DDD6FE',
+                  backgroundColor: activeOrders > 3 ? '#DC2626' : '#7C3AED',
                   paddingHorizontal: 7,
                   paddingVertical: 2,
                   borderRadius: 999,
                 }}
               >
-                <Text style={{ fontSize: 9.5, fontWeight: '900', color: activeOrders > 3 ? '#B91C1C' : '#6D28D9' }}>
+                <Text style={{ fontSize: 9.5, fontWeight: '900', color: '#FFFFFF' }}>
                   {activeOrders > 3 ? 'RUSH LOAD' : 'OPTIMAL FLOW'}
                 </Text>
               </View>
             </View>
-            <View style={{ width: 32, height: 32, borderRadius: 9, backgroundColor: '#F5F3FF', alignItems: 'center', justifyContent: 'center' }}>
-              <Ionicons name="flame-outline" size={17} color="#7C3AED" />
+            <View style={{ width: 34, height: 34, borderRadius: 10, backgroundColor: '#7C3AED', alignItems: 'center', justifyContent: 'center' }}>
+              <Ionicons name="flame-outline" size={18} color="#FFFFFF" />
             </View>
           </View>
 
           {isRefreshing ? (
             <View style={[styles.skeletonValueDark, { backgroundColor: '#E2E8F0' }]} {...({ dataSet: { skeleton: 'box' } } as any)} />
           ) : (
-            <Text style={{ fontSize: 26, fontWeight: '900', color: '#111827' }}>
+            <Text style={{ fontSize: 27, fontWeight: '900', color: '#5B21B6' }}>
               {activeOrders}{' '}
-              <Text style={{ fontSize: 15, fontWeight: '700', color: '#78716C' }}>Active Tickets</Text>
+              <Text style={{ fontSize: 15, fontWeight: '700', color: '#6D28D9' }}>Active Tickets</Text>
             </Text>
           )}
 
@@ -1466,24 +1464,30 @@ export default function AdminDashboard() {
                       </View>
                     </View>
 
-                    {/* 4 Crisp White Stat Boxes */}
+                    {/* 5 Crisp Separate Stat Boxes: Float, Cash, Card, Online, Expected Cash */}
                     <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
-                      <View style={{ flex: 1, minWidth: 95, backgroundColor: '#FFFFFF', borderRadius: 8, padding: 8, borderWidth: 1, borderColor: '#ECE6DF' }}>
+                      <View style={{ flex: 1, minWidth: 90, backgroundColor: '#FFFFFF', borderRadius: 8, padding: 8, borderWidth: 1, borderColor: '#ECE6DF' }}>
                         <Text style={{ fontSize: 9.5, fontWeight: '800', color: '#78716C' }}>FLOAT</Text>
                         <Text style={{ fontSize: 13, fontWeight: '900', color: '#1C1917', marginTop: 2 }}>
                           {canViewRevenue ? `Rs. ${Math.round(row.openingFloat).toLocaleString()}` : '••••'}
                         </Text>
                       </View>
-                      <View style={{ flex: 1, minWidth: 95, backgroundColor: '#FFFFFF', borderRadius: 8, padding: 8, borderWidth: 1, borderColor: '#ECE6DF' }}>
-                        <Text style={{ fontSize: 9.5, fontWeight: '800', color: '#047857' }}>CASH SALES</Text>
+                      <View style={{ flex: 1, minWidth: 90, backgroundColor: '#ECFDF5', borderRadius: 8, padding: 8, borderWidth: 1, borderColor: '#A7F3D0' }}>
+                        <Text style={{ fontSize: 9.5, fontWeight: '800', color: '#047857' }}>CASH</Text>
                         <Text style={{ fontSize: 13, fontWeight: '900', color: '#047857', marginTop: 2 }}>
                           {canViewRevenue ? `Rs. ${Math.round(row.cashSales).toLocaleString()}` : '••••'}
                         </Text>
                       </View>
-                      <View style={{ flex: 1, minWidth: 95, backgroundColor: '#FFFFFF', borderRadius: 8, padding: 8, borderWidth: 1, borderColor: '#ECE6DF' }}>
-                        <Text style={{ fontSize: 9.5, fontWeight: '800', color: '#1D4ED8' }}>CARD / ONL</Text>
+                      <View style={{ flex: 1, minWidth: 90, backgroundColor: '#EFF6FF', borderRadius: 8, padding: 8, borderWidth: 1, borderColor: '#BFDBFE' }}>
+                        <Text style={{ fontSize: 9.5, fontWeight: '800', color: '#1D4ED8' }}>CARD POS</Text>
                         <Text style={{ fontSize: 13, fontWeight: '900', color: '#1D4ED8', marginTop: 2 }}>
-                          {canViewRevenue ? `Rs. ${Math.round(cardOnline).toLocaleString()}` : '••••'}
+                          {canViewRevenue ? `Rs. ${Math.round(row.cardSales).toLocaleString()}` : '••••'}
+                        </Text>
+                      </View>
+                      <View style={{ flex: 1, minWidth: 90, backgroundColor: '#F5F3FF', borderRadius: 8, padding: 8, borderWidth: 1, borderColor: '#DDD6FE' }}>
+                        <Text style={{ fontSize: 9.5, fontWeight: '800', color: '#6D28D9' }}>ONLINE</Text>
+                        <Text style={{ fontSize: 13, fontWeight: '900', color: '#6D28D9', marginTop: 2 }}>
+                          {canViewRevenue ? `Rs. ${Math.round(row.onlineSales).toLocaleString()}` : '••••'}
                         </Text>
                       </View>
                       <View style={{ flex: 1, minWidth: 105, backgroundColor: '#FFFBEB', borderRadius: 8, padding: 8, borderWidth: 1, borderColor: '#FDE68A' }}>
