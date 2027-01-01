@@ -901,6 +901,9 @@ export default function AdminSettingsScreen() {
   const [uShift, setUShift] = useState<StaffShift>('Morning');
   const [userSearch, setUserSearch] = useState('');
   const [moduleSearch, setModuleSearch] = useState('');
+  const [selectedModuleCategory, setSelectedModuleCategory] = useState<string>('all');
+  const [moduleStatusFilter, setModuleStatusFilter] = useState<'all' | 'core' | 'on' | 'off'>('all');
+  const [collapsedModuleGroups, setCollapsedModuleGroups] = useState<Record<string, boolean>>({});
 
   // Restore modal state
   const [restoreModalVisible, setRestoreModalVisible] = useState(false);
@@ -3608,184 +3611,579 @@ export default function AdminSettingsScreen() {
           </View>
         )}
 
-        {/* 3. MODULES & OPERATIONS */}
+        {/* 3. MODULES & OPERATIONS (Clean Organized Command Center) */}
         {activeTab === 'modules' && (
           <View style={{ gap: 14 }}>
-            {/* Top Modules Command Summary Card */}
-            <View style={styles.card}>
+            {/* Top Modules Command Summary & Filter Bar */}
+            <View style={[styles.card, { gap: 12 }]}>
               <View style={styles.sectionHeaderRow}>
-                <View style={{ flex: 1 }}>
+                <View style={{ flex: 1, minWidth: 240 }}>
                   <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                    <Text style={[styles.sectionTitle, { marginBottom: 0 }]}>
-                      Full System Modules & Option Controls
+                    <Ionicons name="grid-outline" size={19} color="#52171B" />
+                    <Text style={[styles.sectionTitle, { marginBottom: 0, fontSize: 17 }]}>
+                      System Modules &amp; Controls
                     </Text>
-                    <View style={styles.groupCountPill}>
-                      <Text style={styles.groupCountPillText}>
-                        {moduleStats.active} / {moduleStats.total} Options Active
-                      </Text>
-                    </View>
                   </View>
-                  <Text style={styles.rowSub}>
-                    Enable or disable any restaurant module, screen, POS behavior or operational parameter below
+                  <Text style={[styles.rowSub, { marginTop: 3 }]}>
+                    Category select karein ya search kar ke kisi bhi module / option ko 1 click mein ON/OFF karein.
                   </Text>
                 </View>
 
-                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
+                  <View style={{ flexDirection: 'row', gap: 6 }}>
+                    <View
+                      style={{
+                        backgroundColor: '#ECFDF5',
+                        borderWidth: 1,
+                        borderColor: '#A7F3D0',
+                        paddingHorizontal: 10,
+                        paddingVertical: 5,
+                        borderRadius: 999,
+                      }}
+                    >
+                      <Text style={{ fontSize: 11.5, fontWeight: '800', color: '#047857' }}>
+                        {moduleStats.active} ON
+                      </Text>
+                    </View>
+                    <View
+                      style={{
+                        backgroundColor: '#F1F5F9',
+                        borderWidth: 1,
+                        borderColor: '#CBD5E1',
+                        paddingHorizontal: 10,
+                        paddingVertical: 5,
+                        borderRadius: 999,
+                      }}
+                    >
+                      <Text style={{ fontSize: 11.5, fontWeight: '800', color: '#475569' }}>
+                        {Math.max(0, moduleStats.total - moduleStats.active)} OFF
+                      </Text>
+                    </View>
+                  </View>
                   <TouchableOpacity
                     style={styles.secondaryBtn}
                     onPress={handleResetModuleDefaults}
                   >
-                    <Ionicons name="refresh-outline" size={15} color="#52171B" />
-                    <Text style={styles.secondaryBtnText}>Reset Module Defaults</Text>
+                    <Ionicons name="refresh-outline" size={14} color="#52171B" />
+                    <Text style={styles.secondaryBtnText}>Reset Defaults</Text>
                   </TouchableOpacity>
                   <TouchableOpacity
                     style={styles.primaryBtn}
                     onPress={() => handleBulkAllModules(true)}
                   >
-                    <Ionicons name="checkmark-done-outline" size={16} color="#140306" />
-                    <Text style={styles.primaryBtnText}>Enable All Options</Text>
+                    <Ionicons name="checkmark-done-outline" size={15} color="#140306" />
+                    <Text style={styles.primaryBtnText}>Enable All</Text>
                   </TouchableOpacity>
                 </View>
               </View>
 
-              <View style={styles.moduleSearchWrap}>
-                <Ionicons name="search-outline" size={16} color="#78716C" />
-                <TextInput
-                  style={styles.moduleSearchInput}
-                  value={moduleSearch}
-                  onChangeText={setModuleSearch}
-                  placeholder="Search module or option (e.g. POS, KDS, Playland, Payroll, Floor, Tax)..."
-                  placeholderTextColor="#A8A29E"
-                />
-                {Boolean(moduleSearch.trim().length > 0) && (
-                  <TouchableOpacity onPress={() => setModuleSearch('')}>
-                    <Ionicons name="close-circle" size={18} color="#78716C" />
-                  </TouchableOpacity>
-                )}
+              {/* Search + Quick Status Filter Row */}
+              <View style={{ flexDirection: isCompact ? 'column' : 'row', gap: 10, alignItems: isCompact ? 'stretch' : 'center' }}>
+                <View style={[styles.moduleSearchWrap, { flex: 1, marginTop: 0 }]}>
+                  <Ionicons name="search-outline" size={16} color="#78716C" />
+                  <TextInput
+                    style={styles.moduleSearchInput}
+                    value={moduleSearch}
+                    onChangeText={setModuleSearch}
+                    placeholder="Search module or option (e.g. POS, KDS, Playland, Payroll, Floor, Tax)..."
+                    placeholderTextColor="#A8A29E"
+                  />
+                  {Boolean(moduleSearch.trim().length > 0) && (
+                    <TouchableOpacity onPress={() => setModuleSearch('')}>
+                      <Ionicons name="close-circle" size={18} color="#78716C" />
+                    </TouchableOpacity>
+                  )}
+                </View>
+
+                <View style={{ flexDirection: 'row', gap: 6, flexWrap: 'wrap' }}>
+                  {(
+                    [
+                      { id: 'all', label: 'All' },
+                      { id: 'core', label: 'Core Only' },
+                      { id: 'on', label: 'ON' },
+                      { id: 'off', label: 'OFF' },
+                    ] as const
+                  ).map((f) => {
+                    const active = moduleStatusFilter === f.id;
+                    return (
+                      <TouchableOpacity
+                        key={f.id}
+                        onPress={() => setModuleStatusFilter(f.id)}
+                        style={{
+                          paddingHorizontal: 11,
+                          paddingVertical: 7,
+                          borderRadius: 9,
+                          borderWidth: 1.2,
+                          borderColor: active ? '#52171B' : '#E2E8F0',
+                          backgroundColor: active ? '#52171B' : '#F8FAFC',
+                        }}
+                      >
+                        <Text
+                          style={{
+                            fontSize: 11.5,
+                            fontWeight: '800',
+                            color: active ? '#F3D179' : '#475569',
+                          }}
+                        >
+                          {f.label}
+                        </Text>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </View>
               </View>
+
+              {/* Category Quick-Jump Pills */}
+              <ScrollView
+                horizontal
+                showsHorizontalScrollIndicator={false}
+                contentContainerStyle={{ gap: 8, paddingVertical: 2 }}
+              >
+                <TouchableOpacity
+                  onPress={() => setSelectedModuleCategory('all')}
+                  style={{
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    gap: 6,
+                    paddingHorizontal: 12,
+                    paddingVertical: 7,
+                    borderRadius: 999,
+                    borderWidth: 1.2,
+                    borderColor: selectedModuleCategory === 'all' ? '#52171B' : '#E7E5E4',
+                    backgroundColor: selectedModuleCategory === 'all' ? '#52171B' : '#FAF7F5',
+                  }}
+                >
+                  <Ionicons
+                    name="apps-outline"
+                    size={13}
+                    color={selectedModuleCategory === 'all' ? '#F3D179' : '#52171B'}
+                  />
+                  <Text
+                    style={{
+                      fontSize: 12,
+                      fontWeight: '800',
+                      color: selectedModuleCategory === 'all' ? '#FFFFFF' : '#292524',
+                    }}
+                  >
+                    All Categories ({MODULE_CONTROL_GROUPS.length})
+                  </Text>
+                </TouchableOpacity>
+
+                {MODULE_CONTROL_GROUPS.map((grp) => {
+                  const isSel = selectedModuleCategory === grp.id;
+                  const onCnt = grp.toggles.filter((t) => Boolean(draft[t.key])).length;
+                  const shortTitle = grp.title.split(',')[0].split('&')[0].trim();
+                  return (
+                    <TouchableOpacity
+                      key={grp.id}
+                      onPress={() => setSelectedModuleCategory(isSel ? 'all' : grp.id)}
+                      style={{
+                        flexDirection: 'row',
+                        alignItems: 'center',
+                        gap: 6,
+                        paddingHorizontal: 12,
+                        paddingVertical: 7,
+                        borderRadius: 999,
+                        borderWidth: 1.2,
+                        borderColor: isSel ? '#52171B' : '#E7E5E4',
+                        backgroundColor: isSel ? '#52171B' : '#FFFFFF',
+                      }}
+                    >
+                      <Ionicons
+                        name={grp.icon}
+                        size={13}
+                        color={isSel ? '#F3D179' : '#52171B'}
+                      />
+                      <Text
+                        style={{
+                          fontSize: 12,
+                          fontWeight: '700',
+                          color: isSel ? '#FFFFFF' : '#292524',
+                        }}
+                      >
+                        {shortTitle}
+                      </Text>
+                      <View
+                        style={{
+                          backgroundColor: isSel ? 'rgba(243,209,121,0.22)' : '#F5F5F4',
+                          paddingHorizontal: 6,
+                          paddingVertical: 1.5,
+                          borderRadius: 999,
+                        }}
+                      >
+                        <Text
+                          style={{
+                            fontSize: 10.5,
+                            fontWeight: '800',
+                            color: isSel ? '#F3D179' : '#57534E',
+                          }}
+                        >
+                          {onCnt}/{grp.toggles.length}
+                        </Text>
+                      </View>
+                    </TouchableOpacity>
+                  );
+                })}
+              </ScrollView>
             </View>
 
-            {/* Dedicated Floor Command Quick Access Card for Manager / Floor Manager */}
-            {renderFloorCommandAccessCard()}
-
-            {/* 7 Structured Module Control Cards */}
-            {MODULE_CONTROL_GROUPS.map((group) => {
+            {/* Structured Collapsible Module Category Cards */}
+            {MODULE_CONTROL_GROUPS.filter(
+              (g) => selectedModuleCategory === 'all' || selectedModuleCategory === g.id
+            ).map((group) => {
               const q = moduleSearch.trim().toLowerCase();
               const groupMatchesTitle =
                 !q ||
                 group.title.toLowerCase().includes(q) ||
                 group.subtitle.toLowerCase().includes(q);
-              const visibleToggles = q && !groupMatchesTitle
-                ? group.toggles.filter(
-                    (t) =>
-                      t.label.toLowerCase().includes(q) ||
-                      t.sub.toLowerCase().includes(q)
-                  )
-                : group.toggles;
-              const visibleNumeric = q && !groupMatchesTitle
-                ? (group.numericFields || []).filter((nf) =>
-                    nf.label.toLowerCase().includes(q)
-                  )
-                : group.numericFields || [];
+              const searchToggles =
+                q && !groupMatchesTitle
+                  ? group.toggles.filter(
+                      (t) =>
+                        t.label.toLowerCase().includes(q) ||
+                        t.sub.toLowerCase().includes(q)
+                    )
+                  : group.toggles;
+              const visibleToggles = searchToggles.filter((t) => {
+                if (moduleStatusFilter === 'core') return Boolean(t.isMaster);
+                if (moduleStatusFilter === 'on') return Boolean(draft[t.key]);
+                if (moduleStatusFilter === 'off') return !Boolean(draft[t.key]);
+                return true;
+              });
+              const visibleNumeric =
+                moduleStatusFilter === 'all'
+                  ? q && !groupMatchesTitle
+                    ? (group.numericFields || []).filter((nf) =>
+                        nf.label.toLowerCase().includes(q)
+                      )
+                    : group.numericFields || []
+                  : [];
 
               if (visibleToggles.length === 0 && visibleNumeric.length === 0) {
                 return null;
               }
 
               const activeInGroup = group.toggles.filter((t) => Boolean(draft[t.key])).length;
+              const pct = group.toggles.length > 0 ? Math.round((activeInGroup / group.toggles.length) * 100) : 0;
+              const isCollapsed =
+                !q &&
+                selectedModuleCategory === 'all' &&
+                moduleStatusFilter === 'all' &&
+                Boolean(collapsedModuleGroups[group.id]);
 
               return (
-                <View key={group.id} style={styles.card}>
-                  <View style={styles.sectionHeaderRow}>
-                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, flex: 1, minWidth: 220 }}>
-                      <View style={styles.permCategoryIconWrap}>
-                        <Ionicons name={group.icon} size={17} color="#52171B" />
+                <View
+                  key={group.id}
+                  style={[
+                    styles.card,
+                    {
+                      padding: 0,
+                      overflow: 'hidden',
+                      borderWidth: 1.2,
+                      borderColor: '#E7E2DC',
+                    },
+                  ]}
+                >
+                  {/* Clean Category Header */}
+                  <TouchableOpacity
+                    activeOpacity={0.85}
+                    onPress={() =>
+                      setCollapsedModuleGroups((prev) => ({
+                        ...prev,
+                        [group.id]: !prev[group.id],
+                      }))
+                    }
+                    style={{
+                      flexDirection: 'row',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      flexWrap: 'wrap',
+                      gap: 10,
+                      paddingHorizontal: 16,
+                      paddingVertical: 13,
+                      backgroundColor: '#FAF7F5',
+                      borderBottomWidth: isCollapsed ? 0 : 1,
+                      borderBottomColor: '#ECE6DF',
+                    }}
+                  >
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 11, flex: 1, minWidth: 220 }}>
+                      <View
+                        style={{
+                          width: 38,
+                          height: 38,
+                          borderRadius: 11,
+                          backgroundColor: '#52171B',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                        }}
+                      >
+                        <Ionicons name={group.icon} size={18} color="#F3D179" />
                       </View>
                       <View style={{ flex: 1 }}>
                         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                          <Text style={[styles.sectionTitle, { marginBottom: 0, fontSize: 15 }]}>
+                          <Text style={{ fontSize: 14.5, fontWeight: '800', color: '#1C1917' }}>
                             {group.title}
                           </Text>
-                          <View style={styles.groupCountPill}>
-                            <Text style={styles.groupCountPillText}>
-                              {activeInGroup}/{group.toggles.length} Active
+                          <View
+                            style={{
+                              backgroundColor: activeInGroup === group.toggles.length ? '#DCFCE7' : '#FEF3C7',
+                              paddingHorizontal: 8,
+                              paddingVertical: 2,
+                              borderRadius: 999,
+                            }}
+                          >
+                            <Text
+                              style={{
+                                fontSize: 10.5,
+                                fontWeight: '800',
+                                color: activeInGroup === group.toggles.length ? '#166534' : '#92400E',
+                              }}
+                            >
+                              {activeInGroup} / {group.toggles.length} Active
                             </Text>
                           </View>
                         </View>
-                        <Text style={styles.rowSub}>{group.subtitle}</Text>
+                        <Text style={[styles.rowSub, { marginTop: 2 }]}>{group.subtitle}</Text>
+                        {/* Slim Progress Bar */}
+                        <View
+                          style={{
+                            height: 4,
+                            backgroundColor: '#E7E5E4',
+                            borderRadius: 99,
+                            marginTop: 6,
+                            overflow: 'hidden',
+                            maxWidth: 220,
+                          }}
+                        >
+                          <View
+                            style={{
+                              width: `${pct}%`,
+                              height: '100%',
+                              backgroundColor: pct === 100 ? '#059669' : '#52171B',
+                              borderRadius: 99,
+                            }}
+                          />
+                        </View>
                       </View>
                     </View>
 
-                    <View style={{ flexDirection: 'row', gap: 6, flexWrap: 'wrap' }}>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
                       <TouchableOpacity
-                        style={styles.groupMiniBtn}
-                        onPress={() => handleBulkGroupModules(group, true)}
+                        style={[
+                          styles.groupMiniBtn,
+                          { backgroundColor: '#ECFDF5', borderColor: '#A7F3D0' },
+                        ]}
+                        onPress={(e) => {
+                          e.stopPropagation?.();
+                          handleBulkGroupModules(group, true);
+                        }}
                       >
-                        <Ionicons name="checkmark-circle-outline" size={14} color="#065F46" />
-                        <Text style={[styles.groupMiniBtnText, { color: '#065F46' }]}>Enable All</Text>
+                        <Ionicons name="checkmark-circle" size={13} color="#047857" />
+                        <Text style={[styles.groupMiniBtnText, { color: '#047857' }]}>All ON</Text>
                       </TouchableOpacity>
                       <TouchableOpacity
-                        style={styles.groupMiniBtn}
-                        onPress={() => handleBulkGroupModules(group, false)}
+                        style={[
+                          styles.groupMiniBtn,
+                          { backgroundColor: '#FEF2F2', borderColor: '#FECACA' },
+                        ]}
+                        onPress={(e) => {
+                          e.stopPropagation?.();
+                          handleBulkGroupModules(group, false);
+                        }}
                       >
-                        <Ionicons name="close-circle-outline" size={14} color="#991B1B" />
-                        <Text style={[styles.groupMiniBtnText, { color: '#991B1B' }]}>Disable All</Text>
+                        <Ionicons name="close-circle" size={13} color="#B91C1C" />
+                        <Text style={[styles.groupMiniBtnText, { color: '#B91C1C' }]}>All OFF</Text>
                       </TouchableOpacity>
-                    </View>
-                  </View>
-
-                  <View style={[styles.divider, { marginTop: 4, marginBottom: 6 }]} />
-
-                  {visibleToggles.map((item) => {
-                    const enabled = Boolean(draft[item.key]);
-                    return (
-                      <View key={String(item.key)} style={styles.toggleRow}>
-                        <View style={{ flex: 1, paddingRight: 12 }}>
-                          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-                            <Text style={styles.rowTitle}>{item.label}</Text>
-                            {item.isMaster && (
-                              <View style={styles.coreModulePill}>
-                                <Text style={styles.coreModulePillText}>CORE MODULE</Text>
-                              </View>
-                            )}
-                          </View>
-                          <Text style={styles.rowSub}>{item.sub}</Text>
-                        </View>
-                        <Switch
-                          value={enabled}
-                          onValueChange={(v) => applySettingPatchImmediate({ [item.key]: v } as Partial<SystemSettings>)}
-                          trackColor={{ false: '#D6D3D1', true: '#52171B' }}
-                          thumbColor={enabled ? '#D4AF37' : '#F5F5F4'}
+                      <View
+                        style={{
+                          width: 28,
+                          height: 28,
+                          borderRadius: 8,
+                          backgroundColor: '#FFFFFF',
+                          borderWidth: 1,
+                          borderColor: '#E7E5E4',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                        }}
+                      >
+                        <Ionicons
+                          name={isCollapsed ? 'chevron-down' : 'chevron-up'}
+                          size={16}
+                          color="#57534E"
                         />
                       </View>
-                    );
-                  })}
+                    </View>
+                  </TouchableOpacity>
 
-                  {visibleNumeric.length > 0 && (
-                    <View style={[styles.grid, isCompact && styles.gridCol, { marginTop: 12, marginBottom: 0 }]}>
-                      {visibleNumeric.map((nf) => (
-                        <View key={String(nf.key)} style={styles.fieldBox}>
-                          <Text style={styles.label}>{nf.label}</Text>
-                          <View style={styles.moduleNumericRow}>
-                            <TextInput
-                              style={[styles.input, { flex: 1 }]}
-                              keyboardType="numeric"
-                              value={String(draft[nf.key] ?? 0)}
-                              onChangeText={(t) =>
-                                updateDraft({ [nf.key]: parseInt(t, 10) || 0 } as Partial<SystemSettings>)
+                  {/* 2-Column Clean Option Tile Grid */}
+                  {!isCollapsed && (
+                    <View style={{ padding: 14, gap: 12 }}>
+                      <View
+                        style={{
+                          flexDirection: 'row',
+                          flexWrap: 'wrap',
+                          gap: 10,
+                        }}
+                      >
+                        {visibleToggles.map((item) => {
+                          const enabled = Boolean(draft[item.key]);
+                          return (
+                            <TouchableOpacity
+                              key={String(item.key)}
+                              activeOpacity={0.85}
+                              onPress={() =>
+                                applySettingPatchImmediate({ [item.key]: !enabled } as Partial<SystemSettings>)
                               }
-                            />
-                            <View style={styles.moduleNumUnitPill}>
-                              <Text style={styles.moduleNumUnitText}>{nf.unit}</Text>
-                            </View>
+                              style={{
+                                width: isCompact ? '100%' : '48.8%',
+                                flexGrow: 1,
+                                backgroundColor: enabled ? '#FFFFFF' : '#F8FAFC',
+                                borderRadius: 12,
+                                padding: 12,
+                                borderWidth: 1.2,
+                                borderColor: enabled
+                                  ? item.isMaster
+                                    ? '#D4AF37'
+                                    : '#A7F3D0'
+                                  : '#E2E8F0',
+                                borderLeftWidth: item.isMaster ? 4 : 1.2,
+                                borderLeftColor: item.isMaster
+                                  ? enabled
+                                    ? '#52171B'
+                                    : '#94A3B8'
+                                  : enabled
+                                    ? '#10B981'
+                                    : '#E2E8F0',
+                                flexDirection: 'row',
+                                alignItems: 'center',
+                                justifyContent: 'space-between',
+                                gap: 10,
+                              }}
+                            >
+                              <View style={{ flex: 1 }}>
+                                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                                  <Text
+                                    style={{
+                                      fontSize: 13.5,
+                                      fontWeight: '800',
+                                      color: enabled ? '#111827' : '#64748B',
+                                    }}
+                                  >
+                                    {item.label}
+                                  </Text>
+                                  {item.isMaster && (
+                                    <View
+                                      style={{
+                                        backgroundColor: enabled ? '#52171B' : '#E2E8F0',
+                                        paddingHorizontal: 6,
+                                        paddingVertical: 1.5,
+                                        borderRadius: 5,
+                                      }}
+                                    >
+                                      <Text
+                                        style={{
+                                          fontSize: 9.5,
+                                          fontWeight: '900',
+                                          color: enabled ? '#F3D179' : '#64748B',
+                                          letterSpacing: 0.4,
+                                        }}
+                                      >
+                                        CORE
+                                      </Text>
+                                    </View>
+                                  )}
+                                </View>
+                                <Text
+                                  style={{
+                                    fontSize: 11.5,
+                                    color: enabled ? '#57534E' : '#94A3B8',
+                                    marginTop: 3,
+                                    lineHeight: 16,
+                                  }}
+                                >
+                                  {item.sub}
+                                </Text>
+                              </View>
+
+                              <View style={{ alignItems: 'center', gap: 4 }}>
+                                <Switch
+                                  value={enabled}
+                                  onValueChange={(v) =>
+                                    applySettingPatchImmediate({ [item.key]: v } as Partial<SystemSettings>)
+                                  }
+                                  trackColor={{ false: '#CBD5E1', true: '#059669' }}
+                                  thumbColor={enabled ? '#FFFFFF' : '#F8FAFC'}
+                                />
+                                <Text
+                                  style={{
+                                    fontSize: 9.5,
+                                    fontWeight: '900',
+                                    color: enabled ? '#047857' : '#94A3B8',
+                                    letterSpacing: 0.5,
+                                  }}
+                                >
+                                  {enabled ? 'ON' : 'OFF'}
+                                </Text>
+                              </View>
+                            </TouchableOpacity>
+                          );
+                        })}
+                      </View>
+
+                      {visibleNumeric.length > 0 && (
+                        <View
+                          style={{
+                            backgroundColor: '#FAF7F5',
+                            borderRadius: 10,
+                            padding: 12,
+                            borderWidth: 1,
+                            borderColor: '#ECE6DF',
+                          }}
+                        >
+                          <Text
+                            style={{
+                              fontSize: 10.5,
+                              fontWeight: '900',
+                              color: '#52171B',
+                              letterSpacing: 0.6,
+                              marginBottom: 8,
+                            }}
+                          >
+                            MODULE PARAMETERS
+                          </Text>
+                          <View style={[styles.grid, isCompact && styles.gridCol, { marginTop: 0, marginBottom: 0 }]}>
+                            {visibleNumeric.map((nf) => (
+                              <View key={String(nf.key)} style={styles.fieldBox}>
+                                <Text style={styles.label}>{nf.label}</Text>
+                                <View style={styles.moduleNumericRow}>
+                                  <TextInput
+                                    style={[styles.input, { flex: 1, backgroundColor: '#FFFFFF' }]}
+                                    keyboardType="numeric"
+                                    value={String(draft[nf.key] ?? 0)}
+                                    onChangeText={(t) =>
+                                      updateDraft({ [nf.key]: parseInt(t, 10) || 0 } as Partial<SystemSettings>)
+                                    }
+                                  />
+                                  <View style={styles.moduleNumUnitPill}>
+                                    <Text style={styles.moduleNumUnitText}>{nf.unit}</Text>
+                                  </View>
+                                </View>
+                              </View>
+                            ))}
                           </View>
                         </View>
-                      ))}
+                      )}
                     </View>
                   )}
                 </View>
               );
             })}
+
+            {/* Dedicated Floor Command Quick Access Card (shown under All or POS/Floor category) */}
+            {(selectedModuleCategory === 'all' || selectedModuleCategory === 'pos_orders') &&
+              moduleStatusFilter === 'all' &&
+              !moduleSearch.trim() &&
+              renderFloorCommandAccessCard()}
 
             <View style={styles.card}>{renderSaveFooter()}</View>
           </View>
