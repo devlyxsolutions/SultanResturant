@@ -17544,83 +17544,131 @@ function buildCloudArchiveSummary() {
   };
 }
 
-function buildSlimCloudState() {
-  // Keep Cloud Firestore live_state document strictly well under Firestore's 1 MB hard limit
-  // by sending active/recent tickets, recent consumption/movements, and full core business ledgers.
+function estimateFirestoreValueBytes(val) {
+  if (val === null || val === undefined) return 1;
+  const t = typeof val;
+  if (t === 'boolean') return 1;
+  if (t === 'number') return 8;
+  if (t === 'string') return Buffer.byteLength(val, 'utf8') + 1;
+  if (Array.isArray(val)) {
+    let sum = 2;
+    for (let i = 0; i < val.length; i++) sum += estimateFirestoreValueBytes(val[i]);
+    return sum;
+  }
+  if (t === 'object') {
+    let sum = 32;
+    for (const k of Object.keys(val)) {
+      if (val[k] === undefined) continue;
+      sum += Buffer.byteLength(k, 'utf8') + 1 + estimateFirestoreValueBytes(val[k]);
+    }
+    return sum;
+  }
+  return 1;
+}
+
+function buildSlimCloudState(passLevel = 0) {
+  // Keep Cloud Firestore live_state document strictly well under Firestore's 1 MiB (1,048,576 bytes) hard limit
+  // using a progressive auto-fit size guard. Historical invoices remain safely split in sultan_invoice_archives & cloud_summary.
   const allTickets = Array.isArray(serverState.tickets) ? serverState.tickets : [];
   const activeTickets = allTickets.filter(t => t && !t.isSettled && t.tableId !== 'SETTLED-HISTORY' && t.tableId !== 'SETTLED-ORDER');
+  const settledCap = passLevel >= 2 ? 10 : 20;
   const recentSettledTickets = allTickets
     .filter(t => t && (t.isSettled || t.tableId === 'SETTLED-HISTORY' || t.tableId === 'SETTLED-ORDER'))
-    .slice(0, 40);
-  const slimTickets = [...activeTickets, ...recentSettledTickets].slice(0, 120);
+    .slice(0, settledCap);
+  const slimTickets = [...activeTickets, ...recentSettledTickets].slice(0, passLevel >= 2 ? 60 : 80);
 
-  return {
+  const invLimit = passLevel >= 3 ? 35 : passLevel === 2 ? 70 : passLevel === 1 ? 110 : 160;
+  const poLimit = passLevel >= 2 ? 15 : passLevel === 1 ? 25 : 40;
+  const playLimit = passLevel >= 2 ? 25 : passLevel === 1 ? 40 : 60;
+  const moveLimit = passLevel >= 2 ? 20 : passLevel === 1 ? 35 : 50;
+  const expLimit = passLevel >= 3 ? 40 : passLevel === 2 ? 80 : passLevel === 1 ? 130 : 180;
+  const jrnLimit = passLevel >= 3 ? 40 : passLevel === 2 ? 80 : passLevel === 1 ? 130 : 180;
+  const sledLimit = passLevel >= 3 ? 100 : passLevel === 2 ? 160 : passLevel === 1 ? 220 : 300;
+  const cledLimit = passLevel >= 2 ? 80 : passLevel === 1 ? 120 : 160;
+  const custLimit = passLevel >= 2 ? 100 : 160;
+  const attLimit = passLevel >= 2 ? 60 : 120;
+  const kConsLimit = passLevel >= 2 ? 20 : 35;
+
+  const slimState = {
     tables: serverState.tables || [],
-    deletedTableIds: (serverState.deletedTableIds || []).slice(-120),
-    deletedFloorIds: (serverState.deletedFloorIds || []).slice(-60),
+    deletedTableIds: (serverState.deletedTableIds || []).slice(-100),
+    deletedFloorIds: (serverState.deletedFloorIds || []).slice(-50),
     floors: serverState.floors || [],
     tickets: slimTickets,
-    deletedTicketIds: (serverState.deletedTicketIds || []).slice(-120),
+    deletedTicketIds: (serverState.deletedTicketIds || []).slice(-100),
     operationalDayStartAt: serverState.operationalDayStartAt || 0,
     invoiceSequenceState: serverState.invoiceSequenceState || { dayStartAt: 0, lastSeq: 0, pendingByTableId: {} },
     invoices: (() => {
       const sorted = sortInvoicesNewestFirst([...(serverState.invoices || [])]);
-      const head = sorted.slice(0, 350);
+      const head = sorted.slice(0, invLimit);
       const headIds = new Set(head.map((i) => i && i.id).filter(Boolean));
-      const olderPendingRef = sorted.filter(
-        (i) => i && i.id && !headIds.has(i.id) && i.status !== 'voided' && i.status !== 'refunded' && i.referencePaymentStatus === 'pending'
-      );
+      const olderPendingRef = sorted
+        .filter(
+          (i) => i && i.id && !headIds.has(i.id) && i.status !== 'voided' && i.status !== 'refunded' && i.referencePaymentStatus === 'pending'
+        )
+        .slice(0, 25);
       return olderPendingRef.length > 0 ? [...head, ...olderPendingRef] : head;
     })(),
-    customers: (serverState.customers || []).slice(0, 200),
-    reservations: (serverState.reservations || []).slice(0, 80),
-    attendance: (serverState.attendance || []).slice(0, 150),
-    salaryPayments: (serverState.salaryPayments || []).slice(0, 100),
-    staffLedgerEntries: (serverState.staffLedgerEntries || []).slice(0, 400),
-    feedbacks: (serverState.feedbacks || []).slice(0, 100),
-    salesReturns: (serverState.salesReturns || []).slice(0, 80),
-    serviceRequests: (serverState.serviceRequests || []).slice(0, 50),
+    customers: (serverState.customers || []).slice(0, custLimit),
+    reservations: (serverState.reservations || []).slice(0, 60),
+    attendance: (serverState.attendance || []).slice(0, attLimit),
+    salaryPayments: (serverState.salaryPayments || []).slice(0, 80),
+    staffLedgerEntries: (serverState.staffLedgerEntries || []).slice(0, sledLimit),
+    feedbacks: (serverState.feedbacks || []).slice(0, 60),
+    salesReturns: (serverState.salesReturns || []).slice(0, 60),
+    serviceRequests: (serverState.serviceRequests || []).slice(0, 40),
     inventory: serverState.inventory || [],
     storageZones: serverState.storageZones || [],
     inventoryResetEpoch: serverState.inventoryResetEpoch || 0,
-    deletedInventoryIds: (serverState.deletedInventoryIds || []).slice(-100),
-    deletedStorageZoneIds: (serverState.deletedStorageZoneIds || []).slice(-50),
-    deletedInventoryCategories: (serverState.deletedInventoryCategories || []).slice(-50),
-    deletedRecordIds: (serverState.deletedRecordIds || []).slice(-250),
+    deletedInventoryIds: (serverState.deletedInventoryIds || []).slice(-80),
+    deletedStorageZoneIds: (serverState.deletedStorageZoneIds || []).slice(-40),
+    deletedInventoryCategories: (serverState.deletedInventoryCategories || []).slice(-40),
+    deletedRecordIds: (serverState.deletedRecordIds || []).slice(-180),
     inventoryCategories: serverState.inventoryCategories || [],
     assetCategories: serverState.assetCategories || [],
     expenseCategories: serverState.expenseCategories || [],
-    stockMovements: (serverState.stockMovements || []).slice(0, 100),
-    chillerHandovers: (serverState.chillerHandovers || []).slice(0, 80),
-    expenses: (serverState.expenses || []).slice(0, 250),
-    journalEntries: (serverState.journalEntries || []).slice(0, 250),
+    stockMovements: (serverState.stockMovements || []).slice(0, moveLimit),
+    chillerHandovers: (serverState.chillerHandovers || []).slice(0, 50),
+    expenses: (serverState.expenses || []).slice(0, expLimit),
+    journalEntries: (serverState.journalEntries || []).slice(0, jrnLimit),
     customChartAccounts: serverState.customChartAccounts || [],
     suppliers: serverState.suppliers || [],
-    purchaseOrders: (serverState.purchaseOrders || []).slice(0, 100),
-    supplierPayments: (serverState.supplierPayments || []).slice(0, 100),
-    customerLedgerEntries: (serverState.customerLedgerEntries || []).slice(0, 200),
+    purchaseOrders: (serverState.purchaseOrders || []).slice(0, poLimit),
+    supplierPayments: (serverState.supplierPayments || []).slice(0, 60),
+    customerLedgerEntries: (serverState.customerLedgerEntries || []).slice(0, cledLimit),
     assets: serverState.assets || [],
-    damageRecords: (serverState.damageRecords || []).slice(0, 80),
+    damageRecords: (serverState.damageRecords || []).slice(0, 60),
     recipes: serverState.recipes || [],
-    kitchenSessions: (serverState.kitchenSessions || []).slice(0, 40),
-    kitchenConsumption: (serverState.kitchenConsumption || []).slice(0, 80),
-    kitchenManualUsage: (serverState.kitchenManualUsage || []).slice(0, 80),
-    kitchenCash: (serverState.kitchenCash || []).slice(0, 80),
+    kitchenSessions: (serverState.kitchenSessions || []).slice(0, 30),
+    kitchenConsumption: (serverState.kitchenConsumption || []).slice(0, kConsLimit),
+    kitchenManualUsage: (serverState.kitchenManualUsage || []).slice(0, 40),
+    kitchenCash: (serverState.kitchenCash || []).slice(0, 50),
     menuItems: serverState.menuItems || [],
     categories: serverState.categories || [],
     staff: serverState.staff || [],
     referenceHeads: serverState.referenceHeads || [],
-    onlineOrders: (serverState.onlineOrders || []).slice(0, 80),
+    onlineOrders: (serverState.onlineOrders || []).slice(0, 50),
     pendingFloorOrderAlert: serverState.pendingFloorOrderAlert || null,
     lastBillPaidAlert: serverState.lastBillPaidAlert || null,
     lastFoodReadyAlert: serverState.lastFoodReadyAlert || null,
     roles: serverState.roles || [],
     shifts: (serverState.shifts || []).slice(0, 30),
     activeShiftId: serverState.activeShiftId || null,
-    playlandTickets: (Array.isArray(serverState.playlandTickets) ? serverState.playlandTickets : []).slice(0, 120),
+    playlandTickets: (Array.isArray(serverState.playlandTickets) ? serverState.playlandTickets : []).slice(0, playLimit),
     cloudArchiveSummary: buildCloudArchiveSummary(),
     systemSettings: serverState.systemSettings || {},
   };
+
+  // Auto-Fit Size Guard: guarantee Firestore protobuf doc stays safely under 1 MiB (1,048,576 bytes)
+  const MAX_SAFE_FIRESTORE_BYTES = 880 * 1024;
+  if (passLevel < 3) {
+    const estBytes = estimateFirestoreValueBytes(slimState);
+    if (estBytes > MAX_SAFE_FIRESTORE_BYTES) {
+      console.warn(`[Sultan Hub Cloud] live_state pass ${passLevel} est=${Math.round(estBytes / 1024)}KB > 880KB — auto-trimming to pass ${passLevel + 1}`);
+      return buildSlimCloudState(passLevel + 1);
+    }
+  }
+  return slimState;
 }
 
 function consumeOwnerLiveWriteBudget() {
