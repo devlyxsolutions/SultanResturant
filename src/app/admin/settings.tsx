@@ -908,6 +908,8 @@ export default function AdminSettingsScreen() {
   const [rolePermFilter, setRolePermFilter] = useState<'all' | 'on' | 'off'>('all');
   const [rolePermSection, setRolePermSection] = useState<'all' | 'visibility' | 'modules' | 'authority' | 'pos' | 'crud'>('all');
   const [collapsedPermSections, setCollapsedPermSections] = useState<Record<string, boolean>>({});
+  const [roleDropdownOpen, setRoleDropdownOpen] = useState(false);
+  const [roleDropdownSearch, setRoleDropdownSearch] = useState('');
 
   // Restore modal state
   const [restoreModalVisible, setRestoreModalVisible] = useState(false);
@@ -4716,116 +4718,229 @@ export default function AdminSettingsScreen() {
                 </View>
               </View>
 
-              {/* Multi-Row Wrapped Role Selector Grid (All Roles Visible — Zero Horizontal Clipping!) */}
-              <View
-                style={{
-                  flexDirection: 'row',
-                  flexWrap: 'wrap',
-                  gap: 8,
-                  marginTop: 8,
-                }}
-              >
-                {roles.map((role) => {
-                  const isSelected = selectedRole?.id === role.id;
-                  const enabledCount = countEnabledPerms(role.permissions);
-                  const rolePct =
-                    ALL_PERMISSION_KEYS.length > 0
-                      ? Math.round((enabledCount / ALL_PERMISSION_KEYS.length) * 100)
-                      : 0;
-                  return (
-                    <TouchableOpacity
-                      key={role.id}
-                      style={{
-                        minWidth: isCompact ? '47%' : 168,
-                        flexGrow: isCompact ? 1 : 0,
-                        backgroundColor: isSelected ? '#52171B' : '#FAF7F5',
-                        borderRadius: 12,
-                        paddingHorizontal: 12,
-                        paddingVertical: 10,
-                        borderWidth: 1.5,
-                        borderColor: isSelected ? '#D4AF37' : '#E7E2DC',
-                      }}
-                      onPress={() => setSelectedRoleId(role.id)}
-                      activeOpacity={0.85}
-                    >
-                      <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
-                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flex: 1 }}>
-                          <View
-                            style={[
-                              styles.roleColorDot,
-                              { backgroundColor: role.badgeColor || '#D4AF37' },
-                            ]}
-                          />
-                          <Text
-                            numberOfLines={1}
-                            style={{
-                              fontSize: 13,
-                              fontWeight: '800',
-                              color: isSelected ? '#FFFFFF' : '#1C1917',
-                              flexShrink: 1,
-                            }}
-                          >
-                            {role.name}
-                          </Text>
-                        </View>
+              {/* Clean Compact Role Selector Dropdown */}
+              <View style={{ marginTop: 10 }}>
+                <TouchableOpacity
+                  activeOpacity={0.85}
+                  onPress={() => {
+                    setRoleDropdownSearch('');
+                    setRoleDropdownOpen((v) => !v);
+                  }}
+                  style={{
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: 10,
+                    backgroundColor: '#FAF7F5',
+                    borderWidth: 1.5,
+                    borderColor: roleDropdownOpen ? '#52171B' : '#D6CFC7',
+                    borderRadius: 12,
+                    paddingHorizontal: 14,
+                    paddingVertical: 11,
+                  }}
+                >
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, flex: 1, flexWrap: 'wrap' }}>
+                    <View
+                      style={[
+                        styles.roleColorDot,
+                        {
+                          width: 11,
+                          height: 11,
+                          borderRadius: 6,
+                          backgroundColor: selectedRole?.badgeColor || '#52171B',
+                        },
+                      ]}
+                    />
+                    <Text style={{ fontSize: 14.5, fontWeight: '800', color: '#1C1917' }}>
+                      {selectedRole?.name || 'Select a Role'}
+                    </Text>
+                    {selectedRole && (
+                      <>
                         <View
                           style={{
-                            paddingHorizontal: 6,
-                            paddingVertical: 1.5,
-                            borderRadius: 5,
-                            backgroundColor: isSelected
-                              ? 'rgba(243,209,121,0.22)'
-                              : role.isSystem
-                                ? '#E7E5E4'
-                                : '#FEF3C7',
+                            paddingHorizontal: 7,
+                            paddingVertical: 2,
+                            borderRadius: 6,
+                            backgroundColor: selectedRole.isSystem ? '#E7E5E4' : '#FEF3C7',
                           }}
                         >
                           <Text
                             style={{
-                              fontSize: 9,
+                              fontSize: 10,
                               fontWeight: '900',
-                              color: isSelected ? '#F3D179' : role.isSystem ? '#57534E' : '#92400E',
+                              color: selectedRole.isSystem ? '#57534E' : '#92400E',
                             }}
                           >
-                            {role.isSystem ? 'SYSTEM' : 'CUSTOM'}
+                            {selectedRole.isSystem ? 'SYSTEM' : 'CUSTOM'}
                           </Text>
                         </View>
-                      </View>
-                      <Text
-                        style={{
-                          fontSize: 11,
-                          fontWeight: '700',
-                          color: isSelected ? 'rgba(255,255,255,0.82)' : '#78716C',
-                          marginTop: 5,
-                        }}
-                      >
-                        {enabledCount} / {ALL_PERMISSION_KEYS.length} enabled
-                      </Text>
-                      <View
-                        style={{
-                          height: 3.5,
-                          backgroundColor: isSelected ? 'rgba(255,255,255,0.2)' : '#E7E5E4',
-                          borderRadius: 99,
-                          marginTop: 5,
-                          overflow: 'hidden',
-                        }}
-                      >
                         <View
                           style={{
-                            width: `${rolePct}%`,
-                            height: '100%',
-                            backgroundColor: isSelected ? '#F3D179' : '#059669',
-                            borderRadius: 99,
+                            paddingHorizontal: 8,
+                            paddingVertical: 2,
+                            borderRadius: 999,
+                            backgroundColor: '#ECFDF5',
+                            borderWidth: 1,
+                            borderColor: '#A7F3D0',
                           }}
-                        />
+                        >
+                          <Text style={{ fontSize: 11, fontWeight: '800', color: '#047857' }}>
+                            {countEnabledPerms(selectedRole.permissions)} / {ALL_PERMISSION_KEYS.length} permissions enabled
+                          </Text>
+                        </View>
+                      </>
+                    )}
+                  </View>
+
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                    <Text style={{ fontSize: 11.5, fontWeight: '700', color: '#78716C' }}>
+                      {roles.length} Roles
+                    </Text>
+                    <Ionicons
+                      name={roleDropdownOpen ? 'chevron-up' : 'chevron-down'}
+                      size={18}
+                      color="#52171B"
+                    />
+                  </View>
+                </TouchableOpacity>
+
+                {roleDropdownOpen && (
+                  <View
+                    style={{
+                      marginTop: 6,
+                      backgroundColor: '#FFFFFF',
+                      borderRadius: 12,
+                      borderWidth: 1.5,
+                      borderColor: '#D6CFC7',
+                      padding: 10,
+                      gap: 8,
+                      shadowColor: '#000',
+                      shadowOpacity: 0.08,
+                      shadowRadius: 10,
+                      shadowOffset: { width: 0, height: 4 },
+                      elevation: 4,
+                    }}
+                  >
+                    <View style={[styles.moduleSearchWrap, { marginTop: 0 }]}>
+                      <Ionicons name="search-outline" size={15} color="#78716C" />
+                      <TextInput
+                        style={styles.moduleSearchInput}
+                        value={roleDropdownSearch}
+                        onChangeText={setRoleDropdownSearch}
+                        placeholder="Search role name..."
+                        placeholderTextColor="#A8A29E"
+                      />
+                      {Boolean(roleDropdownSearch.trim()) && (
+                        <TouchableOpacity onPress={() => setRoleDropdownSearch('')}>
+                          <Ionicons name="close-circle" size={16} color="#78716C" />
+                        </TouchableOpacity>
+                      )}
+                    </View>
+
+                    <ScrollView style={{ maxHeight: 280 }} nestedScrollEnabled>
+                      <View style={{ gap: 4 }}>
+                        {roles
+                          .filter((r) =>
+                            !roleDropdownSearch.trim()
+                              ? true
+                              : r.name.toLowerCase().includes(roleDropdownSearch.trim().toLowerCase())
+                          )
+                          .map((role) => {
+                            const isSelected = selectedRole?.id === role.id;
+                            const enabledCount = countEnabledPerms(role.permissions);
+                            return (
+                              <TouchableOpacity
+                                key={role.id}
+                                activeOpacity={0.8}
+                                onPress={() => {
+                                  setSelectedRoleId(role.id);
+                                  setRoleDropdownOpen(false);
+                                }}
+                                style={{
+                                  flexDirection: 'row',
+                                  alignItems: 'center',
+                                  justifyContent: 'space-between',
+                                  paddingHorizontal: 12,
+                                  paddingVertical: 9,
+                                  borderRadius: 9,
+                                  backgroundColor: isSelected ? '#52171B' : '#FAF7F5',
+                                  borderWidth: 1,
+                                  borderColor: isSelected ? '#D4AF37' : '#EFEAE4',
+                                }}
+                              >
+                                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flex: 1 }}>
+                                  <View
+                                    style={[
+                                      styles.roleColorDot,
+                                      { backgroundColor: role.badgeColor || '#D4AF37' },
+                                    ]}
+                                  />
+                                  <Text
+                                    style={{
+                                      fontSize: 13.5,
+                                      fontWeight: '800',
+                                      color: isSelected ? '#FFFFFF' : '#1C1917',
+                                    }}
+                                  >
+                                    {role.name}
+                                  </Text>
+                                  <View
+                                    style={{
+                                      paddingHorizontal: 6,
+                                      paddingVertical: 1.5,
+                                      borderRadius: 5,
+                                      backgroundColor: isSelected
+                                        ? 'rgba(243,209,121,0.22)'
+                                        : role.isSystem
+                                          ? '#E7E5E4'
+                                          : '#FEF3C7',
+                                    }}
+                                  >
+                                    <Text
+                                      style={{
+                                        fontSize: 9.5,
+                                        fontWeight: '900',
+                                        color: isSelected
+                                          ? '#F3D179'
+                                          : role.isSystem
+                                            ? '#57534E'
+                                            : '#92400E',
+                                      }}
+                                    >
+                                      {role.isSystem ? 'SYSTEM' : 'CUSTOM'}
+                                    </Text>
+                                  </View>
+                                </View>
+
+                                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                                  <Text
+                                    style={{
+                                      fontSize: 11.5,
+                                      fontWeight: '700',
+                                      color: isSelected ? '#F3D179' : '#57534E',
+                                    }}
+                                  >
+                                    {enabledCount} / {ALL_PERMISSION_KEYS.length}
+                                  </Text>
+                                  {isSelected && (
+                                    <Ionicons name="checkmark-circle" size={16} color="#F3D179" />
+                                  )}
+                                </View>
+                              </TouchableOpacity>
+                            );
+                          })}
                       </View>
-                    </TouchableOpacity>
-                  );
-                })}
+                    </ScrollView>
+                  </View>
+                )}
               </View>
             </View>
 
-            {selectedRole && renderFloorCommandAccessCard(selectedRole)}
+            {selectedRole &&
+              (selectedRole.id === 'role-manager' ||
+                selectedRole.id === 'role-floor-manager' ||
+                selectedRole.id === 'role-cashier') &&
+              renderFloorCommandAccessCard(selectedRole)}
 
             {selectedRole && (
               <View style={[styles.card, { gap: 12 }]}>
