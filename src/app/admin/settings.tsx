@@ -3227,8 +3227,8 @@ export default function AdminSettingsScreen() {
               (v) => applySettingPatchImmediate({ taxEnabled: v })
             )}
             {renderToggleRow(
-              'Enable Service Charge',
-              'Apply configured service charge percentage on POS & table bills',
+              'Enable Service Charge (Dine-In Only)',
+              'Apply configured service charge percentage strictly on Dine-In table bills (0% on Takeaway & Delivery)',
               draft.serviceChargeEnabled,
               (v) => applySettingPatchImmediate({ serviceChargeEnabled: v })
             )}

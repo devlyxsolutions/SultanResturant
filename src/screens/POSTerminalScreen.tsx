@@ -1585,9 +1585,10 @@ export default function POSTerminalScreen({
   const discountVal = parseFloat(discountAmount) || 0;
   const extraChargeVal = Math.max(0, parseFloat(extraChargeAmount) || 0);
   const afterDiscount = Math.max(0, subTotal - discountVal);
-  const serviceCharge = systemSettings.serviceChargeEnabled
-    ? afterDiscount * ((systemSettings.serviceChargePercent || 0) / 100)
-    : 0;
+  const serviceCharge =
+    orderType === 'dine-in' && systemSettings.serviceChargeEnabled
+      ? afterDiscount * ((systemSettings.serviceChargePercent || 0) / 100)
+      : 0;
   const deliveryCharges = orderType === 'delivery' ? (systemSettings.deliveryFeeDefault ?? 150) : 0;
   const tax = afterDiscount * effectiveTaxRate;
   const rawTotal = afterDiscount + extraChargeVal + tax + serviceCharge + deliveryCharges;
@@ -1718,9 +1719,10 @@ export default function POSTerminalScreen({
     const safeDisc = Math.max(0, Math.min(Math.round(subTotal), Math.round(rawNextDisc)));
     setDiscountAmount(String(safeDisc));
     const nextAfter = Math.max(0, subTotal - safeDisc);
-    const nextSvc = systemSettings.serviceChargeEnabled
-      ? nextAfter * ((systemSettings.serviceChargePercent || 0) / 100)
-      : 0;
+    const nextSvc =
+      orderType === 'dine-in' && systemSettings.serviceChargeEnabled
+        ? nextAfter * ((systemSettings.serviceChargePercent || 0) / 100)
+        : 0;
     const nextTax = nextAfter * effectiveTaxRate;
     const nextRaw = nextAfter + extraChargeVal + nextTax + nextSvc + deliveryCharges;
     const nextBase = systemSettings.roundTotals ? Math.round(nextRaw) : nextRaw;
@@ -3957,9 +3959,10 @@ export default function POSTerminalScreen({
         const ticketSub = ticket.items.reduce((s, it) => s + it.price * it.qty, 0);
         const ticketExtra = targetTable ? Math.max(0, Number(targetTable.extraCharge || 0)) : 0;
         const ticketTax = ticketSub * effectiveTaxRate;
-        const ticketService = systemSettings.serviceChargeEnabled
-          ? ticketSub * ((systemSettings.serviceChargePercent || 0) / 100)
-          : 0;
+        const ticketService =
+          Boolean(targetTable) && systemSettings.serviceChargeEnabled
+            ? ticketSub * ((systemSettings.serviceChargePercent || 0) / 100)
+            : 0;
         const rawTicketTotal = ticketSub + ticketExtra + ticketTax + ticketService;
         const ticketTotal = systemSettings.roundTotals ? Math.round(rawTicketTotal) : rawTicketTotal;
         setPayments([{ type: 'cash', amount: ticketTotal }]);
@@ -10243,7 +10246,10 @@ export default function POSTerminalScreen({
               });
               const partSub = splitItems.reduce((s, i) => s + Number(i.price || 0) * Number(i.qty || 1), 0);
               const partTax = partSub * effectiveTaxRate;
-              const partSvc = systemSettings.serviceChargeEnabled ? partSub * ((systemSettings.serviceChargePercent || 0) / 100) : 0;
+              const partSvc =
+                orderType === 'dine-in' && systemSettings.serviceChargeEnabled
+                  ? partSub * ((systemSettings.serviceChargePercent || 0) / 100)
+                  : 0;
               const partTotal = systemSettings.roundTotals ? Math.round(partSub + partTax + partSvc) : (partSub + partTax + partSvc);
               const remainSub = remainItems.reduce((s, i) => s + Number(i.price || 0) * Number(i.qty || 1), 0);
               const canConfirmSplit = splitItems.length > 0 && remainItems.length > 0;
