@@ -348,7 +348,7 @@ export async function printInvoiceReceipt(invoice: Invoice, precomputedQrCode?: 
       text += `${taxLabel}${taxRate > 0 ? ` (${taxRate}%)` : ''}: ${currency} ${(invoice.tax || 0).toLocaleString()}\n`;
     }
     if ((invoice.serviceCharge || 0) > 0) {
-      text += `Service Charge: ${currency} ${(invoice.serviceCharge || 0).toLocaleString()}\n`;
+      text += `Service Charge: ${currency} ${Math.round(Number(invoice.serviceCharge || 0)).toLocaleString()}\n`;
     }
     if (Number(invoice.roundOff || 0) !== 0) {
       const ro = Number(invoice.roundOff || 0);
@@ -800,7 +800,7 @@ export async function printInvoiceReceipt(invoice: Invoice, precomputedQrCode?: 
         ${(invoice.serviceCharge || 0) > 0 ? `
           <div class="summary-row">
             <span>Service Charge:</span>
-            <span style="font-weight: 800;">${currency} ${(invoice.serviceCharge || 0).toLocaleString()}</span>
+            <span style="font-weight: 800;">${currency} ${Math.round(Number(invoice.serviceCharge || 0)).toLocaleString()}</span>
           </div>
         ` : ''}
         ${Number(invoice.roundOff || 0) !== 0 ? `
@@ -1145,7 +1145,7 @@ export default function InvoiceComponent({ invoice, onClose }: InvoiceProps) {
         {(invoice.serviceCharge || 0) > 0 && (
           <View style={styles.summaryRow}>
             <Text style={styles.summaryKey}>Service Charge:</Text>
-            <Text style={styles.summaryVal}>{currency} {(invoice.serviceCharge || 0).toLocaleString()}</Text>
+            <Text style={styles.summaryVal}>{currency} {Math.round(Number(invoice.serviceCharge || 0)).toLocaleString()}</Text>
           </View>
         )}
         {Number(invoice.roundOff || 0) !== 0 && (

@@ -522,7 +522,7 @@ export default function CustomerDisplayScreen() {
               {state.serviceCharge > 0 && (
                 <View style={styles.calcRow}>
                   <Text style={styles.calcLabel}>Service Charge</Text>
-                  <Text style={styles.calcValue}>+ Rs. {state.serviceCharge.toLocaleString()}</Text>
+                  <Text style={styles.calcValue}>+ Rs. {Math.round(Number(state.serviceCharge || 0)).toLocaleString()}</Text>
                 </View>
               )}
 

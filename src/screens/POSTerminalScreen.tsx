@@ -1587,7 +1587,7 @@ export default function POSTerminalScreen({
   const afterDiscount = Math.max(0, subTotal - discountVal);
   const serviceCharge =
     orderType === 'dine-in' && systemSettings.serviceChargeEnabled
-      ? afterDiscount * ((systemSettings.serviceChargePercent || 0) / 100)
+      ? Math.round(afterDiscount * ((systemSettings.serviceChargePercent || 0) / 100))
       : 0;
   const deliveryCharges = orderType === 'delivery' ? (systemSettings.deliveryFeeDefault ?? 150) : 0;
   const tax = afterDiscount * effectiveTaxRate;
@@ -1721,7 +1721,7 @@ export default function POSTerminalScreen({
     const nextAfter = Math.max(0, subTotal - safeDisc);
     const nextSvc =
       orderType === 'dine-in' && systemSettings.serviceChargeEnabled
-        ? nextAfter * ((systemSettings.serviceChargePercent || 0) / 100)
+        ? Math.round(nextAfter * ((systemSettings.serviceChargePercent || 0) / 100))
         : 0;
     const nextTax = nextAfter * effectiveTaxRate;
     const nextRaw = nextAfter + extraChargeVal + nextTax + nextSvc + deliveryCharges;
@@ -2678,7 +2678,7 @@ export default function POSTerminalScreen({
     const ticketTax = ticketSub * effectiveTaxRate;
     const ticketService =
       derivedOrderType === 'dine-in' && systemSettings.serviceChargeEnabled
-        ? ticketSub * ((systemSettings.serviceChargePercent || 0) / 100)
+        ? Math.round(ticketSub * ((systemSettings.serviceChargePercent || 0) / 100))
         : 0;
     const rawTicketTotal = ticketSub + ticketTax + ticketService;
     const ticketTotal = systemSettings.roundTotals ? Math.round(rawTicketTotal) : rawTicketTotal;
@@ -3961,7 +3961,7 @@ export default function POSTerminalScreen({
         const ticketTax = ticketSub * effectiveTaxRate;
         const ticketService =
           Boolean(targetTable) && systemSettings.serviceChargeEnabled
-            ? ticketSub * ((systemSettings.serviceChargePercent || 0) / 100)
+            ? Math.round(ticketSub * ((systemSettings.serviceChargePercent || 0) / 100))
             : 0;
         const rawTicketTotal = ticketSub + ticketExtra + ticketTax + ticketService;
         const ticketTotal = systemSettings.roundTotals ? Math.round(rawTicketTotal) : rawTicketTotal;
@@ -10248,7 +10248,7 @@ export default function POSTerminalScreen({
               const partTax = partSub * effectiveTaxRate;
               const partSvc =
                 orderType === 'dine-in' && systemSettings.serviceChargeEnabled
-                  ? partSub * ((systemSettings.serviceChargePercent || 0) / 100)
+                  ? Math.round(partSub * ((systemSettings.serviceChargePercent || 0) / 100))
                   : 0;
               const partTotal = systemSettings.roundTotals ? Math.round(partSub + partTax + partSvc) : (partSub + partTax + partSvc);
               const remainSub = remainItems.reduce((s, i) => s + Number(i.price || 0) * Number(i.qty || 1), 0);

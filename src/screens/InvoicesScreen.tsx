@@ -4124,8 +4124,16 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
                             {selectedInvoice.praTaxLabel || (selectedInvoice.praTax ? 'PRA Tax' : 'Tax')}
                             {selectedInvoice.praTaxRate ? ` (${selectedInvoice.praTaxRate}%)` : ''}
                           </Text>
-                          <Text style={styles.calcVal}>Rs. {(selectedInvoice.tax || 0).toLocaleString()}</Text>
+                          <Text style={styles.calcVal}>Rs. {Math.round(selectedInvoice.tax || 0).toLocaleString()}</Text>
                         </View>
+                        {(selectedInvoice.serviceCharge || 0) > 0 && (
+                          <View style={styles.calcRow}>
+                            <Text style={[styles.calcKey, { color: '#0F766E' }]}>Service Charge (Dine-In)</Text>
+                            <Text style={[styles.calcVal, { color: '#0F766E' }]}>
+                              + Rs. {Math.round(Number(selectedInvoice.serviceCharge || 0)).toLocaleString()}
+                            </Text>
+                          </View>
+                        )}
                         {Number(selectedInvoice.roundOff || 0) !== 0 && (
                           <View style={styles.calcRow}>
                             <Text style={[styles.calcKey, { color: Number(selectedInvoice.roundOff || 0) < 0 ? '#059669' : '#B45309' }]}>
