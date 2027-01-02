@@ -33,6 +33,9 @@ export default function CentralUpdateHost() {
   const isCustomerDisplayRoute = Boolean(
     pathname && (pathname === '/customer-display' || pathname.startsWith('/customer-display/'))
   );
+  const isSidebarPortalRoute = Boolean(
+    pathname && (pathname.startsWith('/admin') || pathname.startsWith('/manager'))
+  );
   const initialWebHashRef = useRef<string | null>(null);
   const initialApkHashRef = useRef<string | null>(null);
   const [apkUpdateAvailable, setApkUpdateAvailable] = useState(false);
@@ -214,48 +217,50 @@ export default function CentralUpdateHost() {
 
   return (
     <>
-      {/* Global Top-Corner Version Badge — Visible on EVERY Page (PC Web/EXE & Android Tablet) */}
-      <View
-        nativeID="sultan-global-version-badge"
-        pointerEvents="box-none"
-        style={styles.versionBadgeHost}
-      >
-        {canTapBadgeToUpdate ? (
-          <TouchableOpacity
-            style={[styles.versionPill, styles.versionPillUpdate]}
-            onPress={handleInstallTabletUpdate}
-            activeOpacity={0.85}
-          >
-            <View style={[styles.versionDot, { backgroundColor: '#F59E0B' }]} />
-            <Text style={[styles.versionText, { color: '#FEF3C7' }]}>
-              {APP_VERSION_LABEL} → v{serverVersion} UPDATE
-            </Text>
-          </TouchableOpacity>
-        ) : canTapWebRefresh ? (
-          <TouchableOpacity
-            style={[styles.versionPill, styles.versionPillUpdate]}
-            onPress={handleManualWebRefresh}
-            activeOpacity={0.85}
-          >
-            <View style={[styles.versionDot, { backgroundColor: '#F59E0B' }]} />
-            <Text style={[styles.versionText, { color: '#FEF3C7' }]}>
-              Update Ready • Tap to Refresh
-            </Text>
-          </TouchableOpacity>
-        ) : (
-          <View pointerEvents="none" style={styles.versionPill}>
-            <View
-              style={[
-                styles.versionDot,
-                { backgroundColor: isServerConnected ? '#22C55E' : '#D4AF37' },
-              ]}
-            />
-            <Text style={styles.versionText}>
-              {APP_VERSION_LABEL}
-            </Text>
-          </View>
-        )}
-      </View>
+      {/* Global Bottom-Left Version Badge — Shown natively in AppSidebar on Admin/Manager portals, and at bottom-left on other screens */}
+      {(!isSidebarPortalRoute || canTapBadgeToUpdate || canTapWebRefresh) && (
+        <View
+          nativeID="sultan-global-version-badge"
+          pointerEvents="box-none"
+          style={styles.versionBadgeHost}
+        >
+          {canTapBadgeToUpdate ? (
+            <TouchableOpacity
+              style={[styles.versionPill, styles.versionPillUpdate]}
+              onPress={handleInstallTabletUpdate}
+              activeOpacity={0.85}
+            >
+              <View style={[styles.versionDot, { backgroundColor: '#F59E0B' }]} />
+              <Text style={[styles.versionText, { color: '#FEF3C7' }]}>
+                {APP_VERSION_LABEL} → v{serverVersion} UPDATE
+              </Text>
+            </TouchableOpacity>
+          ) : canTapWebRefresh ? (
+            <TouchableOpacity
+              style={[styles.versionPill, styles.versionPillUpdate]}
+              onPress={handleManualWebRefresh}
+              activeOpacity={0.85}
+            >
+              <View style={[styles.versionDot, { backgroundColor: '#F59E0B' }]} />
+              <Text style={[styles.versionText, { color: '#FEF3C7' }]}>
+                Update Ready • Tap to Refresh
+              </Text>
+            </TouchableOpacity>
+          ) : (
+            <View pointerEvents="none" style={styles.versionPill}>
+              <View
+                style={[
+                  styles.versionDot,
+                  { backgroundColor: isServerConnected ? '#22C55E' : '#D4AF37' },
+                ]}
+              />
+              <Text style={styles.versionText}>
+                {APP_VERSION_LABEL}
+              </Text>
+            </View>
+          )}
+        </View>
+      )}
 
       {/* Android Tablet Central Update Banner */}
       {apkUpdateAvailable && Platform.OS === 'android' && (
@@ -295,8 +300,8 @@ export default function CentralUpdateHost() {
 const styles = StyleSheet.create({
   versionBadgeHost: {
     position: 'absolute',
-    top: Platform.OS === 'android' ? (StatusBar.currentHeight || 24) + 2 : 3,
-    right: 8,
+    bottom: Platform.OS === 'android' ? 10 : 8,
+    left: 10,
     zIndex: 99990,
     elevation: 20,
   },

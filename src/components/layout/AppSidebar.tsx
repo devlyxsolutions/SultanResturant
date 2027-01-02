@@ -14,6 +14,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { useRouter, usePathname } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import SultanLogo from '../SultanLogo';
+import { APP_VERSION_LABEL } from '../CentralUpdateHost';
 import { useRolePermissions } from '../../store/roleStore';
 
 export type NavItem = {
@@ -732,9 +733,39 @@ export default function AppSidebar({
             {showExpanded && <Text style={styles.logoutBtnText}>Sign Out</Text>}
           </TouchableOpacity>
 
-          {showExpanded && (
-            <Text style={styles.versionStamp}>SULTAN CLOUD POS • v2.5</Text>
-          )}
+          <View
+            style={{
+              marginTop: 6,
+              alignItems: 'center',
+              justifyContent: 'center',
+            }}
+          >
+            <View
+              style={{
+                flexDirection: 'row',
+                alignItems: 'center',
+                gap: 5,
+                backgroundColor: 'rgba(212, 175, 55, 0.12)',
+                borderWidth: 1,
+                borderColor: 'rgba(212, 175, 55, 0.35)',
+                borderRadius: 999,
+                paddingHorizontal: showExpanded ? 10 : 6,
+                paddingVertical: 3,
+              }}
+            >
+              <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: '#22C55E' }} />
+              <Text
+                style={{
+                  color: '#F3D179',
+                  fontSize: 10,
+                  fontWeight: '800',
+                  letterSpacing: 0.4,
+                }}
+              >
+                {showExpanded ? `SULTAN POS • ${APP_VERSION_LABEL}` : APP_VERSION_LABEL}
+              </Text>
+            </View>
+          </View>
         </View>
 
         {/* 6. APPLE DOCK FLOATING TOOLTIP (RENDERED FIXED OUTSIDE SCROLLVIEW SO NEVER CLIPPED) */}
