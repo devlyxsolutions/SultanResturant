@@ -47,6 +47,8 @@ export interface FinancialReportPdfPayload {
     grossFoodSales: number;
     totalDiscountGiven: number;
     totalTaxCollected: number;
+    totalServiceCharge?: number;
+    serviceChargeBillsCount?: number;
     netRestaurantRevenue: number;
     playlandRevenue: number;
     playlandTicketsCount: number;
@@ -438,7 +440,8 @@ export function buildExecutiveFinancialReportHtml(
         <div class="mini-kpi-grid">
           <div class="mini-kpi"><span>Gross Pre-Tax Sales</span><strong>${esc(money(s.grossFoodSales))}</strong></div>
           <div class="mini-kpi"><span>Promotional Discounts</span><strong class="rose">${esc(money(s.totalDiscountGiven))} (${pctOf(s.totalDiscountGiven, s.grossFoodSales)})</strong></div>
-          <div class="mini-kpi"><span>GST Tax Collected</span><strong class="emerald">${esc(money(s.totalTaxCollected))}</strong></div>
+          <div class="mini-kpi"><span>GST / PRA Tax Collected</span><strong class="emerald">${esc(money(s.totalTaxCollected))}</strong></div>
+          <div class="mini-kpi"><span>Service Charge (Dine-In)</span><strong style="color:#0F766E;">${esc(money(s.totalServiceCharge || 0))}${(s.serviceChargeBillsCount || 0) > 0 ? ` (${s.serviceChargeBillsCount} bills)` : ''}</strong></div>
           <div class="mini-kpi"><span>Voided Invoices</span><strong class="amber">${s.voidedInvoicesCount} voided</strong></div>
         </div>
       </div>`

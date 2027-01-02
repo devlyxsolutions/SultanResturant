@@ -965,6 +965,8 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
 
     const totalSales = validInvoices.reduce((sum, inv) => sum + (inv.total || 0), 0);
     const totalTax = validInvoices.reduce((sum, inv) => sum + (inv.tax || 0), 0);
+    const totalServiceCharge = validInvoices.reduce((sum, inv) => sum + Math.max(0, Number(inv.serviceCharge || 0)), 0);
+    const serviceChargeBillsCount = validInvoices.filter((inv) => Number(inv.serviceCharge || 0) > 0).length;
     const totalDiscount = validInvoices.reduce((sum, inv) => sum + (inv.discount || 0), 0);
     const aov = validInvoices.length > 0 ? Math.round(totalSales / validInvoices.length) : 0;
 
@@ -1009,6 +1011,8 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
       voidedCount: voidedInvoices.length,
       totalSales,
       totalTax,
+      totalServiceCharge,
+      serviceChargeBillsCount,
       totalDiscount,
       aov,
       cashTotal,
@@ -1417,6 +1421,8 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
         digitalTotal: metrics.digitalTotal,
         totalDiscount: metrics.totalDiscount,
         totalTax: metrics.totalTax,
+        totalServiceCharge: metrics.totalServiceCharge,
+        serviceChargeBillsCount: metrics.serviceChargeBillsCount,
         voidedCount: metrics.voidedCount,
         cashTipsTotal,
         cashTipsCount: filteredCashTips.length,
@@ -1515,6 +1521,7 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
           <div class="card" style="border-top-color:#7C3AED;"><div class="lbl">Playland Sales</div><div class="val" style="color:#6D28D9;">${fmt(metrics.playlandSales)}</div><div class="note">${metrics.playlandCount} tickets included</div></div>
           <div class="card" style="border-top-color:#B45309;"><div class="lbl">Cashier Tip Cash</div><div class="val" style="color:#B45309;">-${fmt(cashTipsTotal)}</div><div class="note">${filteredCashTips.length} drawer tip ${filteredCashTips.length === 1 ? 'entry' : 'entries'}</div></div>
           <div class="card" style="border-top-color:#B45309;"><div class="lbl">Staff Khata / Ref</div><div class="val">${fmt(metrics.referenceTotal)}</div><div class="note">Discounts: ${fmt(metrics.totalDiscount)}</div></div>
+          <div class="card" style="border-top-color:#0D9488;"><div class="lbl">Service Charge (Dine-In)</div><div class="val" style="color:#0F766E;">${fmt(metrics.totalServiceCharge)}</div><div class="note">${metrics.serviceChargeBillsCount} Dine-In ${metrics.serviceChargeBillsCount === 1 ? 'bill' : 'bills'}</div></div>
           <div class="card" style="border-top-color:#EF4444;"><div class="lbl">Voided &amp; Tax</div><div class="val" style="color:#DC2626;">${metrics.voidedCount} Voided</div><div class="note">Tax Collected: ${fmt(metrics.totalTax)}</div></div>
         </div>
         ${filteredCashTips.length > 0 ? `<h2>Cashier Tip Cash Withdrawals (Deducted From Drawer)</h2>
@@ -1559,6 +1566,8 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
       digitalTotal: metrics.digitalTotal,
       totalDiscount: metrics.totalDiscount,
       totalTax: metrics.totalTax,
+      totalServiceCharge: metrics.totalServiceCharge,
+      serviceChargeBillsCount: metrics.serviceChargeBillsCount,
       voidedCount: metrics.voidedCount,
       cashTipsTotal,
       cashTipsCount: filteredCashTips.length,
@@ -2071,6 +2080,21 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
               {filteredCashTips.length} {filteredCashTips.length === 1 ? 'entry' : 'entries'} • Tap to add / view
             </Text>
           </TouchableOpacity>
+
+          <View style={[styles.kpiCard, kpiCardResponsiveStyle, { borderTopColor: '#0D9488', borderColor: '#99F6E4', backgroundColor: '#F0FDFA', borderTopWidth: 3 }]}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 6 }}>
+              <View style={[styles.kpiIconWrap, { backgroundColor: 'rgba(13, 148, 136, 0.16)', marginBottom: 0 }]}>
+                <Ionicons name="sparkles" size={17} color="#0F766E" />
+              </View>
+              <Text style={[styles.kpiLabel, { color: '#115E59', flex: 1 }, isSmallMobile && { fontSize: 10 }]} numberOfLines={1}>Service Charge</Text>
+            </View>
+            <Text style={[styles.kpiValue, { color: '#0F766E' }, isSmallMobile && { fontSize: 16 }]}>
+              {canViewRevenue ? `Rs. ${Math.round(displayMetrics.totalServiceCharge || 0).toLocaleString()}` : '••••••••'}
+            </Text>
+            <Text style={[styles.kpiSub, { color: '#115E59' }, isSmallMobile && { fontSize: 10 }]}>
+              {displayMetrics.serviceChargeBillsCount || 0} Dine-In {(displayMetrics.serviceChargeBillsCount || 0) === 1 ? 'bill' : 'bills'}
+            </Text>
+          </View>
 
           <View style={[styles.kpiCard, styles.kpiCardRuby, kpiCardResponsiveStyle]}>
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 6 }}>

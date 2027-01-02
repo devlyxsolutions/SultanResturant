@@ -636,6 +636,8 @@ export default function ReportsScreen() {
     let grossFoodSales = 0;
     let totalDiscountGiven = 0;
     let totalTaxCollected = 0;
+    let totalServiceCharge = 0;
+    let serviceChargeBillsCount = 0;
     let netRestaurantRevenue = 0;
 
     let dineInSales = 0;
@@ -683,6 +685,11 @@ export default function ReportsScreen() {
       grossFoodSales += inv.subTotal || inv.total || 0;
       totalDiscountGiven += inv.discount || 0;
       totalTaxCollected += inv.tax || 0;
+      const invSvc = Math.max(0, Number(inv.serviceCharge || 0));
+      if (invSvc > 0) {
+        totalServiceCharge += invSvc;
+        serviceChargeBillsCount += 1;
+      }
       netRestaurantRevenue += inv.total || 0;
 
       // Channel breakdown
@@ -1167,6 +1174,8 @@ export default function ReportsScreen() {
       grossFoodSales,
       totalDiscountGiven,
       totalTaxCollected,
+      totalServiceCharge,
+      serviceChargeBillsCount,
       netRestaurantRevenue,
       playlandRevenue,
       totalGrossRevenue,
@@ -1276,6 +1285,8 @@ export default function ReportsScreen() {
       grossFoodSales: financialData.grossFoodSales,
       totalDiscountGiven: financialData.totalDiscountGiven,
       totalTaxCollected: financialData.totalTaxCollected,
+      totalServiceCharge: financialData.totalServiceCharge,
+      serviceChargeBillsCount: financialData.serviceChargeBillsCount,
       netRestaurantRevenue: financialData.netRestaurantRevenue,
       playlandRevenue: financialData.playlandRevenue,
       playlandTicketsCount: financialData.playlandTicketsCount,
@@ -2151,8 +2162,16 @@ export default function ReportsScreen() {
 
             <View style={styles.healthItem}>
               <View style={[styles.healthDot, { backgroundColor: LIGHT.blue }]} />
-              <Text style={styles.healthLabel}>GST Collected</Text>
+              <Text style={styles.healthLabel}>GST / PRA Tax</Text>
               <Text style={styles.healthVal}>{money(financialData.totalTaxCollected)}</Text>
+            </View>
+
+            <View style={styles.healthDivider} />
+
+            <View style={styles.healthItem}>
+              <View style={[styles.healthDot, { backgroundColor: '#0D9488' }]} />
+              <Text style={styles.healthLabel}>Service Charge</Text>
+              <Text style={[styles.healthVal, { color: '#0F766E' }]}>{money(financialData.totalServiceCharge)}</Text>
             </View>
 
             <View style={styles.healthDivider} />
@@ -3613,6 +3632,7 @@ export default function ReportsScreen() {
                     plain
                     data={[
                       { label: 'Food Gross', value: financialData.grossFoodSales, color: '#0F172A', sublabel: 'Pre-Tax' },
+                      { label: 'Service Chg', value: financialData.totalServiceCharge, color: '#0D9488', sublabel: 'Dine-In' },
                       { label: 'Tax (GST)', value: financialData.totalTaxCollected, color: '#2563EB', sublabel: 'Collected' },
                       { label: 'Discounts', value: financialData.totalDiscountGiven, color: '#E11D48', sublabel: 'Waived' },
                       { label: 'Net Billed', value: financialData.netRestaurantRevenue, color: '#059669', sublabel: 'Invoiced' },
@@ -3643,12 +3663,22 @@ export default function ReportsScreen() {
                   </View>
 
                   <View style={[styles.channelCard, { borderColor: LIGHT.emeraldBorder }]}>
-                    <Text style={[styles.channelLabel, { color: LIGHT.emerald }]}>SALES TAX (GST COLLECTED)</Text>
+                    <Text style={[styles.channelLabel, { color: LIGHT.emerald }]}>SALES TAX (GST / PRA COLLECTED)</Text>
                     <Text style={[styles.channelAmount, { color: LIGHT.emerald }]}>
                       {money(financialData.totalTaxCollected)}
                     </Text>
                     <Text style={styles.channelSub}>
                       Effective {pctOf(financialData.totalTaxCollected, financialData.grossFoodSales)} • FBR / PRA custody
+                    </Text>
+                  </View>
+
+                  <View style={[styles.channelCard, { borderColor: '#99F6E4', backgroundColor: '#F0FDFA' }]}>
+                    <Text style={[styles.channelLabel, { color: '#0F766E' }]}>SERVICE CHARGE (DINE-IN)</Text>
+                    <Text style={[styles.channelAmount, { color: '#0F766E' }]}>
+                      {money(financialData.totalServiceCharge)}
+                    </Text>
+                    <Text style={styles.channelSub}>
+                      {financialData.serviceChargeBillsCount} Dine-In {financialData.serviceChargeBillsCount === 1 ? 'bill' : 'bills'} • {pctOf(financialData.totalServiceCharge, financialData.grossFoodSales)} of food gross
                     </Text>
                   </View>
                 </View>

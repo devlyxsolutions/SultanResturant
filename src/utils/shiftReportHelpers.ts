@@ -209,6 +209,7 @@ export interface FullShiftDetailedReport {
   praTaxTotal: number;
   praTaxBillsCount: number;
   totalServiceCharge: number;
+  serviceChargeBillsCount: number;
   totalExtraCharge: number;
   netRevenue: number;
   restaurantRevenue?: number;
@@ -1229,6 +1230,7 @@ export function buildFullShiftDetailedReport(params: {
   let praTaxTotal = 0;
   let praTaxBillsCount = 0;
   let totalServiceCharge = 0;
+  let serviceChargeBillsCount = 0;
   let totalExtraCharge = 0;
   let cashSales = 0;
   let cardSales = 0;
@@ -1255,7 +1257,11 @@ export function buildFullShiftDetailedReport(params: {
       praTaxTotal += invPraTax;
       praTaxBillsCount += 1;
     }
-    totalServiceCharge += Number(inv.serviceCharge || 0);
+    const invServiceCharge = Math.max(0, Number(inv.serviceCharge || 0));
+    if (invServiceCharge > 0) {
+      totalServiceCharge += invServiceCharge;
+      serviceChargeBillsCount += 1;
+    }
     totalExtraCharge += Number(inv.extraCharge || 0);
 
     if (Array.isArray(inv.payments) && inv.payments.length > 0) {
@@ -1376,6 +1382,7 @@ export function buildFullShiftDetailedReport(params: {
     praTaxTotal,
     praTaxBillsCount,
     totalServiceCharge,
+    serviceChargeBillsCount,
     totalExtraCharge,
     netRevenue: cashSales + cardSales + onlineSales + referenceSales,
     restaurantRevenue,
@@ -1613,6 +1620,8 @@ export function buildFullShiftReportPrintHtml(report: FullShiftDetailedReport): 
       <div class="kpi"><div class="kpi-lbl">Cash Sales</div><div class="kpi-val" style="color:#047857">${fmtRs(report.cashSales)}</div></div>
       <div class="kpi"><div class="kpi-lbl">Total Card</div><div class="kpi-val" style="color:#1D4ED8">${fmtRs(report.cardSales)}</div></div>
       <div class="kpi"><div class="kpi-lbl">Total Online</div><div class="kpi-val" style="color:#7C3AED">${fmtRs(report.onlineSales)}</div></div>
+      <div class="kpi"><div class="kpi-lbl">PRA Tax (Card)</div><div class="kpi-val" style="color:#3730A3">${fmtRs(report.praTaxTotal || 0)}<div style="font-size:9px;color:#475569;font-weight:700;">${report.praTaxBillsCount || 0} card bill(s)</div></div></div>
+      <div class="kpi"><div class="kpi-lbl">Service Charge (Dine-In)</div><div class="kpi-val" style="color:#0F766E">${fmtRs(report.totalServiceCharge || 0)}<div style="font-size:9px;color:#475569;font-weight:700;">${report.serviceChargeBillsCount || 0} dine-in bill(s)</div></div></div>
       <div class="kpi"><div class="kpi-lbl">Total Discounts</div><div class="kpi-val" style="color:#B45309">${fmtRs(report.totalDiscounts)}${report.returnsTotal > 0 ? ` / Ret ${fmtRs(report.returnsTotal)}` : ''}</div></div>
       <div class="kpi"><div class="kpi-lbl">Opening Float / Exp${tipCashTotal > 0 ? ' / Tips' : ''}</div><div class="kpi-val">${fmtRs(report.totalOpeningFloat)} / -${fmtRs(report.cashPayouts)}${tipCashTotal > 0 ? `<div style="font-size:9px;color:#B45309;font-weight:700;">Tip Cash: -${fmtRs(tipCashTotal)} (${tipEntries.length})</div>` : ''}</div></div>
       <div class="kpi"><div class="kpi-lbl">Balance Cash (Expected)</div><div class="kpi-val" style="color:#52171B">${fmtRs(report.expectedCash)}</div></div>
@@ -1739,6 +1748,8 @@ export function buildInvoicesLedgerPrintHtml(params: {
   digitalTotal: number;
   totalDiscount: number;
   totalTax: number;
+  totalServiceCharge?: number;
+  serviceChargeBillsCount?: number;
   voidedCount: number;
   cashTipsTotal?: number;
   cashTipsCount?: number;
@@ -1811,6 +1822,7 @@ export function buildInvoicesLedgerPrintHtml(params: {
       <div class="kpi"><div class="kpi-lbl">Total Paid Revenue</div><div class="kpi-val" style="color:#047857">${fmtRs(params.totalRevenue)}</div></div>
       <div class="kpi"><div class="kpi-lbl">Cash Collected</div><div class="kpi-val">${fmtRs(params.cashTotal)}${(params.cashTipsTotal || 0) > 0 ? `<div style="font-size:9px;color:#B45309;font-weight:700;">Tip Cash: -${fmtRs(params.cashTipsTotal || 0)} (${params.cashTipsCount || 0})</div>` : ''}</div></div>
       <div class="kpi"><div class="kpi-lbl">Card / Online</div><div class="kpi-val" style="color:#1D4ED8">${fmtRs(params.digitalTotal)}</div></div>
+      <div class="kpi"><div class="kpi-lbl">Service Charge (Dine-In)</div><div class="kpi-val" style="color:#0F766E">${fmtRs(params.totalServiceCharge || 0)}${(params.serviceChargeBillsCount || 0) > 0 ? `<div style="font-size:9px;color:#475569;font-weight:700;">${params.serviceChargeBillsCount} dine-in bill(s)</div>` : ''}</div></div>
       <div class="kpi"><div class="kpi-lbl">Discounts / Tax</div><div class="kpi-val" style="color:#B45309">${fmtRs(params.totalDiscount)} / ${fmtRs(params.totalTax)}</div></div>
     </div>
 

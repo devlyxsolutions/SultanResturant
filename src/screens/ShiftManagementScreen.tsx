@@ -353,6 +353,10 @@ export default function ShiftManagementScreen() {
         cardSales: 0,
         onlineSales: 0,
         referenceSales: 0,
+        praTaxTotal: 0,
+        praTaxBillsCount: 0,
+        serviceChargeTotal: 0,
+        serviceChargeBillsCount: 0,
         playlandSales: 0,
         playlandCashSales: 0,
         playlandTicketsCount: 0,
@@ -376,6 +380,8 @@ export default function ShiftManagementScreen() {
     let referenceSales = 0;
     let praTaxTotal = 0;
     let praTaxBillsCount = 0;
+    let serviceChargeTotal = 0;
+    let serviceChargeBillsCount = 0;
     let playlandSales = 0;
     let playlandCashSales = 0;
     let totalNetSales = 0;
@@ -390,6 +396,11 @@ export default function ShiftManagementScreen() {
       if (invPra > 0) {
         praTaxTotal += invPra;
         praTaxBillsCount += 1;
+      }
+      const invSvc = Math.max(0, Number(inv.serviceCharge || 0));
+      if (invSvc > 0) {
+        serviceChargeTotal += invSvc;
+        serviceChargeBillsCount += 1;
       }
       if (inv.payments && inv.payments.length > 0) {
         let pSum = 0;
@@ -454,6 +465,8 @@ export default function ShiftManagementScreen() {
       referenceSales,
       praTaxTotal,
       praTaxBillsCount,
+      serviceChargeTotal,
+      serviceChargeBillsCount,
       playlandSales,
       playlandCashSales,
       playlandTicketsCount: shiftPlayland.length,
@@ -1702,6 +1715,20 @@ export default function ShiftManagementScreen() {
                       </Text>
                       <Text style={styles.metricLabel}>
                         PRA Tax ({shiftFinancials.praTaxBillsCount || 0} Card bill{(shiftFinancials.praTaxBillsCount || 0) === 1 ? '' : 's'})
+                      </Text>
+                    </View>
+                  )}
+
+                  {!isCashierPrivacy && (
+                    <View style={[styles.metricTile, { borderColor: '#99F6E4', backgroundColor: '#F0FDFA' }]}>
+                      <View style={[styles.metricIconWrap, { backgroundColor: '#CCFBF1' }]}>
+                        <Ionicons name="sparkles" size={18} color="#0F766E" />
+                      </View>
+                      <Text style={[styles.metricValue, { color: '#0F766E' }]}>
+                        Rs. {Math.round(shiftFinancials.serviceChargeTotal || 0).toLocaleString()}
+                      </Text>
+                      <Text style={styles.metricLabel}>
+                        Service Charge ({shiftFinancials.serviceChargeBillsCount || 0} Dine-In bill{(shiftFinancials.serviceChargeBillsCount || 0) === 1 ? '' : 's'})
                       </Text>
                     </View>
                   )}
@@ -4715,6 +4742,14 @@ export default function ShiftManagementScreen() {
                           bg: '#EEF2FF',
                           border: '#C7D2FE',
                           color: '#3730A3',
+                        },
+                        {
+                          label: 'Service Charge (Dine-In)',
+                          val: `Rs. ${Math.round(fullShiftReport.totalServiceCharge || 0).toLocaleString()}`,
+                          sub: `${fullShiftReport.serviceChargeBillsCount || 0} dine-in bill(s)`,
+                          bg: '#F0FDFA',
+                          border: '#99F6E4',
+                          color: '#0F766E',
                         },
                         {
                           label: 'Discounts / Returns',
