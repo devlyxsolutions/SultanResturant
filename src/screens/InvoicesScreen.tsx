@@ -4382,8 +4382,25 @@ export default function InvoicesScreen({ userRole, targetRoleOverride, backRoute
                         )}
                         {(selectedInvoice.tax || 0) > 0 && (
                           <View style={styles.thermalSummaryRow}>
-                            <Text style={[styles.thermalSummaryKey, isSmallMobile && { fontSize: 10 }]}>{systemSettings.taxLabel || 'GST Tax'}:</Text>
-                            <Text style={[styles.thermalSummaryVal, isSmallMobile && { fontSize: 10 }]}>Rs. {(selectedInvoice.tax || 0).toLocaleString()}</Text>
+                            <Text style={[styles.thermalSummaryKey, isSmallMobile && { fontSize: 10 }]}>
+                              {selectedInvoice.praTaxLabel || (selectedInvoice.praTax ? 'PRA Tax' : systemSettings.taxLabel || 'GST Tax')}
+                              {selectedInvoice.praTaxRate ? ` (${selectedInvoice.praTaxRate}%)` : ''}:
+                            </Text>
+                            <Text style={[styles.thermalSummaryVal, isSmallMobile && { fontSize: 10 }]}>Rs. {Math.round(Number(selectedInvoice.tax || 0)).toLocaleString()}</Text>
+                          </View>
+                        )}
+                        {(selectedInvoice.serviceCharge || 0) > 0 && (
+                          <View style={styles.thermalSummaryRow}>
+                            <Text style={[styles.thermalSummaryKey, isSmallMobile && { fontSize: 10 }]}>Service Charge:</Text>
+                            <Text style={[styles.thermalSummaryVal, isSmallMobile && { fontSize: 10 }]}>Rs. {Math.round(Number(selectedInvoice.serviceCharge || 0)).toLocaleString()}</Text>
+                          </View>
+                        )}
+                        {Number(selectedInvoice.roundOff || 0) !== 0 && (
+                          <View style={styles.thermalSummaryRow}>
+                            <Text style={[styles.thermalSummaryKey, isSmallMobile && { fontSize: 10 }]}>Round Off:</Text>
+                            <Text style={[styles.thermalSummaryVal, isSmallMobile && { fontSize: 10 }]}>
+                              {Number(selectedInvoice.roundOff || 0) < 0 ? '- ' : '+ '}Rs. {Math.abs(Math.round(Number(selectedInvoice.roundOff || 0))).toLocaleString()}
+                            </Text>
                           </View>
                         )}
 
